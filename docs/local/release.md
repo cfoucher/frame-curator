@@ -202,6 +202,29 @@ After installing, verify:
   turning it off;
 - `set_artmode` with the TV unplugged fails with the asleep message.
 
+## 2.1.2: PNG, WebP, GIF, BMP and AVIF through the share API
+
+- Fixed: the share API served only `.jpg` and `.jpeg`, so a client library
+  could not download a PNG or WebP original. It now serves every library
+  format with its own `Content-Type`. Thumbnails are always served as
+  `image/jpeg`; before, they took a type guessed from the image's name.
+- New library formats: GIF, BMP, and AVIF when Home Assistant's Pillow has its
+  codec (Pillow 11.3 and later; Home Assistant ships Pillow 13). They work in
+  the inbox, AI tagging (sent to the provider as a JPEG copy), thumbnails, the
+  TV preview, the TV upload (always JPEG), the card and the Media panel. TIFF
+  is not added: Pillow opens it, but most browsers cannot show it. HEIC would
+  need pillow-heif.
+- One list of formats (`file_access.LIBRARY_IMAGE_SUFFIXES`) replaces the
+  curator's own copies.
+
+After installing, verify:
+
+- a client library downloads `calm-luminism-babson-and-ellery-houses-by-fi.png`
+  and `cottage-gardens-rear-view-of-craigenputtock-in.png`: no 404 for them in
+  the client's sync log, and both show in its card with thumbnails;
+- `/api/samsung_frame_art_director/share/image/<name>.png` answers
+  `Content-Type: image/png`.
+
 ## Steps
 
 1. Bump `version` in

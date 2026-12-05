@@ -532,8 +532,10 @@ target:
   entity_id: media_player.samsung_frame
 ```
 > **Note:** A cloud provider needs its API key in the library options.
-> The full image leaves Home Assistant and is sent to that provider. JPEG, PNG
-> and WebP inputs are validated before submission and normally limited to 20 MiB,
+> The full image leaves Home Assistant and is sent to that provider. The library
+> accepts JPEG, PNG, WebP, GIF, BMP and, when Home Assistant's Pillow can open it,
+> AVIF. GIF, BMP and AVIF are sent to the provider as a JPEG copy. Inputs are
+> validated before submission and normally limited to 20 MiB,
 > 40 megapixels and 16,384 pixels on either side. Anthropic's direct API has a
 > stricter request limit, so its inputs are capped at 7 MiB and 8,000 pixels per
 > side. Authentication, model, rate-limit, timeout, and provider-wide failures

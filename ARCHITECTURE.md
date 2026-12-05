@@ -647,8 +647,13 @@ and keep the debug logging — it is the only diagnostic tool users have.
   timeouts.
 
 Before either provider is called, `curator.py` reads at most 20 MiB off-loop,
-detects JPEG/PNG/WebP from the byte signature, verifies the image with Pillow,
-and rejects images over 40 megapixels or 16,384 pixels on either side. Provider
+detects JPEG/PNG/WebP from the byte signature, verifies the image with Pillow
+(only the library's decoders, `file_access.LIBRARY_PILLOW_FORMATS`), and
+rejects images over 40 megapixels or 16,384 pixels on either side. GIF, BMP and
+AVIF (2.1.2) are sent to the provider as a JPEG copy; the recorded size and
+dimensions are the original's. `file_access.LIBRARY_IMAGE_SUFFIXES` is the one
+list of library formats, used by the share API, the curator's scans and the
+library checks. Provider
 response bodies and exception text are not copied into logs or user-facing
 errors.
 
