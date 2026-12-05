@@ -218,9 +218,10 @@ async def test_marker_means_no_box_for_placement():
 
     marker = crop.parse_focus('{"source": "ai", "none": true, "model": "g", "at": "t"}')
     assert marker == {"source": "ai", "none": True, "model": "g", "at": "t"}
-    # 3500x2160 trims 8.8%: centre crop; 3000x2160 trims 22%: blurred sides.
+    # The marker is no focus: a centre crop, whatever the trim (2.1.3: no blur).
     assert crop.place(3500, 2160, marker, "smart") == crop.place(3500, 2160, None, "smart")
-    assert crop.place(3000, 2160, marker, "smart").kind == "blur"
+    assert crop.place(3000, 2160, marker, "smart") == crop.place(3000, 2160, None, "smart")
+    assert crop.place(3000, 2160, marker, "smart").kind == "crop"
     assert crop.parse_focus('{"source": "manual", "none": true}') is None
     assert crop.parse_focus('{"source": "ai", "none": true, "box": [0, 0, 1, 1]}') is None
 

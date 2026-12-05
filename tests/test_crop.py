@@ -128,19 +128,27 @@ def test_smart_wide_image_trims_x_around_the_box():
     assert _close(result.window, (1 - w, 0.0, 1.0, 1.0))  # clamped right
 
 
-def test_smart_box_too_big_for_the_window_is_shown_whole_only_for_an_artwork():
-    # Since the keep_whole decision (2026-12-03) a too-big box blurs only when
-    # the AI marks the image as an artwork; otherwise it is cropped (below).
+def test_smart_box_too_big_for_the_window_crops_even_for_an_artwork():
+    # 2.1.3 (user decision 2026-12-05): Smart always fills; keep_whole is
+    # stored but no longer used for placement.
     focus = {"box": [0.1, 0.05, 0.9, 0.95], "source": "ai", "keep_whole": True}
-    assert place(3000, 2160, focus, "smart") == Placement("blur", None)
+    result = place(3000, 2160, focus, "smart")
+    h = (3000 * 9 / 16) / 2160
+    assert result.kind == "crop"
+    assert _close(result.window, (0.0, 0.5 - h / 2, 1.0, 0.5 + h / 2))
 
 
-def test_smart_without_focus_uses_the_trim_rule():
-    # 3500x2160: trim 1 - 1969/2160 = 8.8% → centre crop.
-    small = place(3500, 2160, None, "smart")
-    assert small.kind == "crop"
-    # 3000x2160: trim 21.9% → blurred sides.
-    assert place(3000, 2160, None, "smart") == Placement("blur", None)
+def test_smart_without_focus_always_centre_crops():
+    # 2.1.3: no trim rule; 8.8% and 21.9% trims are both centre crops.
+    for width in (3500, 3000):
+        result = place(width, 2160, None, "smart")
+        h = (width * 9 / 16) / 2160
+        assert result.kind == "crop", width
+        assert _close(result.window, (0.0, (1 - h) / 2, 1.0, (1 + h) / 2))
+    # A very narrow image (20%+ trimmed) too, and the back-fill's "no box" marker.
+    marker = {"source": "ai", "none": True, "model": "m", "at": "t"}
+    assert place(2000, 2160, marker, "smart").kind == "crop"
+    assert not hasattr(crop, "MAX_BLIND_TRIM"), "the 2.0.4 blur rule is gone"
 
 
 def test_smart_manual_crop_wins_forced_to_16_9_and_clamped():
@@ -156,6 +164,58 @@ def test_smart_manual_crop_wins_forced_to_16_9_and_clamped():
 def test_unknown_size_falls_back_safely():
     assert place(None, None, None, "smart") == Placement("crop", None)
     assert place(0, 100, None, "fit") == Placement("letterbox", None)
+    assert place(None, None, None, "blur") == Placement("blur", None)
+
+
+# -- the four Image fit modes (2.1.3) ------------------------------------------
+
+
+def test_the_four_modes():
+    assert crop.MODES == ("smart", "crop", "fit", "blur")
+    assert crop.MODE_BLUR == "blur"
+
+
+def test_fit_blurred_shows_every_non_16_9_image_whole():
+    art = {"box": [0.3, 0.0, 0.6, 0.7], "source": "ai", "keep_whole": False}
+    for width, height in ((3000, 2160), (3840, 1659), (2000, 2160), (5000, 2000)):
+        assert place(width, height, None, "blur") == Placement("blur", None)
+        assert place(width, height, art, "blur") == Placement("blur", None)
+    # 16:9 within 1%: a plain resize.
+    assert place(3840, 2160, None, "blur") == Placement("resize", None)
+    assert place(3820, 2160, art, "blur") == Placement("resize", None)
+    # A manual crop does not apply outside Smart (as in Crop and Fit).
+    manual = {"source": "manual", "crop": [0.0, 0.0, 1.0, 0.6]}
+    assert place(3000, 2160, manual, "blur") == Placement("blur", None)
+
+
+def test_keep_whole_is_not_used_by_any_mode():
+    small_box = {"box": [0.4, 0.4, 0.6, 0.6], "source": "ai"}
+    for mode in crop.MODES:
+        for width, height in ((3840, 1659), (3000, 2160), (3820, 2160)):
+            assert place(width, height, {**small_box, "keep_whole": True}, mode) == place(
+                width, height, {**small_box, "keep_whole": False}, mode
+            ), (mode, width, height)
+
+
+def test_a_manual_show_whole_applies_under_smart():
+    whole = {"source": "manual", "fit": "blur", "box": [0.3, 0.0, 0.7, 0.2], "keep_whole": False}
+    assert place(3000, 2160, whole, "smart") == Placement("blur", None)
+
+
+def test_an_artwork_fingerprint_differs_between_smart_and_fit_blurred():
+    art = {"box": [0.0, 0.0, 1.0, 1.0], "source": "ai", "keep_whole": True}
+    smart = crop.fingerprint(place(3000, 2160, art, "smart"), "smart")
+    blur = crop.fingerprint(place(3000, 2160, art, "blur"), "blur")
+    assert smart != blur
+    # 2.1.1's Smart blurred this artwork; 2.1.3 crops it, so the fingerprint
+    # changes and the TV copy is uploaded again once.
+    old_smart = crop.fingerprint(Placement("blur", None), "smart")
+    assert smart != old_smart
+
+
+def test_fit_blurred_uploads_are_never_legacy_current():
+    assert crop.legacy_current(Placement("blur", None), "blur", 3000, 2160) is False
+    assert crop.legacy_current(Placement("resize", None), "blur", 3840, 2160) is True
 
 
 def test_fingerprint_changes_with_the_decision_and_the_mode():
@@ -226,17 +286,17 @@ def test_box_too_big_crops_centred_unless_keep_whole():
     wide = {"box": [0.3, 0.1, 1.0, 0.9], "source": "ai"}
     w = (1500 * 16 / 9) / 4000
     assert _close(place(4000, 1500, wide, "smart").window, (0.65 - w / 2, 0.0, 0.65 + w / 2, 1.0))
-    # An artwork stays whole.
+    # 2.1.3: an artwork (keep_whole) is cropped the same way under Smart.
     art = {"box": FULL, "source": "ai", "keep_whole": True}
-    assert place(3000, 2160, art, "smart") == Placement("blur", None)
-    # An artwork is never cropped, even when its box would fit (decision 2026-12-03).
+    assert place(3000, 2160, art, "smart") == result
     fits = {"box": [0.317, 0.0, 0.692, 0.706], "source": "ai", "keep_whole": True}
-    assert place(3000, 2160, fits, "smart") == Placement("blur", None)
+    assert place(3000, 2160, fits, "smart") == place(3000, 2160, {**fits, "keep_whole": False}, "smart")
+    assert place(3000, 2160, fits, "smart").kind == "crop"
 
 
 def test_keep_whole_leaves_the_other_rules_alone():
     marker = {"source": "ai", "none": True, "model": "m", "at": "t"}
-    assert place(3000, 2160, marker, "smart").kind == "blur"  # 22% trim, no box
+    assert place(3000, 2160, marker, "smart").kind == "crop"  # 22% trim, no box: 2.1.3 crops
     assert place(3500, 2160, marker, "smart").kind == "crop"  # 8.8% trim
     manual = {"source": "manual", "crop": [0, 0.5, 1, 1.4], "box": FULL, "keep_whole": True}
     assert place(3000, 2160, manual, "smart").kind == "crop"
@@ -245,10 +305,10 @@ def test_keep_whole_leaves_the_other_rules_alone():
     assert place(3000, 2160, {"box": FULL, "source": "ai", "keep_whole": True}, "fit").kind == "letterbox"
 
 
-def test_keep_whole_changes_the_fingerprint():
+def test_keep_whole_no_longer_changes_the_fingerprint():
     texture = place(3000, 2160, {"box": FULL, "source": "ai"}, "smart")
     art = place(3000, 2160, {"box": FULL, "source": "ai", "keep_whole": True}, "smart")
-    assert crop.fingerprint(texture, "smart") != crop.fingerprint(art, "smart")
+    assert crop.fingerprint(texture, "smart") == crop.fingerprint(art, "smart")
 
 
 def test_keep_whole_parsing_and_conversion():
@@ -266,20 +326,16 @@ def test_keep_whole_parsing_and_conversion():
     assert crop.reset_focus(manual)["keep_whole"] is True
 
 
-def test_keep_whole_always_shows_the_whole_artwork():
-    """keep_whole: blurred sides, or a plain resize near 16:9; whatever the box."""
+def test_an_artwork_is_framed_by_its_box_under_smart():
+    """2.1.3: keep_whole artworks get Smart's best 16:9 crop, not blurred sides."""
     small_box = {"box": [0.4, 0.4, 0.6, 0.6], "source": "ai", "keep_whole": True}
-    # The Hubert Robert case: 3840x1659 lost ~23% of its width to a fitting box.
-    assert place(3840, 1659, small_box, "smart") == Placement("blur", None)
-    assert place(2333, 2160, small_box, "smart") == Placement("blur", None)
+    # The Hubert Robert case (3840x1659): the window centres on the box.
+    result = place(3840, 1659, small_box, "smart")
+    w = (1659 * 16 / 9) / 3840
+    assert result.kind == "crop"
+    assert _close(result.window, (0.5 - w / 2, 0.0, 0.5 + w / 2, 1.0))
     assert place(3820, 2160, small_box, "smart") == Placement("resize", None)  # within 1%
-    no_box = {"source": "ai", "keep_whole": True, "box": [0.0, 0.0, 1.0, 1.0]}
-    assert place(3500, 2160, no_box, "smart") == Placement("blur", None)  # even at 8.8% trim
-    # A manual crop still overrides it; Crop and Fit modes keep their behaviour.
-    manual = {**small_box, "source": "manual", "crop": [0.0, 0.0, 0.6, 1.0]}
-    assert place(3840, 1659, manual, "smart").kind == "crop"
+    # Fit Blurred shows it whole; Crop and Fit keep their behaviour.
+    assert place(3840, 1659, small_box, "blur") == Placement("blur", None)
     assert place(3840, 1659, small_box, "crop").kind == "crop"
     assert place(3840, 1659, small_box, "fit").kind == "letterbox"
-    # keep_whole false: unchanged (fitting box crops around it).
-    photo = {**small_box, "keep_whole": False}
-    assert place(3840, 1659, photo, "smart").kind == "crop"

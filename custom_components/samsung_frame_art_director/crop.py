@@ -20,16 +20,19 @@ TARGET_W, TARGET_H = 3840, 2160
 TARGET_RATIO = TARGET_W / TARGET_H
 # Within this relative difference an image counts as 16:9 (plain resize).
 RATIO_TOLERANCE = 0.01
-# Without a focus, smart mode centre-crops only when this little is trimmed.
-MAX_BLIND_TRIM = 0.10
 # Blurred sides: Gaussian radius at 4K, and how dark the background gets.
 BLUR_RADIUS_4K = 40
 BLUR_DARKEN = 0.35
 
+# Image fit (2.1.3, user decision 2026-12-05): Smart always fills the screen
+# with the best 16:9 crop and never blurs on its own; Center Crop and Fit
+# Black are unchanged; Fit Blurred shows every non-16:9 image whole with
+# blurred, darkened sides. keep_whole is stored but no mode uses it.
 MODE_SMART = "smart"
 MODE_CROP = "crop"
 MODE_FIT = "fit"
-MODES = (MODE_SMART, MODE_CROP, MODE_FIT)
+MODE_BLUR = "blur"
+MODES = (MODE_SMART, MODE_CROP, MODE_FIT, MODE_BLUR)
 SOURCE_AI = "ai"
 SOURCE_MANUAL = "manual"
 FIT_BLUR = "blur"
@@ -199,10 +202,22 @@ def _trims_x(width: int, height: int) -> bool:
 
 
 def place(width: Any, height: Any, focus: dict | None, mode: str) -> Placement:
-    """Decide how the image fills the screen; see the 2.0.4 spec."""
+    """Decide how the image fills the screen; see the smart-crop spec (2.1.3).
+
+    Smart: a manual Show whole (blurred sides), else a manual crop window,
+    else a plain resize within 1% of 16:9, else the largest 16:9 window
+    centred on the AI's box (even a box larger than the window), else a
+    centre crop. Smart never blurs on its own. ``keep_whole`` is ignored.
+    """
     if mode == MODE_FIT:
         return Placement("letterbox", None)
-    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+    sized = isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
+    if mode == MODE_BLUR:
+        # Fit Blurred: every image that is not 16:9 is shown whole.
+        if sized and _ratio_matches(width, height):
+            return Placement("resize", None)
+        return Placement("blur", None)
+    if not sized:
         # Unknown size (old rows): the renderer centre-crops from the pixels.
         return Placement("crop", None)
     if mode != MODE_SMART:
@@ -218,20 +233,17 @@ def place(width: Any, height: Any, focus: dict | None, mode: str) -> Placement:
             return Placement("crop", _window(width, height, centre))
     if _ratio_matches(width, height):
         return Placement("resize", None)
-    if focus and focus.get("keep_whole"):
-        # An artwork is never cropped, whatever its box (decision 2026-12-03);
-        # only a manual crop (handled above) overrides this.
-        return Placement("blur", None)
     box = focus.get("box") if focus else None
     if box:
         # The largest 16:9 window centred on the box, clamped. A box too big
-        # for it (textures, patterns, scenes) is trimmed, which is accepted.
+        # for it (artworks, textures, scenes) is trimmed, which is accepted:
+        # Smart always fills the screen (2.1.3).
         x0, y0, x1, y1 = box
         centre = (x0 + x1) / 2 if _trims_x(width, height) else (y0 + y1) / 2
         return Placement("crop", _window(width, height, centre))
-    window = _window(width, height, 0.5)
-    trim = 1.0 - ((window[2] - window[0]) if _trims_x(width, height) else (window[3] - window[1]))
-    return Placement("crop", window) if trim <= MAX_BLIND_TRIM else Placement("blur", None)
+    # No focus (or the back-fill's "no box" marker): a centre crop, whatever
+    # the trim (2.1.3 removed the 2.0.4 rule that blurred big trims).
+    return Placement("crop", _window(width, height, 0.5))
 
 
 def legacy_current(

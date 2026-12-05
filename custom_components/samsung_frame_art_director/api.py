@@ -2017,8 +2017,9 @@ class SamsungFrameClient:
 
         ``placement`` (from ``crop.place``, decided by the frame from the
         library's size and focus) wins; without it the fit mode decides from
-        the pixels alone: 'smart' (no focus known), 'crop' (centre crop) or
-        'fit' (black bars). See ``crop.py``.
+        the pixels alone: 'smart' (no focus known: a centre crop), 'crop'
+        (centre crop), 'fit' (black bars) or 'blur' (blurred sides). See
+        ``crop.py``.
         """
         try:
             from PIL import Image

@@ -120,7 +120,7 @@ def test_index_items_carry_the_crop_decision(tmp_path):
     assert {item["id"]: item for item in fit}["candy.jpg"]["crop"]["kind"] == "letterbox"
 
 
-def test_index_marks_an_artwork_kept_whole(tmp_path):
+def test_index_reports_keep_whole_but_smart_crops_the_artwork(tmp_path):
     replica_path = tmp_path / "replica2.db"
     frame_db = tmp_path / "frame2.db"
     full = {"box": [0, 0, 1, 1], "source": "ai"}
@@ -141,5 +141,8 @@ def test_index_marks_an_artwork_kept_whole(tmp_path):
     sqlite3.connect(frame_db).close()
     items, *_ = build_index_data(str(replica_path), str(frame_db), set, mode="smart")
     by = {item["id"]: item for item in items}
-    assert by["art.jpg"]["crop"]["kind"] == "blur" and by["art.jpg"]["keep_whole"] is True
+    # 2.1.3: keep_whole is still reported, but Smart crops the artwork too.
+    assert by["art.jpg"]["crop"]["kind"] == "crop" and by["art.jpg"]["keep_whole"] is True
     assert by["bark.jpg"]["crop"]["kind"] == "crop" and by["bark.jpg"]["keep_whole"] is False
+    blurred, *_ = build_index_data(str(replica_path), str(frame_db), set, mode="blur")
+    assert {item["id"]: item["crop"]["kind"] for item in blurred} == {"art.jpg": "blur", "bark.jpg": "blur"}

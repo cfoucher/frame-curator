@@ -141,7 +141,7 @@
               "resize_mode": "Bildanpassung"
             },
             "data_description": {
-              "resize_mode": "Smart (Standard) schneidet um das von der KI erkannte Motiv oder einen in der Karte gesetzten Ausschnitt zu und zeigt das ganze Bild mit unscharfen Rändern, wenn das Motiv nicht passt. Zuschneiden füllt den Bildschirm von der Mitte aus und kann Ränder entfernen. Einpassen zeigt das gesamte Bild mit schwarzen Balken."
+              "resize_mode": "Smart (Standard) füllt den Bildschirm immer mit dem besten 16:9-Ausschnitt: einem in der Karte gesetzten Ausschnitt, sonst um das von der KI erkannte Motiv, sonst aus der Mitte. „Show whole“ in der Karte zeigt ein einzelnes Bild weiterhin ganz. Center Crop füllt den Bildschirm von der Mitte aus und kann Ränder entfernen. Fit Black zeigt das ganze Bild mit schwarzen Balken. Fit Blurred zeigt das ganze Bild mit unscharfen, abgedunkelten Rändern."
             }
           },
           "power": {

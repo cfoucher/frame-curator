@@ -225,6 +225,46 @@ After installing, verify:
 - `/api/samsung_frame_art_director/share/image/<name>.png` answers
   `Content-Type: image/png`.
 
+## 2.1.3: the tag filter survives opening a tag
+
+- Fixed: clicking a tag after typing in "Filter tags" cleared the filter. The
+  text now stays, and so does the chip filtering, when you open, close or
+  switch views, step through the photo popup, and when the index refreshes.
+  If the filter had focus during a refresh, it keeps the focus and the caret.
+- A × button in the filter clears it. Emptying the text also clears it.
+- The filter is not remembered across a page reload: a reload starts with no
+  filter.
+- **Image fit, four modes** (user decision; changes the 2.0.4 smart-crop
+  design):
+  - **Smart** (still the default) always fills the screen with the best 16:9
+    crop: a crop you set in the card, else the window around the AI's subject
+    box (even when the subject is bigger than the window), else the centre. It
+    never adds blurred sides on its own; **Show whole** in the card still shows
+    one image whole. Artworks the AI marked `keep_whole` are now cropped like
+    everything else, and images without a box are centre-cropped whatever the
+    trim.
+  - **Center Crop** (was "Crop to fill") and **Fit Black** (was "Fit") are
+    unchanged apart from their labels.
+  - **Fit Blurred** (new) shows every image that is not 16:9 whole, with
+    blurred, darkened sides.
+  - `keep_whole` is still stored with each image's focus, but no mode uses
+    it. The card no longer says "Kept whole (artwork)".
+  - Frames stay on Smart; nothing is migrated.
+- **One-time re-upload:** TV copies that 2.1.x Smart showed whole (about 346
+  artworks, plus images without a subject box that lost more than 10% to a
+  centre crop) were made with the old decision. Each is uploaded again once, as
+  a crop, the next time it is shown or filled, and the old copy is trimmed.
+
+After installing, verify:
+
+- the card resource reads `?v=2.1.3`;
+- type part of a tag name, click a chip: the view opens, and the filter text
+  and the filtered chips stay; close the view: still filtered; × clears it;
+- Image fit offers Smart, Center Crop, Fit Black and Fit Blurred, and the
+  frame still shows Smart;
+- an artwork that used to show with blurred sides fills the screen the next
+  time it comes round, and its photo popup shows a crop window.
+
 ## Steps
 
 1. Bump `version` in

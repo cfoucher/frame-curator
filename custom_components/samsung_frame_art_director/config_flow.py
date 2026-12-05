@@ -75,6 +75,7 @@ from .const import (
     KIND_LIBRARY,
     LIBRARY_UNIQUE_ID,
     REAUTH_CONNECTION_IP_CONTROL,
+    RESIZE_MODE_BLUR,
     RESIZE_MODE_CROP,
     RESIZE_MODE_FIT,
     RESIZE_MODE_SMART,
@@ -680,9 +681,10 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 vol.Optional(CONF_RESIZE_MODE, default=opts.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE)): SelectSelector(
                     SelectSelectorConfig(
                         options=[
-                            SelectOptionDict(value=RESIZE_MODE_SMART, label="Smart (crop around the subject; blurred sides when it cannot fit)"),
-                    SelectOptionDict(value=RESIZE_MODE_CROP, label="Crop to fill (may trim edges)"),
-                            SelectOptionDict(value=RESIZE_MODE_FIT, label="Fit (letterbox, keeps whole image)"),
+                            SelectOptionDict(value=RESIZE_MODE_SMART, label="Smart (fills the screen with the best 16:9 crop)"),
+                            SelectOptionDict(value=RESIZE_MODE_CROP, label="Center Crop (fills from the centre; may trim edges)"),
+                            SelectOptionDict(value=RESIZE_MODE_FIT, label="Fit Black (whole image, black bars)"),
+                            SelectOptionDict(value=RESIZE_MODE_BLUR, label="Fit Blurred (whole image, blurred sides)"),
                         ],
                         mode=SelectSelectorMode.DROPDOWN,
                     )
