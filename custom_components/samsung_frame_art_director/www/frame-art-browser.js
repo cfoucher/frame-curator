@@ -107,6 +107,7 @@ class FrameArtBrowser extends HTMLElement {
     this._entities = {};      // unique-ID suffix -> entity_id, plus library_sync
     this._entitiesFor = null; // entry_id the entities were resolved for
     this._view = null;        // null | "all" | "fav" | ROTATION_VIEW | tag name
+    this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
     this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
     this._group = 0;
@@ -344,6 +345,7 @@ class FrameArtBrowser extends HTMLElement {
     const end = root.querySelector(".panel.viewer .pageend");
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
     if (this._lightbox) this._rerenderLightbox();
+    this._applyTagFilter(); // 2.1.3
     return true;
   }
 
@@ -1523,6 +1525,59 @@ class FrameArtBrowser extends HTMLElement {
     return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  // ---- the "Filter tags" input (2.1.3) ----
+  // The text is card state (`_tagFilter`), not only the input's DOM value:
+  // a full render (opening or closing a view, an index refresh) rebuilds the
+  // header and used to drop it. It is not stored: a reload starts empty.
+
+  _tagShown(tag) {
+    const query = String(this._tagFilter || "").trim().toLowerCase();
+    return !query || String(tag || "").toLowerCase().includes(query);
+  }
+
+  // Sync the live DOM with the state: the input's text, which chips show,
+  // and the clear button. Runs on typing, after every render and patch.
+  _applyTagFilter() {
+    const root = this.shadowRoot;
+    if (!root || typeof root.querySelectorAll !== "function") return;
+    const filter = this._tagFilter || "";
+    const input = root.querySelector(".head .search");
+    if (input && input.value !== filter) input.value = filter;
+    for (const chip of root.querySelectorAll(".chip.tag") || []) {
+      if (chip && chip.style) chip.style.display = this._tagShown(chip.dataset && chip.dataset.tag) ? "" : "none";
+    }
+    const clear = root.querySelector(".head .search-clear");
+    if (clear) clear.hidden = !filter;
+  }
+
+  // The focused filter's caret before a render, or null.
+  _tagFilterFocus() {
+    const active = this.shadowRoot ? this.shadowRoot.activeElement : null;
+    if (!active || !active.classList || !active.classList.contains("search")) return null;
+    return { start: active.selectionStart, end: active.selectionEnd };
+  }
+
+  _restoreTagFilterFocus(caret) {
+    if (!caret) return;
+    const input = this.shadowRoot.querySelector(".head .search");
+    if (!input || typeof input.focus !== "function") return;
+    input.focus({ preventScroll: true });
+    if (typeof input.setSelectionRange === "function" && caret.start != null) {
+      try {
+        input.setSelectionRange(caret.start, caret.end ?? caret.start);
+      } catch (err) {
+        /* a type without a caret */
+      }
+    }
+  }
+
+  _clearTagFilter() {
+    this._tagFilter = "";
+    this._applyTagFilter();
+    const input = this.shadowRoot.querySelector(".head .search");
+    if (input && typeof input.focus === "function") input.focus({ preventScroll: true });
+  }
+
   _render() {
     if (this._configError) {
       // A config error replaces the whole card, overlays included.
@@ -1539,6 +1594,7 @@ class FrameArtBrowser extends HTMLElement {
     this._syncScrollLock();
     this._syncLightboxKeys();
     if (this._holdRender()) return;
+    const filterFocus = this._tagFilterFocus();
     const prevView = this.shadowRoot.querySelector(".panel.viewer .scroll");
     const prevBuilder = this.shadowRoot.querySelector(".bgrid.scroll");
     const prevLight = this.shadowRoot.querySelector(".panel.light");
@@ -1561,9 +1617,12 @@ class FrameArtBrowser extends HTMLElement {
       `<button class="chip ${this._view === FrameArtBrowser.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
       `<button class="chip marker ${this._view === FrameArtBrowser.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
-    const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags">`;
+    // 2.1.3: the filter text is card state, so a full render keeps it.
+    const filter = this._tagFilter || "";
+    const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
+      + `<button class="search-clear" data-act="clear-tag-filter" title="Clear tag filter" aria-label="Clear tag filter"${filter ? "" : " hidden"}>×</button>`;
     const tagChips = tags
-      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}">${this._esc(t.tag)} <span class="c">${t.count}</span></button>`)
+      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${t.count}</span></button>`)
       .join("");
 
     let panel = "";
@@ -1663,7 +1722,12 @@ class FrameArtBrowser extends HTMLElement {
         .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: var(--fab-header-h); display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
         .views .chip .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
         .views .chip .c { flex: 0 0 auto; font-size: .85rem; }
-        .head .search { grid-area: search; min-width: 0; width: 100%; box-sizing: border-box; height: var(--fab-header-h); padding: 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); }
+        .head .search { grid-area: search; min-width: 0; width: 100%; box-sizing: border-box; height: var(--fab-header-h); padding: 0 36px 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); }
+        /* 2.1.3: one clear button in every browser, over the input's right end. */
+        .head .search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+        .head .search-clear { grid-area: search; justify-self: end; align-self: center; z-index: 1; width: 28px; height: 28px; margin-right: 6px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--secondary-text-color); font-size: 18px; line-height: 28px; cursor: pointer; }
+        .head .search-clear:hover { background: var(--secondary-background-color); }
+        .head .search-clear[hidden] { display: none; }
         .head .hbtn { box-sizing: border-box; width: var(--fab-header-h); height: var(--fab-header-h); padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
         .head .hbtn:hover { background: var(--secondary-background-color); }
         .head .hbtn svg { pointer-events: none; }
@@ -1833,11 +1897,8 @@ class FrameArtBrowser extends HTMLElement {
       this.shadowRoot.addEventListener("input", (event) => {
         const field = event.target;
         if (!field || !field.classList || !field.classList.contains("search")) return;
-        const query = field.value.trim().toLowerCase();
-        this.shadowRoot.querySelectorAll(".chip.tag").forEach((chip) => {
-          const tag = (chip.dataset.tag || "").toLowerCase();
-          chip.style.display = !query || tag.includes(query) ? "" : "none";
-        });
+        this._tagFilter = String(field.value ?? "");
+        this._applyTagFilter();
       });
       const root = this.shadowRoot;
       root.addEventListener("change", (event) => {
@@ -1868,6 +1929,8 @@ class FrameArtBrowser extends HTMLElement {
       root.addEventListener("touchmove", (event) => this._onSwipeMove(event), { passive: true });
       root.addEventListener("touchend", (event) => this._onSwipeEnd(event), { passive: true });
     }
+    this._applyTagFilter();
+    this._restoreTagFilterFocus(filterFocus);
     this._settingsSig = this._builder ? this._settingsSignature() : null;
     // The tiles now in the grid, for in-place patches (_patchView).
     this._shownIds = this._view && this._index ? this._visibleIds() : null;
@@ -2518,6 +2581,7 @@ class FrameArtBrowser extends HTMLElement {
       if (act === "press") { this._press(button.dataset.key); return; }
       if (act === "tag") { this._view = button.dataset.tag; this._visible = this._config.page_size; this._render(); return; }
       if (act === "close-panel") { this._view = null; this._render(); return; }
+      if (act === "clear-tag-filter") { this._clearTagFilter(); return; }
       if (act === "close-light") { this._closeLightbox(); return; }
       if (act === "lb-prev") { this._stepLightbox(-1); return; }
       if (act === "lb-next") { this._stepLightbox(1); return; }

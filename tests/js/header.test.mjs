@@ -59,7 +59,7 @@ test("header items come in order: pills, filter, settings, refresh", async () =>
   const h = head(card.shadowRoot.innerHTML);
   assert.match(
     h,
-    /^\s*<div class="views">\s*<button class="chip [^"]*" data-act="all"><span class="lbl">All<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip [^"]*" data-act="favs"><span class="lbl">Favorites<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip marker [^"]*" data-act="rotation"><span class="lbl">Current Rotation<\/span><span class="c">\d+<\/span><\/button>\s*<\/div>\s*<input class="search"[^>]*>\s*<button class="hbtn" data-act="builder"[^>]*><svg[^]*?<\/svg><\/button>\s*<button class="hbtn" data-act="refresh"[^>]*><svg[^]*?<\/svg><\/button>\s*$/,
+    /^\s*<div class="views">\s*<button class="chip [^"]*" data-act="all"><span class="lbl">All<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip [^"]*" data-act="favs"><span class="lbl">Favorites<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip marker [^"]*" data-act="rotation"><span class="lbl">Current Rotation<\/span><span class="c">\d+<\/span><\/button>\s*<\/div>\s*<input class="search"[^>]*><button class="search-clear" data-act="clear-tag-filter"[^>]*>×<\/button>\s*<button class="hbtn" data-act="builder"[^>]*><svg[^]*?<\/svg><\/button>\s*<button class="hbtn" data-act="refresh"[^>]*><svg[^]*?<\/svg><\/button>\s*$/,
   );
   // The tag row no longer holds the view chips or the tools.
   const html = card.shadowRoot.innerHTML;
@@ -150,7 +150,8 @@ test("header controls keep working", async () => {
   card._load = () => { loads += 1; };
   click("refresh");
   assert.equal(loads, 1);
-  // The filter keeps its class, so the live tag filter still finds it.
+  // The filter keeps its class, so the live tag filter still finds it
+  // (2.1.3: an empty filter renders no value attribute).
   assert.match(head(card.shadowRoot.innerHTML), /<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags">/);
 });
 
