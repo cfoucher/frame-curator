@@ -129,12 +129,14 @@ DEFAULT_ENABLE_ART_SETTINGS = True
 
 # Image preprocessing
 CONF_RESIZE_MODE = "resize_mode"
-RESIZE_MODE_CROP = "crop"   # scale-to-fill then center-crop (may trim edges)
-RESIZE_MODE_FIT = "fit"     # scale-to-fit then pad (letterbox; preserves whole image)
-# 2.0.4: crop around the AI subject box (or a manual crop); show the whole
-# image with blurred sides when the subject cannot fit 16:9.
+RESIZE_MODE_CROP = "crop"   # Center Crop: scale-to-fill then center-crop (may trim edges)
+RESIZE_MODE_FIT = "fit"     # Fit Black: scale-to-fit then black bars (whole image)
+# Smart (2.1.3): always fill with the best 16:9 crop (manual crop, AI box,
+# else centre); never blurs on its own. A manual "Show whole" still applies.
 RESIZE_MODE_SMART = "smart"
-RESIZE_MODES = (RESIZE_MODE_SMART, RESIZE_MODE_CROP, RESIZE_MODE_FIT)
+# Fit Blurred (2.1.3): every non-16:9 image whole, with blurred, darkened sides.
+RESIZE_MODE_BLUR = "blur"
+RESIZE_MODES = (RESIZE_MODE_SMART, RESIZE_MODE_CROP, RESIZE_MODE_FIT, RESIZE_MODE_BLUR)
 DEFAULT_RESIZE_MODE = RESIZE_MODE_SMART
 
 # Matte (the digital passe-partout border the Frame draws around art).

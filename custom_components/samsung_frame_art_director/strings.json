@@ -136,7 +136,7 @@
               "resize_mode": "Image fit"
             },
             "data_description": {
-              "resize_mode": "'Smart' (default) crops around the subject the AI found, or a crop you set in the card, and shows the whole image with blurred sides when the subject cannot fit; 'Crop' fills the screen from the centre and may trim edges; 'Fit' shows the whole image with black bars."
+              "resize_mode": "'Smart' (default) always fills the screen with the best 16:9 crop: a crop you set in the card, else around the subject the AI found, else from the centre. 'Show whole' in the card still shows one image whole. 'Center Crop' fills the screen from the centre and may trim edges. 'Fit Black' shows the whole image with black bars. 'Fit Blurred' shows the whole image with blurred, darkened sides."
             }
           },
           "power": {

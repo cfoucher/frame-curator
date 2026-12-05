@@ -78,6 +78,35 @@ async def test_flatten_preserves_entity_managed_keys(hass, resize_mode):
     assert data["gemini_api_key"] == "OLD"
 
 
+async def test_image_fit_lists_the_four_modes_with_smart_the_default(hass):
+    """2.1.3: Smart, Center Crop, Fit Black, Fit Blurred; no smart_blur."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "1.2.3.4"}, options={})
+    entry.add_to_hass(hass)
+    handler = OptionsFlowHandler(entry)
+    handler.hass = hass
+    result = await handler.async_step_init(None)
+    sections = {str(key): value for key, value in result["data_schema"].schema.items()}
+    image = sections["image"].schema.schema
+    (key, selector), = ((k, v) for k, v in image.items() if str(k) == "resize_mode")
+    assert key.default() == "smart"
+    options = [(o["value"], o["label"]) for o in selector.config["options"]]
+    assert [value for value, _label in options] == ["smart", "crop", "fit", "blur"]
+    labels = dict(options)
+    assert labels["smart"].startswith("Smart")
+    assert labels["crop"].startswith("Center Crop")
+    assert labels["fit"].startswith("Fit Black")
+    assert labels["blur"].startswith("Fit Blurred")
+    assert "blurred sides" not in labels["smart"].lower(), "Smart never blurs"
+
+
+def test_image_fit_help_text_describes_the_four_modes():
+    for fn in ("strings.json", "translations/en.json"):
+        data = json.loads((_COMPONENT_DIR / fn).read_text())
+        text = data["options"]["step"]["init"]["sections"]["image"]["data_description"]["resize_mode"]
+        for name in ("Smart", "Center Crop", "Fit Black", "Fit Blurred"):
+            assert name in text, (fn, name)
+
+
 def test_every_form_key_has_a_label_in_both_translations():
     for fn in ("strings.json", "translations/en.json"):
         data = json.loads((_COMPONENT_DIR / fn).read_text())

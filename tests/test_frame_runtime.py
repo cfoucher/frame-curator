@@ -1069,16 +1069,44 @@ async def test_changed_focus_reuploads_with_the_new_crop(hass, frame, tv, librar
     assert frame.playlist().cursor == 1
 
 
+async def test_a_2_1_x_kept_whole_artwork_is_uploaded_again_as_a_crop(
+    hass, frame, tv, library, replica_path
+):
+    """2.1.3: an artwork 2.1.x Smart showed whole (blurred) is now cropped, so
+    its TV copy (stamped with the old Smart decision) is uploaded once more."""
+    tv.resize_mode = "smart"
+    art = {"box": [0.1, 0.05, 0.9, 0.95], "source": "ai", "keep_whole": True}
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    _replica_shape(replica_path, "b.jpg", 3000, 2160, art)
+    old_fp = crop_mod.fingerprint(crop_mod.Placement("blur", None), "smart")  # 2.1.x Smart
+    _upload_row(frame, "b.jpg", "MY_B_BLURRED", old_fp)
+    _cache(library, "b.jpg", b"B")
+    frame.fill_and_trim = AsyncMock()
+
+    assert await frame.tick() == TICK_DONE
+    tv.async_select_content.assert_not_awaited()
+    call = tv.async_upload_image.await_args
+    assert call.kwargs["placement"].kind == "crop"
+    assert call.kwargs["crop_fp"] != old_fp
+
+
 @pytest.mark.parametrize(
-    ("size", "fresh"),
-    [((3840, 2160), True), ((None, None), True), ((3000, 2160), False)],
+    ("size", "focus", "fresh"),
+    [
+        ((3840, 2160), None, True),
+        ((None, None), None, True),
+        # 2.1.3: no focus is Smart's centre crop, the pre-2.0.4 pixels.
+        ((3000, 2160), None, True),
+        # A box off centre moves the window: different pixels.
+        ((3000, 2160), {"box": [0.0, 0.0, 1.0, 0.3], "source": "ai"}, False),
+    ],
 )
 async def test_pre_2_0_4_uploads_count_as_current_only_when_the_crop_cannot_differ(
-    hass, frame, tv, library, replica_path, size, fresh
+    hass, frame, tv, library, replica_path, size, focus, fresh
 ):
     tv.resize_mode = "smart"
     await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
-    _replica_shape(replica_path, "b.jpg", *size)
+    _replica_shape(replica_path, "b.jpg", *size, focus)
     _upload_row(frame, "b.jpg", "MY_LEGACY", None)
     _cache(library, "b.jpg", b"B")
     frame.fill_and_trim = AsyncMock()
@@ -1121,7 +1149,8 @@ async def test_trim_deletes_stale_crop_copies_but_not_the_one_on_screen(
         ((3500, 2160), "smart", True),  # 8.8% trim, no focus: the old centre crop
         ((3500, 2160), "crop", True),
         ((3000, 2160), "fit", True),  # the old letterbox
-        ((3000, 2160), "smart", False),  # now blurred sides: different pixels
+        ((3000, 2160), "smart", True),  # 2.1.3: a centre crop at any trim
+        ((3000, 2160), "blur", False),  # Fit Blurred: blurred sides, different pixels
     ],
 )
 async def test_legacy_upload_is_current_when_the_pixels_would_match(
@@ -1153,8 +1182,10 @@ async def test_live_mix_does_not_reupload_the_8_9_percent_images(hass, frame, tv
             [(f"MY_{i}", name) for i, name in enumerate([*names, "blur.jpg"])],
         )
     current, stale = await frame._uploads()
-    assert len(current) == 487 and "blur.jpg" not in current
-    assert stale == [("blur.jpg", "MY_487")]
+    # 2.1.3: the 22%-trim image is a centre crop too (2.1.x blurred it), so
+    # every pre-2.0.4 copy keeps its pixels and none is uploaded again.
+    assert len(current) == 488 and "blur.jpg" in current
+    assert stale == []
 
 
 async def test_legacy_current_upload_passes_accept_legacy(hass, frame, tv, library, replica_path):
@@ -1162,6 +1193,8 @@ async def test_legacy_current_upload_passes_accept_legacy(hass, frame, tv, libra
     _replica_shape(replica_path, "b.jpg", 3500, 2160)
     kwargs = await frame._upload_kwargs("b.jpg")
     assert kwargs["accept_legacy"] is True
+    # Fit Blurred draws pixels no pre-2.0.4 upload had.
+    tv.resize_mode = "blur"
     _replica_shape(replica_path, "b.jpg", 3000, 2160)
     assert (await frame._upload_kwargs("b.jpg"))["accept_legacy"] is False
 

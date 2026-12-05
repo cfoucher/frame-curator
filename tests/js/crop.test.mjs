@@ -202,7 +202,9 @@ test("a render during a crop drag waits until the drop, so the window keeps movi
   assert.match(root.innerHTML, /second/);
 });
 
-test("an artwork kept whole says so", async () => {
+// 2.1.3: no mode keeps artworks whole any more; the note names what causes
+// the blurred sides: the user's Show whole, or Image fit: Fit Blurred.
+async function blurCard(fit) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({
     display: a.display,
@@ -210,16 +212,29 @@ test("an artwork kept whole says so", async () => {
     indexes: {
       entryA: makeIndex("entryA", {
         items: [
-          { id: "art.jpg", title: "art", tags: [], width: 3000, height: 2160, crop: { kind: "blur", window: null }, focus_source: "ai", keep_whole: true },
-          { id: "tall.jpg", title: "tall", tags: [], width: 2333, height: 2160, crop: { kind: "blur", window: null }, focus_source: null, keep_whole: false },
+          { id: "art.jpg", title: "art", tags: [], width: 3000, height: 2160, crop: { kind: "blur", window: null }, focus_source: "manual", keep_whole: true },
+          { id: "tall.jpg", title: "tall", tags: [], width: 2333, height: 2160, crop: { kind: "blur", window: null }, focus_source: "ai", keep_whole: true },
+          { id: "box.jpg", title: "box", tags: [], width: 3000, height: 2160, crop: { kind: "letterbox", window: null }, focus_source: null },
         ],
-        frame: { crop_edit: true, fit: "smart" },
+        frame: { crop_edit: true, fit },
       }),
     },
   });
   const { card: c } = await mountCard(hass);
-  assert.match(open(c, "art.jpg"), /Kept whole \(artwork\)/);
-  const other = open(c, "tall.jpg");
-  assert.doesNotMatch(other, /Kept whole/);
-  assert.match(other, /Shown whole with blurred sides/);
+  return c;
+}
+
+test("the blurred-sides note never says 'Kept whole (artwork)'", async () => {
+  const smart = await blurCard("smart");
+  const manual = open(smart, "art.jpg");
+  assert.doesNotMatch(manual, /Kept whole/);
+  assert.match(manual, /Shown whole with blurred sides \(your choice\)/);
+  const blurred = await blurCard("blur");
+  for (const id of ["art.jpg", "tall.jpg"]) {
+    const html = open(blurred, id);
+    assert.doesNotMatch(html, /Kept whole/);
+    assert.match(html, /Shown whole with blurred sides \(Image fit: Fit Blurred\)/);
+  }
+  const black = await blurCard("fit");
+  assert.match(open(black, "box.jpg"), /Shown whole with black bars \(Image fit: Fit Black\)/);
 });

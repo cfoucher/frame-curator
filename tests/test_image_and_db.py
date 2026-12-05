@@ -1224,19 +1224,26 @@ async def test_library_hides_a_tracked_symlink_that_escapes_allowed_roots(
 # -- 2.0.4 smart crop ---------------------------------------------------------
 
 
-async def test_smart_mode_is_the_default_and_shows_a_narrow_image_whole(hass):
+async def test_smart_mode_is_the_default_and_fills_a_narrow_image(hass):
     from custom_components.samsung_frame_art_director.const import DEFAULT_RESIZE_MODE
 
     assert DEFAULT_RESIZE_MODE == "smart"
     client = SamsungFrameClient(hass, "1.2.3.4")
     client.set_resize_mode("smart")
     assert client.resize_mode == "smart"
-    # A white 3000x2160 image without focus trims 22%: blurred sides, not black bars.
+    # A white 3000x2160 image without focus trims 22%: 2.1.3 Smart still fills
+    # the screen (a centre crop), no blurred sides.
     buffer = io.BytesIO()
     Image.new("RGB", (3000, 2160), (240, 240, 240)).save(buffer, "JPEG")
     out = await client.async_preprocess_image(buffer.getvalue())
     with Image.open(io.BytesIO(out)) as image:
         assert image.size == (3840, 2160)
+        assert image.getpixel((30, 1080))[0] > 225
+    # Fit Blurred shows it whole with blurred, darkened sides.
+    client.set_resize_mode("blur")
+    assert client.resize_mode == "blur"
+    out = await client.async_preprocess_image(buffer.getvalue())
+    with Image.open(io.BytesIO(out)) as image:
         side = image.getpixel((30, 1080))
         assert 60 < side[0] < 200
 

@@ -2057,10 +2057,14 @@ class FrameArtBrowser extends HTMLElement {
     }
     const kind = item.crop.kind;
     let note;
+    const fit = this._index && this._index.frame ? this._index.frame.fit : null;
     if (kind === "blur" && !win) {
-      note = item.keep_whole ? "Kept whole (artwork), with blurred sides." : "Shown whole with blurred sides.";
+      // 2.1.3: Smart never keeps artworks whole; name the actual cause.
+      if (fit === "blur") note = "Shown whole with blurred sides (Image fit: Fit Blurred).";
+      else if (item.focus_source === "manual") note = "Shown whole with blurred sides (your choice).";
+      else note = "Shown whole with blurred sides.";
     }
-    else if (kind === "letterbox") note = "Shown whole with black bars (Image fit: Fit).";
+    else if (kind === "letterbox") note = "Shown whole with black bars (Image fit: Fit Black).";
     else if (kind === "resize") note = "Fills the screen (16:9).";
     else note = editable ? "Drag the frame to choose what the TV shows." : "The TV shows the framed part.";
     const id = this._esc(item.id);

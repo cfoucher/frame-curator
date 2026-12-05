@@ -128,7 +128,13 @@ After pairing, 3 explicit targeted actions are available: **Power On (IP Control
 
 ### Frame options
 Each frame works with its defaults after pairing. Select **Configure** on the frame to adjust:
-- **Image:** the image fit mode. **Smart** (default since 2.0.4) crops each image around the subject the AI found (or a crop you set in the card) and shows the whole image with blurred sides when the subject cannot fit 16:9; **Crop** fills the screen from the centre; **Fit** shows the whole image with black bars. Frames that used Crop move to Smart once when upgrading to 2.0.4.
+- **Image:** the image fit mode.
+  - **Smart** (the default) always fills the screen with the best 16:9 crop: a crop you set in the card, else the window around the subject the AI found, else the centre. Since 2.1.3 it never adds blurred sides on its own; **Show whole** in the card still shows a single image whole.
+  - **Center Crop** fills the screen from the centre.
+  - **Fit Black** shows the whole image with black bars.
+  - **Fit Blurred** (2.1.3) shows every image that is not 16:9 whole, with blurred, darkened sides.
+  
+  Frames that used Center Crop moved to Smart once when upgrading to 2.0.4.
 - **Connection & Power:** Wake-on-LAN MAC and power-key fallback.
 - **Advanced:** Art Mode setting entities and verbose logging.
 
@@ -504,9 +510,11 @@ when the current artwork cannot be read. Run `trim_tv` (or press
 
 #### Smart crop (2.0.4)
 Gemini tagging also returns the main subject's box (`focus`), stored with the
-library row and shared with every box. Frames on **Smart** fit crop a 16:9
-window around it; when the subject is too big for any 16:9 window, the whole
-image is shown with soft, darkened, blurred sides. Images tagged before 2.0.4
+library row and shared with every box. Frames on **Smart** fit crop the largest
+16:9 window centred on it, even when the subject is bigger than the window
+(2.1.3: Smart always fills the screen). For the whole image with soft, darkened,
+blurred sides, choose **Show whole** for one image, or the **Fit Blurred** fit
+for every image. Images tagged before 2.0.4
 get their box from a background **Smart crop back-fill** on the primary (one
 Gemini request every 2 seconds, only for images that are not 16:9; library
 option, on by default; progress on the **Smart Crop Back-fill** sensor).
