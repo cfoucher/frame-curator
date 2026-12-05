@@ -28,7 +28,7 @@ Upgrading from 1.x? Read [Migrating from 1.x](https://github.com/cfoucher/frame-
 - Prefetch the next images to the TV so each slideshow step is instant
 - Trim the integration's old uploads from the TV's internal storage
 - Share the library with another Home Assistant through a key-protected API
-- Upload local JPEG, PNG, or WebP files and trusted HTTP(S) image URLs
+- Upload local JPEG, PNG, WebP, GIF, BMP or AVIF (where Home Assistant's Pillow has AVIF) files and trusted HTTP(S) image URLs
 - Browse and display your art through Home Assistant Media
 - Pair Samsung IP Control for explicit power-on, power-off, and reboot actions
 - Keep a JSON export of the tags and restore from it

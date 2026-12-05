@@ -42,6 +42,8 @@ from .const import (
     DOMAIN,
 )
 from .file_access import (
+    LIBRARY_IMAGE_SUFFIXES,
+    LIBRARY_PILLOW_FORMATS,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     library_unreadable_reason,
@@ -91,14 +93,42 @@ def _read_and_validate_ai_image(
     if len(data) > max_bytes:
         raise UnsafeAIImageError("Image exceeds the input size limit")
 
-    detect_image_mime(data)
-    with Image.open(BytesIO(data)) as image:
+    try:
+        detect_image_mime(data)
+        provider_reads = True
+    except ValueError:
+        # 2.1.2: GIF, BMP or AVIF: decoded with the library's Pillow
+        # decoders only, then sent to the provider as JPEG.
+        provider_reads = False
+    with Image.open(BytesIO(data), formats=LIBRARY_PILLOW_FORMATS) as image:
         width, height = image.size
         if width <= 0 or height <= 0 or width > max_dimension or height > max_dimension or width * height > max_pixels:
             raise UnsafeAIImageError("Image dimensions exceed the input limit")
         image.verify()
 
-    return ValidatedAIImage(data, width, height, len(data))
+    payload = data if provider_reads else _ai_jpeg(data)
+    # The width, height and size recorded are the original file's.
+    return ValidatedAIImage(payload, width, height, len(data))
+
+
+def _ai_jpeg(data: bytes) -> bytes:
+    """Blocking: a JPEG copy for an AI provider (first frame, RGB)."""
+    with Image.open(BytesIO(data), formats=LIBRARY_PILLOW_FORMATS) as image:
+        out = BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def library_image_files(directory: Path) -> list[Path]:
+    """Blocking: the entries of ``directory`` with a library image suffix, by name.
+
+    One rule for the inbox and the library scans (2.1.2: they had their own
+    copies of the suffix set). Callers still check each entry's trust and type.
+    """
+    return sorted(
+        (entry for entry in Path(directory).iterdir() if entry.suffix.lower() in LIBRARY_IMAGE_SUFFIXES),
+        key=lambda entry: entry.name,
+    )
 
 
 def _curator_lock(hass) -> asyncio.Lock:
@@ -194,9 +224,7 @@ class ContentCurator:
             inbox_dir.mkdir(parents=True, exist_ok=True)
             library_dir.mkdir(parents=True, exist_ok=True)
             files: list[Path] = []
-            for entry in inbox_dir.iterdir():
-                if entry.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
-                    continue
+            for entry in library_image_files(inbox_dir):
                 try:
                     candidate = ensure_allowed_local_path(self.hass, entry)
                 except UnsafeLocalPathError:
@@ -441,9 +469,7 @@ class ContentCurator:
                 except UnsafeLocalPathError:
                     continue
             missing = []
-            for entry in library_dir.iterdir():
-                if entry.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
-                    continue
+            for entry in library_image_files(library_dir):
                 try:
                     candidate = ensure_allowed_local_path(self.hass, entry)
                 except UnsafeLocalPathError:

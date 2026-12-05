@@ -46,6 +46,7 @@ from . import frame_store, replica, roles
 from .cache import check_name
 from .const import CONF_DUID, DOMAIN
 from .database import sqlite_connection
+from .file_access import image_content_type, is_library_image
 from .rules import normalize_tag
 from .share_client import CHUNK_SIZE, SourceError
 from .sync import SIGNAL_SYNC_STATUS
@@ -112,7 +113,13 @@ def signed_local_url(
 
 
 def content_type_for(name: str) -> str:
-    """The MIME type a library file name implies."""
+    """The MIME type a library file name implies.
+
+    Library formats map explicitly (2.1.2; ``mimetypes`` tables differ between
+    Python versions); other names fall back to ``mimetypes``.
+    """
+    if is_library_image(name):
+        return image_content_type(name)
     return mimetypes.guess_type(name)[0] or _FALLBACK_MIME
 
 

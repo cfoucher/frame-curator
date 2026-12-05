@@ -279,9 +279,15 @@ async def test_traversal_and_unknown_names_404(primary_setup, hass_client_no_aut
         for kind in ("image", "thumb"):
             status = (await get(client, f"{kind}/{name}", KEY)).status
             assert status in (400, 404), (kind, name, status)
-    for name in ["nope.jpg", "a.png", "gone.jpg", "missing.jpg"]:
+    for name in ["nope.jpg", "gone.jpg", "missing.jpg", "a.txt"]:
         assert (await get(client, f"image/{name}", KEY)).status == 404, name
         assert (await get(client, f"thumb/{name}", KEY)).status == 404, name
+    # 2.1.2: a PNG in the library is served (2.1.1 answered 404); its bytes
+    # here are not a real image, so no thumbnail can be rendered.
+    png = await get(client, "image/a.png", KEY)
+    assert png.status == 200
+    assert png.headers["Content-Type"] == "image/png"
+    assert (await get(client, "thumb/a.png", KEY)).status == 404
 
 
 async def test_symlink_out_of_library_is_404(

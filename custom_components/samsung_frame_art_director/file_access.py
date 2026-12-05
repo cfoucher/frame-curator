@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import mimetypes
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -44,7 +43,51 @@ def ensure_allowed_local_path(
     return candidate
 
 
-LIBRARY_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+def _pillow_opens_avif() -> bool:
+    """True when this Pillow has its AVIF codec (bundled since Pillow 11.3)."""
+    try:
+        from PIL import features
+
+        return bool(features.check_module("avif"))
+    except Exception:  # noqa: BLE001 - ValueError: an older Pillow without the module
+        return False
+
+
+# 2.1.2: the image formats the library accepts, shared by the share API, the
+# curator's inbox and library scans and the library checks. Each one works end
+# to end: AI tagging (sent as JPEG when a provider cannot read the format),
+# the JPEG thumbnail, the TV preview, the TV upload (always JPEG), and the
+# card and Media panel, which show the original in the browser. TIFF is left
+# out: Pillow opens it, but most browsers cannot show it. HEIC needs
+# pillow-heif.
+_SUFFIX_CONTENT_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+}
+_SUFFIX_FORMATS = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+    ".webp": "WEBP",
+    ".gif": "GIF",
+    ".bmp": "BMP",
+}
+if _pillow_opens_avif():
+    _SUFFIX_CONTENT_TYPES[".avif"] = "image/avif"
+    _SUFFIX_FORMATS[".avif"] = "AVIF"
+
+LIBRARY_IMAGE_SUFFIXES = frozenset(_SUFFIX_CONTENT_TYPES)
+# The Pillow decoders allowed for library images (no other plugin is tried).
+LIBRARY_PILLOW_FORMATS = tuple(sorted(set(_SUFFIX_FORMATS.values())))
+
+
+def is_library_image(name: str | os.PathLike[str]) -> bool:
+    """Whether a file name has a library image suffix (case-insensitive)."""
+    return Path(name).suffix.lower() in LIBRARY_IMAGE_SUFFIXES
 
 
 def library_unreadable_reason(
@@ -66,10 +109,7 @@ def library_unreadable_reason(
         return "the path is not a folder"
     try:
         with os.scandir(trusted) as entries:
-            has_image = any(
-                Path(entry.name).suffix.lower() in LIBRARY_IMAGE_SUFFIXES
-                for entry in entries
-            )
+            has_image = any(is_library_image(entry.name) for entry in entries)
     except OSError as err:
         return f"the folder cannot be read: {err.strerror or err}"
     if not has_image:
@@ -111,8 +151,11 @@ def is_local_media_identifier(value: str) -> bool:
 
 
 def image_content_type(path: str | os.PathLike[str]) -> str:
-    """Return an image response type derived from the trusted file extension."""
-    guessed, _encoding = mimetypes.guess_type(str(path))
-    if guessed in {"image/jpeg", "image/png", "image/webp"}:
-        return guessed
-    return "application/octet-stream"
+    """Return an image response type derived from the trusted file extension.
+
+    A library suffix maps to its type explicitly (``mimetypes`` differs between
+    Python versions); anything else is ``application/octet-stream``.
+    """
+    return _SUFFIX_CONTENT_TYPES.get(
+        Path(path).suffix.lower(), "application/octet-stream"
+    )
