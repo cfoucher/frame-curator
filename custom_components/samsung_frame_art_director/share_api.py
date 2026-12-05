@@ -28,6 +28,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
+from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type
 from .library_db import changes_since, current_epoch, library_schema, max_revision
 from .share_auth import ClientKey, LastSeen, verify
 from .thumbs import (
@@ -43,7 +44,8 @@ _LOGGER = logging.getLogger(__name__)
 SHARE_CONTEXT_KEY = "share_context"
 _VIEWS_REGISTERED_KEY = "share_views_registered"
 URL_PREFIX = "/api/samsung_frame_art_director/share"
-_IMAGE_SUFFIXES = (".jpg", ".jpeg")
+# Thumbnails are JPEG whatever the source's name and format.
+_THUMB_CONTENT_TYPE = "image/jpeg"
 # The thumb view waits this long for a render slot, then answers 503.
 RENDER_WAIT_SECONDS = 10.0
 RENDER_RETRY_AFTER = 5
@@ -189,9 +191,12 @@ class _FixedETagFileResponse(web.FileResponse):
     the client accepts no encoding (aiohttp 3.9 and 3.10+ hook names).
     """
 
-    def __init__(self, path: Path, etag: str | None) -> None:
+    def __init__(self, path: Path, etag: str | None, content_type: str | None = None) -> None:
         super().__init__(path)
         self._fixed_etag = etag
+        if content_type:
+            # aiohttp keeps a Content-Type set before prepare().
+            self.content_type = content_type
 
     def _get_file_path_stat_encoding(self, accept_encoding: str):  # noqa: ARG002
         return super()._get_file_path_stat_encoding("")  # type: ignore[misc]
@@ -249,10 +254,12 @@ class _ShareFileView(_ShareView):
         if denied is not None:
             return denied
 
+        # 2.1.2: every library format (the shared set; 2.1.1 allowed only
+        # .jpg/.jpeg, so a client could not download a PNG original).
         if (
             not name
             or name != os.path.basename(name)
-            or not name.lower().endswith(_IMAGE_SUFFIXES)
+            or Path(name).suffix.lower() not in LIBRARY_IMAGE_SUFFIXES
         ):
             return _not_found()
 
@@ -284,19 +291,25 @@ class _ShareFileView(_ShareView):
             return _not_found()
 
         path, sha256 = found
+        content_type = self._content_type(name)
         etag_value = self._etag(sha256) if sha256 else None
         if etag_value is None:
-            return _FixedETagFileResponse(path, None)
+            return _FixedETagFileResponse(path, None, content_type)
         etag = f'"{etag_value}"'
         if _etag_matches(request.headers.get(hdrs.IF_NONE_MATCH), etag):
             return web.Response(
                 status=HTTPStatus.NOT_MODIFIED, headers={hdrs.ETAG: etag}
             )
-        return _FixedETagFileResponse(path, etag_value)
+        return _FixedETagFileResponse(path, etag_value, content_type)
+
+    def _content_type(self, name: str) -> str:
+        """The Content-Type served for ``name`` (aiohttp would guess it from
+        the file name, which is wrong for a JPEG thumbnail of a PNG)."""
+        return image_content_type(name)
 
 
 class ShareImageView(_ShareFileView):
-    """The full JPG. Its ETag is the image's sha256."""
+    """The full original (any library format). Its ETag is the image's sha256."""
 
     url = f"{URL_PREFIX}/image/{{name}}"
     name = "api:samsung_frame_art_director:share:image"
@@ -363,3 +376,6 @@ class ShareThumbView(_ShareFileView):
 
     def _etag(self, sha256: str | None) -> str | None:
         return thumb_etag(sha256) if sha256 else None
+
+    def _content_type(self, name: str) -> str:
+        return _THUMB_CONTENT_TYPE
