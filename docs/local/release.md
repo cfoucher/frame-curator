@@ -225,6 +225,22 @@ After installing, verify:
 - `/api/samsung_frame_art_director/share/image/<name>.png` answers
   `Content-Type: image/png`.
 
+## 2.1.3: the tag filter survives opening a tag
+
+- Fixed: clicking a tag after typing in "Filter tags" cleared the filter. The
+  text now stays, and so does the chip filtering, when you open, close or
+  switch views, step through the photo popup, and when the index refreshes.
+  If the filter had focus during a refresh, it keeps the focus and the caret.
+- A × button in the filter clears it. Emptying the text also clears it.
+- The filter is not remembered across a page reload: a reload starts with no
+  filter.
+
+After installing, verify:
+
+- the card resource reads `?v=2.1.3`;
+- type part of a tag name, click a chip: the view opens, and the filter text
+  and the filtered chips stay; close the view: still filtered; × clears it.
+
 ## Steps
 
 1. Bump `version` in
