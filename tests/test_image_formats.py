@@ -22,10 +22,12 @@ from PIL import Image
 from custom_components.samsung_frame_art_director import (
     curator,
     file_access,
-    image as image_platform,
     index,
     media_source,
     share_api,
+)
+from custom_components.samsung_frame_art_director import (
+    image as image_platform,
 )
 from custom_components.samsung_frame_art_director.ai import detect_image_mime
 from custom_components.samsung_frame_art_director.api import SamsungFrameClient
