@@ -843,11 +843,14 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   // 2.1.0: the frame entry runs while the TV sleeps; its media player is
-  // unavailable then. TV actions say so instead of calling.
+  // unavailable then. TV actions say so instead of calling. 2.1.5: with a
+  // wake path the player stays available (off) while asleep, and says so in
+  // its tv_reachable attribute.
   _tvAsleep() {
     const id = this._frameEntity();
     const state = id && this._hass && this._hass.states ? this._hass.states[id] : null;
-    return !!state && state.state === "unavailable";
+    if (!state) return false;
+    return state.state === "unavailable" || (state.attributes || {}).tv_reachable === false;
   }
 
   _asleepFlash() {

@@ -71,8 +71,15 @@ locally — no `home-assistant/brands` PR needed. They live in the integration's
 ```
 custom_components/samsung_frame_art_director/brand/
 ├── icon.png       # 256×256
-└── icon@2x.png    # 512×512
+├── icon@2x.png    # 512×512
+├── logo.png       # 256×256 (the same square icon)
+└── logo@2x.png    # 512×512
 ```
-Supported filenames also include `dark_icon.png`, `logo.png`/`dark_logo.png` and
-their `@2x` variants. The HACS `brands` check still validates the (legacy) brands
+All four are generated from one square source with a LANCZOS downscale, kept on
+their navy background (it reads on light and dark themes, so there are no
+`dark_` variants). `custom_components/samsung_frame_art_director/icon.png`
+(640×640) is the README and `info.md` header image, and
+`docs/images/social-preview.png` (1280×640) is uploaded by hand as the GitHub
+social preview. Supported filenames also include `dark_icon.png`, `dark_logo.png`
+and their `@2x` variants. The HACS `brands` check still validates the (legacy) brands
 repo, so it stays in the `ignore:` list of `.github/workflows/validate.yml`.

@@ -26,7 +26,8 @@ slideshow source select and `gallery_favorites_only` switch; the
 `favorites_filter_enabled`, `slideshow_source_type` and `cleanup_*` options.
 Point to the README section "Migrating from 1.x" (backup first; rollback is a
 restore of the partial backup including `.storage`, then reinstalling
-`1.11.7.2`).
+`1.11.7.2`). That README section was removed in 2.1.5: only the author ran
+1.x. The migration code and its repair texts stay.
 
 After installing 2.0.0 on the primary, also verify:
 
@@ -286,6 +287,66 @@ After installing, verify:
   `strings.json` wording ("Enter your Samsung Frame TV IP address…");
 - with Home Assistant in German, the frame's **Configure** shows the
   section **Bild**.
+
+## 2.1.5: upload_art bare names, library_restore check_db, media player wake
+
+Three bugs from the 2.1.4 docs audit.
+
+- **`upload_art` bare names.** A bare file name (or relative path) is looked
+  up in the library folder set on the library entry (`library_dir`), not the
+  hard-coded `/media/frame/library`. On a client library, which has no library
+  folder, it is looked up in the frame cache (the folder the client serves
+  library files from); a name that is not cached gets "… is not in this
+  client's frame cache". Absolute paths, `/config` and `/media` aliases and
+  the allowed-root checks are unchanged.
+- **`library_restore`: `target` is now `check_db`.** The field is the check
+  database the export is rebuilt into. `target` still works as a deprecated
+  alias: it logs one warning per Home Assistant run and raises the repair
+  "Restore Library From Export: rename target to check_db". When both are
+  given, `check_db` wins.
+- **Media player on/off = the Art Mode switch.**
+  - `media_player.turn_on` runs the 2.1.1 sequence: Wake-on-LAN or the power
+    key, wait for the TV, verified retries. It is one sequence per frame,
+    shared with the switch and `set_artmode`, with the same errors.
+  - `turn_off` is the switch's verified `set_artmode(False)`. In 2.1.4 it was
+    an unverified call: no power-key fallback, and no error for a TV that was
+    asleep.
+  - With a wake path the player stays available while the TV sleeps,
+    showing `off`.
+  - `connected` is false whenever the TV is asleep, including since startup.
+    The new `tv_reachable` attribute tells the card the TV is asleep while the
+    player is available.
+- **Art Mode off cancels a running on.** Off (from the switch, the media
+  player or `set_artmode`) first cancels an Art Mode on that is still waking
+  or retrying, and waits for it to stop, then turns Art Mode off. Callers of
+  the cancelled on get "Art Mode on was cancelled by Art Mode off".
+
+### Behaviour changes
+
+The frame's media player now behaves like the Art Mode switch. Check
+automations and scripts that use it:
+
+- **`turn_off` on a sleeping TV now raises an error** ("The TV is asleep or
+  off the network"); in 2.1.4 it was a silent no-op. A broad
+  `media_player.turn_off` (for example on all media players) can therefore
+  fail the script; add `continue_on_error: true` to that step.
+- **`turn_on` can block the caller for up to about 145 s** while it wakes the
+  TV and retries Art Mode, and it raises an error when the TV does not
+  answer or does not enter Art Mode.
+- **With a wake path set, a sleeping TV shows `off` instead of
+  `unavailable`.** To detect a sleeping TV, check the `tv_reachable`
+  attribute (false while asleep) instead.
+
+After installing, verify:
+
+- the card resource reads `?v=2.1.5`;
+- `upload_art` with `path: calm-luminism-babson-and-ellery-houses-by-fi.png`
+  shows that image (no "does not exist");
+- with the TV asleep, `media_player.<frame>` is `off` (not unavailable) and
+  turning it on brings the TV up in Art Mode; its `connected` attribute is
+  `false` while asleep;
+- an automation still calling `library_restore` with `target:` runs, and a
+  repair asks to rename it.
 
 ## Steps
 

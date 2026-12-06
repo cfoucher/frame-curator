@@ -334,6 +334,85 @@ async def test_the_art_lock_is_not_held_between_retries(hass, clock):
     assert len(calls) == 3
 
 
+# -- Off cancels a running On (2.1.5 review) -----------------------------------
+
+
+def _blocked_on(hass):
+    """A frame whose On sequence is stuck in its REST wake probe."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+
+    never = asyncio.Event()
+    client = MagicMock()
+    client.host = "frame.local"
+    client.tv_ready = True
+    client.async_set_artmode = AsyncMock()
+
+    async def _probe():
+        await never.wait()
+
+    client.async_tv_awake = AsyncMock(side_effect=_probe)
+    entry = MockConfigEntry(domain="samsung_frame_art_director", data={"host": "frame.local"}, options=WOL)
+    entry.runtime_data = SamsungFrameRuntimeData(client=client)
+    return entry, client
+
+
+async def test_art_mode_off_cancels_a_running_on_sequence(hass):
+    entry, client = _blocked_on(hass)
+    runtime = entry.runtime_data
+    on = asyncio.create_task(art_mode_on.async_entity_set_art_mode(hass, entry, client, True))
+    await asyncio.sleep(0.05)
+    sequence = runtime.art_on_task
+    assert sequence is not None and not sequence.done(), "On is running (blocked)"
+    joiner = asyncio.create_task(
+        art_mode_on.async_turn_art_mode_on(hass, WOL, client, MagicMock(), runtime=runtime)
+    )
+    await asyncio.sleep(0.05)
+
+    await art_mode_on.async_entity_set_art_mode(hass, entry, client, False)
+
+    assert sequence.cancelled(), "the On sequence was cancelled"
+    for task in (on, joiner):
+        with pytest.raises(TvResetError, match="cancelled by Art Mode off"):
+            await asyncio.wait_for(task, 2)
+    # Final state off: the only Art call is the verified off; On never set it.
+    assert client.async_set_artmode.await_args_list == [((False,), {"verify": True})]
+    assert runtime.art_on_task is None
+
+
+async def test_the_set_artmode_action_off_cancels_a_running_on_sequence(hass):
+    from types import SimpleNamespace
+
+    from custom_components.samsung_frame_art_director import async_setup
+
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    assert await async_setup(hass, {})
+    entry, client = _blocked_on(hass)
+    runtime = entry.runtime_data
+    on = asyncio.create_task(art_mode_on.async_entity_set_art_mode(hass, entry, client, True))
+    await asyncio.sleep(0.05)
+    sequence = runtime.art_on_task
+    target = SimpleNamespace(runtime=runtime, entry=entry)
+    with patch(f"{PKG}.async_resolve_action_targets", AsyncMock(return_value=[target])):
+        await hass.services.async_call(
+            "samsung_frame_art_director", "set_artmode", {"enabled": False}, blocking=True
+        )
+    assert sequence.cancelled()
+    with pytest.raises(TvResetError, match="cancelled by Art Mode off"):
+        await asyncio.wait_for(on, 2)
+    assert client.async_set_artmode.await_args_list == [((False,), {"verify": True})]
+
+
+async def test_reset_still_reports_the_reset(hass):
+    entry, client = _blocked_on(hass)
+    on = asyncio.create_task(art_mode_on.async_entity_set_art_mode(hass, entry, client, True))
+    await asyncio.sleep(0.05)
+    art_mode_on.abort_art_mode_on(entry.runtime_data)
+    with pytest.raises(TvResetError, match="Reset TV connection"):
+        await asyncio.wait_for(on, 2)
+
+
 # -- the set_artmode action uses it -------------------------------------------
 
 

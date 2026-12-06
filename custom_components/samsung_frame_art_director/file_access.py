@@ -117,8 +117,44 @@ def library_unreadable_reason(
     return None
 
 
+def bare_name_root(hass: HomeAssistant) -> tuple[Path, bool]:
+    """Where a bare upload name (or a relative path) is looked up (2.1.5).
+
+    Returns (folder, is_client_cache). A primary uses its library entry's
+    ``library_dir``. A client has no library folder; it serves library files
+    from its frame cache under their library names, so a bare name is looked
+    up there. Before the library loads, the library entry's options decide.
+    2.1.4 always used the hard-coded /media/frame/library.
+    """
+    from .cache import CACHE_DIR
+    from .const import CONF_LIBRARY_DIR, CONF_ROLE, DEFAULT_LIBRARY_DIR, ROLE_CLIENT
+    from .roles import library_entry, library_runtime
+
+    def _path(value) -> Path | None:
+        return Path(value) if isinstance(value, str | os.PathLike) and str(value) else None
+
+    runtime = library_runtime(hass)
+    if runtime is not None:
+        if getattr(runtime, "role", None) == ROLE_CLIENT:
+            cache = _path(getattr(getattr(runtime, "cache", None), "root", None))
+            return (cache or CACHE_DIR), True
+        primary = getattr(runtime, "primary", None)
+        if (folder := _path(getattr(primary, "library_dir", None))) is not None:
+            return folder, False
+    entry = library_entry(hass)
+    if entry is not None and entry.data.get(CONF_ROLE) == ROLE_CLIENT:
+        return CACHE_DIR, True
+    options = entry.options if entry is not None else {}
+    return Path(options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR), False
+
+
 def resolve_upload_source(hass: HomeAssistant, source: str) -> Path:
-    """Resolve the documented local upload aliases inside the trusted roots."""
+    """Resolve the documented local upload aliases inside the trusted roots.
+
+    ``/config/...``, ``/media/...`` and absolute paths are used as they are; a
+    bare name or a relative path is looked up in :func:`bare_name_root`.
+    The result must stay inside the allowed roots (traversal is rejected).
+    """
     expanded = os.path.expanduser(source)
     if expanded == "/config":
         candidate = Path(hass.config.path())
@@ -129,8 +165,19 @@ def resolve_upload_source(hass: HomeAssistant, source: str) -> Path:
     elif Path(expanded).is_absolute():
         candidate = Path(expanded)
     else:
-        candidate = Path("/media/frame/library") / expanded
+        candidate = bare_name_root(hass)[0] / expanded
     return ensure_allowed_local_path(hass, candidate)
+
+
+def is_bare_upload_name(source: str) -> bool:
+    """Whether ``source`` is looked up in :func:`bare_name_root`."""
+    expanded = os.path.expanduser(source)
+    return not (
+        expanded == "/config"
+        or expanded.startswith(("/config/", "/media/"))
+        or expanded == "/media"
+        or Path(expanded).is_absolute()
+    )
 
 
 def media_identifier(path: str | os.PathLike[str]) -> str:

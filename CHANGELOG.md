@@ -5,6 +5,41 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 2.1.5 (2026-12-06)
+
+- `upload_art` with a bare file name looks it up in the library folder set on
+  the library entry, not always in `/media/frame/library`. A client library,
+  which has no library folder, looks it up in its frame cache.
+- Restore Library From Export: the check-database field is now `check_db`
+  (it was `target`, easy to confuse with the action's own target). The old
+  name still works; it logs a warning and raises a repair.
+- The frame's media player turns Art Mode on the way the Art Mode switch does:
+  it wakes the TV with Wake-on-LAN or the power key, waits for it and retries,
+  sharing one sequence with the switch and `set_artmode`, and reports a TV
+  that did not answer. With a wake path set it stays available (off) while
+  the TV sleeps. Its turn-off is the switch's verified turn-off. The
+  `connected` attribute is false whenever the TV is asleep, and a new
+  `tv_reachable` attribute says whether the TV answered.
+- Turning Art Mode off (switch, media player or `set_artmode`) first cancels
+  an Art Mode on that is still waking or retrying, so it cannot turn Art Mode
+  back on afterwards.
+
+### Behaviour changes
+
+The frame's media player (`media_player.<frame>`) now behaves like the Art
+Mode switch. Check automations and scripts that use it:
+
+- **`turn_off` on a sleeping TV now raises an error** ("The TV is asleep or
+  off the network"); before, it was a silent no-op. A broad
+  `media_player.turn_off` (for example on all media players) can therefore
+  fail the script. Add `continue_on_error: true` to that step.
+- **`turn_on` can block the caller for up to about 145 s** while it wakes
+  the TV and retries Art Mode, and it raises an error when the TV does not
+  answer or does not enter Art Mode.
+- **With a wake path set, a sleeping TV shows `off` instead of
+  `unavailable`.** To detect a sleeping TV, check the `tv_reachable`
+  attribute (false while asleep) instead of `unavailable`.
+
 ## 2.1.4 (2026-12-06)
 
 Text and metadata only; no change to runtime behaviour.
@@ -155,12 +190,6 @@ libraries and per-frame playlists. Requires Home Assistant 2026.11.0 or later.
 - Options `cleanup_max_items`, `cleanup_max_age_days`,
   `cleanup_preserve_current`, `cleanup_dry_run`, `favorites_filter_enabled`,
   `slideshow_filter`, `slideshow_source_type`, `slideshow_source_dir`.
-
-### Upgrading from 1.x
-
-Take a partial Home Assistant backup that includes `.storage` before you
-update. See [Migrating from 1.x](README.md#migrating-from-1x), including
-rollback (restore the backup, then reinstall 1.11.7.2).
 
 ## 1.x
 

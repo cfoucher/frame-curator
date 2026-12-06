@@ -44,7 +44,9 @@ from .const import (
 from .database import async_prepare_entry_database
 from .file_access import (
     UnsafeLocalPathError,
+    bare_name_root,
     ensure_allowed_local_path,
+    is_bare_upload_name,
     is_local_media_identifier,
     resolve_upload_source,
 )
@@ -63,6 +65,8 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # The bulk_delete_blocked repair, worded for a refused Purge Database.
 ISSUE_PURGE_BLOCKED = "bulk_delete_blocked_purge"
+# 2.1.5: library_restore was called with the deprecated field `target`.
+ISSUE_RESTORE_TARGET = "library_restore_target_deprecated"
 
 
 async def async_setup(hass: HomeAssistant, config) -> bool:
@@ -288,6 +292,13 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
         except UnsafeLocalPathError as err:
             raise ServiceValidationError(str(err)) from err
         if not resolved.is_file():
+            if is_bare_upload_name(path) and bare_name_root(hass)[1]:
+                # 2.1.5: a client has no library folder; bare names come from
+                # its frame cache, which holds only the art its frames need.
+                raise ServiceValidationError(
+                    f"{path} is not in this client's frame cache; pass a full path "
+                    "or a URL, or upload it on the library primary"
+                )
             raise ServiceValidationError("Local artwork file does not exist")
         with resolved.open("rb") as f:
             return f.read()
@@ -424,7 +435,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     async def _svc_set_artmode(call: ServiceCall) -> None:
         enabled = bool(call.data.get("enabled"))
         _LOGGER.debug("Action set_artmode called: enabled=%s, data=%s", enabled, dict(call.data))
-        from .art_mode_on import async_turn_art_mode_on
+        from .art_mode_on import OFF_MESSAGE, async_cancel_art_mode_on, async_turn_art_mode_on
 
         targets = await async_resolve_action_targets(hass, call)
         failures: list[tuple[str, HomeAssistantError]] = []
@@ -444,6 +455,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         hass, target.entry.options, client, kick, runtime=target.runtime
                     )
                 else:
+                    # 2.1.5 review: an On still running would turn Art Mode
+                    # back on after this Off; cancel it first.
+                    await async_cancel_art_mode_on(target.runtime, OFF_MESSAGE)
                     try:
                         await async_apply_artmode(
                             hass, target.entry.options, client, False, verify=True
@@ -796,6 +810,25 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
+    warned: set[str] = set()
+
+    def _deprecated_restore_target(also_check_db: bool) -> None:
+        """Warn once per run and raise a repair: `target` is now `check_db`."""
+        if ISSUE_RESTORE_TARGET not in warned:
+            warned.add(ISSUE_RESTORE_TARGET)
+            _LOGGER.warning(
+                "library_restore: the field 'target' is deprecated; use 'check_db'%s",
+                " (both were given; check_db is used)" if also_check_db else "",
+            )
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_RESTORE_TARGET,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_RESTORE_TARGET,
+        )
+
     async def async_library_restore(call: ServiceCall):
         """Rebuild the library from an export; replace the live DB only when asked."""
         from pathlib import Path
@@ -806,7 +839,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
         primary = _require_primary()
         source = call.data.get("source") or str(Path(primary.export_dir) / "library.json")
-        target = call.data.get("target") or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        # 2.1.5: the check database is `check_db`; `target` (the 2.1.4 name,
+        # easy to confuse with the action's target:) still works, deprecated.
+        legacy = call.data.get("target")
+        if legacy is not None:
+            _deprecated_restore_target(bool(call.data.get("check_db")))
+        target = (
+            call.data.get("check_db") or legacy or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        )
         try:
             source_path = ensure_allowed_local_path(hass, source)
             target_path = ensure_allowed_local_path(hass, target)
@@ -849,6 +889,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("source"): cv.string,
+                vol.Optional("check_db"): cv.string,
+                # Deprecated alias of check_db (2.1.4 and earlier).
                 vol.Optional("target"): cv.string,
                 vol.Optional("replace_live", default=False): cv.boolean,
             }

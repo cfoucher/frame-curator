@@ -303,6 +303,10 @@
     "migration_incomplete": {
       "title": "{frame}: playlist migration did not finish",
       "description": "The migration could not confirm {frame}'s playlist ({reason}: expected {expected} images, read back {got}). The current rotation tags were left in place and nothing was deleted. The frame keeps running and the migration is retried at the next start. If this persists, check the frame database in the samsung_frame_director folder."
+    },
+    "library_restore_target_deprecated": {
+      "title": "Restore Library From Export: rename target to check_db",
+      "description": "An automation or script called Restore Library From Export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
     }
   }
 }

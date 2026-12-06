@@ -4,13 +4,15 @@
 
 # Frame Curator
 
+> Frame Curator is a fork of [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by [@janstrm](https://github.com/janstrm), extended with shared libraries, per-frame playlists, smart crop and a new dashboard card.
+
 Curate art for Samsung The Frame TVs from Home Assistant. One Home Assistant holds a tagged art library (the primary); each frame plays its own ordered playlist built from a rotation rule. Other Home Assistant installs can read the same library over HTTPS with a client key (clients), storing only what their frames show next. Optional image tagging with Google Gemini, OpenAI, or Anthropic; Gemini also finds each image's subject for the smart crop.
 
 ## Before you install
 
 You need Home Assistant 2026.11.0 or newer, the Home Assistant Marketplace (called HACS before 2026.11), and a Samsung Frame TV on the same local network as its Home Assistant. Samsung changes its internal Art Mode API between models and firmware versions, so some controls may not work on every Frame.
 
-Upgrading from 1.x? Read [Migrating from 1.x](https://github.com/cfoucher/frame-curator#migrating-from-1x) and take a backup first. Upgrading within 2.x needs no manual step; see [Upgrading within 2.x](https://github.com/cfoucher/frame-curator#upgrading-within-2x).
+Upgrading within 2.x needs no manual step; see [Upgrading within 2.x](https://github.com/cfoucher/frame-curator#upgrading-within-2x).
 
 ## Install and connect
 
