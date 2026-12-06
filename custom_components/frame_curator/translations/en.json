@@ -324,5 +324,84 @@
       "title": "Restore Library From Export: rename target to check_db",
       "description": "An automation or script called Restore Library From Export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
     }
+  },
+  "entity": {
+    "switch": {
+      "art_mode": {
+        "name": "Art mode"
+      },
+      "rotation": {
+        "name": "Rotation"
+      },
+      "rotation_auto_shuffle": {
+        "name": "Rotation auto shuffle"
+      },
+      "art_mode_auto_brightness": {
+        "name": "Art mode auto brightness"
+      }
+    },
+    "number": {
+      "rotation_interval": {
+        "name": "Rotation interval"
+      },
+      "cache_on_tv": {
+        "name": "Cache on TV"
+      },
+      "cache_in_ha": {
+        "name": "Cache in HA"
+      },
+      "art_mode_brightness": {
+        "name": "Art mode brightness"
+      },
+      "art_mode_color_temperature": {
+        "name": "Art mode color temperature"
+      },
+      "motion_sensitivity": {
+        "name": "Motion sensitivity"
+      }
+    },
+    "select": {
+      "matte_style": {
+        "name": "Matte style"
+      },
+      "matte_color": {
+        "name": "Matte color"
+      },
+      "motion_timer": {
+        "name": "Motion timer"
+      }
+    },
+    "text": {
+      "rotation_rule": {
+        "name": "Rotation rule"
+      }
+    },
+    "button": {
+      "next": {
+        "name": "Next"
+      },
+      "previous": {
+        "name": "Previous"
+      },
+      "shuffle": {
+        "name": "Shuffle"
+      },
+      "trim_tv_now": {
+        "name": "Trim TV now"
+      },
+      "reset_tv_connection": {
+        "name": "Reset TV connection"
+      }
+    },
+    "image": {
+      "art_preview": {
+        "name": "Art preview"
+      }
+    },
+    "sensor": {
+      "playlist": {
+        "name": "Playlist"
+      }
+    }
   }
 }

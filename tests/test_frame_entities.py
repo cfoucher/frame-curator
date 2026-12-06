@@ -12,7 +12,10 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import (
@@ -48,7 +51,13 @@ ROWS = [
     ("b.jpg", "nature", "2026-01-02"),
     ("c.jpg", "city", "2026-01-03"),
 ]
-REMOVED_SUFFIXES = ("slideshow_filter", "slideshow_source", "favorites_filter")
+REMOVED_SUFFIXES = (
+    "slideshow_filter",
+    "slideshow_source",
+    "favorites_filter",
+    "interval_preset",
+    "gallery_page",
+)
 
 
 @pytest.fixture
@@ -120,6 +129,7 @@ async def test_rule_text_applies_and_reports_error(hass, frame):
     entry = frame.entry
     entity = _by_suffix(await _entities(text, hass, entry), entry, "rotation_rule")
     entity.hass = hass
+    entity.platform = MockEntityPlatform(hass)  # resolves the translated name
     entity.entity_id = "text.living_rotation_rule"
     assert entity.native_max == 255
     assert entity.native_value == ""
@@ -249,7 +259,7 @@ async def test_removed_entities_absent(hass, frame):
     for suffix in REMOVED_SUFFIXES:
         assert f"{entry.entry_id}_{suffix}" not in unique_ids
     # Kept entities.
-    for suffix in ("slideshow_enabled", "slideshow_interval", "interval_preset", "matte_style"):
+    for suffix in ("slideshow_enabled", "slideshow_interval", "matte_style"):
         assert f"{entry.entry_id}_{suffix}" in unique_ids
 
 
@@ -300,10 +310,10 @@ async def test_frame_setup_removes_superseded_registry_entries(
 
 async def test_playlist_sensor_attributes(hass, frame, library):
     entry = frame.entry
-    with patch.object(sensor, "signed_local_url", return_value="/thumb"):
-        entities = await _entities(sensor, hass, entry)
+    entities = await _entities(sensor, hass, entry)
     playlist_sensor = _by_suffix(entities, entry, "playlist")
-    _by_suffix(entities, entry, "art_library")
+    # The gallery sensor is gone (3.1.0): the playlist is the frame's only sensor.
+    assert [e.unique_id for e in entities] == [f"{entry.entry_id}_playlist"]
 
     playlist_sensor.hass = hass
     playlist_sensor.entity_id = "sensor.living_playlist"
@@ -345,19 +355,6 @@ async def test_playlist_sensor_attributes(hass, frame, library):
     writes.reset_mock()
     await frame.shuffle()
     writes.assert_not_called()
-
-
-async def test_library_sensor_counts_replica_rows(hass, frame, library_loaded, replica_path):
-    library_loaded.replica_path = replica_path
-    await frame.toggle_favorite("b.jpg")
-    with patch.object(sensor, "signed_local_url", return_value="/thumb"):
-        entities = await _entities(sensor, hass, frame.entry)
-    library_sensor = _by_suffix(entities, frame.entry, "art_library")
-    assert library_sensor.native_value == len(ROWS)
-    data = library_sensor.coordinator.data
-    assert [item["id"] for item in data["items"]] == ["a.jpg", "b.jpg", "c.jpg"]
-    assert [item["is_favorite"] for item in data["items"]] == [False, True, False]
-    assert data["top_tags"] == ["nature"]
 
 
 async def test_sync_sensor_reports_error(hass):
@@ -412,7 +409,7 @@ async def test_auto_shuffle_switch(hass, frame):
     entity = _by_suffix(await _entities(switch, hass, entry), entry, "auto_shuffle")
     entity.hass = hass
     entity.async_write_ha_state = MagicMock()
-    assert entity.name == "Auto Shuffle"
+    assert entity.translation_key == "rotation_auto_shuffle"
     assert entity.is_on is False
 
     await entity.async_turn_on()

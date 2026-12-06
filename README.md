@@ -32,7 +32,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 ## ✨ Capabilities
 
 - **Primary and client libraries:** one primary holds the images and the tags; clients read them through a key-protected share API. See [Roles: primary and client](#roles-primary-and-client).
-- **Per-frame playlists:** each frame plays an ordered playlist built from its rotation rule. Shuffle it, drag items, play one next, or show one now. **Auto Shuffle** reshuffles the playlist each time it wraps.
+- **Per-frame playlists:** each frame plays an ordered playlist built from its rotation rule. Shuffle it, drag items, play one next, or show one now. **Rotation auto shuffle** reshuffles the playlist each time it wraps.
 - **Prefetch windows:** the next items are uploaded to the TV ahead of time, so a slideshow tick is a single select command. Further items wait in a small local cache.
 - **TV storage trim:** uploads the integration made and no longer needs are removed from the TV. Art you uploaded another way is never touched.
 - **Art Mode with verification and wake:** the **Art Mode** switch and `set_artmode` turn Art Mode on and read the state back. With Wake-on-LAN or the power-key option set, they wake a sleeping TV first and retry until the TV confirms Art Mode.
@@ -111,7 +111,7 @@ Add the library first; a frame cannot be added before it.
 1. If your TV is on, Home Assistant usually discovers it: look for **Frame Curator** under **Settings → Devices & services** and select **Configure**. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
 2. Enter the TV's IP address and a name (pre-filled when discovered).
 3. Follow the prompt on your TV to "Allow" the connection. The TV lists the client as **Frame Curator**.
-   - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Auto Shuffle; the file is copied when the frame first starts.
+   - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
 4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
 
@@ -154,7 +154,7 @@ Each frame works with its defaults after pairing. Select **Configure** on the fr
   - **Show Art-Mode setting entities**: the brightness, colour temperature, motion and auto-brightness entities (on by default; reload after changing).
   - **Verbose debug logging**.
 
-> Slideshow, interval, matte, prefetch windows, Auto Shuffle and favourites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
+> Rotation, rotation interval, matte, cache sizes, Rotation auto shuffle and favourites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
 
 ### Image fit and smart crop
 
@@ -683,20 +683,8 @@ data:
   content_id: "local-<opaque-library-id>"
 ```
 
-#### change_gallery_page
-
-Move the `sensor.<frame>_art_library` gallery page forward or backward. Use a positive `step` to move forward and a negative value to move backward:
-
-```yaml
-action: frame_curator.change_gallery_page
-target:
-  entity_id: media_player.samsung_frame
-data:
-  step: 1
-```
-
-Gallery thumbnails use short-lived Home Assistant signed URLs. Filesystem paths
-are never placed in gallery attributes, thumbnail URLs, or Media Source
+Card thumbnails use short-lived Home Assistant signed URLs. Filesystem paths
+are never placed in entity attributes, thumbnail URLs, or Media Source
 identifiers.
 
 ### Diagnostics
@@ -713,7 +701,9 @@ target:
 
 ## 📊 Entities
 
-Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the windows and Auto Shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art Mode brightness, colour temperature, motion and auto-brightness entities exist only while **Show Art-Mode setting entities** is on (the default).
+Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the cache sizes and Rotation auto shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art mode brightness, color temperature, motion and auto brightness entities exist only while **Show Art-Mode setting entities** is on (the default).
+
+On the device page the entities are grouped: **Controls** (Art mode, Rotation, Next, Previous, Shuffle, Art mode brightness and color temperature), **Configuration** (the settings) and **Diagnostic** (Trim TV now, Reset TV connection). Entity names follow the Home Assistant language (English and German). The IDs below are the defaults for a new frame.
 
 ### Media player
 | Entity | Description |
@@ -723,54 +713,51 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Image
 | Entity | Description |
 |---|---|
-| `image.samsung_frame_art_preview` | The artwork on the TV now, read from the frame cache (no wait on a TV thumbnail). Use it for a Now Showing picture card. |
+| `image.samsung_frame_art_preview` | **Art preview.** The artwork on the TV now, read from the frame cache (no wait on a TV thumbnail). Use it for a Now Showing picture card. |
 
 ### Buttons
 | Entity | Description |
 |---|---|
-| `button.samsung_frame_next` | Show the next playlist item now. |
-| `button.samsung_frame_previous` | Show the previous playlist item now. |
-| `button.samsung_frame_shuffle` | Shuffle the playlist once, current item first. |
-| `button.samsung_frame_trim_tv_now` | Fill the TV window and trim old uploads now. |
+| `button.samsung_frame_next` | **Next.** Show the next playlist item now. |
+| `button.samsung_frame_previous` | **Previous.** Show the previous playlist item now. |
+| `button.samsung_frame_shuffle` | **Shuffle.** Shuffle the playlist once, current item first. |
+| `button.samsung_frame_trim_tv_now` | **Trim TV now** (diagnostic). Fill the TV cache and trim old uploads now. |
 | `button.samsung_frame_reset_tv_connection` | Reset TV connection: abort any stuck TV operation, close its connections and free the TV lock, without reloading the integration. TV operations also recover on their own: one that outlives its timeout has its connections closed, and after a further 15 s at most it is abandoned with a warning in the log. |
 
 ### Text
 | Entity | Description |
 |---|---|
-| `text.samsung_frame_rotation_rule` | The frame's rotation rule, for example `winter+snow-neon, favorites`. Setting it recomputes the playlist. |
+| `text.samsung_frame_rotation_rule` | **Rotation rule.** The frame's rotation rule, for example `winter+snow-neon, favorites`. Setting it recomputes the playlist. |
 
 ### Switches
 | Entity | Description |
 |---|---|
-| `switch.frame_curator_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
-| `switch.samsung_frame_slideshow_enabled` | Enable/disable automatic advance of the playlist. |
-| `switch.samsung_frame_auto_shuffle` | Auto Shuffle: each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
-| `switch.samsung_frame_auto_brightness` | Art Mode auto-brightness (the TV's light sensor). |
+| `switch.samsung_frame_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
+| `switch.samsung_frame_rotation` | **Rotation.** Enable/disable automatic advance of the playlist. |
+| `switch.samsung_frame_rotation_auto_shuffle` | Rotation auto shuffle: each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
+| `switch.samsung_frame_art_mode_auto_brightness` | **Art mode auto brightness.** The TV's light sensor. |
 
 ### Select entities
 | Entity | Description |
 |---|---|
-| `select.samsung_frame_slideshow_interval` | Interval presets for the slideshow timer. |
-| `select.samsung_frame_matte_style` | Matte (border) style: `none`, `modern`, `shadowbox`, `flexible`, etc. Set to `none` to disable the matte. |
-| `select.samsung_frame_matte_color` | Matte (border) color: `polar`, `apricot`, `navy`, etc. Combined with the style as `{style}_{color}` (e.g. `shadowbox_polar`). Ignored when style is `none`. |
-| `select.samsung_frame_motion_timer` | Art Mode motion auto-off timer: `off`, `5`, `15`, `30`, `60`, `120`, `240` (minutes). |
+| `select.samsung_frame_matte_style` | **Matte style.** Matte (border) style: `none`, `modern`, `shadowbox`, `flexible`, etc. Set to `none` to disable the matte. |
+| `select.samsung_frame_matte_color` | **Matte color.** Matte (border) color: `polar`, `apricot`, `navy`, etc. Combined with the style as `{style}_{color}` (e.g. `shadowbox_polar`). Ignored when style is `none`. |
+| `select.samsung_frame_motion_timer` | **Motion timer.** Art Mode motion auto-off timer: `off`, `5`, `15`, `30`, `60`, `120`, `240` (minutes). |
 
 ### Number entities
 | Entity | Description |
 |---|---|
-| `number.samsung_frame_slideshow_interval` | Custom interval in minutes (0–1440). |
-| `number.samsung_frame_tv_window` | Items uploaded to the TV ahead of the cursor (default 15). |
-| `number.samsung_frame_ha_window` | Further items cached on this Home Assistant (default 15). |
-| `number.samsung_frame_gallery_page` | Page of the `art_library` sensor's gallery. |
-| `number.frame_curator_art_mode_brightness` | Art Mode brightness (0–10). |
-| `number.frame_curator_art_mode_color_temperature` | Art Mode color temperature (−5…5). |
-| `number.samsung_frame_motion_sensitivity` | Art Mode motion-sensor sensitivity (1–3). |
+| `number.samsung_frame_rotation_interval` | **Rotation interval.** Minutes between playlist advances (0–1440). |
+| `number.samsung_frame_cache_on_tv` | **Cache on TV.** Items uploaded to the TV ahead of the cursor (default 15). |
+| `number.samsung_frame_cache_in_ha` | **Cache in HA.** Further items cached on this Home Assistant (default 15). |
+| `number.samsung_frame_art_mode_brightness` | **Art mode brightness** (0–10). |
+| `number.samsung_frame_art_mode_color_temperature` | **Art mode color temperature** (−5…5). |
+| `number.samsung_frame_motion_sensitivity` | **Motion sensitivity.** Art Mode motion-sensor sensitivity (1–3). |
 
 ### Sensors
 | Entity | Description |
 |---|---|
-| `sensor.samsung_frame_playlist` | Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`. |
-| `sensor.samsung_frame_art_library` | Number of artworks in the library replica. Live attributes include a paged `items` list; the volatile gallery payload is excluded from Recorder history. |
+| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`. |
 
 The library entry has one device, *Frame Curator library*, with **Library Sync** (`sensor.frame_curator_library_library_sync`; `ok` or `error`; attributes `last_run`, `items`, `cached_bytes`, `pending`, `last_error`) and, on the primary, **Smart Crop Back-fill** (`sensor.frame_curator_library_smart_crop_back_fill`; `idle`, `running`, `done`, `backoff` or `disabled`; attributes `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`).
 

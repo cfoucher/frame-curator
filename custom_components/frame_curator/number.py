@@ -39,9 +39,8 @@ async def async_setup_entry(
     client = entry.runtime_data.client
     entities = [
         SamsungFrameSlideshowInterval(entry),
-        SamsungFrameGalleryPage(entry),
-        FrameWindowNumber(entry, CONF_TV_WINDOW, "TV Window", MAX_TV_WINDOW, DEFAULT_TV_WINDOW),
-        FrameWindowNumber(entry, CONF_HA_WINDOW, "HA Window", MAX_HA_WINDOW, DEFAULT_HA_WINDOW),
+        FrameWindowNumber(entry, CONF_TV_WINDOW, "cache_on_tv", MAX_TV_WINDOW, DEFAULT_TV_WINDOW),
+        FrameWindowNumber(entry, CONF_HA_WINDOW, "cache_in_ha", MAX_HA_WINDOW, DEFAULT_HA_WINDOW),
     ]
     if entry.options.get(CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS):
         entities += [
@@ -57,7 +56,7 @@ class SamsungFrameSlideshowInterval(NumberEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Slideshow Interval"
+    _attr_translation_key = "rotation_interval"
     _attr_native_min_value = 0
     _attr_native_max_value = 1440  # 24 hours
     _attr_native_step = 1
@@ -95,45 +94,6 @@ class SamsungFrameSlideshowInterval(NumberEntity):
         self.async_write_ha_state()
 
 
-class SamsungFrameGalleryPage(NumberEntity):
-    """Number entity to control gallery page (ephemeral state)."""
-
-    _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Gallery Page"
-    _attr_native_min_value = 1
-    _attr_native_max_value = 1000
-    _attr_native_step = 1
-    _attr_icon = "mdi:book-open-page-variant"
-    _attr_mode = "box"
-
-    def __init__(self, entry: ConfigEntry) -> None:
-        """Initialize the number entity."""
-        self._entry = entry
-        # Unique ID based on entry ID
-        self._attr_unique_id = f"{entry.entry_id}_gallery_page"
-        # Use duid for device identifiers
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
-        # Store state in memory only, defaulting to 1
-        self._current_page = 1.0
-
-    @property
-    def native_value(self) -> float:
-        """Return the current value."""
-        return self._current_page
-
-    async def async_set_native_value(self, value: float) -> None:
-        """Update the current value."""
-        self._current_page = value
-        self.async_write_ha_state()
-
-
 class FrameWindowNumber(NumberEntity):
     """A prefetch window size (items ahead of the cursor), kept in the frame options.
 
@@ -149,12 +109,17 @@ class FrameWindowNumber(NumberEntity):
     _attr_mode = "box"
 
     def __init__(
-        self, entry: SamsungFrameConfigEntry, key: str, name: str, maximum: int, default: int
+        self,
+        entry: SamsungFrameConfigEntry,
+        key: str,
+        translation_key: str,
+        maximum: int,
+        default: int,
     ) -> None:
         self._entry = entry
         self._key = key
         self._default = default
-        self._attr_name = name
+        self._attr_translation_key = translation_key
         self._attr_native_max_value = maximum
         self._attr_unique_id = f"{entry.entry_id}_{key}"
         self._attr_device_info = frame_device_info(entry)
@@ -208,7 +173,7 @@ class _SamsungFrameArtSetting(TvBackedEntity, NumberEntity):
 class SamsungFrameBrightness(_SamsungFrameArtSetting):
     """Art Mode brightness (0-10)."""
 
-    _attr_name = "Art Mode Brightness"
+    _attr_translation_key = "art_mode_brightness"
     _attr_icon = "mdi:brightness-6"
     _attr_native_min_value = 0
     _attr_native_max_value = 10
@@ -228,7 +193,7 @@ class SamsungFrameBrightness(_SamsungFrameArtSetting):
 class SamsungFrameColorTemperature(_SamsungFrameArtSetting):
     """Art Mode color temperature (-5..5)."""
 
-    _attr_name = "Art Mode Color Temperature"
+    _attr_translation_key = "art_mode_color_temperature"
     _attr_icon = "mdi:thermometer"
     _attr_native_min_value = -5
     _attr_native_max_value = 5
@@ -249,7 +214,7 @@ class SamsungFrameMotionSensitivity(_SamsungFrameArtSetting):
     """Art Mode motion-sensor sensitivity (1-3)."""
 
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Motion Sensitivity"
+    _attr_translation_key = "motion_sensitivity"
     _attr_icon = "mdi:motion-sensor"
     _attr_native_min_value = 1
     _attr_native_max_value = 3

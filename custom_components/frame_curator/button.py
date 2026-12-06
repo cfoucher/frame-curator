@@ -12,12 +12,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .frame_runtime import FrameRuntime
 from .runtime import SamsungFrameConfigEntry, frame_device_info
 
-# (unique ID suffix, name, icon, FrameRuntime method)
+# (unique ID suffix, translation key, icon, FrameRuntime method, category)
 _BUTTONS = (
-    ("next", "Next", "mdi:skip-next", "next"),
-    ("previous", "Previous", "mdi:skip-previous", "previous"),
-    ("shuffle", "Shuffle", "mdi:shuffle-variant", "shuffle"),
-    ("trim_tv", "Trim TV Now", "mdi:content-cut", "trim_tv"),
+    ("next", "next", "mdi:skip-next", "next", None),
+    ("previous", "previous", "mdi:skip-previous", "previous", None),
+    ("shuffle", "shuffle", "mdi:shuffle-variant", "shuffle", None),
+    ("trim_tv", "trim_tv_now", "mdi:content-cut", "trim_tv", EntityCategory.DIAGNOSTIC),
 )
 
 
@@ -31,8 +31,8 @@ async def async_setup_entry(
     frame = entry.runtime_data.frame
     if frame is not None:
         entities.extend(
-            FramePlaylistButton(entry, frame, suffix, name, icon, method)
-            for suffix, name, icon, method in _BUTTONS
+            FramePlaylistButton(entry, frame, suffix, key, icon, method, category)
+            for suffix, key, icon, method, category in _BUTTONS
         )
     async_add_entities(entities)
 
@@ -41,8 +41,8 @@ class FrameResetConnectionButton(ButtonEntity):
     """Abort stuck TV operations and free the Art lock without a reload."""
 
     _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Reset TV connection"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "reset_tv_connection"
     _attr_icon = "mdi:lan-disconnect"
 
     def __init__(self, entry: SamsungFrameConfigEntry) -> None:
@@ -74,14 +74,16 @@ class FramePlaylistButton(ButtonEntity):
         entry: SamsungFrameConfigEntry,
         frame: FrameRuntime,
         suffix: str,
-        name: str,
+        translation_key: str,
         icon: str,
         method: str,
+        category: EntityCategory | None = None,
     ) -> None:
         self._frame = frame
         self._method = method
         self._attr_unique_id = f"{entry.entry_id}_{suffix}"
-        self._attr_name = name
+        self._attr_translation_key = translation_key
+        self._attr_entity_category = category
         self._attr_icon = icon
         self._attr_device_info = frame_device_info(entry)
 

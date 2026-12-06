@@ -383,22 +383,3 @@ delete_art:
       selector:
         text:
 
-change_gallery_page:
-  name: Change Gallery Page
-  description: Move the selected Frame's dashboard gallery page forward or backward.
-  target:
-    entity:
-      domain: media_player
-  fields:
-    step:
-      name: Step
-      description: Number of pages to move; use a negative value to go backward.
-      required: true
-      example: 1
-      selector:
-        number:
-          min: -100
-          max: 100
-          step: 1
-          mode: box
-

@@ -202,8 +202,8 @@ async def test_reset_button_unblocks_a_stuck_operation(hass):
     await button.async_setup_entry(hass, entry, add)
     entities = [e for call in add.call_args_list for e in call.args[0]]
     reset = next(e for e in entities if e.unique_id == f"{entry.entry_id}_reset_tv_connection")
-    assert reset.name == "Reset TV connection"
-    assert reset.entity_category == "config"
+    assert reset.translation_key == "reset_tv_connection"
+    assert reset.entity_category == "diagnostic"
 
     def stuck():
         release.wait(timeout=10)

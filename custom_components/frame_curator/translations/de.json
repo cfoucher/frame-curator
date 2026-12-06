@@ -327,5 +327,84 @@
       "title": "Bibliothek aus Export wiederherstellen: target in check_db umbenennen",
       "description": "Eine Automatisierung oder ein Skript hat Bibliothek aus Export wiederherstellen mit dem Feld target aufgerufen. Das funktioniert weiterhin, ist aber veraltet: Das Feld heißt jetzt check_db (die Datenbank, in die der Export zur Prüfung neu aufgebaut wird), damit es nicht mit dem target der Aktion selbst verwechselt wird. Benenne target: im Aufruf in check_db: um und ignoriere oder schließe danach diese Reparatur."
     }
+  },
+  "entity": {
+    "switch": {
+      "art_mode": {
+        "name": "Art Mode"
+      },
+      "rotation": {
+        "name": "Rotation"
+      },
+      "rotation_auto_shuffle": {
+        "name": "Rotation automatisch mischen"
+      },
+      "art_mode_auto_brightness": {
+        "name": "Art Mode automatische Helligkeit"
+      }
+    },
+    "number": {
+      "rotation_interval": {
+        "name": "Rotationsintervall"
+      },
+      "cache_on_tv": {
+        "name": "Cache auf dem TV"
+      },
+      "cache_in_ha": {
+        "name": "Cache in HA"
+      },
+      "art_mode_brightness": {
+        "name": "Art Mode Helligkeit"
+      },
+      "art_mode_color_temperature": {
+        "name": "Art Mode Farbtemperatur"
+      },
+      "motion_sensitivity": {
+        "name": "Bewegungsempfindlichkeit"
+      }
+    },
+    "select": {
+      "matte_style": {
+        "name": "Passepartout-Stil"
+      },
+      "matte_color": {
+        "name": "Passepartout-Farbe"
+      },
+      "motion_timer": {
+        "name": "Bewegungstimer"
+      }
+    },
+    "text": {
+      "rotation_rule": {
+        "name": "Rotationsregel"
+      }
+    },
+    "button": {
+      "next": {
+        "name": "Weiter"
+      },
+      "previous": {
+        "name": "Zurück"
+      },
+      "shuffle": {
+        "name": "Mischen"
+      },
+      "trim_tv_now": {
+        "name": "TV jetzt aufräumen"
+      },
+      "reset_tv_connection": {
+        "name": "TV-Verbindung zurücksetzen"
+      }
+    },
+    "image": {
+      "art_preview": {
+        "name": "Kunstvorschau"
+      }
+    },
+    "sensor": {
+      "playlist": {
+        "name": "Playlist"
+      }
+    }
   }
 }

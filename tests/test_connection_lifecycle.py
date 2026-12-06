@@ -79,7 +79,6 @@ async def test_domain_setup_registers_shared_interfaces(hass):
         "purge_database",
         "toggle_favorite",
         "delete_art",
-        "change_gallery_page",
         "playlist_next",
         "playlist_previous",
         "playlist_shuffle",
@@ -91,7 +90,12 @@ async def test_domain_setup_registers_shared_interfaces(hass):
         "set_rule",
     ):
         assert hass.services.has_service(DOMAIN, action), action
-    for removed in ("rotate_art_now", "rotate_favorites", "cleanup_storage"):
+    for removed in (
+        "rotate_art_now",
+        "rotate_favorites",
+        "cleanup_storage",
+        "change_gallery_page",
+    ):
         assert not hass.services.has_service(DOMAIN, removed), removed
 
 

@@ -47,7 +47,7 @@ class SamsungFrameArtImage(TvBackedEntity, ImageEntity):
     """Representation of the currently displayed TV art."""
 
     _attr_has_entity_name = True
-    _attr_name = "Art Preview"
+    _attr_translation_key = "art_preview"
     _attr_icon = "mdi:image-frame"
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client) -> None:

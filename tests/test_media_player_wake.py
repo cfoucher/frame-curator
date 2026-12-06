@@ -14,7 +14,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
 from custom_components.frame_curator import art_mode_on, media_player, switch
 from custom_components.frame_curator.api import TV_ASLEEP_MESSAGE, TvAsleepError
@@ -68,6 +71,7 @@ async def frame(hass, options):
     await switch.async_setup_entry(hass, entry, switch_added)
     art = next(e for c in switch_added.call_args_list for e in c.args[0] if e.unique_id.endswith("_art_mode"))
     art.hass = hass
+    art.platform = MockEntityPlatform(hass)  # resolves the translated name
     art.entity_id = "switch.living_art_mode"
     await art.async_added_to_hass()
     coordinator = entry.runtime_data.coordinator
