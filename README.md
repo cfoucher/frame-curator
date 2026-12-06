@@ -5,23 +5,24 @@
 # 🖼️ Frame Curator
 > **A Custom Integration for Home Assistant that curates art for Samsung Frame TVs.**
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
+[![Marketplace custom repository](https://img.shields.io/badge/Marketplace-Custom-orange.svg)](https://github.com/hacs/integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Latest release](https://img.shields.io/github/v/release/cfoucher/frame-curator)](https://github.com/cfoucher/frame-curator/releases/latest)
 [![Tests](https://github.com/cfoucher/frame-curator/actions/workflows/test.yml/badge.svg)](https://github.com/cfoucher/frame-curator/actions/workflows/test.yml)
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cfoucher&repository=frame-curator&category=integration)
+[![Open your Home Assistant instance and open this repository in the Home Assistant Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cfoucher&repository=frame-curator&category=integration)
 
-Frame Curator keeps one tagged art library and plays it on any number of Samsung Frame TVs. Each frame has its own rotation rule, its own ordered playlist, its own favourites and its own settings. One Home Assistant holds the library (the **primary**); other Home Assistant installs, for example a relative's, can read it over HTTPS with a key (**clients**) without storing or tagging the library themselves. Optional cloud classification through Google Gemini, OpenAI, or Anthropic tags images placed in the primary's inbox folder.
+Frame Curator keeps one tagged art library and plays it on any number of Samsung Frame TVs. Each frame has its own rotation rule, its own ordered playlist, its own favourites and its own settings. One Home Assistant holds the library (the **primary**); other Home Assistant installs, for example a relative's, can read it over HTTPS with a key (**clients**) without storing or tagging the library themselves. Optional cloud classification through Google Gemini, OpenAI, or Anthropic tags images placed in the primary's inbox folder; Gemini also finds each image's subject for the smart crop.
 
 ---
 
 ## 📋 Prerequisites
 
-- **Home Assistant** 2026.11 or newer (Core, Supervised, or OS)
-- **HACS** (Home Assistant Community Store) installed.
+- **Home Assistant** 2026.11.0 or newer (Core, Supervised, or OS). This is the minimum in `hacs.json`.
+- The **Home Assistant Marketplace** (called HACS before Home Assistant 2026.11), or a manual install.
 - A **Samsung Frame TV** on the same local network as the Home Assistant that controls it.
-- (Optional) A **Google Gemini, OpenAI, or Anthropic API key** for automatic image tagging on the primary.
+- (Optional) A **Google Gemini, OpenAI, or Anthropic API key** for automatic image tagging on the primary. Only Gemini also returns the subject box for the smart crop.
+- (Optional) The TV's **MAC address**, with **Power On with Mobile** enabled on the TV, to wake a sleeping TV. See [Wake-on-LAN](#wake-on-lan).
 - (Clients only) A primary reachable over HTTPS, see [Exposing the share API behind a reverse proxy](#exposing-the-share-api-behind-a-reverse-proxy).
 
 ---
@@ -29,35 +30,39 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 ## ✨ Capabilities
 
 - **Primary and client libraries:** one primary holds the images and the tags; clients read them through a key-protected share API. See [Roles: primary and client](#roles-primary-and-client).
-- **Per-frame playlists:** each frame plays an ordered playlist built from its rotation rule. Shuffle it, drag items, play one next, or show one now.
+- **Per-frame playlists:** each frame plays an ordered playlist built from its rotation rule. Shuffle it, drag items, play one next, or show one now. **Auto Shuffle** reshuffles the playlist each time it wraps.
 - **Prefetch windows:** the next items are uploaded to the TV ahead of time, so a slideshow tick is a single select command. Further items wait in a small local cache.
 - **TV storage trim:** uploads the integration made and no longer needs are removed from the TV. Art you uploaded another way is never touched.
-- **State Verification:** Toggles Art Mode ON/OFF and verifies the state to ensure the screen displays art rather than just being powered down.
-- **Image Uploads:** Upload local images or fetch them from a trusted HTTP(S) URL. Images are resized to 3840×2160 before upload (choose **crop** to fill or **fit** to letterbox in the frame options).
-- **Auto-Tagging (Optional, primary):** Drop images into the inbox folder and run **Process Inbox**. The selected provider analyzes, tags, and catalogs them in the library.
-- **Dashboard card:** the integration ships and registers its own card, `custom:frame-art-browser`, with the library, tag chips, the rule editor and the playlist.
-- **Media Browser:** Browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
+- **Art Mode with verification and wake:** the **Art Mode** switch and `set_artmode` turn Art Mode on and read the state back. With Wake-on-LAN or the power-key option set, they wake a sleeping TV first and retry until the TV confirms Art Mode.
+- **Works while the TV sleeps:** the frame entry loads with the TV off. The playlist, the rule and the card keep working, and the TV controls come back within about 90 seconds of the TV waking.
+- **Image fit and smart crop:** every image is sent to the TV at 3840×2160. Choose **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred** per frame, and adjust single crops in the card. See [Image fit and smart crop](#image-fit-and-smart-crop).
+- **Image uploads:** upload local images or fetch them from a trusted HTTP(S) URL. See [Supported image formats](#supported-image-formats).
+- **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process Inbox**. The selected provider analyses, tags, and catalogues them in the library.
+- **Dashboard card:** the integration ships and registers its own card, `custom:frame-art-browser`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and a photo popup with previous/next and a crop editor.
+- **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
 - **Tag backups:** the primary writes a flat JSON export of the library next to the images and can restore from it.
 
 ---
 
 ## 🚀 Installation
 
-### Method 1: HACS (recommended)
+### Method 1: Home Assistant Marketplace (recommended)
 
-Use the **Open in Home Assistant** button above. If you prefer to add the repository manually:
+Frame Curator is installed as a custom repository. Use the **Open in Home Assistant** button above, or add the repository yourself:
 
-1. Open HACS in Home Assistant.
+1. Open **Settings → Marketplace** (on releases before 2026.11, HACS in the sidebar).
 2. Open the three-dot menu and select **Custom repositories**.
-3. Add `https://github.com/cfoucher/frame-curator` as an **Integration**.
+3. Add `https://github.com/cfoucher/frame-curator` with the type **Integration**.
 4. Open **Frame Curator** and select **Download**.
 5. Restart Home Assistant.
-6. Open **Settings → Devices & services**, select **Add integration**, and search for **Frame Curator**.
+6. Open **Settings → Devices & services**, select **Add integration**, and search for **Frame Curator**. Add the library first, then one frame per TV: see [Add the library](#add-the-library) and [Adding a frame](#adding-a-frame).
 
 ### Method 2: Manual installation
-1. Download this repository.
+1. Download the latest [release](https://github.com/cfoucher/frame-curator/releases/latest).
 2. Copy the `custom_components/samsung_frame_art_director/` folder into your Home Assistant `/config/custom_components/` directory.
 3. Restart Home Assistant.
+
+The integration's domain stays `samsung_frame_art_director` (from the project it forks), so existing entities, actions and automations keep their names. The display name is **Frame Curator**.
 
 ---
 
@@ -80,7 +85,7 @@ The sync runs on the library's timer (default every 15 minutes) and, on the prim
 
 A client stores only the files of its frames' prefetch windows: about 30 files per frame with the default windows (around 80 MB). The cache cap in the client's options (default 4 GB) is a safety limit only. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
 
-`process_inbox`, `sync_library`, `tag_untagged`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
+`process_inbox`, `sync_library`, `tag_untagged`, `set_crop`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
 
 ---
 
@@ -127,18 +132,51 @@ there is no need to delete and recreate the integration.
 After pairing, 3 explicit targeted actions are available: **Power On (IP Control)**, **Power Off (IP Control)**, and **Reboot (IP Control)**. The IP Control Power Off action requests true panel standby; the existing media-player **Turn Off** still only leaves Art Mode, exactly as before. If the paired IP Control port is unreachable in standby, Power On falls back to Wake-on-LAN when its existing option is enabled and a TV MAC address is configured. Power-on from standby still depends on the Frame model, firmware, network, and energy settings. A rejected saved token creates a Home Assistant repair that links back to the safe pairing form.
 
 ### Frame options
-Each frame works with its defaults after pairing. Select **Configure** on the frame to adjust:
-- **Image:** the image fit mode.
-  - **Smart** (the default) always fills the screen with the best 16:9 crop: a crop you set in the card, else the window around the subject the AI found, else the centre. Since 2.1.3 it never adds blurred sides on its own; **Show whole** in the card still shows a single image whole.
-  - **Center Crop** fills the screen from the centre.
-  - **Fit Black** shows the whole image with black bars.
-  - **Fit Blurred** (2.1.3) shows every image that is not 16:9 whole, with blurred, darkened sides.
-  
-  Frames that used Center Crop moved to Smart once when upgrading to 2.0.4.
-- **Connection & Power:** Wake-on-LAN MAC and power-key fallback.
-- **Advanced:** Art Mode setting entities and verbose logging.
+Each frame works with its defaults after pairing. Select **Configure** on the frame to adjust three sections:
 
-> Slideshow, interval, matte, prefetch windows and favourites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
+- **Image → Image fit:** how each image fills the 16:9 screen. The four choices, as the dialog labels them:
+  - **Smart (fills the screen with the best 16:9 crop)**, the default;
+  - **Center Crop (fills from the centre; may trim edges)**;
+  - **Fit Black (whole image, black bars)**;
+  - **Fit Blurred (whole image, blurred sides)**.
+
+  See [Image fit and smart crop](#image-fit-and-smart-crop) for what each one does.
+- **Connection & Power:**
+  - **TV MAC address**: needed only for Wake-on-LAN.
+  - **Send Wake-on-LAN before turning Art Mode on**: wakes a sleeping TV before Art Mode on, from the **Art Mode** switch and `set_artmode` (the media player's own turn on does not use it). See [Wake-on-LAN](#wake-on-lan).
+  - **Use the power key as an ON/OFF fallback**: if the TV stays off after Art Mode on, or stays on after Art Mode off, send the TV's power key. When turning Art Mode on, it is never sent to a TV that reports it is already on, because on a TV in normal TV mode the power key turns it off; only a TV in standby without Wake-on-LAN gets one attempt that may use it.
+- **Advanced:**
+  - **Show Art-Mode setting entities**: the brightness, colour temperature, motion and auto-brightness entities (on by default; reload after changing).
+  - **Verbose debug logging**.
+
+> Slideshow, interval, matte, prefetch windows, Auto Shuffle and favourites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
+
+### Image fit and smart crop
+
+Every image is sent to the TV as a 3840×2160 JPEG. An image that is already 16:9 (within 1%) is only resized. For any other image, the frame's **Image fit** decides:
+
+| Image fit | What the TV shows |
+|---|---|
+| **Smart** (default) | Always fills the screen with the best 16:9 crop, and never adds blurred sides on its own. The crop comes from, in order: a crop you saved in the card; the largest 16:9 window centred on the subject the AI found (even when the subject is larger than the window); the centre. **Show whole** in the card shows one image whole, with blurred sides. |
+| **Center Crop** | Fills the screen from the centre and may trim edges. Saved crops and the AI subject are not used. |
+| **Fit Black** | The whole image with black bars. |
+| **Fit Blurred** | Every image that is not 16:9 shown whole, with blurred, darkened sides. |
+
+**Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the centre unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs a Gemini key, and its progress is on the **Smart Crop Back-fill** sensor.
+
+**The crop editor.** In the card's photo popup the crop window is drawn over the image. On the primary, drag it (or focus it and use the arrow keys) and select **Save crop**, or choose **Show whole** or **Reset to AI**. The same choices are available as the [`set_crop`](#set_crop) action. A manual choice always wins over the AI and reaches every box with the next library sync. A saved crop or Show whole is used only by frames on **Smart**.
+
+Frames upload a changed crop the next time they show or fill the image, and trim the old copy.
+
+### Wake-on-LAN
+
+A Frame in standby (screen off) does not answer the network until it is woken. To let Home Assistant wake it:
+
+1. On the TV, turn on **Power On with Mobile**. On most Frame models it is under **Settings → General → Network → Expert Settings**; the path varies by model and firmware. Keep the TV on a wired or stable Wi-Fi connection, and leave energy-saving options that cut the network in standby off.
+2. Give the TV a fixed address in your router, and enter its **TV MAC address** under the frame's **Configure → Connection & Power**.
+3. Turn on **Send Wake-on-LAN before turning Art Mode on**. Frame Curator sends the magic packet itself (UDP ports 9 and 7, to 255.255.255.255 and to the `.255` address of the TV's /24); the `wake_on_lan` integration is not needed. Home Assistant and the TV must share a network segment, because broadcast packets do not cross routers or most VLANs.
+
+With Wake-on-LAN set (or the power-key fallback), the **Art Mode** switch stays available while the TV sleeps. **On** checks whether the TV is awake; if not, it sends the packet and waits up to 60 seconds for the TV to answer. It then turns Art Mode on and reads the state back, retrying every 4 seconds for up to 45 seconds. The worst case is about 145 seconds, and the switch and `set_artmode` report a clear error if the TV does not wake or does not enter Art Mode. One sequence runs per frame: a second tap joins the running one, and **Reset TV connection** cancels it.
 
 ### Library options
 Select **Configure** on the library entry:
@@ -207,6 +245,23 @@ Changing provider alone does not start classification. An explicitly selected cl
 
 ---
 
+## Supported image formats
+
+The inbox, the library, the share API and `upload_art` accept the same set of files:
+
+| Format | Suffixes | Notes |
+|---|---|---|
+| JPEG | `.jpg`, `.jpeg` | |
+| PNG | `.png` | |
+| WebP | `.webp` | |
+| GIF | `.gif` | The first frame is used. |
+| BMP | `.bmp` | |
+| AVIF | `.avif` | Only when Home Assistant's Pillow has its AVIF codec (Pillow 11.3 and later). |
+
+Everything is sent to the TV as a 3840×2160 JPEG. GIF, BMP and AVIF go to an AI provider as a JPEG copy. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
+
+---
+
 ## Client keys
 
 A client reads the primary's library with a **client key**. Keys are managed in the primary's library entry, under **Configure**:
@@ -216,6 +271,8 @@ A client reads the primary's library with a **client key**. Keys are managed in 
 - **Recreate the internal key**: replaces the hidden key the primary uses to read its own share API over loopback. The library reloads.
 
 The share API accepts only these keys, as `Authorization: Bearer <key>`. Home Assistant login tokens are not accepted there, and a client key is valid for nothing else in Home Assistant. Image names are checked against the library before any file is opened.
+
+The share API is read-only and has three endpoints under `/api/samsung_frame_art_director/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (a JPEG thumbnail). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
 
 ---
 
@@ -279,15 +336,33 @@ Each card is pinned to one frame:
 ```yaml
 type: custom:frame-art-browser
 frame: media_player.living_room_frame
+title: ""
 ```
 
-- The frame parts follow that frame: favourites, Send to Frame, the rule editor and **Apply to rotation**, the playlist view (order, *Now* marker, one status chip per tile — *Cached TV* when on the TV, *Cached HA* when only cached on Home Assistant — drag to reorder, Shuffle) and the photo popup's **Play next**, **Move to end** and **Show now**.
-- The library parts (All, tag chips and counts, photo details) are the same on every frame's dashboard.
-- The card finds the frame's rule, window and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
-- With exactly one frame on the box, `frame:` may be left out. With several, a card without `frame:` shows a configuration error instead of guessing.
-- The ⚙ panel shows the frame's slideshow switch, interval, matte and brightness.
-- The card's title line reads **Art Library** by default. `title:` changes it, and `title: ""` removes the line. Use the empty title when a `heading` card above it names the section.
-- The All, Favorites and tag views have a sort menu: Newest first (the default for All and Favorites), Oldest first, Name A–Z (the default for tag views), Recently shown on this frame, Least recently shown, and Favorites first. The card remembers the choice per frame. The views load more photos as you scroll.
+| Option | Default | Meaning |
+|---|---|---|
+| `frame` | the only frame | The frame's media player. Required when the box has more than one frame; a card without it then shows a configuration error instead of guessing. |
+| `title` | `Art Library` | The card's title line. `title: ""` removes it; use that when a `heading` card above names the section. |
+| `page_size` | `60` | How many photos a view loads at a time before continuous scroll loads more. |
+
+The card finds the frame's rule, window and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
+
+**Views.** The header holds the **All**, **Favorites** and **Current Rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
+
+- **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
+- **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**.
+- Every view loads more photos as you scroll.
+- **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
+- The rule editor builds the rotation rule from tag chips and **Apply to rotation** sets it.
+- The ⚙ panel shows the frame's slideshow switch, interval (preset and minutes), matte style and colour, brightness, and the TV and HA windows.
+- The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favourites, the playlist and the rule follow the card's frame.
+
+**The photo popup.** Select a photo to open it:
+
+- **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the popup was opened from, in its order. A counter such as *12 / 45* shows by the title, and **Escape** closes the popup.
+- **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it and restarts the timer. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
+- The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
+- The page behind any popup does not scroll, and opening one leaves the dashboard where it was.
 
 ### Open the photo popup from another card
 
@@ -305,11 +380,12 @@ tap_action:
     frame: media_player.living_room_frame
 ```
 
-- `open: current` opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
+- `open: current` (also the default when `open` is left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
 - `open: <file name>` opens that library item.
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
+- An Art Library card for that frame must be loaded on the page (the same dashboard view); it is the card that handles the event.
 
-The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): the current artwork, Art Mode status, Previous / Next / Shuffle buttons, the rotation rule, display settings and the card. It uses built-in cards only; the comments at the top name two optional Marketplace plugins for a seamless look.
+The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (the Rotation switch, Previous, Next, Auto Shuffle, the rotation rule and the interval), display settings, and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 
 To create a frame's dashboard:
 
@@ -334,7 +410,11 @@ an entity is safe because the integration follows its stable registry identity.
 ### Core actions
 
 #### set_artmode
-Toggle Art Mode on or off.
+Turn Art Mode on or off and verify it. `enabled: true` uses the frame's
+Wake-on-LAN and power-key options exactly like the **Art Mode** switch: it
+wakes a sleeping TV, waits for it, and retries until Art Mode is confirmed
+(see [Wake-on-LAN](#wake-on-lan)). The action fails with a clear error when
+the TV does not answer or does not reach the requested state.
 ```yaml
 action: samsung_frame_art_director.set_artmode
 target:
@@ -437,6 +517,11 @@ homeassistant:
     - "http://192.168.68.20:8080/"
 ```
 
+Optional fields: `matte` (`{style}_{color}` such as `shadowbox_polar`, or
+`none`; empty uses the frame's Matte Style and Matte Color) and `tags`
+(comma-separated). A bare file name is looked up in `/media/frame/library/`, even when the library
+folder is set elsewhere; pass a full path in that case.
+
 Local paths must reside in `/media` or `/config`. Home Assistant fetches remote
 URLs directly from its network, rejects embedded credentials and non-HTTP(S)
 schemes, and rechecks every redirect against `allowlist_external_urls`. Keep the
@@ -508,20 +593,14 @@ when the current artwork cannot be read. Run `trim_tv` (or press
 
 ### Library actions (primary only)
 
-#### Smart crop (2.0.4)
-Gemini tagging also returns the main subject's box (`focus`), stored with the
-library row and shared with every box. Frames on **Smart** fit crop the largest
-16:9 window centred on it, even when the subject is bigger than the window
-(2.1.3: Smart always fills the screen). For the whole image with soft, darkened,
-blurred sides, choose **Show whole** for one image, or the **Fit Blurred** fit
-for every image. Images tagged before 2.0.4
-get their box from a background **Smart crop back-fill** on the primary (one
-Gemini request every 2 seconds, only for images that are not 16:9; library
-option, on by default; progress on the **Smart Crop Back-fill** sensor).
+These actions run on the primary only and fail with a clear error on a client.
+The ones with a `target` take a frame's media player, resolved like the frame
+actions above; `set_crop`, `export_now` and `library_restore` take no target.
 
-In the card's photo popup the crop window is drawn over the image. On the
-primary, drag it (or use the arrow keys) and select **Save crop**, or choose
-**Show whole** or **Reset to AI**. The same action is available as a service:
+#### set_crop
+Save how one library image fills the screen under **Smart** fit, the same as
+the crop editor in the card's photo popup (see
+[Image fit and smart crop](#image-fit-and-smart-crop)):
 ```yaml
 action: samsung_frame_art_director.set_crop
 data:
@@ -529,8 +608,9 @@ data:
   action: crop            # crop | whole | reset
   crop: [0, 0, 1, 0.78]   # x0, y0, x1, y1 as fractions; forced to 16:9
 ```
-A manual choice always wins over the AI. Frames upload the new crop the next
-time they show or fill the image, and trim the old copy.
+`whole` shows the image whole with blurred sides, and `reset` returns to the
+AI's subject box. A manual choice always wins over the AI. Frames upload the
+new crop the next time they show or fill the image, and trim the old copy.
 
 #### process_inbox
 Scan the inbox, validate each image, move it to the library, and register it. Without AI leaves tags empty; a selected cloud provider adds tags.
@@ -568,10 +648,14 @@ issue instead. If the files really are gone, run it again with
 
 #### purge_database
 Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync Library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
+
+It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused.
 ```yaml
 action: samsung_frame_art_director.purge_database
 target:
   entity_id: media_player.samsung_frame
+data:
+  confirm_bulk_delete: true
 ```
 
 #### export_now and library_restore
@@ -620,7 +704,7 @@ target:
 
 ## 📊 Entities
 
-Each frame creates the following entities (where `samsung_frame` is the frame's device name):
+Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the windows and Auto Shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art Mode brightness, colour temperature, motion and auto-brightness entities exist only while **Show Art-Mode setting entities** is on (the default).
 
 ### Media player
 | Entity | Description |
@@ -630,7 +714,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Image
 | Entity | Description |
 |---|---|
-| `image.samsung_frame_art_preview` | Live preview of the currently displayed artwork on the Frame TV. |
+| `image.samsung_frame_art_preview` | The artwork on the TV now, read from the frame cache (no wait on a TV thumbnail). Use it for a Now Showing picture card. |
 
 ### Buttons
 | Entity | Description |
@@ -649,7 +733,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Switches
 | Entity | Description |
 |---|---|
-| `switch.samsung_frame_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case On wakes the TV and the integration reconnects at once. |
+| `switch.samsung_frame_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
 | `switch.samsung_frame_slideshow_enabled` | Enable/disable automatic advance of the playlist. |
 | `switch.samsung_frame_auto_shuffle` | Auto Shuffle: each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
 | `switch.samsung_frame_auto_brightness` | Art Mode auto-brightness (the TV's light sensor). |
@@ -679,7 +763,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 | `sensor.samsung_frame_playlist` | Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`. |
 | `sensor.samsung_frame_art_library` | Number of artworks in the library replica. Live attributes include a paged `items` list; the volatile gallery payload is excluded from Recorder history. |
 
-The library entry has one device, *Frame Curator library*, with **Library Sync** (`ok` or `error`; attributes `last_run`, `items`, `cached_bytes`, `pending`, `last_error`) and, on the primary, **Smart Crop Back-fill** (`idle`, `running`, `done`, `backoff` or `disabled`; attributes `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`).
+The library entry has one device, *Frame Curator library*, with **Library Sync** (`sensor.frame_curator_library_library_sync`; `ok` or `error`; attributes `last_run`, `items`, `cached_bytes`, `pending`, `last_error`) and, on the primary, **Smart Crop Back-fill** (`sensor.frame_curator_library_smart_crop_back_fill`; `idle`, `running`, `done`, `backoff` or `disabled`; attributes `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`).
 
 ---
 
@@ -709,8 +793,10 @@ data:
 response_variable: restore
 ```
 
-Read the response. To replace the live library, run it again with
-`replace_live: true`. The live database is first copied to
+Read the response. The check database defaults to
+`samsung_frame_director/restore-check.db` in the config folder (the
+`target` field under `data:` changes it; it must not be the live database). To replace the live library,
+run it again with `replace_live: true`. The live database is first copied to
 `art_library.db.pre-restore`, and every client then resyncs in full.
 
 **Outside Home Assistant.** The export lives on the same storage as the images. If that is a NAS, take daily snapshots of the dataset (for example a TrueNAS periodic snapshot task on the library dataset, keeping 30) and copy `library.json` to another machine. Home Assistant backups usually exclude `/media`.
@@ -719,7 +805,7 @@ Read the response. To replace the live library, run it again with
 
 ## Migrating from 1.x
 
-Version 2.0.0 changes how rotation works: every frame plays an ordered playlist, and the library lives in its own entry. Update through HACS and restart; the migration runs once, at the first start.
+Version 2.0.0 changes how rotation works: every frame plays an ordered playlist, and the library lives in its own entry. Update through the Marketplace and restart; the migration runs once, at the first start.
 
 **Before you update**, take a partial Home Assistant backup that includes the **Home Assistant configuration folder** (it holds `.storage`, the databases in `samsung_frame_director/` and any old card file), and download it. Home Assistant will not load an entry whose version is newer than the installed code, so a rollback needs `.storage` back, not only the databases.
 
@@ -735,7 +821,19 @@ Version 2.0.0 changes how rotation works: every frame plays an ordered playlist,
 
 **After the update:** check the playlist sensor's length and the rule entity, act on any repair issue, and replace your dashboard with [the example](#one-dashboard-per-frame). Automations that called removed actions, `input_text.frame_art_*` helpers or the old `frameart_media` component are no longer needed for rotation.
 
-**Rollback:** restore the partial backup from before the update (it brings back `.storage`, the databases and the old card), then reinstall `1.11.7.2` from HACS (**Redownload → version**) and restart.
+**Rollback:** restore the partial backup from before the update (it brings back `.storage`, the databases and the old card), then reinstall `1.11.7.2` from the Marketplace (**Redownload → version**) and restart.
+
+## Upgrading within 2.x
+
+Update through the Marketplace and restart. From 2.0.0 onwards no release needs a manual step; these are the changes you may notice. The full list is in the [changelog](CHANGELOG.md).
+
+- **Image fit (2.0.4, 2.1.3).** 2.0.4 added **Smart** as the default and moved frames on the old Crop setting to it, once. In 2.1.3 the options became **Smart**, **Center Crop** (was Crop to fill), **Fit Black** (was Fit) and the new **Fit Blurred**; nothing is migrated, and frames stay on their setting. Smart no longer shows artworks whole with blurred sides on its own: TV copies the old Smart made that way are uploaded again once, as crops, the next time each comes round. Choose **Fit Blurred** to keep every image whole, or **Show whole** in the photo popup for single images.
+- **Smart crop (2.0.4).** Client replicas resync fully once, to receive the subject boxes. The back-fill on the primary then sends existing non-16:9 images to Gemini, one every 2 seconds; turn **Smart crop back-fill** off in the library's AI tagging options to avoid those requests.
+- **New entities.** 2.0.2 added `switch.<frame>_auto_shuffle` (off) and `button.<frame>_reset_tv_connection`; 2.1.0 added `switch.<frame>_art_mode`.
+- **Art Mode errors (2.1.1).** `set_artmode` and the Art Mode switch now fail with a clear error when the TV does not wake or does not enter Art Mode, instead of succeeding silently. Add `continue_on_error: true` to automations that should carry on.
+- **TV off at startup (2.1.0).** The frame entry loads while the TV sleeps instead of retrying setup; startup waits up to 8 seconds per sleeping TV.
+- **The card (2.1.0).** The card shows an **Art Library** title line by default. Set `title: ""` if your dashboard already has a heading above it, as in the [example](examples/frame-art-dashboard.yaml).
+- **Image formats (2.1.2).** GIF, BMP and AVIF are accepted, and clients now receive PNG and WebP originals they could not download before.
 
 ---
 
@@ -762,7 +860,15 @@ trigger:
 | A frame cannot be added | Add the library first (**Add integration → Frame Curator → Add the library**). |
 | Library Sync shows `error` | Read its `last_error` attribute. On a client, check the primary URL, the key (it may have been revoked) and the reverse proxy; on the primary, use **Recreate the internal key** if the error is an authentication failure. |
 | The playlist does not advance | The playlist holds while the TV is off or not in Art Mode. Check `switch.<frame>_slideshow_enabled` and the interval. |
+| TV entities are unavailable after the TV was off | Normal: the frame entry runs without the TV and reconnects within about 90 seconds of the TV waking. Press **Reset TV connection** to retry at once. |
+| A TV call seems stuck, or every TV action times out | Press `button.<frame>_reset_tv_connection`. It aborts the stuck operation, closes the TV connections and frees the TV lock without reloading the integration. |
+| The Art Mode switch is unavailable while the TV sleeps | Set a **TV MAC address** with **Send Wake-on-LAN before turning Art Mode on**, or the power-key fallback, under **Configure → Connection & Power**. Without either, nothing can wake the TV. |
+| "Sent Wake-on-LAN; the TV did not answer within 60 s" | Turn on **Power On with Mobile** on the TV, check the MAC address, and keep Home Assistant on the TV's network segment. See [Wake-on-LAN](#wake-on-lan). |
+| "The TV did not enter Art Mode within 45 s" | The TV answered but did not switch to Art Mode within the retries. Try the switch again, or use the TV remote. Automations that should not stop on this can call `set_artmode` with `continue_on_error: true`. |
+| An image is cropped where it should be whole, or the reverse | Check the frame's **Image fit**. A saved crop or Show whole applies only under **Smart**; use **Fit Blurred** or **Fit Black** to show every image whole. |
+| No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart Crop Back-fill** sensor (`backoff` or `last_error`), or save a crop in the photo popup. |
 | The card shows a configuration error | Several frames are set up: add `frame: media_player.<frame>` to the card. |
+| Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
 | Gallery or card shows no images | On the primary, ensure images exist in the library folder and run **Sync Library**; then check Library Sync. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
