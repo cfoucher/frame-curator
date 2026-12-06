@@ -4,50 +4,49 @@
     "step": {
       "user": {
         "title": "Frame Curator",
-        "description": "Add the library first (one per Home Assistant), then one frame per TV.",
+        "description": "Füge zuerst die Bibliothek hinzu (eine pro Home Assistant), dann einen Frame pro TV.",
         "menu_options": {
-          "library": "Add the library",
-          "frame": "Add a frame (TV)"
+          "library": "Bibliothek hinzufügen",
+          "frame": "Frame (TV) hinzufügen"
         }
       },
       "library_role": {
-        "title": "Library role",
-        "description": "The primary holds the art and serves it. A client reads a primary's library over the internet.",
+        "title": "Rolle der Bibliothek",
+        "description": "Das Primärsystem enthält die Bilder und stellt sie bereit. Ein Client liest die Bibliothek eines Primärsystems über das Internet.",
         "menu_options": {
-          "library_primary": "Primary (this Home Assistant holds the library)",
-          "library_client": "Client (read another Home Assistant's library)"
+          "library_primary": "Primärsystem (dieser Home Assistant enthält die Bibliothek)",
+          "library_client": "Client (liest die Bibliothek eines anderen Home Assistant)"
         }
       },
       "library_primary": {
-        "title": "Library primary",
-        "description": "Where the library and inbox live, and the optional AI tagging provider.",
+        "title": "Bibliothek als Primärsystem",
+        "description": "Wo Bibliothek und Eingangsordner liegen, und der optionale Anbieter für KI-Tagging.",
         "data": {
-          "library_dir": "Library folder",
-          "inbox_dir": "Inbox folder",
-          "ai_provider": "Provider",
-          "gemini_api_key": "Gemini API key",
-          "gemini_model": "Gemini model",
-          "openai_api_key": "OpenAI API key",
-          "openai_model": "OpenAI model",
-          "anthropic_api_key": "Anthropic API key",
-          "anthropic_model": "Anthropic model",
+          "library_dir": "Bibliotheksordner",
+          "inbox_dir": "Eingangsordner",
+          "ai_provider": "Anbieter",
+          "gemini_api_key": "Gemini-API-Schlüssel",
+          "gemini_model": "Gemini-Modell",
+          "openai_api_key": "OpenAI-API-Schlüssel",
+          "openai_model": "OpenAI-Modell",
+          "anthropic_api_key": "Anthropic-API-Schlüssel",
+          "anthropic_model": "Anthropic-Modell",
           "focus_backfill": "Smart Crop für vorhandene Bilder"
         }
       },
       "library_client": {
-        "title": "Library client",
-        "description": "Connect to a library primary with the client key it gave you.",
+        "title": "Bibliothek als Client",
+        "description": "Verbinde dich mit dem Client-Schlüssel, den du erhalten hast, mit dem Primärsystem einer Bibliothek.",
         "data": {
-          "source_url": "Primary URL",
-          "source_key": "Client key"
+          "source_url": "URL des Primärsystems",
+          "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "The primary's public address, for example {example_url}.",
-          "source_key": "The key created in the primary's library options (Add a client key)."
+          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
       "frame": {
-        "title": "Mit deinem Samsung Frame TV verbinden",
         "description": "Gib die IP-Adresse deines TVs ein. Bei der ersten Verbindung erscheint auf dem TV eine Aufforderung zur Autorisierung.",
         "data": {
           "host": "IP-Adresse deines TVs",
@@ -59,12 +58,10 @@
         }
       },
       "pairing": {
-        "title": "Verbindung am TV erlauben",
         "description": "Auf {device} sollte eine Verbindungsanfrage sichtbar sein. Wähle Erlauben, vorzugsweise Immer erlauben. Klicke danach hier auf Absenden. Falls keine Anfrage erscheint, stelle sicher, dass der TV wach ist, und prüfe Gerätemanager → Zugriffsbenachrichtigung.",
         "data": {}
       },
       "encrypted_pairing": {
-        "title": "PIN vom TV eingeben",
         "description": "Gib die auf {device} angezeigte PIN ein.",
         "data": {
           "pin": "PIN"
@@ -113,9 +110,9 @@
       "ip_control_unavailable": "IP Control ist im aktuellen Zustand des TVs nicht verfügbar. Aktiviere IP Remote, verlasse den Art Mode und versuche es erneut.",
       "ip_control_pairing_failed": "Der TV hat eine unerwartete IP-Control-Antwort gesendet. Es wurde kein Token gespeichert.",
       "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
-      "invalid_auth": "The primary refused this client key.",
-      "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
-      "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online."
+      "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
+      "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist."
     },
     "abort": {
       "already_in_progress": "Eine Konfiguration läuft bereits.",
@@ -125,8 +122,8 @@
       "cannot_connect": "Verbindung zum TV nicht möglich. Prüfe, ob er eingeschaltet und im Netzwerk erreichbar ist.",
       "wrong_device": "Diese Adresse gehört zu einem anderen TV als dem bereits eingerichteten Gerät.",
       "ip_control_pairing_successful": "IP Control wurde erfolgreich mit diesem TV gekoppelt.",
-      "library_required": "Add the library first, then add frames.",
-      "use_library_options": "The library is changed in its options (Configure)."
+      "library_required": "Füge zuerst die Bibliothek hinzu, dann die Frames.",
+      "use_library_options": "Die Bibliothek wird in ihren Optionen geändert (Konfigurieren)."
     }
   },
   "options": {
@@ -173,92 +170,92 @@
         }
       },
       "library": {
-        "title": "Library options",
+        "title": "Bibliotheksoptionen",
         "menu_options": {
-          "ai": "AI tagging",
-          "folders": "Library and inbox folders",
-          "client_keys_add": "Add a client key",
-          "client_keys_revoke": "Revoke client keys",
-          "recreate_internal_key": "Recreate the internal key",
-          "source": "Primary URL and key",
-          "cache": "Cache and sync"
+          "ai": "KI-Tagging",
+          "folders": "Bibliotheks- und Eingangsordner",
+          "client_keys_add": "Client-Schlüssel hinzufügen",
+          "client_keys_revoke": "Client-Schlüssel widerrufen",
+          "recreate_internal_key": "Internen Schlüssel neu erstellen",
+          "source": "URL und Schlüssel des Primärsystems",
+          "cache": "Cache und Sync"
         }
       },
       "ai": {
-        "title": "AI tagging",
-        "description": "Choose Without AI for local import with no cloud requests. Cloud providers receive the full image and may charge for usage.",
+        "title": "KI-Tagging",
+        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
         "data": {
-          "ai_provider": "Provider",
-          "gemini_api_key": "Gemini API key",
-          "gemini_model": "Gemini model",
-          "openai_api_key": "OpenAI API key",
-          "openai_model": "OpenAI model",
-          "anthropic_api_key": "Anthropic API key",
-          "anthropic_model": "Anthropic model",
+          "ai_provider": "Anbieter",
+          "gemini_api_key": "Gemini-API-Schlüssel",
+          "gemini_model": "Gemini-Modell",
+          "openai_api_key": "OpenAI-API-Schlüssel",
+          "openai_model": "OpenAI-Modell",
+          "anthropic_api_key": "Anthropic-API-Schlüssel",
+          "anthropic_model": "Anthropic-Modell",
           "focus_backfill": "Smart Crop für vorhandene Bilder"
         }
       },
       "folders": {
-        "title": "Folders",
+        "title": "Ordner",
         "data": {
-          "library_dir": "Library folder",
-          "inbox_dir": "Inbox folder"
+          "library_dir": "Bibliotheksordner",
+          "inbox_dir": "Eingangsordner"
         }
       },
       "client_keys_add": {
-        "title": "Add a client key",
-        "description": "Name the household that will use this key. The key is shown once, on the next page.",
+        "title": "Client-Schlüssel hinzufügen",
+        "description": "Gib den Namen des Haushalts ein, der diesen Schlüssel nutzt. Der Schlüssel wird einmal angezeigt, auf der nächsten Seite.",
         "data": {
           "name": "Name"
         }
       },
       "client_keys_created": {
-        "title": "Client key for {name}",
-        "description": "Copy this key now; it is not shown again and is not stored here.\n\n`{secret}`\n\nEnter it, with this primary's public URL, when adding the library on the client."
+        "title": "Client-Schlüssel für {name}",
+        "description": "Kopiere diesen Schlüssel jetzt; er wird nicht noch einmal angezeigt und hier nicht gespeichert.\n\n`{secret}`\n\nGib ihn zusammen mit der öffentlichen URL dieses Primärsystems ein, wenn du die Bibliothek auf dem Client hinzufügst."
       },
       "client_keys_revoke": {
-        "title": "Revoke client keys",
-        "description": "A revoked key is refused from its very next request.",
+        "title": "Client-Schlüssel widerrufen",
+        "description": "Ein widerrufener Schlüssel wird ab seiner nächsten Anfrage abgelehnt.",
         "data": {
-          "keys": "Keys to revoke"
+          "keys": "Zu widerrufende Schlüssel"
         }
       },
       "recreate_internal_key": {
-        "title": "Recreate the internal key",
-        "description": "This Home Assistant reads its own library with a hidden internal key. Submit to replace it; the library reloads."
+        "title": "Internen Schlüssel neu erstellen",
+        "description": "Dieser Home Assistant liest seine eigene Bibliothek mit einem verborgenen internen Schlüssel. Sende das Formular ab, um ihn zu ersetzen; die Bibliothek wird neu geladen."
       },
       "source": {
-        "title": "Primary URL and key",
+        "title": "URL und Schlüssel des Primärsystems",
         "data": {
-          "source_url": "Primary URL",
-          "source_key": "Client key"
+          "source_url": "URL des Primärsystems",
+          "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "The primary's public address, for example {example_url}.",
-          "source_key": "The key created in the primary's library options (Add a client key)."
+          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
       "cache": {
-        "title": "Cache and sync",
+        "title": "Cache und Sync",
         "data": {
-          "cache_cap_gb": "Cache safety cap",
-          "sync_interval_min": "Sync interval"
+          "cache_cap_gb": "Sicherheitsgrenze des Caches",
+          "sync_interval_min": "Sync-Intervall"
         },
         "data_description": {
-          "cache_cap_gb": "Upper limit for the frame cache. Normal use stays far below it.",
-          "sync_interval_min": "How often to check the primary for changes."
+          "cache_cap_gb": "Obergrenze für den Frame-Cache. Im normalen Betrieb bleibt er weit darunter.",
+          "sync_interval_min": "Wie oft beim Primärsystem nach Änderungen gesucht wird."
         }
       }
     },
     "error": {
-      "invalid_auth": "The primary refused this client key.",
-      "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
-      "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
-      "name_required": "Enter a name.",
-      "name_in_use": "A key with this name already exists."
+      "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
+      "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
+      "name_required": "Gib einen Namen ein.",
+      "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen."
     },
     "abort": {
-      "no_client_keys": "There are no client keys to revoke."
+      "no_client_keys": "Es gibt keine Client-Schlüssel zum Widerrufen."
     }
   },
   "issues": {
