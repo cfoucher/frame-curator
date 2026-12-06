@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/samsung_frame_art_director/icon.png" alt="Frame Curator" width="200" style="border-radius:20px"/>
-</p>
-
 # 🖼️ Frame Curator
 > **A Custom Integration for Home Assistant that curates art for Samsung Frame TVs.**
 
@@ -11,6 +7,12 @@
 [![Tests](https://github.com/cfoucher/frame-curator/actions/workflows/test.yml/badge.svg)](https://github.com/cfoucher/frame-curator/actions/workflows/test.yml)
 
 [![Open your Home Assistant instance and open this repository in the Home Assistant Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cfoucher&repository=frame-curator&category=integration)
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/samsung_frame_art_director/icon.png" alt="Frame Curator icon" width="128"/>
+</p>
+
+> Frame Curator is a fork of [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by [@janstrm](https://github.com/janstrm), extended with shared libraries, per-frame playlists, smart crop and a new dashboard card.
 
 Frame Curator keeps one tagged art library and plays it on any number of Samsung Frame TVs. Each frame has its own rotation rule, its own ordered playlist, its own favourites and its own settings. One Home Assistant holds the library (the **primary**); other Home Assistant installs, for example a relative's, can read it over HTTPS with a key (**clients**) without storing or tagging the library themselves. Optional cloud classification through Google Gemini, OpenAI, or Anthropic tags images placed in the primary's inbox folder; Gemini also finds each image's subject for the smart crop.
 

@@ -163,7 +163,7 @@ custom_components/samsung_frame_art_director/
 ├── strings.json       # config/options flow and repair strings
 ├── translations/      # en.json, de.json
 ├── manifest.json      # domain, version, requirements (samsungtvws>=3.0.5)
-├── brand/             # icon.png, icon@2x.png
+├── brand/             # icon.png, icon@2x.png, logo.png, logo@2x.png
 └── icon.png
 examples/frame-art-dashboard.yaml # Example dashboard for one frame
 CONTEXT.md              # Domain glossary

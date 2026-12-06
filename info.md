@@ -4,6 +4,8 @@
 
 # Frame Curator
 
+> Frame Curator is a fork of [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by [@janstrm](https://github.com/janstrm), extended with shared libraries, per-frame playlists, smart crop and a new dashboard card.
+
 Curate art for Samsung The Frame TVs from Home Assistant. One Home Assistant holds a tagged art library (the primary); each frame plays its own ordered playlist built from a rotation rule. Other Home Assistant installs can read the same library over HTTPS with a client key (clients), storing only what their frames show next. Optional image tagging with Google Gemini, OpenAI, or Anthropic; Gemini also finds each image's subject for the smart crop.
 
 ## Before you install
