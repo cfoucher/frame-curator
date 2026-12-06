@@ -268,9 +268,11 @@ After installing, verify:
 ## Steps
 
 1. Bump `version` in
-   `custom_components/samsung_frame_art_director/manifest.json` to `X.Y.Z`.
+   `custom_components/samsung_frame_art_director/manifest.json` to `X.Y.Z`,
+   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
+   with the same summary the GitHub release will carry.
 2. Commit the bump:
-   `git add custom_components/samsung_frame_art_director/manifest.json`
+   `git add custom_components/samsung_frame_art_director/manifest.json CHANGELOG.md`
    `git commit -m "chore(release): X.Y.Z"`
 3. Tag the release commit:
    `git tag -a vX.Y.Z -m "X.Y.Z"`
@@ -280,7 +282,11 @@ After installing, verify:
 5. Wait for CI on the tagged commit
    (`gh run list --repo cfoucher/frame-curator --limit 2`; the run titled
    `chore(release): X.Y.Z` must be green), then publish the GitHub release:
-   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "X.Y.Z" --notes "<summary of the changes>"`
+   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
+   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
+   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
+   become a tab and a form feed (the published 2.1.0 notes lost `title` and
+   `frame_curator` that way).
 6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
    Home Assistant.
 7. After the restart, verify:
