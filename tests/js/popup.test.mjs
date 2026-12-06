@@ -94,7 +94,7 @@ test("two cards share one scroll lock: closing A keeps B locked", async () => {
   const { Card, env } = loadCard();
   const make = async () => {
     const c = new Card();
-    c.setConfig({ type: "custom:frame-art-browser" });
+    c.setConfig({ type: "custom:frame-curator-card" });
     c.hass = hass;
     c.connectedCallback();
     await flush();

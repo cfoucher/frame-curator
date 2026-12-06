@@ -1,8 +1,8 @@
 """Tests for async_migrate_entry (config entry v2 -> v3 -> v4)."""
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import async_migrate_entry
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator import async_migrate_entry
+from custom_components.frame_curator.const import (
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
     DOMAIN,
@@ -113,7 +113,7 @@ async def test_migrate_4_1_library_entry_only_bumps_the_minor_version(hass):
 
 
 def test_config_flow_minor_version_is_2():
-    from custom_components.samsung_frame_art_director.config_flow import SamsungFrameConfigFlow
+    from custom_components.frame_curator.config_flow import SamsungFrameConfigFlow
 
     assert SamsungFrameConfigFlow.VERSION == 4
     assert SamsungFrameConfigFlow.MINOR_VERSION == 2

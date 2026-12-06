@@ -51,5 +51,5 @@ body:
       label: Debug logs
       description: >-
         Enable Verbose debug logging (integration options → Advanced), reproduce,
-        then paste logs filtered by `samsung_frame_art_director`.
+        then paste logs filtered by `frame_curator`.
       render: shell

@@ -52,7 +52,7 @@ async function cards(hass, configs, win = fakeWindow()) {
   const made = [];
   for (const config of configs) {
     const card = new loaded.Card();
-    card.setConfig({ type: "custom:frame-art-browser", ...config });
+    card.setConfig({ type: "custom:frame-curator-card", ...config });
     card.hass = hass;
     card.connectedCallback();
     made.push(card);

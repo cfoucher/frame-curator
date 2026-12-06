@@ -5,13 +5,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.const import DOMAIN, ROLE_PRIMARY
-from custom_components.samsung_frame_art_director.library_runtime import LibraryRuntime
-from custom_components.samsung_frame_art_director.replica import ensure_replica_schema
-from custom_components.samsung_frame_art_director.roles import LIBRARY_RUNTIME_KEY
-from custom_components.samsung_frame_art_director.share_client import ShareClient
-from custom_components.samsung_frame_art_director.sync import LibrarySync
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import DOMAIN, ROLE_PRIMARY
+from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.replica import ensure_replica_schema
+from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
+from custom_components.frame_curator.share_client import ShareClient
+from custom_components.frame_curator.sync import LibrarySync
 
 
 def pytest_configure(config):

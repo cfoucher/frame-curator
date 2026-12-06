@@ -34,7 +34,7 @@ After installing 2.0.0 on the primary, also verify:
 - the library entry exists with role primary, and Library Sync reads `ok`;
 - each frame's playlist sensor shows the migrated length and no
   `migration_incomplete` repair is open; act on any `rule_differs` repair;
-- the card resource is `/samsung_frame_art_director/frame-art-browser.js?v=2.0.0`
+- the card resource is `/frame_curator/frame-curator-card.js?v=2.0.0`
   and no `/local/frameart/` resource remains;
 - a client (if any) syncs through the reverse proxy, and other paths on the
   proxy host return 404.
@@ -223,7 +223,7 @@ After installing, verify:
 - a client library downloads `calm-luminism-babson-and-ellery-houses-by-fi.png`
   and `cottage-gardens-rear-view-of-craigenputtock-in.png`: no 404 for them in
   the client's sync log, and both show in its card with thumbnails;
-- `/api/samsung_frame_art_director/share/image/<name>.png` answers
+- `/api/frame_curator/share/image/<name>.png` answers
   `Content-Type: image/png`.
 
 ## 2.1.3: the tag filter survives opening a tag
@@ -351,11 +351,11 @@ After installing, verify:
 ## Steps
 
 1. Bump `version` in
-   `custom_components/samsung_frame_art_director/manifest.json` to `X.Y.Z`,
+   `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
    and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
    with the same summary the GitHub release will carry.
 2. Commit the bump:
-   `git add custom_components/samsung_frame_art_director/manifest.json CHANGELOG.md`
+   `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
    `git commit -m "chore(release): X.Y.Z"`
 3. Tag the release commit:
    `git tag -a vX.Y.Z -m "X.Y.Z"`

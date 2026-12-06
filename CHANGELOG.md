@@ -5,6 +5,64 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.0.0 (unreleased)
+
+### Breaking: new integration ID — clean reinstall
+
+The integration's domain changes from `samsung_frame_art_director` (kept from
+the forked project) to **`frame_curator`**, and its folder to
+`custom_components/frame_curator`. This is a clean break: **no old name is
+kept as an alias.**
+
+- Actions are `frame_curator.<action>` (was
+  `samsung_frame_art_director.<action>`). Automations that call the old names
+  get Home Assistant's "unknown action" repair until they are edited.
+- The dashboard card is **`custom:frame-curator-card`**, served from
+  `/frame_curator/frame-curator-card.js`. `custom:frame-art-browser` is gone;
+  change the card's `type:`. The integration replaces the old Lovelace
+  resource with the new one by itself.
+- The share API is only under **`/api/frame_curator/share/`**; the old
+  `/api/samsung_frame_art_director/share/` path is no longer served. Update the
+  reverse-proxy `location`.
+- WebSocket commands (`frame_curator/index`, `frame_curator/frames`), the event
+  (`frame_curator_art_changed`), media source IDs (`media-source://frame_curator/…`),
+  repair issues and log names use `frame_curator`.
+- The TV sees the client as **"Frame Curator"** (was "Home Assistant Art
+  Director"), in pairing and at runtime alike. Accept it on the TV once.
+- The databases live in **`/config/frame_curator/`** (was
+  `/config/samsung_frame_director/`). `/media` paths are unchanged.
+- Client keys live in the library entry, so deleting the 2.x entry deletes
+  them: create new ones after the cutover.
+
+**Your data carries over.** Adding the library offers *Use the existing Frame
+Art Director library data* (ticked): it copies `art_library.db` and
+`library_replica.db` from `/config/samsung_frame_director/`. Adding a frame
+offers that frame's old database (rule, playlist and position, favourites,
+shown history, TV uploads, Auto Shuffle). Copies are checked
+(`PRAGMA integrity_check`, row counts per table) and never touch the old
+folder, which stays as the rollback source. Frame options (image fit, MAC,
+Wake-on-LAN, windows) and entity settings are not carried over.
+
+**Cutover, in brief** (Marketplace; do not press *Update*, it fails with
+"changed its domain", and do not use *Delete and uninstall*):
+
+1. Take a full backup. Copy `/config/samsung_frame_director/` aside
+   (with any `*.db-journal`).
+2. Note the frame options and entity settings you want to keep.
+3. Delete the frame entries, then the library entry (and any ignored
+   discoveries). The database files stay on disk.
+4. Marketplace › Frame Curator › Uninstall, then install 3.0.0. Restart.
+5. Add the library (keep the adoption box ticked), then each frame: accept
+   "Frame Curator" on the TV, give it **the same name as before** so its
+   entity IDs come out the same, and adopt its old data.
+6. Re-apply the frame options; edit automations to `frame_curator.*`, the
+   card to `custom:frame-curator-card`, and the proxy to
+   `/api/frame_curator/share/`. Create new client keys.
+
+While any 2.x entry exists, adding Frame Curator 3.0 stops with "Remove the
+version 2 entries first". Repairs left by 2.x are deleted when the library
+loads.
+
 ## 2.1.5 (2026-12-06)
 
 - `upload_art` with a bare file name looks it up in the library folder set on

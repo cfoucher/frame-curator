@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     async_setup,
     async_setup_entry,
 )
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.const import (
     DOMAIN,
 )
 
@@ -41,21 +41,21 @@ async def test_sync_library_action_reports_curator_result(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
         patch(
-            "custom_components.samsung_frame_art_director.curator.ContentCurator",
+            "custom_components.frame_curator.curator.ContentCurator",
             return_value=curator,
         ),
         patch(
-            "custom_components.samsung_frame_art_director.persistent_notification.async_create"
+            "custom_components.frame_curator.persistent_notification.async_create"
         ) as create_notification,
     ):
         assert await async_setup_entry(hass, entry)
@@ -64,6 +64,6 @@ async def test_sync_library_action_reports_curator_result(hass):
     create_notification.assert_called_once_with(
         hass,
         "Library sync complete: 2 added, 0 skipped, 3 stale removed, 1 duplicate removed.",
-        title="Art Director",
+        title="Frame Curator",
     )
 

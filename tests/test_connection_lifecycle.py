@@ -15,20 +15,20 @@ from homeassistant.exceptions import (
 )
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     _enable_verbose_logging,
     async_setup,
     async_setup_entry,
     async_unload_entry,
 )
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     REACHABILITY_PROBE_TIMEOUT_SECONDS,
     AuthenticationRejectedError,
     DeviceUnavailableError,
     PairingTimeoutError,
     SamsungFrameClient,
 )
-from custom_components.samsung_frame_art_director.const import DOMAIN
+from custom_components.frame_curator.const import DOMAIN
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +179,7 @@ async def test_startup_reuses_saved_token_without_token_file_pairing(
         {
             "port": 8002,
             "token": "SAVED",
-            "name": "Home Assistant Art Director",
+            "name": "Frame Curator",
             "timeout": 10,
         }
     ]
@@ -482,7 +482,7 @@ async def test_stalled_pairing_with_failed_rest_and_live_transport_starts_reauth
     with (
         patch.dict(sys.modules, {"samsungtvws": _fake_module(FakeTV)}),
         patch("asyncio.open_connection", new_callable=AsyncMock, return_value=(None, writer)) as connect,
-        patch("custom_components.samsung_frame_art_director.api.SamsungFrameClient", return_value=client),
+        patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=client),
         patch.object(client, "async_initialize_database", new_callable=AsyncMock),
         pytest.raises(ConfigEntryAuthFailed),
     ):
@@ -709,7 +709,7 @@ async def test_transport_probe_timeout_cancels_pending_connection(hass):
 
     with (
         patch.object(client, "_async_run_blocking_contained", new_callable=AsyncMock, return_value=False),
-        patch("custom_components.samsung_frame_art_director.api.REACHABILITY_PROBE_TIMEOUT_SECONDS", 0.01),
+        patch("custom_components.frame_curator.api.REACHABILITY_PROBE_TIMEOUT_SECONDS", 0.01),
         patch("asyncio.open_connection", side_effect=connect),
     ):
         assert not await client._async_device_is_reachable(8002)
@@ -877,7 +877,7 @@ async def test_timed_out_port_finishes_before_fallback_starts(hass):
     with (
         patch.dict(sys.modules, {"samsungtvws": _fake_module(FakeTV)}),
         patch(
-            "custom_components.samsung_frame_art_director.api.CONNECTION_ATTEMPT_TIMEOUT_SECONDS",
+            "custom_components.frame_curator.api.CONNECTION_ATTEMPT_TIMEOUT_SECONDS",
             0.03,
         ),
     ):
@@ -925,7 +925,7 @@ async def test_timed_out_art_call_holds_serialization_until_worker_finishes(hass
     with (
         patch.dict(sys.modules, {"samsungtvws": _fake_module(FakeTV)}),
         patch(
-            "custom_components.samsung_frame_art_director.api.ART_OPERATION_TIMEOUT_SECONDS",
+            "custom_components.frame_curator.api.ART_OPERATION_TIMEOUT_SECONDS",
             0.05,
         ),
     ):
@@ -1132,12 +1132,12 @@ async def test_setup_stops_before_tv_connection_when_database_init_fails(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
@@ -1164,7 +1164,7 @@ async def test_platform_setup_failure_clears_partial_runtime(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(
@@ -1197,7 +1197,7 @@ async def test_config_entry_owns_and_cleans_up_its_runtime(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
@@ -1207,7 +1207,7 @@ async def test_config_entry_owns_and_cleans_up_its_runtime(hass):
             AsyncMock(return_value=True),
         ),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
@@ -1238,12 +1238,12 @@ async def test_action_rejects_an_unknown_target(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
@@ -1252,7 +1252,7 @@ async def test_action_rejects_an_unknown_target(hass):
 
     with pytest.raises(
         ServiceValidationError,
-        match="not a loaded Samsung Frame Art Director entity",
+        match="not a loaded Frame Curator frame entity",
     ):
         await hass.services.async_call(
             DOMAIN,
@@ -1292,7 +1292,7 @@ async def test_setup_maps_auth_and_reachability_failures_separately(
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         pytest.raises(setup_error),

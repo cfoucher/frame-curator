@@ -18,7 +18,7 @@ Thanks for your interest in improving **Frame Curator**!
 # from the repo root
 pip install -r requirements_test.lock  # current HA 2026.8 / Python 3.14 stack
 ruff check custom_components tests
-pytest --cov=custom_components.samsung_frame_art_director --cov-fail-under=68
+pytest --cov=custom_components.frame_curator --cov-fail-under=68
 ```
 
 `requirements_test.txt` contains the direct test tools. The generated
@@ -61,7 +61,7 @@ and authenticated views) over tests coupled to private helpers.
 ## Reporting bugs / requesting features
 Use the issue templates. For bugs, include your TV model/year and HA version, and
 turn on **Verbose debug logging** (integration options → Advanced) before
-capturing logs filtered by `samsung_frame_art_director`.
+capturing logs filtered by `frame_curator`.
 
 ## Brand logo
 Since **Home Assistant 2026.3**, custom integrations ship their own brand images
@@ -69,7 +69,7 @@ locally — no `home-assistant/brands` PR needed. They live in the integration's
 **`brand/`** folder and HA serves them (taking priority over the CDN):
 
 ```
-custom_components/samsung_frame_art_director/brand/
+custom_components/frame_curator/brand/
 ├── icon.png       # 256×256
 ├── icon@2x.png    # 512×512
 ├── logo.png       # 256×256 (the same square icon)
@@ -77,7 +77,7 @@ custom_components/samsung_frame_art_director/brand/
 ```
 All four are generated from one square source with a LANCZOS downscale, kept on
 their navy background (it reads on light and dark themes, so there are no
-`dark_` variants). `custom_components/samsung_frame_art_director/icon.png`
+`dark_` variants). `custom_components/frame_curator/icon.png`
 (640×640) is the README and `info.md` header image, and
 `docs/images/social-preview.png` (1280×640) is uploaded by hand as the GitHub
 social preview. Supported filenames also include `dark_icon.png`, `dark_logo.png`

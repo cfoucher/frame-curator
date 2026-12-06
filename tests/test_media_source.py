@@ -12,21 +12,21 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.api import ArtworkDecodeError
-from custom_components.samsung_frame_art_director.compat import create_entry_coordinator
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.media_player import (
+from custom_components.frame_curator.api import ArtworkDecodeError
+from custom_components.frame_curator.compat import create_entry_coordinator
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.media_player import (
     SamsungFrameMediaPlayer,
 )
-from custom_components.samsung_frame_art_director.media_source import (
+from custom_components.frame_curator.media_source import (
     ArtLibraryMediaSource,
     async_get_media_source,
 )
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
 
-LOCAL = "/api/samsung_frame_art_director/local"
+LOCAL = "/api/frame_curator/local"
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def library(library_loaded):
 async def test_factory_returns_source(hass):
     source = await async_get_media_source(hass)
     assert isinstance(source, ArtLibraryMediaSource)
-    assert source.domain == "samsung_frame_art_director"
+    assert source.domain == "frame_curator"
 
 
 async def test_browse_lists_replica_items(hass, library):

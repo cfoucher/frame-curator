@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.samsung_frame_art_director import async_setup
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.curator import ContentCurator
+from custom_components.frame_curator import async_setup
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.curator import ContentCurator
 
 
 def _setup(hass, tmp_path, *, rows: int = 0, missing: int = 0, make_dir: bool = True):
@@ -127,9 +127,9 @@ async def test_sync_library_action_passes_confirm(hass):
     target = SimpleNamespace(entry=object(), runtime=SimpleNamespace(client=object()))
     result = {"added": 0, "stale_removed": 21, "duplicates_removed": 0}
     with (
-        patch("custom_components.samsung_frame_art_director.async_resolve_action_targets",
+        patch("custom_components.frame_curator.async_resolve_action_targets",
               new_callable=AsyncMock, return_value=[target]),
-        patch("custom_components.samsung_frame_art_director.curator.ContentCurator") as curator,
+        patch("custom_components.frame_curator.curator.ContentCurator") as curator,
         patch("homeassistant.components.persistent_notification.async_create"),
     ):
         curator.return_value.async_sync_library = AsyncMock(return_value=result)

@@ -6,8 +6,8 @@ import sqlite3
 
 import pytest
 
-from custom_components.samsung_frame_art_director.database import sqlite_connection
-from custom_components.samsung_frame_art_director.replica import (
+from custom_components.frame_curator.database import sqlite_connection
+from custom_components.frame_curator.replica import (
     REPLICA_FILE,
     ApplyResult,
     all_rows,

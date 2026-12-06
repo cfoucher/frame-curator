@@ -16,28 +16,28 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import frame_store
-from custom_components.samsung_frame_art_director import index as index_module
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.frame_runtime import FrameRuntime
-from custom_components.samsung_frame_art_director.index import (
+from custom_components.frame_curator import frame_store
+from custom_components.frame_curator import index as index_module
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frame_runtime import FrameRuntime
+from custom_components.frame_curator.index import (
     LocalImageView,
     LocalThumbView,
     signed_local_url,
 )
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.replica import ensure_replica_schema
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
-from custom_components.samsung_frame_art_director.share_client import ShareClient
-from custom_components.samsung_frame_art_director.sync import (
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.replica import ensure_replica_schema
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.share_client import ShareClient
+from custom_components.frame_curator.sync import (
     SIGNAL_SYNC_STATUS,
     SyncStatus,
 )
 
 BASE = "https://primary.example.test"
-PREFIX = f"{BASE}/api/samsung_frame_art_director/share"
+PREFIX = f"{BASE}/api/frame_curator/share"
 KEY = "client-key-for-tests"
-LOCAL = "/api/samsung_frame_art_director/local"
+LOCAL = "/api/frame_curator/local"
 
 ROWS = [
     # name, tags, description, processed_at

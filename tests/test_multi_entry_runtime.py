@@ -9,18 +9,18 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     async_setup,
     async_setup_entry,
     async_unload_entry,
     frame_store,
 )
-from custom_components.samsung_frame_art_director.api import DeviceUnavailableError
-from custom_components.samsung_frame_art_director.const import DB_DIR, DB_FILE, DOMAIN
-from custom_components.samsung_frame_art_director.media_player import (
+from custom_components.frame_curator.api import DeviceUnavailableError
+from custom_components.frame_curator.const import DB_DIR, DB_FILE, DOMAIN
+from custom_components.frame_curator.media_player import (
     async_setup_entry as async_setup_media_player,
 )
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
 
@@ -118,12 +118,12 @@ async def test_setup_migrates_legacy_database_into_entry_owned_database(
             side_effect=lambda relative_path: str(tmp_path / relative_path),
         ),
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):
@@ -159,7 +159,7 @@ async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass)
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             side_effect=[first_client, second_client],
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
@@ -169,7 +169,7 @@ async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass)
             AsyncMock(return_value=True),
         ),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):
@@ -187,12 +187,12 @@ async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass)
     reloaded_client = _client("frame-a.local")
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=reloaded_client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):
@@ -298,12 +298,12 @@ async def test_targeted_actions_use_only_the_selected_frames_runtime_and_options
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             side_effect=[first_client, second_client],
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),

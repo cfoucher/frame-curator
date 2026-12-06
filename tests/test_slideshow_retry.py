@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.samsung_frame_art_director as api_init
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.frame_runtime import (
+import custom_components.frame_curator as api_init
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frame_runtime import (
     TICK_DONE,
     TICK_GATED,
     TICK_UNKNOWN,
 )
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
 

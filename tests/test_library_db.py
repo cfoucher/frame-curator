@@ -8,11 +8,11 @@ from contextlib import closing
 
 import pytest
 
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.database import (
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.database import (
     _prepare_entry_database,
 )
-from custom_components.samsung_frame_art_director.library_db import (
+from custom_components.frame_curator.library_db import (
     ChangeSet,
     changes_since,
     current_epoch,

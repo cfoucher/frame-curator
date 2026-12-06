@@ -9,22 +9,22 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import async_setup
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.ip_control import (
+from custom_components.frame_curator import async_setup
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
     IPControlTransportError,
     IPControlUnavailableError,
 )
-from custom_components.samsung_frame_art_director.ip_control_actions import (
+from custom_components.frame_curator.ip_control_actions import (
     async_execute_ip_control_action,
 )
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
 
-_ACTIONS = "custom_components.samsung_frame_art_director.ip_control_actions"
+_ACTIONS = "custom_components.frame_curator.ip_control_actions"
 
 
 def test_power_on_transport_error_falls_back_to_configured_wake_on_lan():
@@ -49,7 +49,7 @@ def test_power_on_transport_error_falls_back_to_configured_wake_on_lan():
     with (
         patch(f"{_ACTIONS}.SamsungIPControlClient", return_value=ip_client),
         patch(
-            "custom_components.samsung_frame_art_director._send_magic_packet"
+            "custom_components.frame_curator._send_magic_packet"
         ) as send_magic_packet,
     ):
         asyncio.run(

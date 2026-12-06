@@ -14,8 +14,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.samsung_frame_art_director as api_init
-from custom_components.samsung_frame_art_director import (
+import custom_components.frame_curator as api_init
+from custom_components.frame_curator import (
     button,
     frame_store,
     number,
@@ -24,24 +24,24 @@ from custom_components.samsung_frame_art_director import (
     switch,
     text,
 )
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_ROLE,
     DOMAIN,
     KIND_LIBRARY,
     ROLE_PRIMARY,
 )
-from custom_components.samsung_frame_art_director.frame_runtime import FrameRuntime
-from custom_components.samsung_frame_art_director.library_runtime import LibraryRuntime
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.replica import ensure_replica_schema
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
-from custom_components.samsung_frame_art_director.sync import (
+from custom_components.frame_curator.frame_runtime import FrameRuntime
+from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.replica import ensure_replica_schema
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.sync import (
     SIGNAL_SYNC_STATUS,
     SyncStatus,
 )
-from custom_components.samsung_frame_art_director.windows import WindowConfig
+from custom_components.frame_curator.windows import WindowConfig
 
 ROWS = [
     ("a.jpg", "nature, sky", "2026-01-01"),
@@ -276,12 +276,12 @@ async def test_frame_setup_removes_superseded_registry_entries(
     with (
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):

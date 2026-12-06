@@ -17,13 +17,13 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import thumbs
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.library_db import (
+from custom_components.frame_curator import thumbs
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.library_db import (
     prepare_library_database,
 )
-from custom_components.samsung_frame_art_director.roles import LIBRARY_RUNTIME_KEY
-from custom_components.samsung_frame_art_director.thumbs import (
+from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
+from custom_components.frame_curator.thumbs import (
     THUMB_VERSION,
     async_backfill,
     ensure_thumb,
@@ -374,8 +374,8 @@ def test_render_concurrency_capped(tmp_path):
 
 
 async def test_curator_import_stores_hash_and_thumb(hass, tmp_path):
-    from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-    from custom_components.samsung_frame_art_director.curator import ContentCurator
+    from custom_components.frame_curator.api import SamsungFrameClient
+    from custom_components.frame_curator.curator import ContentCurator
 
     hass.config.config_dir = str(tmp_path)
     inbox = tmp_path / "inbox"

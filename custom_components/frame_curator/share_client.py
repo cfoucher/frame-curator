@@ -1,0 +1,193 @@
+"""Client for the library primary's share API.
+
+Every box (the primary itself over loopback, and each client) reads change
+sets, full images and thumbnails through this client. The client key travels
+only in the ``Authorization`` header; it never appears in an exception
+message or a log line.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, BinaryIO, Literal
+from urllib.parse import quote
+
+import aiohttp
+from aiohttp import hdrs
+
+SHARE_PATH = "/api/frame_curator/share"
+LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
+IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=120)
+THUMB_TIMEOUT = aiohttp.ClientTimeout(total=30)
+CHUNK_SIZE = 256 * 1024
+
+_TIMEOUTS = {"image": IMAGE_TIMEOUT, "thumb": THUMB_TIMEOUT}
+
+
+class SourceError(Exception):
+    """The library source could not be read.
+
+    ``status`` is the HTTP status for a refused request, or None for a
+    transport failure (timeout, connection error, bad body).
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _write_chunk(handle: BinaryIO, chunk: bytes) -> None:
+    """Write one chunk; runs in the executor."""
+    handle.write(chunk)
+
+
+def _open_for_write(dest: Path) -> BinaryIO:
+    return open(dest, "wb")  # noqa: SIM115 - closed by the caller
+
+
+class ShareClient:
+    """Read the share API of one library source."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        base_url: str,
+        key: str,
+        verify_ssl: bool = True,
+    ) -> None:
+        self._session = session
+        self._base = base_url.rstrip("/") + SHARE_PATH
+        self._key = key
+        self._verify_ssl = verify_ssl
+
+    def __repr__(self) -> str:
+        return f"ShareClient({self._base!r})"
+
+    def _headers(self) -> dict[str, str]:
+        return {hdrs.AUTHORIZATION: f"Bearer {self._key}"}
+
+    async def fetch_changes(
+        self, since: int | None, epoch: str | None, etag: str | None
+    ) -> dict[str, Any] | None:
+        """Return the change set since ``since``, or None when unchanged (304).
+
+        The returned dict is the decoded body plus ``"etag"``, the response
+        ETag (or None if the source sent none).
+        """
+        params: dict[str, str] = {}
+        if since is not None:
+            params["since"] = str(since)
+        if epoch is not None:
+            params["epoch"] = epoch
+        headers = self._headers()
+        if etag is not None:
+            headers[hdrs.IF_NONE_MATCH] = etag
+
+        try:
+            async with self._session.get(
+                f"{self._base}/library",
+                params=params or None,
+                headers=headers,
+                timeout=LIBRARY_TIMEOUT,
+                ssl=self._verify_ssl,
+            ) as resp:
+                if resp.status == 304:
+                    return None
+                if resp.status != 200:
+                    raise SourceError(
+                        f"library source returned HTTP {resp.status}", resp.status
+                    )
+                body = await resp.json()
+                response_etag = resp.headers.get(hdrs.ETAG)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise SourceError(
+                f"library source unreachable ({type(err).__name__})"
+            ) from err
+
+        if not isinstance(body, dict):
+            raise SourceError("library source returned a non-object change set")
+        body["etag"] = response_etag
+        return body
+
+    @asynccontextmanager
+    async def stream(
+        self, kind: Literal["image", "thumb"], name: str
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """Open ``kind/name`` and yield the 200 response for the caller to read.
+
+        Opening errors become ``SourceError`` (with the status for a refused
+        request). Errors raised while the caller reads the body or writes it
+        elsewhere propagate unchanged. The response is released on exit.
+        """
+        timeout = _TIMEOUTS.get(kind)
+        if timeout is None:
+            raise ValueError(f"unknown download kind: {kind!r}")
+        url = f"{self._base}/{kind}/{quote(name, safe='')}"
+        try:
+            resp = await self._session.get(
+                url, headers=self._headers(), timeout=timeout, ssl=self._verify_ssl
+            )
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise SourceError(
+                f"library source unreachable ({type(err).__name__})"
+            ) from err
+        try:
+            if resp.status != 200:
+                raise SourceError(
+                    f"library source returned HTTP {resp.status} for {kind}",
+                    resp.status,
+                )
+            yield resp
+        finally:
+            resp.release()
+
+    async def download(
+        self,
+        kind: Literal["image", "thumb"],
+        name: str,
+        dest: Path,
+        max_bytes: int | None = None,
+    ) -> int:
+        """Stream ``kind/name`` into ``dest`` and return the bytes written.
+
+        ``dest`` is written directly (callers pass a ``.part`` path and own
+        its cleanup). Nothing is created on a non-200 response. When
+        ``max_bytes`` is given, a body longer than that aborts the download
+        with ``SourceError`` instead of filling the disk. Local write errors
+        (``OSError``) propagate unchanged.
+        """
+        timeout = _TIMEOUTS.get(kind)
+        if timeout is None:
+            raise ValueError(f"unknown download kind: {kind!r}")
+        url = f"{self._base}/{kind}/{quote(name, safe='')}"
+        loop = asyncio.get_running_loop()
+
+        try:
+            async with self._session.get(
+                url, headers=self._headers(), timeout=timeout, ssl=self._verify_ssl
+            ) as resp:
+                if resp.status != 200:
+                    raise SourceError(
+                        f"library source returned HTTP {resp.status} for {kind}",
+                        resp.status,
+                    )
+                handle = await loop.run_in_executor(None, _open_for_write, dest)
+                written = 0
+                try:
+                    async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
+                        written += len(chunk)
+                        if max_bytes is not None and written > max_bytes:
+                            raise SourceError(
+                                f"{kind} body exceeds the expected {max_bytes} bytes"
+                            )
+                        await loop.run_in_executor(None, _write_chunk, handle, chunk)
+                finally:
+                    await loop.run_in_executor(None, handle.close)
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise SourceError(
+                f"library source unreachable ({type(err).__name__})"
+            ) from err
+        return written

@@ -8,7 +8,7 @@ from contextlib import closing
 
 import pytest
 
-from custom_components.samsung_frame_art_director import export, library_db, replica
+from custom_components.frame_curator import export, library_db, replica
 
 LIB = "/media/FrameArt/library"
 AI_FOCUS = {"box": [0.317, 0.0, 0.692, 0.706], "source": "ai", "subject": "heart", "model": "g", "at": "t"}
@@ -169,6 +169,6 @@ def test_keep_whole_travels_with_focus(tmp_path):
     with closing(sqlite3.connect(tmp_path / "replica.db")) as rep, rep:
         replica.ensure_replica_schema(rep)
         replica.apply_changes(rep, {"epoch": "e", "revision": 1, "full": True, "rows": rows})
-        from custom_components.samsung_frame_art_director.crop import parse_focus
+        from custom_components.frame_curator.crop import parse_focus
 
         assert parse_focus(replica.row(rep, "candy.jpg")["focus"])["keep_whole"] is True

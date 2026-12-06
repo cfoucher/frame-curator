@@ -8,8 +8,8 @@ import json
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import ai
-from custom_components.samsung_frame_art_director.ai import (
+from custom_components.frame_curator import ai
+from custom_components.frame_curator.ai import (
     TAGGING_SCHEMA,
     _normalized_analysis,
     create_analyzer,
@@ -209,7 +209,7 @@ def _curator_for(hass, name, api, analyzer):
     from pathlib import Path
     from types import SimpleNamespace
 
-    from custom_components.samsung_frame_art_director.curator import ContentCurator
+    from custom_components.frame_curator.curator import ContentCurator
 
     inbox = Path(hass.config.path("www", f"{name}-inbox"))
     library = Path(hass.config.path("www", f"{name}-library"))
@@ -245,7 +245,7 @@ async def test_process_inbox_without_focus_passes_none(hass):
 async def test_add_and_tag_local_art_write_focus(hass, tmp_path):
     import json as _json
 
-    from custom_components.samsung_frame_art_director.api import SamsungFrameClient
+    from custom_components.frame_curator.api import SamsungFrameClient
 
     client = SamsungFrameClient(hass, "1.2.3.4")
     client.set_db_path(str(tmp_path / "art_library_x.db"))

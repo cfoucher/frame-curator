@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from custom_components.samsung_frame_art_director.rules import (
+from custom_components.frame_curator.rules import (
     RuleGroup,
     known_tags,
     normalize_tag,

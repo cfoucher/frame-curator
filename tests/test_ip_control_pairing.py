@@ -4,17 +4,17 @@ from unittest.mock import AsyncMock, call, patch, sentinel
 
 import pytest
 
-from custom_components.samsung_frame_art_director.ip_control import (
+from custom_components.frame_curator.ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
     IPControlTransportError,
     IPControlUnavailableError,
 )
-from custom_components.samsung_frame_art_director.ip_control_pairing import (
+from custom_components.frame_curator.ip_control_pairing import (
     async_pair_ip_control,
 )
 
-_PAIRING = "custom_components.samsung_frame_art_director.ip_control_pairing"
+_PAIRING = "custom_components.frame_curator.ip_control_pairing"
 
 
 async def test_pairing_falls_back_to_legacy_port_after_transport_failure():

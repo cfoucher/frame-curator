@@ -16,13 +16,13 @@ import pytest
 from PIL import Image
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     ART_OPERATION_TIMEOUT_SECONDS,
     DeviceUnavailableError,
     SamsungFrameClient,
 )
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.image import _shrink_jpeg
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.image import _shrink_jpeg
 
 
 @pytest.fixture
@@ -111,7 +111,7 @@ async def test_preview_without_cache_returns_instead_of_hanging(
 
 def test_art_changed_drops_the_preview_cache():
     """A new artwork invalidates the cached preview so the next fetch is fresh."""
-    from custom_components.samsung_frame_art_director import api as api_module
+    from custom_components.frame_curator import api as api_module
 
     class RecordingBus:
         def __init__(self):
@@ -141,7 +141,7 @@ def test_art_changed_drops_the_preview_cache():
 
 async def test_newer_fetch_replaces_the_cache(client, monkeypatch):
     """A second fetch that saw a new artwork must replace the cached preview."""
-    from custom_components.samsung_frame_art_director import api as api_module
+    from custom_components.frame_curator import api as api_module
 
     monkeypatch.setattr(api_module, "ART_PREVIEW_CACHE_SECONDS", 0)
     content_ids = ["MY_F0012", "MY_F0013"]
@@ -316,7 +316,7 @@ async def test_preview_keeps_legacy_local_art_join(hass, tmp_path, monkeypatch):
     client.set_db_path(str(db))
     client.set_cache_dir(tmp_path / "empty_cache")
     monkeypatch.setattr(
-        "custom_components.samsung_frame_art_director.api.ensure_allowed_local_path",
+        "custom_components.frame_curator.api.ensure_allowed_local_path",
         lambda _hass, path: __import__("pathlib").Path(path),
     )
     art = _ThumbArt("MY_F0002")
@@ -338,7 +338,7 @@ def test_preview_deadline_bounds_a_trickling_websocket_frame():
     """
     import time as _time
 
-    from custom_components.samsung_frame_art_director.preview_deadline import (
+    from custom_components.frame_curator.preview_deadline import (
         bound_preview_reads,
     )
 

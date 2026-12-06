@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director.curator import ContentCurator
+from custom_components.frame_curator.curator import ContentCurator
 
 
 def _curator(hass, *, inbox_dir: Path, library_dir: Path):
@@ -110,7 +110,7 @@ async def test_process_inbox_rejects_oversized_input_before_ai(hass):
     )
 
     with patch(
-        "custom_components.samsung_frame_art_director.curator.MAX_AI_IMAGE_BYTES",
+        "custom_components.frame_curator.curator.MAX_AI_IMAGE_BYTES",
         32,
     ):
         result = await curator.async_process_inbox()
@@ -133,7 +133,7 @@ async def test_sync_library_rejects_excessive_dimensions_before_ai(hass):
     )
 
     with patch(
-        "custom_components.samsung_frame_art_director.curator.MAX_AI_IMAGE_PIXELS",
+        "custom_components.frame_curator.curator.MAX_AI_IMAGE_PIXELS",
         3,
     ):
         result = await curator.async_sync_library()

@@ -9,8 +9,8 @@ from unittest.mock import patch
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.samsung_frame_art_director import share_auth
-from custom_components.samsung_frame_art_director.share_auth import (
+from custom_components.frame_curator import share_auth
+from custom_components.frame_curator.share_auth import (
     ClientKey,
     LastSeen,
     keys_from_options,
@@ -111,7 +111,7 @@ async def test_last_seen_touch_and_persist(hass, hass_storage):
     first = seen.get("abc")
     assert first is not None
     assert dt_util.parse_datetime(first).tzinfo is not None
-    key = "samsung_frame_art_director.client_last_seen"
+    key = "frame_curator.client_last_seen"
     assert key not in hass_storage
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
     await hass.async_block_till_done()

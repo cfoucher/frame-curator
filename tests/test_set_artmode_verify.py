@@ -14,14 +14,14 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.samsung_frame_art_director import api, async_apply_artmode
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator import api, async_apply_artmode
+from custom_components.frame_curator.api import (
     TV_ASLEEP_MESSAGE,
     SamsungFrameClient,
     TvAsleepError,
 )
 
-PKG = "custom_components.samsung_frame_art_director"
+PKG = "custom_components.frame_curator"
 
 
 @pytest.fixture(autouse=True)
@@ -133,7 +133,7 @@ async def test_without_verify_the_old_silent_behaviour_is_kept(hass):
 
 @pytest.fixture(autouse=True)
 def short_retries():
-    from custom_components.samsung_frame_art_director import art_mode_on
+    from custom_components.frame_curator import art_mode_on
 
     with (
         patch.object(art_mode_on, "ART_ON_RETRY_SECONDS", 0.05),
@@ -177,7 +177,7 @@ async def test_apply_can_skip_the_wake_on_lan_already_sent(hass):
 
 
 async def test_send_wake_on_lan_sends_the_packet_to_the_subnet_broadcast(hass):
-    from custom_components.samsung_frame_art_director import async_send_wake_on_lan
+    from custom_components.frame_curator import async_send_wake_on_lan
 
     client = _mock_client()
     opts = {"use_wol_before_on": True, "mac_address": "aa:bb:cc:dd:ee:ff"}
@@ -221,7 +221,7 @@ async def test_apply_power_key_reports_a_tv_that_did_not_answer(hass):
 
 
 async def _call_action(hass, client, enabled=True, options=None):
-    from custom_components.samsung_frame_art_director import async_setup
+    from custom_components.frame_curator import async_setup
 
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await async_setup(hass, {})
@@ -233,7 +233,7 @@ async def _call_action(hass, client, enabled=True, options=None):
     with patch(f"{PKG}.async_resolve_action_targets", AsyncMock(return_value=[target])):
         try:
             await hass.services.async_call(
-                "samsung_frame_art_director", "set_artmode", {"enabled": enabled}, blocking=True
+                "frame_curator", "set_artmode", {"enabled": enabled}, blocking=True
             )
         finally:
             kick.assert_called_once()
@@ -247,7 +247,7 @@ async def test_the_action_asks_for_a_verified_result(hass):
 
 async def test_the_action_joins_the_frames_single_sequence(hass):
     """Review fix: set_artmode(true) shares the switch's sequence per client."""
-    from custom_components.samsung_frame_art_director import art_mode_on, async_setup
+    from custom_components.frame_curator import art_mode_on, async_setup
 
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await async_setup(hass, {})
@@ -259,7 +259,7 @@ async def test_the_action_joins_the_frames_single_sequence(hass):
         patch.object(art_mode_on, "async_turn_art_mode_on", sequence),
     ):
         await hass.services.async_call(
-            "samsung_frame_art_director", "set_artmode", {"enabled": True}, blocking=True
+            "frame_curator", "set_artmode", {"enabled": True}, blocking=True
         )
     assert sequence.await_args.kwargs["runtime"] is runtime
 

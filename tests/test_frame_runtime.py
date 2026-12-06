@@ -17,27 +17,27 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.exceptions import ConnectionFailure
 from websocket import WebSocketConnectionClosedException, WebSocketTimeoutException
 
-import custom_components.samsung_frame_art_director as api_init
-from custom_components.samsung_frame_art_director import frame_store
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.frame_runtime import (
+import custom_components.frame_curator as api_init
+from custom_components.frame_curator import frame_store
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frame_runtime import (
     TICK_DONE,
     TICK_GATED,
     TICK_UNKNOWN,
     FrameRuntime,
 )
-from custom_components.samsung_frame_art_director.library_runtime import LibraryRuntime
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.replica import (
+from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.replica import (
     ApplyResult,
     ensure_replica_schema,
 )
-from custom_components.samsung_frame_art_director.rules import ERROR_EMPTY
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
-from custom_components.samsung_frame_art_director.share_client import SourceError
-from custom_components.samsung_frame_art_director.windows import WindowConfig
+from custom_components.frame_curator.rules import ERROR_EMPTY
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.share_client import SourceError
+from custom_components.frame_curator.windows import WindowConfig
 
 ROWS = [
     # name, tags, processed_at
@@ -634,7 +634,7 @@ async def test_playlist_view_is_a_copy(hass, frame):
 async def test_frame_setup_loads_playlist_before_registering(hass, tmp_path, library_loaded):
     entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local", "token": "SAVED"})
     entry.add_to_hass(hass)
-    db_path = tmp_path / "samsung_frame_director" / f"art_library_{entry.entry_id}.db"
+    db_path = tmp_path / "frame_curator" / f"art_library_{entry.entry_id}.db"
     db_path.parent.mkdir(parents=True)
     with closing(sqlite3.connect(db_path)) as conn, conn:
         frame_store.ensure_frame_schema(conn)
@@ -652,12 +652,12 @@ async def test_frame_setup_loads_playlist_before_registering(hass, tmp_path, lib
     with (
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):
@@ -892,7 +892,7 @@ async def test_reconcile_clears_rows_missing_from_the_tv(hass, tmp_path):
 
 # -- Auto Shuffle (2.0.2) -----------------------------------------------------
 
-from custom_components.samsung_frame_art_director.playlist import (  # noqa: E402
+from custom_components.frame_curator.playlist import (  # noqa: E402
     reshuffle_for_wrap,
 )
 
@@ -1011,7 +1011,7 @@ async def test_wrap_reshuffle_keeps_new_order_when_the_skip_walk_lands_later(has
 
 # -- smart crop: the upload fingerprint (2.0.4) -----------------------------------
 
-from custom_components.samsung_frame_art_director import crop as crop_mod  # noqa: E402
+from custom_components.frame_curator import crop as crop_mod  # noqa: E402
 
 NARROW_FOCUS = {"box": [0.3, 0.0, 0.7, 0.7], "source": "ai"}
 
@@ -1201,7 +1201,7 @@ async def test_legacy_current_upload_passes_accept_legacy(hass, frame, tv, libra
 
 async def test_uploads_read_the_replica_in_one_query_without_schema_work(hass, frame, tv, replica_path):
     """_uploaded() runs on every display and plan: no schema step, no per-row reads."""
-    from custom_components.samsung_frame_art_director import replica as replica_mod
+    from custom_components.frame_curator import replica as replica_mod
 
     tv.resize_mode = "smart"
     for name in ("a.jpg", "b.jpg", "c.jpg"):
@@ -1216,7 +1216,7 @@ async def test_uploads_read_the_replica_in_one_query_without_schema_work(hass, f
 
 
 def test_replica_rows_by_name_batches(tmp_path):
-    from custom_components.samsung_frame_art_director import replica as replica_mod
+    from custom_components.frame_curator import replica as replica_mod
 
     with closing(sqlite3.connect(tmp_path / "r.db")) as conn:
         replica_mod.ensure_replica_schema(conn)

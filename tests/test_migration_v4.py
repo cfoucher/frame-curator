@@ -19,8 +19,8 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import async_migrate_entry, frame_store, migration
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator import async_migrate_entry, frame_store, migration
+from custom_components.frame_curator.const import (
     CONF_CLIENT_KEYS,
     CONF_INTERNAL_KEY,
     CONF_KIND,
@@ -32,20 +32,20 @@ from custom_components.samsung_frame_art_director.const import (
     KIND_LIBRARY,
     ROLE_PRIMARY,
 )
-from custom_components.samsung_frame_art_director.library_db import ensure_library_schema
-from custom_components.samsung_frame_art_director.migration import (
+from custom_components.frame_curator.library_db import ensure_library_schema
+from custom_components.frame_curator.migration import (
     CONF_MIGRATE_FRAME_DATA,
     CONF_PENDING_LIBRARY,
     MigrationReport,
     async_migrate_frame_data,
     migrate_frame_data,
 )
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.roles import library_entry
-from custom_components.samsung_frame_art_director.share_auth import keys_from_options, verify
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.roles import library_entry
+from custom_components.frame_curator.share_auth import keys_from_options, verify
 
-PKG = "custom_components.samsung_frame_art_director"
-LOOPBACK = "http://127.0.0.1:8123/api/samsung_frame_art_director/share/library"
+PKG = "custom_components.frame_curator"
+LOOPBACK = "http://127.0.0.1:8123/api/frame_curator/share/library"
 
 ROWS = 50
 MARKED = 45

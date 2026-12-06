@@ -90,7 +90,7 @@ One important discrepancy exists: current `media_player.async_turn_off` still pr
 
 ## Fit with this repository
 
-The repository currently describes the TV boundary as exclusively WebSocket-based and owns one `SamsungFrameClient` per loaded config entry. Blocking Samsung calls are contained off-loop, target resolution is centralized, saved authentication failures already feed Home Assistant reauthentication, and the reconfigure flow currently handles host/name only. [Architecture](../../ARCHITECTURE.md), [`runtime.py`](../../custom_components/samsung_frame_art_director/runtime.py), [`targets.py`](../../custom_components/samsung_frame_art_director/targets.py), [`config_flow.py`](../../custom_components/samsung_frame_art_director/config_flow.py)
+The repository currently describes the TV boundary as exclusively WebSocket-based and owns one `SamsungFrameClient` per loaded config entry. Blocking Samsung calls are contained off-loop, target resolution is centralized, saved authentication failures already feed Home Assistant reauthentication, and the reconfigure flow currently handles host/name only. [Architecture](../../ARCHITECTURE.md), [`runtime.py`](../../custom_components/frame_curator/runtime.py), [`targets.py`](../../custom_components/frame_curator/targets.py), [`config_flow.py`](../../custom_components/frame_curator/config_flow.py)
 
 Adding IP Control therefore requires an explicit second TV boundary in the architecture, not hidden logic inside the Art WebSocket methods. The IP token must be named and persisted separately from the existing WebSocket token.
 

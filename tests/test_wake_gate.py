@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     DeviceUnavailableError,
     SamsungFrameClient,
 )
@@ -25,10 +25,10 @@ def client(hass):
 
 async def test_wait_requires_two_ready_probes(client, monkeypatch):
     monkeypatch.setattr(
-        "custom_components.samsung_frame_art_director.api.WAKE_SETTLE_SECONDS", 0
+        "custom_components.frame_curator.api.WAKE_SETTLE_SECONDS", 0
     )
     monkeypatch.setattr(
-        "custom_components.samsung_frame_art_director.api.WAKE_POLL_SECONDS", 0
+        "custom_components.frame_curator.api.WAKE_POLL_SECONDS", 0
     )
     sequence = [True, False, True, True]
 
@@ -42,7 +42,7 @@ async def test_wait_requires_two_ready_probes(client, monkeypatch):
 
 async def test_wait_raises_after_deadline(client, monkeypatch):
     monkeypatch.setattr(client, "_async_rest_ready", AsyncMock(return_value=False))
-    monkeypatch.setattr("custom_components.samsung_frame_art_director.api.WAKE_WAIT_SECONDS", 0)
+    monkeypatch.setattr("custom_components.frame_curator.api.WAKE_WAIT_SECONDS", 0)
     with pytest.raises(DeviceUnavailableError):
         await client._async_wait_for_awake_tv(8002)
 

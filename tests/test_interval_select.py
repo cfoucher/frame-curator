@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 import pytest
 
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.const import (
     CONF_SLIDESHOW_INTERVAL,
 )
-from custom_components.samsung_frame_art_director.select import (
+from custom_components.frame_curator.select import (
     SamsungFrameSlideshowIntervalSelect,
 )
 

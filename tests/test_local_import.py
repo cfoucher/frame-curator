@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import async_setup
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.curator import ContentCurator
+from custom_components.frame_curator import async_setup
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.curator import ContentCurator
 
 
 async def test_tagging_action_uses_selected_entry_and_reports_result(hass):
@@ -16,13 +16,13 @@ async def test_tagging_action_uses_selected_entry_and_reports_result(hass):
     await async_setup(hass, {})
     target = SimpleNamespace(entry=object(), runtime=SimpleNamespace(client=object()))
     with (
-        patch("custom_components.samsung_frame_art_director.async_resolve_action_targets",
+        patch("custom_components.frame_curator.async_resolve_action_targets",
               new_callable=AsyncMock, return_value=[target]),
-        patch("custom_components.samsung_frame_art_director.curator.ContentCurator") as curator,
+        patch("custom_components.frame_curator.curator.ContentCurator") as curator,
         patch("homeassistant.components.persistent_notification.async_create") as notify,
     ):
         curator.return_value.async_tag_untagged = AsyncMock(return_value={"tagged": 2, "skipped": 0})
-        await hass.services.async_call("samsung_frame_art_director", "tag_untagged", {}, blocking=True)
+        await hass.services.async_call("frame_curator", "tag_untagged", {}, blocking=True)
         curator.assert_called_once_with(hass, target.entry, target.runtime.client)
         assert "2 tagged" in notify.call_args.args[1]
 
@@ -46,7 +46,7 @@ async def test_local_import_then_tag_preserves_favorites_and_existing_tags(hass,
     curator, api, inbox, library = await prepare(hass, tmp_path)
     image = (inbox if source == "inbox" else library) / "art.png"
     Image.new("RGB", (4, 3)).save(image)
-    with patch("custom_components.samsung_frame_art_director.curator.create_analyzer") as create:
+    with patch("custom_components.frame_curator.curator.create_analyzer") as create:
         result = await (curator.async_process_inbox() if source == "inbox" else curator.async_sync_library())
         create.assert_not_called()
     assert result.get("count", result.get("added")) == 1

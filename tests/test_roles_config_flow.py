@@ -12,8 +12,8 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import async_setup, async_setup_entry
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator import async_setup, async_setup_entry
+from custom_components.frame_curator.const import (
     CONF_CLIENT_KEYS,
     CONF_INTERNAL_KEY,
     CONF_KIND,
@@ -26,9 +26,9 @@ from custom_components.samsung_frame_art_director.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from custom_components.samsung_frame_art_director.curator import ContentCurator
-from custom_components.samsung_frame_art_director.library_runtime import loopback_url
-from custom_components.samsung_frame_art_director.share_auth import (
+from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.library_runtime import loopback_url
+from custom_components.frame_curator.share_auth import (
     LastSeen,
     keys_from_options,
     keys_to_options,
@@ -36,8 +36,8 @@ from custom_components.samsung_frame_art_director.share_auth import (
     verify,
 )
 
-SHARE = "/api/samsung_frame_art_director/share/library"
-_SETUP = "custom_components.samsung_frame_art_director.async_setup_entry"
+SHARE = "/api/frame_curator/share/library"
+_SETUP = "custom_components.frame_curator.async_setup_entry"
 
 
 def _library_entry(role=ROLE_PRIMARY, options=None, data=None) -> MockConfigEntry:
@@ -445,7 +445,7 @@ async def test_primary_only_services_rejected_on_client(hass, service):
 
 
 async def test_frame_targets_exclude_the_library_entry(hass):
-    from custom_components.samsung_frame_art_director.targets import loaded_frame_targets
+    from custom_components.frame_curator.targets import loaded_frame_targets
 
     library = _library_entry()
     library.add_to_hass(hass)

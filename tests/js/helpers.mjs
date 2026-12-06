@@ -10,10 +10,10 @@ import { readFileSync } from "node:fs";
 // FAB_CARD_PATH runs the tests against another copy of the card (for
 // example main's, to reproduce a bug before the fix).
 export const CARD_PATH = process.env.FAB_CARD_PATH || new URL(
-  "../../custom_components/samsung_frame_art_director/www/frame-art-browser.js",
+  "../../custom_components/frame_curator/www/frame-curator-card.js",
   import.meta.url,
 );
-export const DOMAIN = "samsung_frame_art_director";
+export const DOMAIN = "frame_curator";
 
 class FakeNode {
   constructor() {
@@ -98,7 +98,7 @@ export function loadCard({ storage = makeStorage(), globals = {} } = {}) {
     ...globals,
   };
   const names = Object.keys(env);
-  const factory = new Function(...names, `${source}\n;return FrameArtBrowser;`);
+  const factory = new Function(...names, `${source}\n;return FrameCuratorCard;`);
   const Card = factory(...names.map((name) => env[name]));
   return { Card, env, defined, storage };
 }
@@ -271,7 +271,7 @@ export function serviceCalls(hass, domain, name) {
 export async function mountCard(hass, config = {}, options = {}) {
   const loaded = loadCard(options);
   const card = new loaded.Card();
-  card.setConfig({ type: "custom:frame-art-browser", ...config });
+  card.setConfig({ type: "custom:frame-curator-card", ...config });
   card.hass = hass;
   card.connectedCallback();
   await flush();

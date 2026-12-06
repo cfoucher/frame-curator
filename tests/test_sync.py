@@ -15,31 +15,31 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.library_db import (
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.library_db import (
     ensure_revision_schema,
 )
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.replica import (
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.replica import (
     all_rows,
     apply_changes,
     ensure_replica_schema,
     replica_state,
 )
-from custom_components.samsung_frame_art_director.share_client import (
+from custom_components.frame_curator.share_client import (
     ShareClient,
     SourceError,
 )
-from custom_components.samsung_frame_art_director.sync import (
+from custom_components.frame_curator.sync import (
     SIGNAL_SYNC_STATUS,
     LibrarySync,
     RevisionWatcher,
     SyncStatus,
 )
-from custom_components.samsung_frame_art_director.windows import WindowConfig
+from custom_components.frame_curator.windows import WindowConfig
 
 BASE = "https://frameart.example.test"
-PREFIX = f"{BASE}/api/samsung_frame_art_director/share"
+PREFIX = f"{BASE}/api/frame_curator/share"
 
 
 def _data(name: str) -> bytes:
@@ -152,7 +152,7 @@ async def test_first_run_full_then_delta(hass, tmp_path):
     sync, cache, replica = _sync(hass, tmp_path, client, [frame])
     seen: list[SyncStatus] = []
     async_dispatcher_connect(hass, SIGNAL_SYNC_STATUS, seen.append)
-    assert SIGNAL_SYNC_STATUS == "samsung_frame_art_director_sync_status"
+    assert SIGNAL_SYNC_STATUS == "frame_curator_sync_status"
 
     status = await sync.run()
     await hass.async_block_till_done()

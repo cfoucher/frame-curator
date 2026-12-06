@@ -19,28 +19,28 @@ import pytest
 from homeassistant.setup import async_setup_component
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     curator,
     file_access,
     index,
     media_source,
     share_api,
 )
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     image as image_platform,
 )
-from custom_components.samsung_frame_art_director.ai import detect_image_mime
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.library_db import ensure_revision_schema
-from custom_components.samsung_frame_art_director.share_api import (
+from custom_components.frame_curator.ai import detect_image_mime
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.library_db import ensure_revision_schema
+from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     ShareContext,
     register_share_views,
 )
-from custom_components.samsung_frame_art_director.share_auth import new_key
-from custom_components.samsung_frame_art_director.share_client import ShareClient
+from custom_components.frame_curator.share_auth import new_key
+from custom_components.frame_curator.share_client import ShareClient
 
 
 def _pillow_writes(fmt: str) -> bool:

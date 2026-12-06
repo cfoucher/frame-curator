@@ -13,8 +13,8 @@ import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-import custom_components.samsung_frame_art_director as api_init
-from custom_components.samsung_frame_art_director import (
+import custom_components.frame_curator as api_init
+from custom_components.frame_curator import (
     button,
     frame_store,
     image,
@@ -25,23 +25,23 @@ from custom_components.samsung_frame_art_director import (
     switch,
     text,
 )
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     TV_ASLEEP_MESSAGE,
     AuthenticationRejectedError,
     DeviceUnavailableError,
     SamsungFrameClient,
     TvAsleepError,
 )
-from custom_components.samsung_frame_art_director.cache import FrameCache
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.frame_runtime import (
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frame_runtime import (
     TICK_GATED,
     FrameRuntime,
 )
-from custom_components.samsung_frame_art_director.library_runtime import LibraryRuntime
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.replica import ensure_replica_schema
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.replica import ensure_replica_schema
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
 
 def test_asleep_message_is_the_card_text():
@@ -97,9 +97,9 @@ def _client(**connect):
 def _setup_patches(hass, tmp_path, client):
     return (
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
-        patch("custom_components.samsung_frame_art_director.api.SamsungFrameClient", return_value=client),
+        patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=client),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch("custom_components.samsung_frame_art_director._reload_slideshow_timer", AsyncMock()),
+        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
         patch.object(api_init, "TV_PROBE_SECONDS", 0.05),
         patch.object(api_init, "TV_RECONNECT_DELAYS", (0.01,)),
     )
@@ -203,7 +203,7 @@ def test_reconnect_backoff_is_capped_near_a_minute():
 async def test_short_retries_never_open_a_websocket_on_an_asleep_tv(hass, monkeypatch):
     """The REST wake gate runs before any socket, so frequent retries cannot
     put the 'Allow this device?' dialog on a TV that is asleep."""
-    from custom_components.samsung_frame_art_director import api
+    from custom_components.frame_curator import api
 
     monkeypatch.setattr(api, "WAKE_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(api, "WAKE_POLL_SECONDS", 0.01)
@@ -275,7 +275,7 @@ async def test_kick_restarts_a_finished_loop_but_not_after_a_rejection(hass, tmp
 
 
 async def test_reset_button_and_set_artmode_kick_the_loop(hass, tmp_path):
-    from custom_components.samsung_frame_art_director import button
+    from custom_components.frame_curator import button
 
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await api_init.async_setup(hass, {})

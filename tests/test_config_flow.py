@@ -9,24 +9,24 @@ from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.bridge import PairResult
-from custom_components.samsung_frame_art_director.const import DOMAIN, RESULT_SUCCESS
-from custom_components.samsung_frame_art_director.ip_control import (
+from custom_components.frame_curator.bridge import PairResult
+from custom_components.frame_curator.const import DOMAIN, RESULT_SUCCESS
+from custom_components.frame_curator.ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
     IPControlTransportError,
     IPControlUnavailableError,
 )
 
-_CF = "custom_components.samsung_frame_art_director.config_flow"
+_CF = "custom_components.frame_curator.config_flow"
 
 
 @pytest.mark.parametrize(
     "path",
     [
-        Path("custom_components/samsung_frame_art_director/strings.json"),
+        Path("custom_components/frame_curator/strings.json"),
         Path(
-            "custom_components/samsung_frame_art_director/translations/en.json"
+            "custom_components/frame_curator/translations/en.json"
         ),
     ],
 )
@@ -37,9 +37,9 @@ def test_flow_title_does_not_require_runtime_placeholders(path):
 
 
 _ALL_STRINGS = [
-    Path("custom_components/samsung_frame_art_director/strings.json"),
-    Path("custom_components/samsung_frame_art_director/translations/en.json"),
-    Path("custom_components/samsung_frame_art_director/translations/de.json"),
+    Path("custom_components/frame_curator/strings.json"),
+    Path("custom_components/frame_curator/translations/en.json"),
+    Path("custom_components/frame_curator/translations/de.json"),
 ]
 
 
@@ -48,7 +48,9 @@ def test_strings_use_the_product_name_and_a_source_error(path):
     strings = json.loads(path.read_text(encoding="utf-8"))
     assert strings["config"]["flow_title"] == "Frame Curator"
     assert "Frame Curator" in strings["config"]["step"]["discovery_confirm"]["description"]
-    assert "Art Director" not in path.read_text(encoding="utf-8")
+    # The old product name appears only in the 3.0 adoption label (A11 in test_rename.py).
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert not [line for line in lines if "Art" " Director" in line and '"adopt_legacy_library"' not in line]
     # The library client step reports an unreachable primary, not a TV
     # ("primary" in English, "Primärsystem" in German).
     for section in ("config", "options"):
@@ -83,7 +85,9 @@ async def _start_frame_flow(hass):
     )
 
 
-async def test_user_flow_success(hass):
+async def test_user_flow_success(hass, tmp_path):
+    # Its own config dir: 2.x frame databases there would add the adoption step.
+    hass.config.config_dir = str(tmp_path)
     _add_library(hass)
     with patch(
         f"{_CF}.async_probe_device_info",
@@ -92,7 +96,7 @@ async def test_user_flow_success(hass):
         f"{_CF}.async_try_connect",
         AsyncMock(return_value=PairResult(RESULT_SUCCESS, token="TOK")),
     ), patch(
-        "custom_components.samsung_frame_art_director.async_setup_entry",
+        "custom_components.frame_curator.async_setup_entry",
         return_value=True,
     ), patch(
         f"{_CF}.async_pair_ip_control",
@@ -288,7 +292,7 @@ async def test_ip_control_connection_refusal_falls_back_then_shows_specific_erro
     entry.add_to_hass(hass)
 
     with patch(
-        "custom_components.samsung_frame_art_director.ip_control.http.client.HTTPSConnection",
+        "custom_components.frame_curator.ip_control.http.client.HTTPSConnection",
         side_effect=ConnectionRefusedError,
     ) as connection:
         result = await hass.config_entries.flow.async_init(

@@ -56,7 +56,7 @@ async function cards(model, count = 1) {
   const made = [];
   for (let i = 0; i < count; i += 1) {
     const card = new loaded.Card();
-    card.setConfig({ type: "custom:frame-art-browser" });
+    card.setConfig({ type: "custom:frame-curator-card" });
     card.hass = hass;
     card.connectedCallback();
     made.push(card);

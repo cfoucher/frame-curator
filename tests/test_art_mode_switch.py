@@ -12,15 +12,15 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import art_mode_on, switch
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator import art_mode_on, switch
+from custom_components.frame_curator.api import (
     TV_ASLEEP_MESSAGE,
     DeviceUnavailableError,
     TvAsleepError,
 )
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.media_player import ensure_art_coordinator
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.media_player import ensure_art_coordinator
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
 
 @pytest.fixture
@@ -132,7 +132,7 @@ async def test_a_wake_path_keeps_the_switch_available_while_asleep(art, options)
     assert entity.available is True
 
 
-PKG = "custom_components.samsung_frame_art_director"
+PKG = "custom_components.frame_curator"
 
 
 @pytest.fixture(autouse=True)

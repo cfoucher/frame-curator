@@ -6,9 +6,9 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 
-from custom_components.samsung_frame_art_director import frame_store
-from custom_components.samsung_frame_art_director.index import build_index_data
-from custom_components.samsung_frame_art_director.replica import apply_changes, ensure_replica_schema
+from custom_components.frame_curator import frame_store
+from custom_components.frame_curator.index import build_index_data
+from custom_components.frame_curator.replica import apply_changes, ensure_replica_schema
 
 
 def _replica(path):
