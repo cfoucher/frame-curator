@@ -18,14 +18,24 @@ body:
     id: ha_version
     attributes:
       label: Home Assistant version
-      placeholder: "e.g. 2025.5.0"
+      placeholder: "e.g. 2026.11.0"
     validations:
       required: true
   - type: input
     id: integration_version
     attributes:
-      label: Integration version
-      placeholder: "e.g. 1.11.0 (shown in HACS or the integration details)"
+      label: Frame Curator version
+      placeholder: "e.g. 2.1.3 (shown in the Marketplace or the integration details)"
+    validations:
+      required: true
+  - type: dropdown
+    id: library_role
+    attributes:
+      label: Library role of this Home Assistant
+      options:
+        - Primary
+        - Client
+        - Not set up yet
     validations:
       required: true
   - type: textarea
