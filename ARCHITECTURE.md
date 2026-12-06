@@ -14,7 +14,7 @@ fallback logic, read [The resilience layer](#7-the-resilience-layer).
 ## 1. What this is
 
 A [Home Assistant](https://www.home-assistant.io/) **custom integration**
-(domain: `samsung_frame_art_director`) that manages **Art Mode** on a Samsung
+(domain: `frame_curator`) that manages **Art Mode** on a Samsung
 The Frame TV. It is installable from the Home Assistant Marketplace (HACS
 before Home Assistant 2026.11) as a custom repository. The display name is
 **Frame Curator**; the domain stays the forked project's.
@@ -49,7 +49,7 @@ Core capabilities:
   integration's own uploads it no longer needs.
 - A flat JSON **export** of the tags and a restore from it.
 - Request explicit IP Control panel power-on, power-off, or reboot after pairing.
-- A bundled dashboard card (`custom:frame-art-browser`) pinned to one frame.
+- A bundled dashboard card (`custom:frame-curator-card`) pinned to one frame.
 
 ---
 
@@ -94,7 +94,7 @@ Three external boundaries dominate the design:
    that channel is intentionally opened without the remote-control token and
    closed before the parent TV client.
 2. **The share API** — `HomeAssistantView`s under
-   `/api/samsung_frame_art_director/share/` with `requires_auth = False` and
+   `/api/frame_curator/share/` with `requires_auth = False` and
    their own bearer-key check. Clients reach it through a reverse proxy that
    exposes only that prefix.
 3. **The AI provider** — Gemini (default), OpenAI, or Anthropic, reached over
@@ -106,7 +106,7 @@ Three external boundaries dominate the design:
 ## 3. Repository layout
 
 ```
-custom_components/samsung_frame_art_director/
+custom_components/frame_curator/
 ├── __init__.py        # Setup, teardown, service & WS-API registration, slideshow timer
 ├── roles.py           # Which entry is the library (kind/role) and which are frames
 ├── library_runtime.py # Library entry runtime: replica, cache, sync, primary duties
@@ -134,7 +134,7 @@ custom_components/samsung_frame_art_director/
 ├── rules.py           # Rule grammar: "a+b-c, favorites"
 ├── index.py           # Card index WS commands + local thumbnail/image views
 ├── frontend.py        # Serves the card and registers its Lovelace resource
-├── www/               # The dashboard card (frame-art-browser.js)
+├── www/               # The dashboard card (frame-curator-card.js)
 ├── migration.py       # Entry migration v2/v3 → v4 and the one-time frame data move
 ├── repairs.py         # "Apply the rule now" repair flow after migration
 ├── api.py             # SamsungFrameClient: the core TV facade + per-frame SQLite access
@@ -367,7 +367,7 @@ interval/enabled, windows, matte style/color, gallery page) are marked
 
 ## 5. Data model (SQLite)
 
-All databases live in `<config>/samsung_frame_director/`.
+All databases live in `<config>/frame_curator/`.
 
 | File | Where | Tables | Written by |
 |---|---|---|---|
@@ -723,9 +723,9 @@ deliberately does **not** register entity-platform services for the same names
 (it would double-register and diverge); it only implements the native
 `turn_on`/`turn_off` Art-Mode toggle, the same path as the Art Mode switch (2.1.5).
 
-The dashboard card (`www/frame-art-browser.js`) reads one frame's index over
-the **WebSocket commands** `samsung_frame_art_director/frames` and
-`samsung_frame_art_director/index` (`index.py`); each card is pinned to one
+The dashboard card (`www/frame-curator-card.js`) reads one frame's index over
+the **WebSocket commands** `frame_curator/frames` and
+`frame_curator/index` (`index.py`); each card is pinned to one
 frame with `frame: media_player.<frame>`. It finds the frame's entities through
 the entity registry (`config/entity_registry/get_entries` gives their unique
 IDs, `<entry_id>_<suffix>`) and sets the rule with the `set_rule` action, whose
@@ -794,8 +794,8 @@ the [README](README.md#-actions).
   adds the deps dir to `sys.path` and patches `helper.is_true` for older builds.
 - **Quick sanity check** (no HA required):
   ```bash
-  python3 -m py_compile custom_components/samsung_frame_art_director/*.py
-  python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('custom_components/samsung_frame_art_director/**/*.json', recursive=True)]"
+  python3 -m py_compile custom_components/frame_curator/*.py
+  python3 -c "import json,glob; [json.load(open(f)) for f in glob.glob('custom_components/frame_curator/**/*.json', recursive=True)]"
   ```
 - **Versioning:** semantic versions from `2.0.0`; bump `manifest.json`
   `version` on user-facing changes and tag `vX.Y.Z` to match (see `docs/local/release.md`).
@@ -803,5 +803,5 @@ the [README](README.md#-actions).
   preprocessing, rules, playlists, windows, share auth, sync, export and
   migration; `node --test tests/js/` covers the card. Ruff and pytest run in CI.
 - **Logs are the primary debugging tool** — filter HA logs by
-  `samsung_frame_art_director`. Keep the existing debug breadcrumbs intact.
+  `frame_curator`. Keep the existing debug breadcrumbs intact.
 </content>

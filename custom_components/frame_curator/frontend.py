@@ -1,7 +1,7 @@
 """Serve the dashboard card and register it as a Lovelace resource.
 
-The card ships inside the integration (``www/frame-art-browser.js``) and
-is served from ``/samsung_frame_art_director/frame-art-browser.js``. When
+The card ships inside the integration (``www/frame-curator-card.js``) and
+is served from ``/frame_curator/frame-curator-card.js``. When
 Lovelace keeps its resources in storage, the integration adds the resource
 itself, keeps its ``?v=`` query on the manifest version, and drops the old
 hand-installed ``/local/frameart`` copy. When it cannot (YAML mode, or the
@@ -26,7 +26,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-CARD_FILENAME = "frame-art-browser.js"
+CARD_FILENAME = "frame-curator-card.js"
 CARD_URL_PATH = f"/{DOMAIN}/{CARD_FILENAME}"
 # Not "frontend/": a package there would shadow this module.
 CARD_FILE = Path(__file__).parent / "www" / CARD_FILENAME

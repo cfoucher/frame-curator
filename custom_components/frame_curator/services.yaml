@@ -308,8 +308,8 @@ library_restore:
         text:
     check_db:
       name: "Check database"
-      description: "Database file the export is rebuilt into, for checking before anything replaces the live library. Defaults to samsung_frame_director/restore-check.db in the config folder. Must not be the live database. (Called target before 2.1.5; that name still works but is deprecated.)"
-      example: "/config/samsung_frame_director/restore-check.db"
+      description: "Database file the export is rebuilt into, for checking before anything replaces the live library. Defaults to frame_curator/restore-check.db in the config folder. Must not be the live database. (Called target before 2.1.5; that name still works but is deprecated.)"
+      example: "/config/frame_curator/restore-check.db"
       selector:
         text:
     replace_live:

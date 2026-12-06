@@ -12,11 +12,11 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     DeviceUnavailableError,
     SamsungFrameClient,
 )
-from custom_components.samsung_frame_art_director.file_access import media_identifier
+from custom_components.frame_curator.file_access import media_identifier
 
 
 def _jpeg(width: int, height: int) -> bytes:
@@ -110,7 +110,7 @@ async def test_tracking_canonicalizes_source_off_the_event_loop(hass, tmp_path):
     client = SamsungFrameClient(hass, "1.2.3.4", token="token")
     client.set_db_path(str(tmp_path / "art.db"))
     with patch(
-        "custom_components.samsung_frame_art_director.api."
+        "custom_components.frame_curator.api."
         "_canonical_source_identity",
         side_effect=_record_canonicalization,
     ):
@@ -390,7 +390,7 @@ async def test_upload_selection_timeout_does_not_duplicate_upload(hass, caplog):
     with (
         patch.dict(sys.modules, {"samsungtvws": fake_samsungtvws}),
         patch(
-            "custom_components.samsung_frame_art_director.api.asyncio.wait_for",
+            "custom_components.frame_curator.api.asyncio.wait_for",
             side_effect=short_wait_for,
         ),
     ):
@@ -1093,7 +1093,7 @@ def test_manifest_requires_pypi_samsungtvws():
         (
             Path(__file__).resolve().parents[1]
             / "custom_components"
-            / "samsung_frame_art_director"
+            / "frame_curator"
             / "manifest.json"
         ).read_text(encoding="utf-8")
     )
@@ -1225,7 +1225,7 @@ async def test_library_hides_a_tracked_symlink_that_escapes_allowed_roots(
 
 
 async def test_smart_mode_is_the_default_and_fills_a_narrow_image(hass):
-    from custom_components.samsung_frame_art_director.const import DEFAULT_RESIZE_MODE
+    from custom_components.frame_curator.const import DEFAULT_RESIZE_MODE
 
     assert DEFAULT_RESIZE_MODE == "smart"
     client = SamsungFrameClient(hass, "1.2.3.4")
@@ -1249,7 +1249,7 @@ async def test_smart_mode_is_the_default_and_fills_a_narrow_image(hass):
 
 
 async def test_preprocess_honours_a_given_placement(hass):
-    from custom_components.samsung_frame_art_director.crop import Placement
+    from custom_components.frame_curator.crop import Placement
 
     client = SamsungFrameClient(hass, "1.2.3.4")
     client.set_resize_mode("smart")
@@ -1276,7 +1276,7 @@ def test_unknown_resize_mode_falls_back_to_smart(hass):
 
 async def test_upload_reuses_only_a_copy_with_the_same_crop(hass, tmp_path):
     """2.0.4: a source uploaded with another crop is not reused."""
-    from custom_components.samsung_frame_art_director.api import ArtworkDecodeError
+    from custom_components.frame_curator.api import ArtworkDecodeError
 
     client = SamsungFrameClient(hass, "1.2.3.4")
     client.set_db_path(str(tmp_path / "art_library_x.db"))

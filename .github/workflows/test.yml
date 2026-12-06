@@ -59,7 +59,7 @@ jobs:
       - name: Pytest
         run: >-
           pytest
-          --cov=custom_components.samsung_frame_art_director
+          --cov=custom_components.frame_curator
           --cov-report=term-missing
           --cov-report=xml
           --cov-fail-under=68

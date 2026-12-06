@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator.api import (
     ART_OPERATION_TIMEOUT_SECONDS,
     SamsungFrameClient,
 )

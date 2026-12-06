@@ -8,7 +8,7 @@
 #      living_room_frame (look up media_player.<prefix> under Settings -> Entities).
 #
 # For a second frame, paste the file again into a new dashboard and replace
-# YOUR_FRAME with that frame's prefix. The custom:frame-art-browser card is
+# YOUR_FRAME with that frame's prefix. The custom:frame-curator-card card is
 # pinned to one frame by its `frame:` line; it finds that frame's rule, window
 # and favourite entities by itself.
 #
@@ -92,7 +92,7 @@ views:
         cards:
           - type: heading
             heading: Art Library
-          - type: custom:frame-art-browser
+          - type: custom:frame-curator-card
             frame: media_player.YOUR_FRAME
             title: ""
             grid_options:

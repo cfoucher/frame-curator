@@ -1,5 +1,5 @@
 """Unit tests for pure helpers in const.py (resolve_matte)."""
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.const import (
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
     MATTE_STYLE_NONE,

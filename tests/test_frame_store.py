@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.samsung_frame_art_director.cache import CACHE_DIR, FrameCache
-from custom_components.samsung_frame_art_director.frame_store import (
+from custom_components.frame_curator.cache import CACHE_DIR, FrameCache
+from custom_components.frame_curator.frame_store import (
     ensure_frame_schema,
     favorites,
     get_rule,
@@ -22,7 +22,7 @@ from custom_components.samsung_frame_art_director.frame_store import (
     upload_name,
     uploaded_by_name,
 )
-from custom_components.samsung_frame_art_director.playlist import Playlist
+from custom_components.frame_curator.playlist import Playlist
 
 # Mirrors the art_library table created by api._init_db.
 _ART_LIBRARY = """
@@ -196,7 +196,7 @@ def test_uploaded_by_name_only_on_tv(conn):
 
 
 def test_auto_shuffle_round_trip(conn):
-    from custom_components.samsung_frame_art_director.frame_store import (
+    from custom_components.frame_curator.frame_store import (
         get_auto_shuffle,
         set_auto_shuffle,
     )

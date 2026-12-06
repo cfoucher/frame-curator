@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/samsung_frame_art_director/icon.png" alt="Frame Curator" width="160"/>
+  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/frame_curator/icon.png" alt="Frame Curator" width="160"/>
 </p>
 
 # Frame Curator

@@ -1,4 +1,4 @@
-"""Per-config-entry runtime state for Samsung Frame Art Director."""
+"""Per-config-entry runtime state for Frame Curator."""
 
 from __future__ import annotations
 

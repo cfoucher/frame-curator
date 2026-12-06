@@ -196,7 +196,7 @@ class ContentCurator:
             return (
                 None,
                 "",
-                (f"No {spec.display_name} API key configured. Add it in Settings > Devices > Samsung Frame Art Director > Configure."),
+                (f"No {spec.display_name} API key configured. Add it in Settings > Devices & services > Frame Curator > Frame Curator library > Configure."),
             )
         analyzer, error = create_analyzer(
             spec.key,

@@ -2,7 +2,7 @@
 //
 // Each card is pinned to one frame (`frame: media_player.<frame>`; optional
 // when exactly one frame is loaded). It reads the integration's index over
-// the websocket (`samsung_frame_art_director/index`), sets the rotation rule
+// the websocket (`frame_curator/index`), sets the rotation rule
 // with the `set_rule` action (its response carries the error or the count),
 // and calls the integration's services for favourites and Show now.
 //
@@ -14,7 +14,7 @@
 // carries unique IDs. If that lookup fails, entities on the media player's
 // device are matched by their default entity-ID endings.
 
-const DOMAIN = "samsung_frame_art_director";
+const DOMAIN = "frame_curator";
 
 // Unique-ID suffixes (after "<entry_id>_") of the frame entities the card uses.
 const FRAME_ENTITY_SUFFIXES = [
@@ -66,7 +66,7 @@ const SETTINGS = [
 ];
 const FAV_WORDS = ["favorites", "favourites", "favorite", "favourite", "faves"];
 
-class FrameArtBrowser extends HTMLElement {
+class FrameCuratorCard extends HTMLElement {
   static ALL_VIEW = "all";
   static FAV_VIEW = "fav";
   // Not a possible tag name (tags never contain a NUL).
@@ -140,7 +140,7 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { type: "custom:frame-art-browser" };
+    return { type: "custom:frame-curator-card" };
   }
 
   setConfig(config) {
@@ -308,7 +308,7 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   _visibleIds() {
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) return this._playlist().slice(0, this._visible);
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) return this._playlist().slice(0, this._visible);
     return this._viewItems().slice(0, this._visible).map((item) => item.id);
   }
 
@@ -324,7 +324,7 @@ class FrameArtBrowser extends HTMLElement {
     if (tiles.length !== ids.length) return false;
     const parts = tiles.map((el) => [el, el.querySelector(".thead"), el.querySelector(".tfoot")]);
     if (parts.some(([, head, foot]) => !head || !foot)) return false;
-    const rotation = this._view === FrameArtBrowser.ROTATION_VIEW;
+    const rotation = this._view === FrameCuratorCard.ROTATION_VIEW;
     const frame = this._index.frame || {};
     const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
     const currentName = this._currentName();
@@ -364,7 +364,7 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   _countText() {
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) {
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
       const playlist = this._playlist();
       const frame = (this._index && this._index.frame) || {};
       const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
@@ -400,7 +400,7 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   _cacheKey() {
-    return `frameart.index.v2:${this._frame ? this._frame.entry_id : ""}`;
+    return `frame_curator.index.v2:${this._frame ? this._frame.entry_id : ""}`;
   }
 
   _readCache() {
@@ -634,7 +634,7 @@ class FrameArtBrowser extends HTMLElement {
   _viewItems() {
     if (!this._index || !this._view) return [];
     const items = this._index.items;
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) {
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
       const byId = new Map(items.map((i) => [i.id, i]));
       return this._playlist().map((name) => byId.get(name)).filter(Boolean);
     }
@@ -647,8 +647,8 @@ class FrameArtBrowser extends HTMLElement {
       return memo.list;
     }
     let list;
-    if (this._view === FrameArtBrowser.ALL_VIEW) list = items;
-    else if (this._view === FrameArtBrowser.FAV_VIEW) list = items.filter((i) => i.fav);
+    if (this._view === FrameCuratorCard.ALL_VIEW) list = items;
+    else if (this._view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
     else list = items.filter((i) => i.tags.includes(this._view));
     list = this._sorted(list, sort);
     this._memo = { index: this._index, view: this._view, sort, fav: this._favRev, list };
@@ -671,14 +671,14 @@ class FrameArtBrowser extends HTMLElement {
   // Favorites default to newest; tag views to name order, their old order.
 
   _viewKind(view = this._view) {
-    if (!view || view === FrameArtBrowser.ROTATION_VIEW) return null;
-    if (view === FrameArtBrowser.ALL_VIEW) return "all";
-    if (view === FrameArtBrowser.FAV_VIEW) return "fav";
+    if (!view || view === FrameCuratorCard.ROTATION_VIEW) return null;
+    if (view === FrameCuratorCard.ALL_VIEW) return "all";
+    if (view === FrameCuratorCard.FAV_VIEW) return "fav";
     return "tag";
   }
 
   _sortStoreKey() {
-    return `frameart.sort.v1:${this._frame ? this._frame.entry_id : ""}`;
+    return `frame_curator.sort.v1:${this._frame ? this._frame.entry_id : ""}`;
   }
 
   _sortPrefs() {
@@ -695,13 +695,13 @@ class FrameArtBrowser extends HTMLElement {
     const kind = this._viewKind(view);
     if (!kind) return null;
     const saved = this._sortPrefs()[kind];
-    if (FrameArtBrowser.SORTS.some(([value]) => value === saved)) return saved;
+    if (FrameCuratorCard.SORTS.some(([value]) => value === saved)) return saved;
     return kind === "tag" ? "name" : "newest";
   }
 
   _setSort(value) {
     const kind = this._viewKind();
-    if (!kind || !FrameArtBrowser.SORTS.some(([v]) => v === value)) return;
+    if (!kind || !FrameCuratorCard.SORTS.some(([v]) => v === value)) return;
     const prefs = this._sortPrefs();
     prefs[kind] = value;
     try {
@@ -763,16 +763,16 @@ class FrameArtBrowser extends HTMLElement {
   _sortHtml() {
     const current = this._sortFor();
     if (!current) return "";
-    const options = FrameArtBrowser.SORTS
+    const options = FrameCuratorCard.SORTS
       .map(([value, label]) => `<option value="${this._esc(value)}"${value === current ? " selected" : ""}>${this._esc(label)}</option>`)
       .join("");
     return `<select class="sort" aria-label="Sort" title="Sort">${options}</select>`;
   }
 
   _viewTitle() {
-    if (this._view === FrameArtBrowser.ALL_VIEW) return "All art";
-    if (this._view === FrameArtBrowser.FAV_VIEW) return "Favorites";
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) return "Current rotation";
+    if (this._view === FrameCuratorCard.ALL_VIEW) return "All art";
+    if (this._view === FrameCuratorCard.FAV_VIEW) return "Favorites";
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) return "Current rotation";
     return this._view || "";
   }
 
@@ -855,7 +855,7 @@ class FrameArtBrowser extends HTMLElement {
 
   _asleepFlash() {
     if (!this._tvAsleep()) return false;
-    this._flasher(FrameArtBrowser.TV_ASLEEP, 4000);
+    this._flasher(FrameCuratorCard.TV_ASLEEP, 4000);
     return true;
   }
 
@@ -1436,13 +1436,13 @@ class FrameArtBrowser extends HTMLElement {
   }
 
   _pageTotal() {
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) return this._playlist().length;
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) return this._playlist().length;
     return this._viewItems().length;
   }
 
   _pageTilesHtml(from, to) {
     const onTv = this._onTvSet();
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) {
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
       const frame = this._index && this._index.frame ? this._index.frame : {};
       const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
       const byId = new Map((this._index ? this._index.items : []).map((i) => [i.id, i]));
@@ -1477,7 +1477,7 @@ class FrameArtBrowser extends HTMLElement {
   // the popup holds every item the popup has reached.
   _ensureLoaded(id) {
     if (!this._view || !this._index) return;
-    const pos = this._view === FrameArtBrowser.ROTATION_VIEW
+    const pos = this._view === FrameCuratorCard.ROTATION_VIEW
       ? this._playlist().indexOf(id)
       : this._viewItems().findIndex((item) => item.id === id);
     let guard = 0;
@@ -1616,9 +1616,9 @@ class FrameArtBrowser extends HTMLElement {
       : [];
 
     const pills = [
-      `<button class="chip ${this._view === FrameArtBrowser.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
-      `<button class="chip ${this._view === FrameArtBrowser.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
-      `<button class="chip marker ${this._view === FrameArtBrowser.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
+      `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
+      `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
+      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
@@ -1629,7 +1629,7 @@ class FrameArtBrowser extends HTMLElement {
       .join("");
 
     let panel = "";
-    if (this._view === FrameArtBrowser.ROTATION_VIEW) {
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
       panel = this._playlistPanel();
     } else if (this._view) {
       const items = this._viewItems();
@@ -1883,8 +1883,8 @@ class FrameArtBrowser extends HTMLElement {
         ${this._titleHtml()}<div class="head">
           ${ready ? `<div class="views">${pills}</div>
           ${searchInput}
-          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameArtBrowser.ICON_SETTINGS}</button>
-          <button class="hbtn" data-act="refresh" title="Refresh" aria-label="Refresh">${FrameArtBrowser.ICON_REFRESH}</button>` : ""}
+          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>
+          <button class="hbtn" data-act="refresh" title="Refresh" aria-label="Refresh">${FrameCuratorCard.ICON_REFRESH}</button>` : ""}
         </div>
         ${ready ? `<div class="chips">${tagChips}</div>` : ""}
         ${body}
@@ -2203,24 +2203,24 @@ class FrameArtBrowser extends HTMLElement {
     if (want && !this._customBound) {
       win.addEventListener("ll-custom", this._onCustomBound);
       this._customBound = true;
-      FrameArtBrowser._cards.add(this);
+      FrameCuratorCard._cards.add(this);
     } else if (!want && this._customBound) {
       win.removeEventListener("ll-custom", this._onCustomBound);
       this._customBound = false;
-      FrameArtBrowser._cards.delete(this);
+      FrameCuratorCard._cards.delete(this);
     }
   }
 
   _onCustomAction(event) {
     const detail = event ? event.detail : null;
     const spec = detail && typeof detail === "object" ? detail.frame_curator : null;
-    if (!spec || typeof spec !== "object" || FrameArtBrowser._claimed.has(event)) return;
+    if (!spec || typeof spec !== "object" || FrameCuratorCard._claimed.has(event)) return;
     if (spec.frame) {
       if (spec.frame !== this._frameEntity()) return;
-    } else if (FrameArtBrowser._cards.size !== 1) {
+    } else if (FrameCuratorCard._cards.size !== 1) {
       return; // no frame named and several cards: ambiguous
     }
-    FrameArtBrowser._claimed.add(event); // one popup per tap
+    FrameCuratorCard._claimed.add(event); // one popup per tap
     this._openFromAction(spec.open === undefined || spec.open === null ? "current" : String(spec.open));
   }
 
@@ -2436,7 +2436,7 @@ class FrameArtBrowser extends HTMLElement {
     // dashboard scroll to the top. The window position is saved, put back if
     // a browser resets it, and put back on unlock; the scrollbar gutter stays
     // reserved so nothing shifts.
-    const shared = FrameArtBrowser._scroll;
+    const shared = FrameCuratorCard._scroll;
     const win = typeof window !== "undefined" ? window : null;
     const html = typeof document !== "undefined" ? document.documentElement : null;
     const scrollY = () => (win && Number.isFinite(win.scrollY) ? win.scrollY : null);
@@ -2557,14 +2557,14 @@ class FrameArtBrowser extends HTMLElement {
         this._applyError = "";
         this._applyOk = "";
       }
-      if (act === "all") { this._view = FrameArtBrowser.ALL_VIEW; this._visible = this._config.page_size; this._render(); return; }
-      if (act === "favs") { this._view = FrameArtBrowser.FAV_VIEW; this._visible = this._config.page_size; this._render(); return; }
+      if (act === "all") { this._view = FrameCuratorCard.ALL_VIEW; this._visible = this._config.page_size; this._render(); return; }
+      if (act === "favs") { this._view = FrameCuratorCard.FAV_VIEW; this._visible = this._config.page_size; this._render(); return; }
       if (act === "rotation") {
         // Open on the page holding the current item.
         const page = this._config.page_size;
         const frame = this._index && this._index.frame;
         const cursor = frame && Number.isInteger(frame.cursor) ? frame.cursor : 0;
-        this._view = FrameArtBrowser.ROTATION_VIEW;
+        this._view = FrameCuratorCard.ROTATION_VIEW;
         this._visible = Math.max(page, Math.ceil((cursor + 1) / page) * page);
         this._render();
         return;
@@ -2719,11 +2719,11 @@ class FrameArtBrowser extends HTMLElement {
   }
 }
 
-customElements.define("frame-art-browser", FrameArtBrowser);
+customElements.define("frame-curator-card", FrameCuratorCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
-  type: "frame-art-browser",
+  type: "frame-curator-card",
   name: "Frame Curator",
   description: "Browse the art library by tag, keep one Frame's favourites, show art now and build its rotation rule.",
   preview: false,

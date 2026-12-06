@@ -6,13 +6,13 @@ import aiohttp
 import pytest
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from custom_components.samsung_frame_art_director.share_client import (
+from custom_components.frame_curator.share_client import (
     ShareClient,
     SourceError,
 )
 
 BASE = "https://frameart.example.test"
-PREFIX = f"{BASE}/api/samsung_frame_art_director/share"
+PREFIX = f"{BASE}/api/frame_curator/share"
 KEY = "s3cret-client-key-value"
 
 

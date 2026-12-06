@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from custom_components.samsung_frame_art_director.playlist import (
+from custom_components.frame_curator.playlist import (
     Playlist,
     advance,
     ahead,
@@ -188,7 +188,7 @@ def test_operations_do_not_mutate_argument():
 
 # -- Auto Shuffle (2.0.2) -----------------------------------------------------
 
-from custom_components.samsung_frame_art_director.playlist import (  # noqa: E402
+from custom_components.frame_curator.playlist import (  # noqa: E402
     reshuffle_for_wrap,
     wraps,
 )

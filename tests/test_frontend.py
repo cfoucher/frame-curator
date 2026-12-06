@@ -9,8 +9,8 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.frontend import (
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frontend import (
     CARD_URL_PATH,
     ISSUE_CARD_RESOURCE_MANUAL,
     LEGACY_CARD_URL_PATH,
@@ -24,7 +24,7 @@ CARD_FILE = (
     / "custom_components"
     / DOMAIN
     / "www"
-    / "frame-art-browser.js"
+    / "frame-curator-card.js"
 )
 
 

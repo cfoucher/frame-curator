@@ -15,15 +15,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.samsung_frame_art_director import art_mode_on
-from custom_components.samsung_frame_art_director.api import (
+from custom_components.frame_curator import art_mode_on
+from custom_components.frame_curator.api import (
     TV_ASLEEP_MESSAGE,
     SamsungFrameClient,
     TvAsleepError,
     TvResetError,
 )
 
-PKG = "custom_components.samsung_frame_art_director"
+PKG = "custom_components.frame_curator"
 WOL = {"use_wol_before_on": True, "mac_address": "d0:c2:4e:31:6b:ba"}
 
 
@@ -213,7 +213,7 @@ async def test_an_asleep_tv_without_wake_on_lan_gets_the_power_key_at_most_once(
 
 
 async def test_concurrent_turn_ons_share_one_sequence(hass, clock):
-    from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+    from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
     client = _with_power_key(_tv(clock, awake_at=5, art_at=20))
     runtime = SamsungFrameRuntimeData(client=client)
@@ -235,7 +235,7 @@ async def test_concurrent_turn_ons_share_one_sequence(hass, clock):
 
 
 async def test_a_joiner_gets_the_running_sequences_failure(hass, clock):
-    from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+    from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
     client = _tv(clock, awake_at=None, art_at=None)
     runtime = SamsungFrameRuntimeData(client=client)
@@ -253,8 +253,8 @@ async def test_a_joiner_gets_the_running_sequences_failure(hass, clock):
 async def test_reset_tv_connection_aborts_the_sequence_for_every_caller(hass):
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-    from custom_components.samsung_frame_art_director import button
-    from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+    from custom_components.frame_curator import button
+    from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
     never = asyncio.Event()
     client = MagicMock()
@@ -266,7 +266,7 @@ async def test_reset_tv_connection_aborts_the_sequence_for_every_caller(hass):
         await never.wait()
 
     client.async_tv_awake = AsyncMock(side_effect=_probe)
-    entry = MockConfigEntry(domain="samsung_frame_art_director", data={"host": "frame.local"}, title="Living")
+    entry = MockConfigEntry(domain="frame_curator", data={"host": "frame.local"}, title="Living")
     entry.runtime_data = SamsungFrameRuntimeData(client=client)
     runtime = entry.runtime_data
     first = asyncio.create_task(art_mode_on.async_turn_art_mode_on(hass, WOL, client, MagicMock(), runtime=runtime))
@@ -341,7 +341,7 @@ def _blocked_on(hass):
     """A frame whose On sequence is stuck in its REST wake probe."""
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-    from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+    from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
     never = asyncio.Event()
     client = MagicMock()
@@ -353,7 +353,7 @@ def _blocked_on(hass):
         await never.wait()
 
     client.async_tv_awake = AsyncMock(side_effect=_probe)
-    entry = MockConfigEntry(domain="samsung_frame_art_director", data={"host": "frame.local"}, options=WOL)
+    entry = MockConfigEntry(domain="frame_curator", data={"host": "frame.local"}, options=WOL)
     entry.runtime_data = SamsungFrameRuntimeData(client=client)
     return entry, client
 
@@ -384,7 +384,7 @@ async def test_art_mode_off_cancels_a_running_on_sequence(hass):
 async def test_the_set_artmode_action_off_cancels_a_running_on_sequence(hass):
     from types import SimpleNamespace
 
-    from custom_components.samsung_frame_art_director import async_setup
+    from custom_components.frame_curator import async_setup
 
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await async_setup(hass, {})
@@ -396,7 +396,7 @@ async def test_the_set_artmode_action_off_cancels_a_running_on_sequence(hass):
     target = SimpleNamespace(runtime=runtime, entry=entry)
     with patch(f"{PKG}.async_resolve_action_targets", AsyncMock(return_value=[target])):
         await hass.services.async_call(
-            "samsung_frame_art_director", "set_artmode", {"enabled": False}, blocking=True
+            "frame_curator", "set_artmode", {"enabled": False}, blocking=True
         )
     assert sequence.cancelled()
     with pytest.raises(TvResetError, match="cancelled by Art Mode off"):
@@ -417,7 +417,7 @@ async def test_reset_still_reports_the_reset(hass):
 
 
 async def test_the_action_retries_an_awake_tv_in_tv_mode(hass, clock):
-    from custom_components.samsung_frame_art_director import async_setup
+    from custom_components.frame_curator import async_setup
 
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await async_setup(hass, {})
@@ -429,7 +429,7 @@ async def test_the_action_retries_an_awake_tv_in_tv_mode(hass, clock):
     )
     with patch(f"{PKG}.async_resolve_action_targets", AsyncMock(return_value=[target])):
         await hass.services.async_call(
-            "samsung_frame_art_director", "set_artmode", {"enabled": True}, blocking=True
+            "frame_curator", "set_artmode", {"enabled": True}, blocking=True
         )
     assert client.set_times[-1] >= 8
     kick.assert_called()

@@ -25,7 +25,7 @@ _LOGGER = logging.getLogger(__name__)
 # The abort handle of the operation whose worker thread is running. Set by
 # the caller before the thread starts; ``asyncio.to_thread`` copies it in.
 CURRENT: contextvars.ContextVar[IoAbort | None] = contextvars.ContextVar(
-    "samsung_frame_io_abort", default=None
+    "frame_curator_io_abort", default=None
 )
 
 

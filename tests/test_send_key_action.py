@@ -7,8 +7,8 @@ import voluptuous as vol
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import async_setup, async_setup_entry
-from custom_components.samsung_frame_art_director.const import DOMAIN
+from custom_components.frame_curator import async_setup, async_setup_entry
+from custom_components.frame_curator.const import DOMAIN
 
 
 @pytest.fixture
@@ -32,12 +32,12 @@ async def send_key_action(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
     ):

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from custom_components.samsung_frame_art_director.playlist import Playlist
-from custom_components.samsung_frame_art_director.windows import (
+from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.windows import (
     TvPlan,
     WindowConfig,
     cache_keep,

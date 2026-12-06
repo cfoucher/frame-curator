@@ -11,11 +11,11 @@ from homeassistant.const import MATCH_ALL
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
-from custom_components.samsung_frame_art_director.sensor import (
+from custom_components.frame_curator.sensor import (
     SamsungFrameLibrarySensor,
     async_setup_entry,
 )
@@ -53,7 +53,7 @@ async def test_library_sensor_ignores_superseded_filter_and_counts_replica(
     add_entities = MagicMock()
 
     with patch(
-        "custom_components.samsung_frame_art_director.sensor.signed_local_url",
+        "custom_components.frame_curator.sensor.signed_local_url",
         return_value="/thumbnail",
     ):
         await async_setup_entry(hass, entry, add_entities)
@@ -91,7 +91,7 @@ def test_large_gallery_stays_live_without_entering_recorder_history():
             "category": "Gallery",
             "tags": ", ".join([f"descriptive-tag-{index}-{tag}" for tag in range(30)]),
             "name": f"descriptive-artwork-name-{index}.png",
-            "thumbnail": f"/api/samsung_frame_art_director/thumbnail/local-{index:08d}?authSig={'x' * 180}",
+            "thumbnail": f"/api/frame_curator/thumbnail/local-{index:08d}?authSig={'x' * 180}",
         }
         for index in range(25)
     ]

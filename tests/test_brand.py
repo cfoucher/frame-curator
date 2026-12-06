@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 ROOT = Path(__file__).parent.parent
-COMPONENT = ROOT / "custom_components" / "samsung_frame_art_director"
+COMPONENT = ROOT / "custom_components" / "frame_curator"
 
 EXPECTED = {
     COMPONENT / "brand" / "icon.png": (256, 256),

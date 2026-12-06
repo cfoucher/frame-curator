@@ -1,4 +1,4 @@
-"""Select platform for Samsung Frame Art Director."""
+"""Select platform for Frame Curator."""
 import logging
 
 from homeassistant.components.select import SelectEntity

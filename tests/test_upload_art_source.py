@@ -7,9 +7,9 @@ import pytest
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import art_mode_on, async_setup, async_setup_entry
-from custom_components.samsung_frame_art_director.api import TvAsleepError
-from custom_components.samsung_frame_art_director.const import DOMAIN
+from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
+from custom_components.frame_curator.api import TvAsleepError
+from custom_components.frame_curator.const import DOMAIN
 
 _DEFAULT_CONTENT_LENGTH = object()
 
@@ -108,12 +108,12 @@ async def upload_service(hass):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.api.SamsungFrameClient",
+            "custom_components.frame_curator.api.SamsungFrameClient",
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.samsung_frame_art_director._reload_slideshow_timer",
+            "custom_components.frame_curator._reload_slideshow_timer",
             AsyncMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
@@ -281,7 +281,7 @@ async def test_upload_art_follows_a_trusted_relative_redirect(hass, upload_servi
             return_value=session,
         ),
         patch(
-            "custom_components.samsung_frame_art_director.asyncio.timeout",
+            "custom_components.frame_curator.asyncio.timeout",
             wraps=asyncio.timeout,
         ) as total_timeout,
     ):
@@ -585,7 +585,7 @@ async def test_power_key_wakes_tv_after_explicit_off_status(hass, upload_service
     upload_service.async_tv_awake = AsyncMock(return_value=False)  # standby
 
     with patch(
-        "custom_components.samsung_frame_art_director.asyncio.sleep",
+        "custom_components.frame_curator.asyncio.sleep",
         AsyncMock(),
     ):
         await hass.services.async_call(

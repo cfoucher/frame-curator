@@ -136,7 +136,7 @@ async def async_setup_entry(
         hass,
         _LOGGER,
         entry,
-        name="samsung_frame_library",
+        name="frame_curator_library",
         update_method=_fetch_library,
         update_interval=dt_util.dt.timedelta(seconds=15),
     )

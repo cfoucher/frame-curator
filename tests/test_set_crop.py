@@ -12,10 +12,10 @@ import pytest
 import voluptuous as vol
 from homeassistant.exceptions import ServiceValidationError
 
-from custom_components.samsung_frame_art_director import async_setup, library_db
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.index import build_index_data
-from custom_components.samsung_frame_art_director.replica import apply_changes, ensure_replica_schema
+from custom_components.frame_curator import async_setup, library_db
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.index import build_index_data
+from custom_components.frame_curator.replica import apply_changes, ensure_replica_schema
 
 AI = {"box": [0.317, 0.0, 0.692, 0.706], "source": "ai", "subject": "heart", "model": "g", "at": "t"}
 

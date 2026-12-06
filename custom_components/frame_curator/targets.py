@@ -75,7 +75,7 @@ async def async_resolve_action_targets(
             return loaded
         if not loaded:
             raise ServiceValidationError(
-                "No loaded Samsung Frame Art Director entity is available"
+                "No loaded Frame Curator frame entity is available"
             )
         raise ServiceValidationError(
             "A target is required when multiple Samsung Frames are loaded"
@@ -105,11 +105,11 @@ async def async_resolve_action_targets(
 
     if invalid:
         raise ServiceValidationError(
-            "Target is not a loaded Samsung Frame Art Director entity: "
+            "Target is not a loaded Frame Curator frame entity: "
             + ", ".join(sorted(invalid))
         )
     if not resolved:
         raise ServiceValidationError(
-            "No loaded Samsung Frame Art Director entity was targeted"
+            "No loaded Frame Curator frame entity was targeted"
         )
     return list(resolved.values())

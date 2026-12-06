@@ -1,7 +1,7 @@
 """The card index and the local thumbnail and image views.
 
 The card reads one index per frame over the websocket command
-``samsung_frame_art_director/index``. It is built from the replica (the
+``frame_curator/index``. It is built from the replica (the
 library part, the same on every frame) and the frame's runtime and DB (the
 frame part), with signed URLs to this box's own views:
 
@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-LOCAL_PATH = "/api/samsung_frame_art_director/local"
+LOCAL_PATH = "/api/frame_curator/local"
 SIGN_EXPIRY = timedelta(hours=12)
 # A token's signed URLs are handed out for at most half the URL lifetime, so
 # every URL a card receives stays valid for at least six hours.
@@ -489,7 +489,7 @@ class LocalThumbView(HomeAssistantView):
     """A library thumbnail from the frame cache, fetched on a miss."""
 
     url = LOCAL_PATH + "/thumb/{name}"
-    name = "api:samsung_frame_art_director:local_thumb"
+    name = "api:frame_curator:local_thumb"
     requires_auth = True
 
     def __init__(self, hass: HomeAssistant) -> None:
@@ -538,7 +538,7 @@ class LocalImageView(HomeAssistantView):
     """A full library image: from the frame cache, else streamed from the source."""
 
     url = LOCAL_PATH + "/image/{name}"
-    name = "api:samsung_frame_art_director:local_image"
+    name = "api:frame_curator:local_image"
     requires_auth = True
 
     def __init__(self, hass: HomeAssistant) -> None:

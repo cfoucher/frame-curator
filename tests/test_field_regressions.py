@@ -11,15 +11,15 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.art import SamsungTVArt
 
-from custom_components.samsung_frame_art_director import (
+from custom_components.frame_curator import (
     _enable_verbose_logging,
     _reload_slideshow_timer,
 )
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.number import SamsungFrameSlideshowInterval
-from custom_components.samsung_frame_art_director.preview_deadline import bound_preview_reads
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.number import SamsungFrameSlideshowInterval
+from custom_components.frame_curator.preview_deadline import bound_preview_reads
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -66,7 +66,7 @@ async def test_slow_preview_cache_starts_when_fetch_finishes(hass):
     client = SamsungFrameClient(hass, "frame.local", "REMOTE")
     with (
         patch.object(client, "_make_tv", return_value=SimpleNamespace(art=lambda: art, close=lambda: None)),
-        patch("custom_components.samsung_frame_art_director.api.monotonic", side_effect=lambda: clock[0]),
+        patch("custom_components.frame_curator.api.monotonic", side_effect=lambda: clock[0]),
     ):
         first = await client.async_get_current_art()
         assert await client.async_get_current_art() == first
@@ -110,7 +110,7 @@ def test_ha_debug_cannot_reenable_credential_payloads(caplog, logger_name, paylo
 
 def test_wrapped_tv_exception_is_safe_in_integration_logs(caplog):
     _enable_verbose_logging()
-    logger = logging.getLogger("custom_components.samsung_frame_art_director.api")
+    logger = logging.getLogger("custom_components.frame_curator.api")
     try:
         raise RuntimeError({"token": "EXCEPTION-SECRET"})
     except RuntimeError:
@@ -146,7 +146,7 @@ async def test_unrelated_tv_events_cannot_hold_preview_lock_indefinitely(hass):
     client = SamsungFrameClient(hass, "frame.local", "REMOTE")
     with (
         patch.object(client, "_make_tv", return_value=SimpleNamespace(art=lambda: art, close=lambda: None)),
-        patch("custom_components.samsung_frame_art_director.preview_deadline.monotonic", side_effect=lambda: clock[0]),
+        patch("custom_components.frame_curator.preview_deadline.monotonic", side_effect=lambda: clock[0]),
     ):
         result = await client.async_get_current_art()
     assert result == {"content_id": "SAM-1", "image": None}
@@ -173,7 +173,7 @@ def test_trickling_thumbnail_bytes_share_one_deadline():
             return result
 
     art = Art()
-    with patch("custom_components.samsung_frame_art_director.preview_deadline.monotonic", side_effect=lambda: clock[0]):
+    with patch("custom_components.frame_curator.preview_deadline.monotonic", side_effect=lambda: clock[0]):
         bound_preview_reads(art, 3)
         assert art._recv_exact(SlowSocket(), 2) == b"xx"
         with pytest.raises(TimeoutError):
@@ -194,7 +194,7 @@ def test_native_sdk_thumbnail_wait_is_bounded_despite_unrelated_events():
     art.connection = socket
     with (
         patch.object(art, "send_command"),
-        patch("custom_components.samsung_frame_art_director.preview_deadline.monotonic", side_effect=lambda: clock[0]),
+        patch("custom_components.frame_curator.preview_deadline.monotonic", side_effect=lambda: clock[0]),
     ):
         bound_preview_reads(art, 3)
         with pytest.raises(TimeoutError):

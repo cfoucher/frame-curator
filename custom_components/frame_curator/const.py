@@ -1,6 +1,6 @@
-"""Constants for Samsung Frame Art Director integration."""
+"""Constants for Frame Curator integration."""
 
-DOMAIN = "samsung_frame_art_director"
+DOMAIN = "frame_curator"
 
 # Integration-specific keys
 CONF_DUID = "duid"
@@ -62,14 +62,14 @@ RESULT_NOT_SUPPORTED = "not_supported"
 RESULT_INVALID_PIN = "invalid_pin"
 
 # Defaults / misc
-CLIENT_NAME = "Home Assistant Art Director"
+CLIENT_NAME = "Frame Curator"
 PAIRING_TOKENS_DIR = "pairing_tokens"
 
 # Optional fields when using encrypted pairing
 CONF_SESSION_ID = "session_id"
 
 # Director/DB paths
-DB_DIR = "samsung_frame_director"
+DB_DIR = "frame_curator"
 DB_FILE = "art_library.db"
 
 # Slideshow constants

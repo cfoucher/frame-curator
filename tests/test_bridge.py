@@ -4,11 +4,11 @@ import sys
 from types import ModuleType
 from unittest.mock import patch
 
-from custom_components.samsung_frame_art_director.bridge import (
+from custom_components.frame_curator.bridge import (
     async_probe_device_info,
     async_try_connect,
 )
-from custom_components.samsung_frame_art_director.const import RESULT_SUCCESS
+from custom_components.frame_curator.const import RESULT_SUCCESS
 
 
 async def test_probe_device_info_uses_rest_without_opening_websocket():

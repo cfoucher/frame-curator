@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from custom_components.samsung_frame_art_director import _send_magic_packet
+from custom_components.frame_curator import _send_magic_packet
 
 
 def test_send_magic_packet_uses_global_and_directed_broadcasts():

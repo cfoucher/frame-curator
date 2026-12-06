@@ -282,7 +282,7 @@
     },
     "card_resource_manual": {
       "title": "Add the Frame Curator card resource by hand",
-      "description": "Frame Curator could not add its dashboard card as a resource, usually because dashboards are in YAML mode. Add this resource as a JavaScript module: {url}. In YAML mode, put it under lovelace: resources: with type: module. Remove any older /local/frameart/frame-art-browser.js resource."
+      "description": "Frame Curator could not add its dashboard card as a resource, usually because dashboards are in YAML mode. Add this resource as a JavaScript module: {url}. In YAML mode, put it under lovelace: resources: with type: module. Remove any older frame-art-browser.js resource."
     },
     "rule_differs": {
       "title": "{frame}: the old rule selects different art than the playlist",
@@ -302,7 +302,7 @@
     },
     "migration_incomplete": {
       "title": "{frame}: playlist migration did not finish",
-      "description": "The migration could not confirm {frame}'s playlist ({reason}: expected {expected} images, read back {got}). The current rotation tags were left in place and nothing was deleted. The frame keeps running and the migration is retried at the next start. If this persists, check the frame database in the samsung_frame_director folder."
+      "description": "The migration could not confirm {frame}'s playlist ({reason}: expected {expected} images, read back {got}). The current rotation tags were left in place and nothing was deleted. The frame keeps running and the migration is retried at the next start. If this persists, check the frame database in the frame_curator folder."
     },
     "library_restore_target_deprecated": {
       "title": "Restore Library From Export: rename target to check_db",

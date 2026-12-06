@@ -19,22 +19,22 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.samsung_frame_art_director import async_setup
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator import async_setup
+from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_ROLE,
     DOMAIN,
     KIND_LIBRARY,
     ROLE_CLIENT,
 )
-from custom_components.samsung_frame_art_director.export import (
+from custom_components.frame_curator.export import (
     ExportScheduler,
     ExportShrunk,
     restore_export,
     sample_diff,
     write_export,
 )
-from custom_components.samsung_frame_art_director.library_db import (
+from custom_components.frame_curator.library_db import (
     changes_since,
     current_epoch,
     max_revision,
@@ -145,7 +145,7 @@ def _install_primary(hass, tmp_path, count: int = 3):
     config.mkdir()
     hass.config.config_dir = str(config)
     library_dir = str(config / "FrameArt" / "library")
-    db = config / "samsung_frame_director" / "art_library.db"
+    db = config / "frame_curator" / "art_library.db"
     db.parent.mkdir()
     _make_db(db, library_dir, count)
     export_dir = config / "FrameArt" / ".export"
@@ -173,7 +173,7 @@ async def test_restore_replace_rotates_epoch(hass, tmp_path):
         DOMAIN, "library_restore", {}, blocking=True, return_response=True
     )
     assert check == {"rows": 3, "target_rows": 3, "sample_diff": []}
-    assert (Path(hass.config.path("samsung_frame_director", "restore-check.db"))).exists()
+    assert (Path(hass.config.path("frame_curator", "restore-check.db"))).exists()
     assert len(_rows(db)) == 2
 
     result = await hass.services.async_call(
@@ -236,7 +236,7 @@ async def test_restore_into_the_named_check_db(hass, tmp_path):
     )
     assert result["target_rows"] == 3
     assert check.exists()
-    assert not Path(hass.config.path("samsung_frame_director", "restore-check.db")).exists()
+    assert not Path(hass.config.path("frame_curator", "restore-check.db")).exists()
     assert ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated") is None
 
 
@@ -276,7 +276,7 @@ async def test_with_both_names_check_db_wins(hass, tmp_path):
 def test_the_restore_field_is_check_db_in_services_and_translations():
     import yaml
 
-    component = Path(__file__).parent.parent / "custom_components" / "samsung_frame_art_director"
+    component = Path(__file__).parent.parent / "custom_components" / "frame_curator"
     services = yaml.safe_load((component / "services.yaml").read_text(encoding="utf-8"))
     fields = services["library_restore"]["fields"]
     assert "check_db" in fields and "target" not in fields
@@ -453,7 +453,7 @@ async def test_restore_holds_curator_lock(hass, tmp_path):
     """replace_live waits for the curator lock; a check-only run does not."""
     import asyncio
 
-    from custom_components.samsung_frame_art_director.curator import _curator_lock
+    from custom_components.frame_curator.curator import _curator_lock
 
     db, export_dir, _library_dir = _install_primary(hass, tmp_path)
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
@@ -489,8 +489,8 @@ async def test_purge_requires_confirm_and_exports_first(hass, tmp_path):
     """On the primary, purge needs confirm_bulk_delete and a successful export first."""
     import os
 
-    from custom_components.samsung_frame_art_director.const import ROLE_PRIMARY
-    from custom_components.samsung_frame_art_director.runtime import (
+    from custom_components.frame_curator.const import ROLE_PRIMARY
+    from custom_components.frame_curator.runtime import (
         SamsungFrameRuntimeData,
     )
 
@@ -562,7 +562,7 @@ async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
     # Fresh: no export at start.
     fresh = latest.stat().st_mtime
     with patch(
-        "custom_components.samsung_frame_art_director.export.write_export"
+        "custom_components.frame_curator.export.write_export"
     ) as write:
         stop = ExportScheduler(hass, primary).async_start()
         await hass.async_block_till_done()
@@ -583,7 +583,7 @@ async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
 
 async def test_unreadable_export_refused(hass, tmp_path):
     """An existing library.json that cannot be parsed is never overwritten silently."""
-    from custom_components.samsung_frame_art_director.export import ExportUnreadable
+    from custom_components.frame_curator.export import ExportUnreadable
 
     db = tmp_path / "art_library.db"
     _make_db(db, "/media/FrameArt/library", count=3)
@@ -614,7 +614,7 @@ async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, freezer
     freezer.move_to(dt_util.now().replace(hour=12, minute=0, second=0, microsecond=0))
     primary = SimpleNamespace(db_path=str(tmp_path / "db"), export_dir=str(tmp_path / "x"))
     with patch(
-        "custom_components.samsung_frame_art_director.export.write_export"
+        "custom_components.frame_curator.export.write_export"
     ) as write:
         scheduler = ExportScheduler(hass, primary)
         unsub = scheduler.async_start()

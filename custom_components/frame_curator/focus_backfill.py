@@ -41,7 +41,7 @@ from .crop import RATIO_TOLERANCE, TARGET_RATIO, no_box_marker, parse_focus
 
 _LOGGER = logging.getLogger(__name__)
 
-SIGNAL_FOCUS_STATUS = "samsung_frame_art_director_focus_status"
+SIGNAL_FOCUS_STATUS = "frame_curator_focus_status"
 REQUEST_INTERVAL = 2.0
 BACKOFF_START = 30.0
 BACKOFF_MAX = 3600.0

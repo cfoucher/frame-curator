@@ -285,7 +285,7 @@
     },
     "card_resource_manual": {
       "title": "Frame-Curator-Karte als Ressource von Hand hinzufügen",
-      "description": "Frame Curator konnte seine Dashboard-Karte nicht als Ressource hinzufügen, meist weil die Dashboards im YAML-Modus laufen. Füge diese Ressource als JavaScript-Modul hinzu: {url}. Im YAML-Modus gehört sie unter lovelace: resources: mit type: module. Entferne eine ältere Ressource /local/frameart/frame-art-browser.js."
+      "description": "Frame Curator konnte seine Dashboard-Karte nicht als Ressource hinzufügen, meist weil die Dashboards im YAML-Modus laufen. Füge diese Ressource als JavaScript-Modul hinzu: {url}. Im YAML-Modus gehört sie unter lovelace: resources: mit type: module. Entferne eine ältere Ressource frame-art-browser.js."
     },
     "rule_differs": {
       "title": "{frame}: Die alte Regel wählt andere Bilder als die Playlist",
@@ -305,7 +305,7 @@
     },
     "migration_incomplete": {
       "title": "{frame}: Playlist-Migration nicht abgeschlossen",
-      "description": "Die Migration konnte die Playlist von {frame} nicht bestätigen ({reason}: erwartet {expected} Bilder, zurückgelesen {got}). Die Tags current rotation blieben erhalten und nichts wurde gelöscht. Der Frame läuft weiter, und die Migration wird beim nächsten Start erneut versucht. Bleibt das bestehen, prüfe die Frame-Datenbank im Ordner samsung_frame_director."
+      "description": "Die Migration konnte die Playlist von {frame} nicht bestätigen ({reason}: erwartet {expected} Bilder, zurückgelesen {got}). Die Tags current rotation blieben erhalten und nichts wurde gelöscht. Der Frame läuft weiter, und die Migration wird beim nächsten Start erneut versucht. Bleibt das bestehen, prüfe die Frame-Datenbank im Ordner frame_curator."
     },
     "library_restore_target_deprecated": {
       "title": "Bibliothek aus Export wiederherstellen: target in check_db umbenennen",

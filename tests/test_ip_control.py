@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from custom_components.samsung_frame_art_director.ip_control import (
+from custom_components.frame_curator.ip_control import (
     MAX_RESPONSE_BYTES,
     IPControlAuthError,
     IPControlProtocolError,
@@ -208,7 +208,7 @@ def test_transport_posts_json_with_bounded_read_and_closes_connection():
     connection.getresponse.return_value = response
 
     with patch(
-        "custom_components.samsung_frame_art_director.ip_control.http.client.HTTPSConnection",
+        "custom_components.frame_curator.ip_control.http.client.HTTPSConnection",
         return_value=connection,
     ) as connection_factory:
         assert client._sync_post(b"{}", 5) == b'{"result":{}}'
@@ -237,7 +237,7 @@ def test_transport_rejects_declared_or_streamed_oversized_response(response):
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.ip_control.http.client.HTTPSConnection",
+            "custom_components.frame_curator.ip_control.http.client.HTTPSConnection",
             return_value=connection,
         ),
         pytest.raises(IPControlProtocolError, match="response size limit"),
@@ -254,7 +254,7 @@ def test_transport_timeout_is_classified_and_connection_is_closed():
 
     with (
         patch(
-            "custom_components.samsung_frame_art_director.ip_control.http.client.HTTPSConnection",
+            "custom_components.frame_curator.ip_control.http.client.HTTPSConnection",
             return_value=connection,
         ),
         pytest.raises(IPControlTransportError),

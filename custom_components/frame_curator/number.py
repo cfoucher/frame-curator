@@ -1,4 +1,4 @@
-"""Number platform for Samsung Frame Art Director."""
+"""Number platform for Frame Curator."""
 import logging
 
 from homeassistant.components.number import NumberEntity

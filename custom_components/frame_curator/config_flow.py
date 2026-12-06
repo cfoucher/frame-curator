@@ -1,4 +1,4 @@
-"""Config flow for Samsung Frame Art Director (bridge-based pairing)."""
+"""Config flow for Frame Curator (bridge-based pairing)."""
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ def _source_fields(opts) -> dict:
     }
 
 
-class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_art_director"):
+class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
     """Add the library (primary or client) or a frame (one TV)."""
 
     VERSION = 4
@@ -313,8 +313,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
             return self.async_abort(reason="library_required")
         # Enable verbose logs during flow to capture early diagnostics
         try:
-            logging.getLogger("custom_components.samsung_frame_art_director").setLevel(logging.DEBUG)
-            logging.getLogger("samsung_frame_art_director").setLevel(logging.DEBUG)
+            logging.getLogger("custom_components.frame_curator").setLevel(logging.DEBUG)
+            logging.getLogger("frame_curator").setLevel(logging.DEBUG)
             logging.getLogger(__name__).setLevel(logging.DEBUG)
             logging.getLogger("samsungtvws").setLevel(logging.INFO)
             logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)

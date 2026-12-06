@@ -9,8 +9,8 @@ import math
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import crop
-from custom_components.samsung_frame_art_director.crop import Placement, place
+from custom_components.frame_curator import crop
+from custom_components.frame_curator.crop import Placement, place
 
 # -- focus validation --------------------------------------------------------
 

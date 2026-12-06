@@ -12,19 +12,19 @@ from pathlib import Path
 import pytest
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from custom_components.samsung_frame_art_director import share_client
-from custom_components.samsung_frame_art_director.cache import (
+from custom_components.frame_curator import share_client
+from custom_components.frame_curator.cache import (
     CACHE_DIR,
     THUMB_DIR,
     FrameCache,
 )
-from custom_components.samsung_frame_art_director.share_client import (
+from custom_components.frame_curator.share_client import (
     ShareClient,
     SourceError,
 )
 
 BASE = "https://frameart.example.test"
-PREFIX = f"{BASE}/api/samsung_frame_art_director/share"
+PREFIX = f"{BASE}/api/frame_curator/share"
 PAYLOAD = b"\xff\xd8 jpeg bytes " * 1000
 PAYLOAD_SHA = hashlib.sha256(PAYLOAD).hexdigest()
 
@@ -218,7 +218,7 @@ async def test_thumb_miss_failure_cleans_part(hass, aioclient_mock, tmp_path):
 
 async def test_thumb_download_capped(hass, aioclient_mock, tmp_path, monkeypatch):
     """A thumbnail body over the cap (2 MiB) is aborted and leaves nothing."""
-    from custom_components.samsung_frame_art_director import cache as cache_module
+    from custom_components.frame_curator import cache as cache_module
 
     assert cache_module.THUMB_MAX_BYTES == 2 * 1024 * 1024
     monkeypatch.setattr(cache_module, "THUMB_MAX_BYTES", 100)

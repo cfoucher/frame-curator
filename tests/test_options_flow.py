@@ -7,37 +7,37 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.config_flow import (
+from custom_components.frame_curator.config_flow import (
     OPTION_SECTIONS,
     OptionsFlowHandler,
 )
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.const import (
     CONF_ENABLE_ART_SETTINGS,
     DOMAIN,
 )
-from custom_components.samsung_frame_art_director.number import (
+from custom_components.frame_curator.number import (
     SamsungFrameBrightness,
 )
-from custom_components.samsung_frame_art_director.number import (
+from custom_components.frame_curator.number import (
     async_setup_entry as async_setup_number,
 )
-from custom_components.samsung_frame_art_director.runtime import (
+from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
-from custom_components.samsung_frame_art_director.select import (
+from custom_components.frame_curator.select import (
     SamsungFrameMotionTimerSelect,
 )
-from custom_components.samsung_frame_art_director.select import (
+from custom_components.frame_curator.select import (
     async_setup_entry as async_setup_select,
 )
-from custom_components.samsung_frame_art_director.switch import (
+from custom_components.frame_curator.switch import (
     SamsungFrameBrightnessSensorSwitch,
 )
-from custom_components.samsung_frame_art_director.switch import (
+from custom_components.frame_curator.switch import (
     async_setup_entry as async_setup_switch,
 )
 
-_COMPONENT_DIR = pathlib.Path(__file__).parent.parent / "custom_components" / "samsung_frame_art_director"
+_COMPONENT_DIR = pathlib.Path(__file__).parent.parent / "custom_components" / "frame_curator"
 
 
 @pytest.mark.parametrize("resize_mode", ["crop", "fit"])

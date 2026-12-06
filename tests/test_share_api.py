@@ -10,11 +10,11 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from homeassistant.setup import async_setup_component
 
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.library_db import (
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.library_db import (
     ensure_revision_schema,
 )
-from custom_components.samsung_frame_art_director.share_api import (
+from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     ShareContext,
     ShareImageView,
@@ -22,9 +22,9 @@ from custom_components.samsung_frame_art_director.share_api import (
     get_share_context,
     register_share_views,
 )
-from custom_components.samsung_frame_art_director.share_auth import new_key
+from custom_components.frame_curator.share_auth import new_key
 
-PREFIX = "/api/samsung_frame_art_director/share/"
+PREFIX = "/api/frame_curator/share/"
 KEY, CLIENT_KEY = new_key("household")
 OTHER_KEY, OTHER_CLIENT_KEY = new_key("other")
 
@@ -352,7 +352,7 @@ async def test_share_thumb_waits_on_loop_and_503s(
     primary_setup, hass, hass_client_no_auth, tmp_path, monkeypatch
 ):
     """A render waits for a slot on the loop (not in a thread); no slot in time is 503."""
-    from custom_components.samsung_frame_art_director import share_api
+    from custom_components.frame_curator import share_api
 
     _real_jpeg(tmp_path / "library" / "b.JPEG")
     monkeypatch.setattr(share_api, "RENDER_WAIT_SECONDS", 0.05)
@@ -403,7 +403,7 @@ async def test_precompressed_sibling_not_served(
 
 async def test_malformed_key_skipped(primary_setup, hass, hass_client_no_auth, caplog):
     """A malformed stored key is dropped at load with one warning; requests get 401."""
-    from custom_components.samsung_frame_art_director.share_auth import (
+    from custom_components.frame_curator.share_auth import (
         keys_from_options,
         keys_to_options,
     )

@@ -1,4 +1,4 @@
-"""Image platform for Samsung Frame Art Director."""
+"""Image platform for Frame Curator."""
 from __future__ import annotations
 
 import logging

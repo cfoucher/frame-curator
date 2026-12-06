@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director import library_db
-from custom_components.samsung_frame_art_director.focus_backfill import (
+from custom_components.frame_curator import library_db
+from custom_components.frame_curator.focus_backfill import (
     FocusBackfill,
     FocusStatus,
     needs_focus,
@@ -214,7 +214,7 @@ async def test_a_model_change_requeues_marker_rows(hass, library):
 
 
 async def test_marker_means_no_box_for_placement():
-    from custom_components.samsung_frame_art_director import crop
+    from custom_components.frame_curator import crop
 
     marker = crop.parse_focus('{"source": "ai", "none": true, "model": "g", "at": "t"}')
     assert marker == {"source": "ai", "none": True, "model": "g", "at": "t"}
@@ -227,7 +227,7 @@ async def test_marker_means_no_box_for_placement():
 
 
 async def test_an_unexpected_error_backs_off_and_continues(hass, library):
-    from custom_components.samsung_frame_art_director import focus_backfill
+    from custom_components.frame_curator import focus_backfill
 
     real = focus_backfill._scan
     calls = {"n": 0}
@@ -272,7 +272,7 @@ async def test_window_items_come_first(hass, library):
 
 async def test_a_read_error_backs_off_and_never_stores_a_marker(hass, library):
     """Every candidate unreadable: one paced try each, then back-off; no marker."""
-    from custom_components.samsung_frame_art_director import focus_backfill
+    from custom_components.frame_curator import focus_backfill
 
     async def unreadable(self, file_path, analyzer):
         raise OSError("No such file or directory")
@@ -327,7 +327,7 @@ async def test_a_missing_file_does_not_hold_up_healthy_rows(hass, library, tmp_p
 
 
 async def test_a_read_error_then_success_clears_it(hass, library):
-    from custom_components.samsung_frame_art_director import focus_backfill
+    from custom_components.frame_curator import focus_backfill
 
     real = focus_backfill.FocusBackfill._read
     calls = {"n": 0}

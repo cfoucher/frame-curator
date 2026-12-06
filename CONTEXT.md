@@ -1,8 +1,8 @@
 # Frame Curator domain glossary
 
 Use these terms in issues, proposals, tests and code. The integration's
-domain is `samsung_frame_art_director` (kept from the forked project); the
-product and display name is **Frame Curator**.
+domain is `frame_curator` (since 3.0.0; before that it kept the forked
+project's domain); the product and display name is **Frame Curator**.
 
 | Term | Meaning |
 |---|---|
@@ -10,7 +10,7 @@ product and display name is **Frame Curator**.
 | **Library** | The tagged art collection, and the one config entry per box that holds its settings. |
 | **Primary** | The library role that holds the image files and the authoritative tag table (`local_art`), tags images, and serves the share API. |
 | **Client** | The library role that reads a primary's share API with a client key and stores only what its frames need soon. |
-| **Share API** | The primary's read-only HTTP views under `/api/samsung_frame_art_director/share/` (`library`, `image/<name>`, `thumb/<name>`). |
+| **Share API** | The primary's read-only HTTP views under `/api/frame_curator/share/` (`library`, `image/<name>`, `thumb/<name>`). |
 | **Client key** | A per-household bearer key for the share API, shown once and stored as a SHA-256 digest. The **internal key** is the hidden one the primary uses over loopback. |
 | **Replica** | Every box's local copy of the library table (`library_replica.db`), written only by the sync. |
 | **Frame cache** | `/media/frameart_cache`: the image files a box's frames need soon. |

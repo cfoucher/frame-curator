@@ -9,7 +9,7 @@
 [![Open your Home Assistant instance and open this repository in the Home Assistant Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=cfoucher&repository=frame-curator&category=integration)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/samsung_frame_art_director/icon.png" alt="Frame Curator icon" width="128"/>
+  <img src="https://raw.githubusercontent.com/cfoucher/frame-curator/main/custom_components/frame_curator/icon.png" alt="Frame Curator icon" width="128"/>
 </p>
 
 > Frame Curator is a fork of [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by [@janstrm](https://github.com/janstrm), extended with shared libraries, per-frame playlists, smart crop and a new dashboard card.
@@ -40,7 +40,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - **Image fit and smart crop:** every image is sent to the TV at 3840×2160. Choose **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred** per frame, and adjust single crops in the card. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - **Image uploads:** upload local images or fetch them from a trusted HTTP(S) URL. See [Supported image formats](#supported-image-formats).
 - **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process Inbox**. The selected provider analyses, tags, and catalogues them in the library.
-- **Dashboard card:** the integration ships and registers its own card, `custom:frame-art-browser`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and a photo popup with previous/next and a crop editor.
+- **Dashboard card:** the integration ships and registers its own card, `custom:frame-curator-card`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and a photo popup with previous/next and a crop editor.
 - **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
 - **Tag backups:** the primary writes a flat JSON export of the library next to the images and can restore from it.
 
@@ -61,10 +61,10 @@ Frame Curator is installed as a custom repository. Use the **Open in Home Assist
 
 ### Method 2: Manual installation
 1. Download the latest [release](https://github.com/cfoucher/frame-curator/releases/latest).
-2. Copy the `custom_components/samsung_frame_art_director/` folder into your Home Assistant `/config/custom_components/` directory.
+2. Copy the `custom_components/frame_curator/` folder into your Home Assistant `/config/custom_components/` directory.
 3. Restart Home Assistant.
 
-The integration's domain stays `samsung_frame_art_director` (from the project it forks), so existing entities, actions and automations keep their names. The display name is **Frame Curator**.
+The integration's domain is `frame_curator` and its display name is **Frame Curator**. Since 3.0.0 the domain is no longer the forked project's; upgrading from 2.x is a clean reinstall that keeps your library and frame data (see the [3.0.0 changelog entry](CHANGELOG.md)).
 
 ---
 
@@ -220,7 +220,7 @@ The primary uses these folders on its Home Assistant filesystem. The library and
 | `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
 
-Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/samsung_frame_director/` (the replica, each frame's database and, on the primary, `art_library.db`).
+Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/frame_curator/` (the replica, each frame's database and, on the primary, `art_library.db`).
 
 An artwork is identified by its file name (`<slug>.jpg`) on every box. Import makes names unique; do not rename library files afterwards.
 
@@ -235,10 +235,10 @@ An artwork is identified by its file name (`<slug>.jpg`) on every box. Import ma
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.
 
-Then run **Tag Untagged Library Images** (`samsung_frame_art_director.tag_untagged`). This explicitly sends registered images without tags to the selected cloud provider. Existing tags, favourites and files are preserved. Normal library sync does not reclassify existing entries. Provider charges may apply.
+Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This explicitly sends registered images without tags to the selected cloud provider. Existing tags, favourites and files are preserved. Normal library sync does not reclassify existing entries. Provider charges may apply.
 
 ```yaml
-action: samsung_frame_art_director.tag_untagged
+action: frame_curator.tag_untagged
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -274,13 +274,13 @@ A client reads the primary's library with a **client key**. Keys are managed in 
 
 The share API accepts only these keys, as `Authorization: Bearer <key>`. Home Assistant login tokens are not accepted there, and a client key is valid for nothing else in Home Assistant. Image names are checked against the library before any file is opened.
 
-The share API is read-only and has three endpoints under `/api/samsung_frame_art_director/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (a JPEG thumbnail). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
+The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (a JPEG thumbnail). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
 
 ---
 
 ## Exposing the share API behind a reverse proxy
 
-Clients outside your network reach the primary through a reverse proxy over HTTPS. Expose **only** the share API prefix, `/api/samsung_frame_art_director/share/`, and nothing else of Home Assistant. A sample nginx server block (replace the host name, certificate paths and the primary's LAN address, shown here as the documentation address `192.0.2.10`):
+Clients outside your network reach the primary through a reverse proxy over HTTPS. Expose **only** the share API prefix, `/api/frame_curator/share/`, and nothing else of Home Assistant. A sample nginx server block (replace the host name, certificate paths and the primary's LAN address, shown here as the documentation address `192.0.2.10`):
 
 ```nginx
 # In the http {} context: one request bucket per client IP.
@@ -294,11 +294,11 @@ server {
     ssl_certificate     /etc/nginx/certs/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/privkey.pem;
 
-    location /api/samsung_frame_art_director/share/ {
+    location /api/frame_curator/share/ {
         limit_except GET HEAD { deny all; }
         limit_req zone=frameart burst=40 nodelay;
 
-        proxy_pass http://192.0.2.10:8123/api/samsung_frame_art_director/share/;
+        proxy_pass http://192.0.2.10:8123/api/frame_curator/share/;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -331,12 +331,12 @@ Check from outside your network: a request without a key, or with a revoked key,
 
 ## One dashboard per frame
 
-The integration serves its card from `/samsung_frame_art_director/frame-art-browser.js` and adds it as a Lovelace resource at startup. If it cannot (dashboards in YAML mode), a repair issue gives the one line to add by hand.
+The integration serves its card from `/frame_curator/frame-curator-card.js` and adds it as a Lovelace resource at startup. If it cannot (dashboards in YAML mode), a repair issue gives the one line to add by hand.
 
 Each card is pinned to one frame:
 
 ```yaml
-type: custom:frame-art-browser
+type: custom:frame-curator-card
 frame: media_player.living_room_frame
 title: ""
 ```
@@ -401,7 +401,7 @@ Repeat for each frame with its own prefix.
 
 ## 🎮 Actions
 
-Domain: `samsung_frame_art_director`
+Domain: `frame_curator`
 
 Every frame action below is resolved to a loaded Frame at call time. If exactly one
 Frame is loaded, `target` may be omitted. If two or
@@ -418,7 +418,7 @@ wakes a sleeping TV, waits for it, and retries until Art Mode is confirmed
 (see [Wake-on-LAN](#wake-on-lan)). The action fails with a clear error when
 the TV does not answer or does not reach the requested state.
 ```yaml
-action: samsung_frame_art_director.set_artmode
+action: frame_curator.set_artmode
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -432,7 +432,7 @@ duration, and then releases the key. Valid durations are 0.1–30 seconds.
 
 Tap HDMI:
 ```yaml
-action: samsung_frame_art_director.send_key
+action: frame_curator.send_key
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -441,7 +441,7 @@ data:
 
 Hold volume up for 0.8 seconds:
 ```yaml
-action: samsung_frame_art_director.send_key
+action: frame_curator.send_key
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -454,7 +454,7 @@ data:
 Request true panel power-on through paired IP Control. If the IP Control port is unreachable in standby, the action uses Wake-on-LAN when you configured a TV MAC address and enabled the fallback.
 
 ```yaml
-action: samsung_frame_art_director.power_on
+action: frame_curator.power_on
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -466,7 +466,7 @@ Power-on support from standby depends on the Frame model, firmware, network, and
 Request true panel standby through paired IP Control. This differs from the media-player **Turn off** command, which leaves Art Mode without guaranteeing panel standby.
 
 ```yaml
-action: samsung_frame_art_director.power_off
+action: frame_curator.power_off
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -476,7 +476,7 @@ target:
 Request a panel reboot through paired IP Control:
 
 ```yaml
-action: samsung_frame_art_director.reboot
+action: frame_curator.reboot
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -491,7 +491,7 @@ next fill removes it from the TV once something else is shown.
 
 Local file:
 ```yaml
-action: samsung_frame_art_director.upload_art
+action: frame_curator.upload_art
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -500,7 +500,7 @@ data:
 
 Remote file:
 ```yaml
-action: samsung_frame_art_director.upload_art
+action: frame_curator.upload_art
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -549,7 +549,7 @@ playlist holds and nothing is skipped. Artworks are named by their library
 file name.
 
 ```yaml
-action: samsung_frame_art_director.set_rule   # response: {error, count}
+action: frame_curator.set_rule   # response: {error, count}
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -580,7 +580,7 @@ Toggle an artwork as this Frame's favourite. Favourites stay on the TV and match
 `favorites` in the rotation rule. Without `name`, the playlist's current artwork
 is used.
 ```yaml
-action: samsung_frame_art_director.toggle_favorite
+action: frame_curator.toggle_favorite
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -607,7 +607,7 @@ Save how one library image fills the screen under **Smart** fit, the same as
 the crop editor in the card's photo popup (see
 [Image fit and smart crop](#image-fit-and-smart-crop)):
 ```yaml
-action: samsung_frame_art_director.set_crop
+action: frame_curator.set_crop
 data:
   name: "candy-heart-cane.jpg"
   action: crop            # crop | whole | reset
@@ -620,7 +620,7 @@ new crop the next time they show or fill the image, and trim the old copy.
 #### process_inbox
 Scan the inbox, validate each image, move it to the library, and register it. Without AI leaves tags empty; a selected cloud provider adds tags.
 ```yaml
-action: samsung_frame_art_director.process_inbox
+action: frame_curator.process_inbox
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -641,7 +641,7 @@ Reconcile the library folder with the library database:
 2. **Removes stale entries**: database records whose files no longer exist on disk
 3. **Adds untracked images**: files in the library folder that are not yet in the database; imported locally without tags in **Without AI** mode, or tagged by the selected cloud provider
 ```yaml
-action: samsung_frame_art_director.sync_library
+action: frame_curator.sync_library
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -656,7 +656,7 @@ Wipe the library table (tags and descriptions) and this frame's upload records. 
 
 It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused.
 ```yaml
-action: samsung_frame_art_director.purge_database
+action: frame_curator.purge_database
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -672,7 +672,7 @@ See [Backup and restore of tags](#backup-and-restore-of-tags).
 Permanently delete a tracked local artwork file and its library records. Use
 the opaque `local-…` ID; raw file paths and untracked files are rejected.
 ```yaml
-action: samsung_frame_art_director.delete_art
+action: frame_curator.delete_art
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -684,7 +684,7 @@ data:
 Move the `sensor.<frame>_art_library` gallery page forward or backward. Use a positive `step` to move forward and a negative value to move backward:
 
 ```yaml
-action: samsung_frame_art_director.change_gallery_page
+action: frame_curator.change_gallery_page
 target:
   entity_id: media_player.samsung_frame
 data:
@@ -700,7 +700,7 @@ identifiers.
 #### art_diagnostics
 Log Art Mode support status, current artwork, and a sample of available content IDs (useful for debugging).
 ```yaml
-action: samsung_frame_art_director.art_diagnostics
+action: frame_curator.art_diagnostics
 target:
   entity_id: media_player.samsung_frame
 ```
@@ -738,7 +738,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Switches
 | Entity | Description |
 |---|---|
-| `switch.samsung_frame_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
+| `switch.frame_curator_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
 | `switch.samsung_frame_slideshow_enabled` | Enable/disable automatic advance of the playlist. |
 | `switch.samsung_frame_auto_shuffle` | Auto Shuffle: each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
 | `switch.samsung_frame_auto_brightness` | Art Mode auto-brightness (the TV's light sensor). |
@@ -758,8 +758,8 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 | `number.samsung_frame_tv_window` | Items uploaded to the TV ahead of the cursor (default 15). |
 | `number.samsung_frame_ha_window` | Further items cached on this Home Assistant (default 15). |
 | `number.samsung_frame_gallery_page` | Page of the `art_library` sensor's gallery. |
-| `number.samsung_frame_art_mode_brightness` | Art Mode brightness (0–10). |
-| `number.samsung_frame_art_mode_color_temperature` | Art Mode color temperature (−5…5). |
+| `number.frame_curator_art_mode_brightness` | Art Mode brightness (0–10). |
+| `number.frame_curator_art_mode_color_temperature` | Art Mode color temperature (−5…5). |
 | `number.samsung_frame_motion_sensitivity` | Art Mode motion-sensor sensitivity (1–3). |
 
 ### Sensors
@@ -782,7 +782,7 @@ The AI tags cost money to produce, so the primary keeps a plain JSON copy of the
 **Shrink protection.** If the library lost more than 20 entries or 5% of its rows (or of its tagged rows) since the last export, the new state goes to a `library-suspect-<timestamp>.json` file instead, the previous `library.json` is kept, and a repair issue explains what happened. If the removal was deliberate, run:
 
 ```yaml
-action: samsung_frame_art_director.export_now
+action: frame_curator.export_now
 data:
   accept_export_shrink: true
 ```
@@ -792,14 +792,14 @@ data:
 **Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff:
 
 ```yaml
-action: samsung_frame_art_director.library_restore
+action: frame_curator.library_restore
 data:
   source: /media/frame/.export/library-20261201.json   # default: library.json
 response_variable: restore
 ```
 
 Read the response. The check database defaults to
-`samsung_frame_director/restore-check.db` in the config folder (the
+`frame_curator/restore-check.db` in the config folder (the
 `check_db` field under `data:` changes it; it must not be the live database).
 Before 2.1.5 that field was called `target`; the old name still works but logs
 a warning and raises a repair, so rename it in your automations. To replace the live library,
@@ -831,7 +831,7 @@ The integration fires an event whenever the displayed artwork changes (upload or
 ```yaml
 trigger:
   - platform: event
-    event_type: samsung_frame_art_director_art_changed
+    event_type: frame_curator_art_changed
 # event.data: { host: "<tv ip>", content_id: "<id or path>" }
 ```
 
@@ -860,7 +860,7 @@ trigger:
 | Gallery or card shows no images | On the primary, ensure images exist in the library folder and run **Sync Library**; then check Library Sync. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
 
-Check HA logs filtered by `samsung_frame_art_director` for detailed error messages.
+Check HA logs filtered by `frame_curator` for detailed error messages.
 
 > [!NOTE]
 > **Art‑Mode settings (brightness, color temperature, motion, auto‑brightness) show `unknown` / don't apply.**

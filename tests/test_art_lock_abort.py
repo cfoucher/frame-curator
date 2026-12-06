@@ -17,11 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import api as api_module
-from custom_components.samsung_frame_art_director import async_unload_entry, button
-from custom_components.samsung_frame_art_director.api import SamsungFrameClient
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator import api as api_module
+from custom_components.frame_curator import async_unload_entry, button
+from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
 
 class _BlockingConnection:
@@ -471,7 +471,7 @@ def test_sdk_hook_installs_on_the_real_samsungtvws(monkeypatch):
     import websocket as real_websocket
     from samsungtvws.art import SamsungTVArt
 
-    from custom_components.samsung_frame_art_director import io_abort
+    from custom_components.frame_curator import io_abort
 
     io_abort.hook_sdk_connect()
     assert isinstance(sdk_connection.websocket, io_abort._TrackingWebsocket)

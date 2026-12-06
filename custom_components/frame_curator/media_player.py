@@ -1,4 +1,4 @@
-"""Media Player platform for Samsung Frame Art Director."""
+"""Media Player platform for Frame Curator."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         hass,
         _LOGGER,
         entry,
-        name="samsung_frame_art_mode",
+        name="frame_curator_art_mode",
         update_method=async_update_data,
         update_interval=dt_util.dt.timedelta(seconds=30),
     )

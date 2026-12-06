@@ -1,1 +1,1 @@
-"""Tests for the Samsung Frame Art Director integration."""
+"""Tests for the Frame Curator integration."""

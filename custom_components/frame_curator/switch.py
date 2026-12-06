@@ -1,4 +1,4 @@
-"""Switch platform for Samsung Frame Art Director."""
+"""Switch platform for Frame Curator."""
 import logging
 from time import monotonic
 

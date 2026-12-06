@@ -20,7 +20,7 @@ from . import crop as crop_mod
 from . import frame_store, io_abort, library_db
 from .cache import CACHE_DIR
 from .cache import check_name as check_cache_name
-from .const import DEFAULT_LIBRARY_DIR, DOMAIN
+from .const import CLIENT_NAME, DEFAULT_LIBRARY_DIR, DOMAIN
 from .database import sqlite_connection
 from .file_access import (
     UnsafeLocalPathError,
@@ -197,7 +197,7 @@ class SamsungFrameClient:
         self._token = token
         self._connected = False
         self._duid: str | None = None
-        self._client_name = "Home Assistant Art Director"
+        self._client_name = CLIENT_NAME
         self._token_file_path = token_file_path
         self._port: int | None = port
         # The tokenless Art channel can use a different WS port than the

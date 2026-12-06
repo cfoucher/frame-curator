@@ -110,9 +110,9 @@ test("the choice is remembered per view kind and per frame", async () => {
   sortTo(c, "recent");
   act(c, "favs");
   assert.equal(c._sortFor(), "newest", "Favorites has its own choice");
-  const saved = JSON.parse(storage.getItem("frameart.sort.v1:entryA"));
+  const saved = JSON.parse(storage.getItem("frame_curator.sort.v1:entryA"));
   assert.deepEqual(saved, { all: "least", tag: "recent" });
-  assert.equal(storage.getItem("frameart.sort.v1:entryB"), null);
+  assert.equal(storage.getItem("frame_curator.sort.v1:entryB"), null);
 
   // A new card for the same frame reads it back; another tag view shares "tag".
   const again = await card(storage, [FRAME_A, FRAME_B]);

@@ -43,7 +43,7 @@ _LOGGER = logging.getLogger(__name__)
 
 SHARE_CONTEXT_KEY = "share_context"
 _VIEWS_REGISTERED_KEY = "share_views_registered"
-URL_PREFIX = "/api/samsung_frame_art_director/share"
+URL_PREFIX = "/api/frame_curator/share"
 # Thumbnails are JPEG whatever the source's name and format.
 _THUMB_CONTENT_TYPE = "image/jpeg"
 # The thumb view waits this long for a render slot, then answers 503.
@@ -141,7 +141,7 @@ class ShareLibraryView(_ShareView):
     """The library table as a change set."""
 
     url = f"{URL_PREFIX}/library"
-    name = "api:samsung_frame_art_director:share:library"
+    name = "api:frame_curator:share:library"
 
     async def get(self, request: web.Request) -> web.Response:
         context, denied = self._authorize(request)
@@ -312,7 +312,7 @@ class ShareImageView(_ShareFileView):
     """The full original (any library format). Its ETag is the image's sha256."""
 
     url = f"{URL_PREFIX}/image/{{name}}"
-    name = "api:samsung_frame_art_director:share:image"
+    name = "api:frame_curator:share:image"
 
     def _file(self, context: ShareContext, name: str) -> Path | None:
         return _file_under(context.library_dir, name)
@@ -343,7 +343,7 @@ class ShareThumbView(_ShareFileView):
     """
 
     url = f"{URL_PREFIX}/thumb/{{name}}"
-    name = "api:samsung_frame_art_director:share:thumb"
+    name = "api:frame_curator:share:thumb"
 
     def _file(self, context: ShareContext, name: str) -> Path | object | None:
         path = _file_under(context.thumbs_dir, name)

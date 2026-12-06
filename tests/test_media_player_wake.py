@@ -16,12 +16,12 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import art_mode_on, media_player, switch
-from custom_components.samsung_frame_art_director.api import TV_ASLEEP_MESSAGE, TvAsleepError
-from custom_components.samsung_frame_art_director.const import DOMAIN
-from custom_components.samsung_frame_art_director.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator import art_mode_on, media_player, switch
+from custom_components.frame_curator.api import TV_ASLEEP_MESSAGE, TvAsleepError
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 
-PKG = "custom_components.samsung_frame_art_director"
+PKG = "custom_components.frame_curator"
 WOL = {"use_wol_before_on": True, "mac_address": "aa:bb:cc:dd:ee:ff"}
 
 

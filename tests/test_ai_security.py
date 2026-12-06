@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from PIL import Image
 
-from custom_components.samsung_frame_art_director.ai import (
+from custom_components.frame_curator.ai import (
     AI_REQUEST_ERROR,
     GEMINI_TAGGING_SCHEMA,
     TAGGING_SCHEMA,
@@ -18,7 +18,7 @@ from custom_components.samsung_frame_art_director.ai import (
     create_analyzer,
     detect_image_mime,
 )
-from custom_components.samsung_frame_art_director.curator import ContentCurator
+from custom_components.frame_curator.curator import ContentCurator
 
 
 class _FakeGeminiResponse:
@@ -194,7 +194,7 @@ async def test_process_inbox_binds_provider_and_key_once(hass):
             return_value=object(),
         ),
         patch(
-            "custom_components.samsung_frame_art_director.curator.create_analyzer",
+            "custom_components.frame_curator.curator.create_analyzer",
             side_effect=_create_and_reload_options,
         ),
     ):

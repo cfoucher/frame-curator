@@ -1,4 +1,4 @@
-"""Samsung Frame Art Director integration."""
+"""Frame Curator integration."""
 
 import asyncio
 import logging
@@ -190,20 +190,20 @@ def _enable_verbose_logging() -> None:
     install_credential_log_filters()
     try:
         # Our package under custom_components
-        logging.getLogger("custom_components.samsung_frame_art_director").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.samsung_frame_art_director.bridge").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.samsung_frame_art_director.config_flow").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.samsung_frame_art_director.api").setLevel(logging.DEBUG)
+        logging.getLogger("custom_components.frame_curator").setLevel(logging.DEBUG)
+        logging.getLogger("custom_components.frame_curator.bridge").setLevel(logging.DEBUG)
+        logging.getLogger("custom_components.frame_curator.config_flow").setLevel(logging.DEBUG)
+        logging.getLogger("custom_components.frame_curator.api").setLevel(logging.DEBUG)
         # Direct module names (when imported as a package)
-        logging.getLogger("samsung_frame_art_director.bridge").setLevel(logging.DEBUG)
-        logging.getLogger("samsung_frame_art_director.config_flow").setLevel(logging.DEBUG)
-        logging.getLogger("samsung_frame_art_director.api").setLevel(logging.DEBUG)
-        logging.getLogger("samsung_frame_art_director").setLevel(logging.DEBUG)
+        logging.getLogger("frame_curator.bridge").setLevel(logging.DEBUG)
+        logging.getLogger("frame_curator.config_flow").setLevel(logging.DEBUG)
+        logging.getLogger("frame_curator.api").setLevel(logging.DEBUG)
+        logging.getLogger("frame_curator").setLevel(logging.DEBUG)
         # Third-party lib at info
         logging.getLogger("samsungtvws").setLevel(logging.INFO)
         # samsungtvws 3.0.5 includes token values in connection INFO logs.
         logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)
-        _LOGGER.info("Verbose logging enabled for Samsung Frame Art Director (debug) and samsungtvws (info)")
+        _LOGGER.info("Verbose logging enabled for Frame Curator (debug) and samsungtvws (info)")
     except Exception:  # noqa: BLE001
         # Best effort; logging config is managed by HA logger integration normally
         pass
@@ -633,13 +633,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     persistent_notification.async_create(
                         hass,
                         f"Inbox processing stopped: {result['error']} ({result['count']} processed, {result.get('skipped', 0)} skipped).",
-                        title="Art Director",
+                        title="Frame Curator",
                     )
                 else:
                     persistent_notification.async_create(
                         hass,
                         f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped.",
-                        title="Art Director",
+                        title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
                 from .curator import ContentCurator
@@ -649,7 +649,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 persistent_notification.async_create(
                     hass,
                     f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}",
-                    title="Art Director",
+                    title="Frame Curator",
                 )
             elif call.service == "sync_library":
                 from .curator import ContentCurator
@@ -663,7 +663,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     persistent_notification.async_create(
                         hass,
                         f"Library sync stopped: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped).",
-                        title="Art Director",
+                        title="Frame Curator",
                     )
                 else:
                     duplicates = result["duplicates_removed"]
@@ -676,14 +676,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         f"{duplicates} "
                         f"{'duplicate' if duplicates == 1 else 'duplicates'} removed."
                         f"{warning}",
-                        title="Art Director",
+                        title="Frame Curator",
                     )
             elif call.service == "purge_database":
                 await client.async_purge_database()
                 persistent_notification.async_create(
                     hass,
                     "Database purged successfully. Art history and local tags have been cleared.",
-                    title="Art Director",
+                    title="Frame Curator",
                 )
 
     async def _async_guard_purge(call: ServiceCall) -> None:
@@ -914,7 +914,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             persistent_notification.async_create(
                 hass,
                 f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
-                title="Art Director",
+                title="Frame Curator",
             )
 
     hass.services.async_register(
@@ -1001,7 +1001,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         persistent_notification.async_create(
                             hass,
                             f"Deleted 1 item ({content_id}) from library.",
-                            title="Art Director",
+                            title="Frame Curator",
                         )
                     else:
                         raise ServiceValidationError("Artwork is not a tracked local artwork or could not be deleted")
@@ -1073,7 +1073,7 @@ async def _async_current_content_id(client) -> str | None:
 
 async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up one frame (TV) entry."""
-    _LOGGER.info("Setting up Samsung Frame Art Director for host=%s", entry.data.get("host"))
+    _LOGGER.info("Setting up Frame Curator for host=%s", entry.data.get("host"))
 
     # Import here to avoid blocking config_flow import on package import
     from .api import AuthenticationRejectedError, SamsungFrameClient
@@ -1463,7 +1463,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
 
         return await async_unload_library(hass, entry)
 
-    _LOGGER.info("Unloading Samsung Frame Art Director")
+    _LOGGER.info("Unloading Frame Curator")
 
     runtime = entry.runtime_data
     if runtime.timer_unsub:

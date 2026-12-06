@@ -16,8 +16,8 @@ import pytest
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director import _async_read_image_bytes
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator import _async_read_image_bytes
+from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_LIBRARY_DIR,
     CONF_ROLE,
@@ -26,11 +26,11 @@ from custom_components.samsung_frame_art_director.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from custom_components.samsung_frame_art_director.file_access import (
+from custom_components.frame_curator.file_access import (
     UnsafeLocalPathError,
     resolve_upload_source,
 )
-from custom_components.samsung_frame_art_director.roles import LIBRARY_RUNTIME_KEY
+from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 
 
 @pytest.fixture

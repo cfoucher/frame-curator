@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_frame_art_director.const import (
+from custom_components.frame_curator.const import (
     CONF_CLIENT_KEYS,
     CONF_INTERNAL_KEY,
     CONF_KIND,
@@ -26,21 +26,21 @@ from custom_components.samsung_frame_art_director.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from custom_components.samsung_frame_art_director.library_runtime import (
+from custom_components.frame_curator.library_runtime import (
     LibraryRuntime,
     PrimaryState,
 )
-from custom_components.samsung_frame_art_director.roles import (
+from custom_components.frame_curator.roles import (
     entry_kind,
     frame_entries,
     library_entry,
     library_runtime,
 )
-from custom_components.samsung_frame_art_director.share_api import (
+from custom_components.frame_curator.share_api import (
     ShareContext,
     get_share_context,
 )
-from custom_components.samsung_frame_art_director.share_auth import (
+from custom_components.frame_curator.share_auth import (
     keys_from_options,
     keys_to_options,
     new_key,
@@ -48,7 +48,7 @@ from custom_components.samsung_frame_art_director.share_auth import (
 
 pytestmark = pytest.mark.no_library
 
-SHARE = "/api/samsung_frame_art_director/share/library"
+SHARE = "/api/frame_curator/share/library"
 LOOPBACK = "http://127.0.0.1:8123"
 
 
@@ -58,7 +58,7 @@ def cache_root(tmp_path):
     root.mkdir()
     (root / "stale.jpg.123.part").write_bytes(b"partial")
     with patch(
-        "custom_components.samsung_frame_art_director.library_runtime.CACHE_DIR", root
+        "custom_components.frame_curator.library_runtime.CACHE_DIR", root
     ):
         yield root
 
@@ -133,14 +133,14 @@ async def test_primary_setup_and_unload(http, hass, tmp_path, cache_root, aiocli
     assert isinstance(runtime, LibraryRuntime)
     assert library_runtime(hass) is runtime
     assert runtime.role == ROLE_PRIMARY
-    assert runtime.replica_path == hass.config.path("samsung_frame_director", "library_replica.db")
+    assert runtime.replica_path == hass.config.path("frame_curator", "library_replica.db")
     assert os.path.exists(runtime.replica_path)
     assert runtime.cache.root == cache_root
     assert not (cache_root / "stale.jpg.123.part").exists()
 
     primary = runtime.primary
     assert isinstance(primary, PrimaryState)
-    assert primary.db_path == hass.config.path("samsung_frame_director", "art_library.db")
+    assert primary.db_path == hass.config.path("frame_curator", "art_library.db")
     assert primary.library_dir == str(tmp_path / "FrameArt" / "library")
     assert os.path.normpath(primary.thumbs_dir) == str(tmp_path / "FrameArt" / ".thumbs")
     assert os.path.normpath(primary.export_dir) == str(tmp_path / "FrameArt" / ".export")
@@ -182,7 +182,7 @@ async def test_primary_without_frames_creates_db_and_serves(
 ):
     """A primary with no TVs of its own still serves its (empty) library."""
     aioclient_mock.get(LOOPBACK + SHARE, status=304)
-    db_path = hass.config.path("samsung_frame_director", "art_library.db")
+    db_path = hass.config.path("frame_curator", "art_library.db")
     assert not os.path.exists(db_path)
     entry, secret, _ = _primary(tmp_path)
     entry.add_to_hass(hass)
@@ -231,7 +231,7 @@ async def test_primary_starts_backfill_and_unload_cancels_it(
             raise
 
     with patch(
-        "custom_components.samsung_frame_art_director.library_runtime.async_backfill",
+        "custom_components.frame_curator.library_runtime.async_backfill",
         fake_backfill,
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -393,7 +393,7 @@ async def test_library_unload_reloads_loaded_frames(http, hass, cache_root, aioc
 
 
 async def test_share_view_touches_last_seen(http, hass, tmp_path, hass_client_no_auth):
-    from custom_components.samsung_frame_art_director.share_api import (
+    from custom_components.frame_curator.share_api import (
         SHARE_CONTEXT_KEY,
         register_share_views,
     )
@@ -416,7 +416,7 @@ async def test_share_view_touches_last_seen(http, hass, tmp_path, hass_client_no
 
 
 async def test_migrate_v3_frame_gets_kind(hass):
-    from custom_components.samsung_frame_art_director import async_migrate_entry
+    from custom_components.frame_curator import async_migrate_entry
 
     entry = MockConfigEntry(domain=DOMAIN, version=3, data={"host": "h"}, options={"a": 1})
     entry.add_to_hass(hass)
@@ -462,8 +462,8 @@ async def _setup_with_fake_focus(hass, entry):
             raise
 
     with (
-        patch("custom_components.samsung_frame_art_director.library_runtime.async_backfill", AsyncMock()),
-        patch("custom_components.samsung_frame_art_director.focus_backfill.FocusBackfill.run", fake_run),
+        patch("custom_components.frame_curator.library_runtime.async_backfill", AsyncMock()),
+        patch("custom_components.frame_curator.focus_backfill.FocusBackfill.run", fake_run),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()

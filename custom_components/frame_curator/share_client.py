@@ -18,7 +18,7 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import hdrs
 
-SHARE_PATH = "/api/samsung_frame_art_director/share"
+SHARE_PATH = "/api/frame_curator/share"
 LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=120)
 THUMB_TIMEOUT = aiohttp.ClientTimeout(total=30)

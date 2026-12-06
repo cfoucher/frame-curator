@@ -11,7 +11,7 @@ _CREDENTIAL_FIELD = re.compile(
     r"\b(?:(?:access[_-]?)?token|authsig|api[_-]?key|authorization)[\\\"'\s]*[:=]",
     re.IGNORECASE,
 )
-_PREFIXES = ("samsungtvws", "custom_components.samsung_frame_art_director", "samsung_frame_art_director")
+_PREFIXES = ("samsungtvws", "custom_components.frame_curator", "frame_curator")
 _SDK_MODULES = (
     "connection", "helper", "rest", "remote", "art", "art.art",
     "async_connection", "async_remote", "async_art", "encrypted", "encrypted.remote",
