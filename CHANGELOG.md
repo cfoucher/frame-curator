@@ -191,12 +191,6 @@ libraries and per-frame playlists. Requires Home Assistant 2026.11.0 or later.
   `cleanup_preserve_current`, `cleanup_dry_run`, `favorites_filter_enabled`,
   `slideshow_filter`, `slideshow_source_type`, `slideshow_source_dir`.
 
-### Upgrading from 1.x
-
-Take a partial Home Assistant backup that includes `.storage` before you
-update. See [Migrating from 1.x](README.md#migrating-from-1x), including
-rollback (restore the backup, then reinstall 1.11.7.2).
-
 ## 1.x
 
 The 1.x line (up to 1.11.7.2) continued janstrm's

@@ -26,7 +26,8 @@ slideshow source select and `gallery_favorites_only` switch; the
 `favorites_filter_enabled`, `slideshow_source_type` and `cleanup_*` options.
 Point to the README section "Migrating from 1.x" (backup first; rollback is a
 restore of the partial backup including `.storage`, then reinstalling
-`1.11.7.2`).
+`1.11.7.2`). That README section was removed in 2.1.5: only the author ran
+1.x. The migration code and its repair texts stay.
 
 After installing 2.0.0 on the primary, also verify:
 

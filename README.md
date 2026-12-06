@@ -810,26 +810,6 @@ run it again with `replace_live: true`. The live database is first copied to
 
 ---
 
-## Migrating from 1.x
-
-Version 2.0.0 changes how rotation works: every frame plays an ordered playlist, and the library lives in its own entry. Update through the Marketplace and restart; the migration runs once, at the first start.
-
-**Before you update**, take a partial Home Assistant backup that includes the **Home Assistant configuration folder** (it holds `.storage`, the databases in `samsung_frame_director/` and any old card file), and download it. Home Assistant will not load an entry whose version is newer than the installed code, so a rollback needs `.storage` back, not only the databases.
-
-**What migrates:**
-
-- The first frame entry hands its library settings (library and inbox folders, AI provider, keys and models) to a new **library entry with the primary role**. Frame settings (image fit, power, advanced, slideshow, matte) stay on the frame. The frame keeps its device, its TV token and its entity IDs.
-- Each frame's playlist is built from the images tagged `current rotation` (the 1.x selection marker), in import order, with the cursor on the image on screen if it is one of them. Then the `current rotation` tag is removed from the library, only after the playlist has been written and read back.
-- Favourites become this frame's favourites.
-- The rule in `input_text.frame_art_rule`, if that helper exists, is copied to `text.<frame>_rotation_rule`. If the rule would select exactly the migrated playlist, it is stored as the frame's rule. If it would select something else, the playlist is kept, the rule is **held** as a pending rule, and a repair issue names both counts with a fix that applies the rule now. Ignore the repair to keep the playlist and set a new rule later; a newer rule that applies drops the pending rule and its repair.
-- If several 1.x frames shared the `current rotation` marker, **only the first frame migrated gets that playlist**; the marker is gone when the next frame migrates, so the others start with an empty playlist until you set their rules.
-- Removed and dropped: the `slideshow_filter` text, the slideshow source select and the `gallery_favorites_only` switch (their registry entries are deleted), the `favorites_filter_enabled` and cleanup options, and the `rotate_art_now`, `rotate_favorites` and `cleanup_storage` actions. TV trim replaces cleanup; `playlist_next` and `button.<frame>_next` replace manual rotation.
-- An old hand-installed card resource at `/local/frameart/frame-art-browser.js` is removed when the integration registers its own card.
-
-**After the update:** check the playlist sensor's length and the rule entity, act on any repair issue, and replace your dashboard with [the example](#one-dashboard-per-frame). Automations that called removed actions, `input_text.frame_art_*` helpers or the old `frameart_media` component are no longer needed for rotation.
-
-**Rollback:** restore the partial backup from before the update (it brings back `.storage`, the databases and the old card), then reinstall `1.11.7.2` from the Marketplace (**Redownload → version**) and restart.
-
 ## Upgrading within 2.x
 
 Update through the Marketplace and restart. From 2.0.0 onwards no release needs a manual step; these are the changes you may notice. The full list is in the [changelog](CHANGELOG.md).
@@ -905,7 +885,11 @@ Feel free to check the [issues page](https://github.com/cfoucher/frame-curator/i
 
 > [!WARNING]
 > **TV Model Compatibility**
-> Samsung's internal Art Mode APIs vary significantly between different models and production years. This integration has been primarily developed, tested, and confirmed working on model **Samsung The Frame Q65LS03DAU**. Your mileage may vary on older or newer models.
+> Samsung's internal Art Mode APIs vary significantly between models and production years, so some controls may not work on every Frame. Frame Curator is confirmed working on:
+> - **QN55LS03BAFXZC** (The Frame 2022, 55", Wi-Fi). Wake-on-LAN from full power-off over Wi-Fi is confirmed on this model with **Power On with Mobile** enabled on the TV.
+> - **Q65LS03DAU** (The Frame 2024, 65"), the original project's test TV.
+>
+> Your mileage may vary on other models and years.
 
 ## ⚖️ License & third-party notices
 
