@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -175,6 +176,54 @@ def test_copy_database_count_mismatch_fails(tmp_path):
     ):
         adoption.copy_database(str(src), str(dst))
     assert not dst.parent.exists() or list(dst.parent.iterdir()) == []
+
+
+def test_copy_database_replaces_atomically_and_syncs_the_directory(tmp_path):
+    """The file is never deleted first: os.replace overwrites it; only a stray journal goes."""
+    src = _make_frame_db(tmp_path / "old" / "art_library_X.db")
+    dst = tmp_path / "new" / "art_library_Y.db"
+    dst.parent.mkdir()
+    dst.write_bytes(b"previous")
+    Path(f"{dst}-journal").write_bytes(b"stray journal")
+    seen: list[tuple[bool, bool]] = []
+    real_replace = os.replace
+
+    def _replace(a, b):
+        seen.append((os.path.exists(b), os.path.exists(f"{b}-journal")))
+        return real_replace(a, b)
+
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        synced.append(os.fstat(fd).st_mode)
+        return real_fsync(fd)
+
+    with patch.object(adoption.os, "replace", side_effect=_replace), patch.object(adoption.os, "fsync", side_effect=_fsync):
+        adoption.copy_database(str(src), str(dst))
+
+    assert seen == [(True, False)]  # dst still there at replace time; the journal was removed
+    assert any(stat.S_ISDIR(mode) for mode in synced)  # the directory entry is durable
+    assert _dump(dst) == _dump(src)
+
+
+def test_cleanup_errors_do_not_hide_the_real_error(tmp_path, caplog):
+    src = tmp_path / "old" / "art_library.db"
+    src.parent.mkdir()
+    src.write_bytes(b"not a database" * 100)
+    dst = tmp_path / "new" / "art_library.db"
+    real_remove = os.remove
+
+    def _remove(path):
+        if os.path.exists(path) and ".adopt-" in str(path):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_remove(path)
+
+    with patch.object(adoption.os, "remove", side_effect=_remove), pytest.raises(adoption.AdoptionError) as err:
+        adoption.copy_database(str(src), str(dst))
+
+    assert "not a database" in str(err.value)
+    assert "Permission denied" in caplog.text
 
 
 def test_adopt_library_is_all_or_nothing(tmp_path):

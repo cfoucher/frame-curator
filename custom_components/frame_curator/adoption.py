@@ -20,15 +20,20 @@ Each copy:
 3. checks ``PRAGMA integrity_check`` on the temporary file;
 4. checks that every table has the same ``COUNT(*)`` in the staging copy (the
    source's committed state) and the temporary file;
-5. moves the temporary file into place with ``os.replace``.
+5. removes any stray ``-journal`` next to the destination, moves the
+   temporary file over it with ``os.replace`` (atomic; the destination is
+   never deleted first) and fsyncs the directory so the new entry survives a
+   power loss.
 
 Any failure removes the staging and temporary files and raises
-:class:`AdoptionError`; the destination is left as it was.
+:class:`AdoptionError`; the destination is left as it was. A failure to
+remove those files is logged, never raised over the real error.
 """
 
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import shutil
 import sqlite3
@@ -38,6 +43,8 @@ from dataclasses import dataclass
 LIBRARY_FILES = ("art_library.db", "library_replica.db")
 FRAME_DB_GLOB = "art_library_*.db"
 DONT_ADOPT = "none"
+
+_LOGGER = logging.getLogger(__name__)
 
 _STAGE = ".adopt-stage"
 _TMP = ".adopt-tmp"
@@ -69,6 +76,27 @@ def _remove(*paths: str) -> None:
                 pass
 
 
+def _cleanup(*paths: str) -> None:
+    """Best-effort removal for ``finally``: log, never raise over the real error."""
+    for path in paths:
+        try:
+            _remove(path)
+        except OSError as err:
+            _LOGGER.warning("Adoption: could not remove %s: %s", path, err)
+
+
+def _fsync_dir(directory: str) -> None:
+    """Make a rename in ``directory`` durable (skipped where directories cannot be opened)."""
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return  # Windows: a directory cannot be opened; NTFS journals the rename
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def copy_database(src: str, dst: str) -> dict[str, int]:
     """Copy ``src`` to ``dst`` and verify it; return the row counts.
 
@@ -97,17 +125,27 @@ def copy_database(src: str, dst: str) -> dict[str, int]:
         if copied != expected:
             differ = sorted(t for t in set(expected) | set(copied) if expected.get(t) != copied.get(t))
             raise AdoptionError(f"{name}: row counts differ in {', '.join(differ)}")
-        _remove(dst)  # a stray -journal must not be replayed into the copy
+        # A stray journal must not be replayed into the copy. The file itself
+        # is replaced atomically, never deleted first.
+        try:
+            os.remove(dst + _JOURNAL)
+        except FileNotFoundError:
+            pass
         os.replace(tmp, dst)
+        _fsync_dir(os.path.dirname(dst))
         return copied
     except AdoptionError:
         raise
     except (sqlite3.Error, OSError) as err:
         raise AdoptionError(f"{name}: {err}") from err
     finally:
-        _remove(stage, tmp)
-        if created_dir and os.path.isdir(os.path.dirname(dst)) and not os.listdir(os.path.dirname(dst)):
-            os.rmdir(os.path.dirname(dst))
+        _cleanup(stage, tmp)
+        if created_dir:
+            try:
+                if os.path.isdir(os.path.dirname(dst)) and not os.listdir(os.path.dirname(dst)):
+                    os.rmdir(os.path.dirname(dst))
+            except OSError as err:
+                _LOGGER.warning("Adoption: could not remove %s: %s", os.path.dirname(dst), err)
 
 
 def library_adoption_offered(src_dir: str, dst_dir: str) -> bool:
@@ -128,7 +166,7 @@ def adopt_library(src_dir: str, dst_dir: str) -> dict[str, dict[str, int]]:
             if os.path.isfile(src):
                 done[name] = copy_database(src, os.path.join(dst_dir, name))
     except AdoptionError:
-        _remove(*(os.path.join(dst_dir, name) for name in done))
+        _cleanup(*(os.path.join(dst_dir, name) for name in done))
         raise
     return done
 

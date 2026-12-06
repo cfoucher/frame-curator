@@ -26,8 +26,9 @@ PACKAGE = ROOT / "custom_components" / "frame_curator"
 OLD_DOMAIN = "samsung_frame_" + "art_director"
 OLD_DB_DIR = "samsung_frame_" + "director"
 OLD_PRODUCT = "Art" + " Director"
+OLD_CARD = "frame-art" + "-browser"
 CREDIT = "Samsung Frame " + OLD_PRODUCT
-OLD_NAMES = re.compile("|".join(map(re.escape, (OLD_DOMAIN, OLD_DB_DIR, OLD_PRODUCT))), re.IGNORECASE)
+OLD_NAMES = re.compile("|".join(map(re.escape, (OLD_DOMAIN, OLD_DB_DIR, OLD_PRODUCT, OLD_CARD))), re.IGNORECASE)
 
 # A11 allow-list.
 # Whole files that may name the old integration: the history and the ADR.
@@ -39,6 +40,10 @@ CREDIT_LINES = {"THIRD_PARTY_NOTICES.md": 1, "README.md": 2, "info.md": 2}
 # beside it, and clean up after it. All of it reads these constants.
 LEGACY_CONSTANTS = re.compile(r"^LEGACY_[A-Z_]+ = ")
 LEGACY_LABEL = re.compile(r'^\s*"adopt_legacy_library": ')
+# The hand-installed card copy that frontend.py removes, and the
+# card_resource_manual repair hint that tells YAML users to remove it.
+LOCAL_CARD_PATH = re.compile(r"^LOCAL_CARD_URL_PATH = ")
+CARD_RESOURCE_HINT = re.compile(r'^\s*"description": ".*\{url\}.*' + re.escape(OLD_CARD) + r'\.js')
 STRINGS_FILES = {
     "custom_components/frame_curator/strings.json",
     "custom_components/frame_curator/translations/en.json",
@@ -73,7 +78,9 @@ def _stray_old_names(root: Path = ROOT, credit_lines: dict[str, int] = CREDIT_LI
                 continue
             if rel == "custom_components/frame_curator/const.py" and LEGACY_CONSTANTS.match(line):
                 continue
-            if rel in STRINGS_FILES and LEGACY_LABEL.match(line):
+            if rel in STRINGS_FILES and (LEGACY_LABEL.match(line) or CARD_RESOURCE_HINT.match(line)):
+                continue
+            if rel == "custom_components/frame_curator/frontend.py" and LOCAL_CARD_PATH.match(line):
                 continue
             stray.append(f"{rel}:{number}: {line.strip()}")
     for rel, expected in credit_lines.items():
@@ -88,10 +95,11 @@ def test_a11_no_old_names_outside_the_allow_list():
 
 def test_a11_guard_catches_a_stray_name(tmp_path):
     """The guard is not vacuous: planted old names and a non-credit line are reported."""
-    (tmp_path / "planted.md").write_text(f"see {OLD_DOMAIN}.process_inbox\n", encoding="utf-8")
+    (tmp_path / "planted.md").write_text(f"see {OLD_DOMAIN}.process_inbox\ntype: custom:{OLD_CARD}\n", encoding="utf-8")
     (tmp_path / "info.md").write_text(f"{CREDIT}\n{CREDIT}, see {OLD_DB_DIR}\n", encoding="utf-8")
     stray = _stray_old_names(tmp_path, {"info.md": 1})
     assert any(line.startswith("planted.md:1:") for line in stray)
+    assert any(line.startswith("planted.md:2:") for line in stray)
     assert any(line.startswith("info.md:2:") for line in stray)
     assert not any(line.startswith("info.md:1:") for line in stray)
 
