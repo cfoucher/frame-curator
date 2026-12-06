@@ -11,8 +11,9 @@ Text and metadata only; no change to runtime behaviour.
 
 - The English setup texts now match the integration's source strings (pairing
   and PIN steps, the frame step and the authorization error).
-- German: the missing IP Control "cannot connect" error is added, and the
-  Image options section is translated.
+- German: the library, client-key, cache, folder and AI-tagging texts and
+  their errors, still in English since 2.0.0, are translated; the missing IP
+  Control "cannot connect" error and the Image options section are added.
 - The Restore Library From Export action's example path matches the default
   layout (`/media/frame/.export/`).
 - `@janstrm` is no longer listed as a code owner; the original project is

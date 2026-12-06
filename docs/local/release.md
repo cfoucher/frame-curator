@@ -269,8 +269,10 @@ After installing, verify:
 
 No runtime change. `translations/en.json` is now a copy of `strings.json`
 (it had drifted in the frame, pairing and PIN steps and `auth_missing`);
-`translations/de.json` gains `config.error.ip_control_cannot_connect` and a
-German Image section name and description; the `library_restore` `source`
+`translations/de.json` has exactly the `strings.json` key set (three extra
+step titles removed), gains `config.error.ip_control_cannot_connect` and a
+German Image section, and translates the 74 library and client-key values
+that were still English; the `library_restore` `source`
 example in `services.yaml` reads `/media/frame/.export/library-20261201.json`,
 the default export folder beside `/media/frame/library`; `manifest.json`
 codeowners is `@cfoucher` only. The docs refresh (README, example dashboard,
