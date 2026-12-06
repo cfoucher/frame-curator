@@ -9,11 +9,11 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
-from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.const import DOMAIN, LEGACY_CARD_URL_PATH
 from custom_components.frame_curator.frontend import (
     CARD_URL_PATH,
     ISSUE_CARD_RESOURCE_MANUAL,
-    LEGACY_CARD_URL_PATH,
+    LOCAL_CARD_URL_PATH,
     _resource_collection,
     async_ensure_card_resource,
     async_register_frontend,
@@ -116,7 +116,7 @@ async def test_legacy_resource_removed(hass):
     """The hand-installed /local copy goes; unrelated resources stay."""
     resources = await _storage_resources(hass)
     await resources.async_create_item(
-        {"res_type": "module", "url": f"{LEGACY_CARD_URL_PATH}?v=40"}
+        {"res_type": "module", "url": f"{LOCAL_CARD_URL_PATH}?v=40"}
     )
     await resources.async_create_item({"res_type": "module", "url": "/local/other-card.js"})
     url = await _expected_url(hass)
@@ -124,9 +124,22 @@ async def test_legacy_resource_removed(hass):
     await async_ensure_card_resource(hass, url)
 
     urls = [item["url"] for item in resources.async_items()]
-    assert _items_with_path(resources, LEGACY_CARD_URL_PATH) == []
+    assert _items_with_path(resources, LOCAL_CARD_URL_PATH) == []
     assert "/local/other-card.js" in urls
     assert url in urls
+
+
+async def test_2x_resource_is_replaced_by_the_new_one(hass):
+    """A8: the 2.x card resource is deleted and the 3.0 one created; exactly one remains."""
+    resources = await _storage_resources(hass)
+    await resources.async_create_item({"res_type": "module", "url": f"{LEGACY_CARD_URL_PATH}?v=2.1.5"})
+    url = await _expected_url(hass)
+
+    await async_ensure_card_resource(hass, url)
+
+    assert url == "/frame_curator/frame-curator-card.js?v=3.0.0"
+    assert [item["url"] for item in resources.async_items()] == [url]
+    assert resources.async_items()[0]["type"] == "module"
 
 
 async def test_yaml_mode_raises_repair(hass):

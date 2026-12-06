@@ -4,8 +4,9 @@ The card ships inside the integration (``www/frame-curator-card.js``) and
 is served from ``/frame_curator/frame-curator-card.js``. When
 Lovelace keeps its resources in storage, the integration adds the resource
 itself, keeps its ``?v=`` query on the manifest version, and drops the old
-hand-installed ``/local/frameart`` copy. When it cannot (YAML mode, or the
-internal API fails), a repair issue tells the user the line to add.
+hand-installed ``/local/frameart`` copy and the 2.x card resource. When it
+cannot (YAML mode, or the internal API fails), a repair issue tells the user
+the line to add.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN
+from .const import DOMAIN, LEGACY_CARD_URL_PATH
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,7 +31,9 @@ CARD_FILENAME = "frame-curator-card.js"
 CARD_URL_PATH = f"/{DOMAIN}/{CARD_FILENAME}"
 # Not "frontend/": a package there would shadow this module.
 CARD_FILE = Path(__file__).parent / "www" / CARD_FILENAME
-LEGACY_CARD_URL_PATH = "/local/frameart/frame-art-browser.js"
+LOCAL_CARD_URL_PATH = "/local/frameart/frame-art-browser.js"
+# Resources that are replaced by ours: the hand-installed copy, and 2.x's card.
+OLD_CARD_URL_PATHS = (LOCAL_CARD_URL_PATH, LEGACY_CARD_URL_PATH)
 ISSUE_CARD_RESOURCE_MANUAL = "card_resource_manual"
 _REGISTERED_KEY = "frontend_registered"
 
@@ -90,8 +93,8 @@ async def async_ensure_card_resource(hass: HomeAssistant, url: str) -> None:
         ours: list[dict] = []
         for item in list(resources.async_items()):
             path = _url_path(item.get("url", ""))
-            if path == LEGACY_CARD_URL_PATH:
-                _LOGGER.info("Removing the hand-installed card resource %s", item["url"])
+            if path in OLD_CARD_URL_PATHS:
+                _LOGGER.info("Removing the old card resource %s", item["url"])
                 await resources.async_delete_item(item["id"])
             elif path == CARD_URL_PATH:
                 ours.append(item)
