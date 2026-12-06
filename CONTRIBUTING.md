@@ -1,9 +1,11 @@
 # Contributing
 
-Thanks for your interest in improving **Samsung Frame Art Director**!
+Thanks for your interest in improving **Frame Curator**!
 
 ## Before you start
-- Read [`ARCHITECTURE.md`](ARCHITECTURE.md) — it explains the module layout, the
+- Read [`CONTEXT.md`](CONTEXT.md) for the domain terms and the decision records
+  in [`docs/adr/`](docs/adr/).
+- Read [`ARCHITECTURE.md`](ARCHITECTURE.md) - it explains the module layout, the
   SQLite data model, the key control flows, and **why** the TV‑API fallback logic
   exists. The Samsung Art Mode API is undocumented and varies by model/firmware,
   so prefer *adding* a guarded path over removing one.
