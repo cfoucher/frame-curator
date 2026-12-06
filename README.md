@@ -712,7 +712,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Media player
 | Entity | Description |
 |---|---|
-| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Turn on and off work like the **Art Mode** switch (since 2.1.5): On wakes the TV with the Wake-on-LAN or power-key option, waits and retries, sharing one sequence with the switch and `set_artmode`; with a wake path it stays available while the TV sleeps and shows off. Attributes: `art_mode_status`, the current `content_id`, `connected` (false whenever the TV is asleep) and `tv_reachable` (the TV answered its last poll). Supports browse/play from the Media panel. |
+| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Turn on and off work like the **Art Mode** switch (since 2.1.5): On wakes the TV with the Wake-on-LAN or power-key option, waits and retries, sharing one sequence with the switch and `set_artmode`; with a wake path it stays available while the TV sleeps and shows off. Attributes: `art_mode_status`, the current `content_id`, `connected` (false whenever the TV is asleep) and `tv_reachable` (the TV answered its last poll). Supports browse/play from the Media panel. **Behaviour changes in 2.1.5:** `turn_off` on a sleeping TV now raises an error (it was a silent no-op), so a broad `media_player.turn_off` can fail a script; add `continue_on_error: true` to that step. `turn_on` can block the caller for up to about 145 s. With a wake path, a sleeping TV shows `off` instead of `unavailable`; check `tv_reachable` instead. |
 
 ### Image
 | Entity | Description |

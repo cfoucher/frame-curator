@@ -20,6 +20,25 @@ are in [`docs/local/release.md`](docs/local/release.md).
   the TV sleeps. Its turn-off is the switch's verified turn-off. The
   `connected` attribute is false whenever the TV is asleep, and a new
   `tv_reachable` attribute says whether the TV answered.
+- Turning Art Mode off (switch, media player or `set_artmode`) first cancels
+  an Art Mode on that is still waking or retrying, so it cannot turn Art Mode
+  back on afterwards.
+
+### Behaviour changes
+
+The frame's media player (`media_player.<frame>`) now behaves like the Art
+Mode switch. Check automations and scripts that use it:
+
+- **`turn_off` on a sleeping TV now raises an error** ("The TV is asleep or
+  off the network"); before, it was a silent no-op. A broad
+  `media_player.turn_off` (for example on all media players) can therefore
+  fail the script. Add `continue_on_error: true` to that step.
+- **`turn_on` can block the caller for up to about 145 s** while it wakes
+  the TV and retries Art Mode, and it raises an error when the TV does not
+  answer or does not enter Art Mode.
+- **With a wake path set, a sleeping TV shows `off` instead of
+  `unavailable`.** To detect a sleeping TV, check the `tv_reachable`
+  attribute (false while asleep) instead of `unavailable`.
 
 ## 2.1.4 (2026-12-06)
 
