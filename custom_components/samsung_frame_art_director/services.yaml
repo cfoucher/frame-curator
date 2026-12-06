@@ -235,8 +235,9 @@ upload_art:
       description: >-
         Path, opaque local-... library ID, or URL to the image. The upload is a
         one-off: the next fill removes it from the TV once it is no longer shown. Use absolute /media paths (e.g.
-        /media/frame/library/example.jpg); you may also pass just a filename and it
-        will assume /media/frame/library/<filename>. An http(s):// URL is also
+        /media/frame/library/example.jpg). A bare file name (or a relative path) is
+        looked up in the library folder configured on the library entry; on a
+        client library, which has no library folder, in its frame cache. An http(s):// URL is also
         accepted and fetched directly (handy when the image is rendered on another
         host on the network). Remote downloads have a 30-second timeout and a 20 MiB
         limit. The URL and every redirect must match Home Assistant's
@@ -305,9 +306,9 @@ library_restore:
       example: "/media/frame/.export/library-20261201.json"
       selector:
         text:
-    target:
-      name: "Target"
-      description: "Database to rebuild for checking. Defaults to samsung_frame_director/restore-check.db in the config folder. Must not be the live database."
+    check_db:
+      name: "Check database"
+      description: "Database file the export is rebuilt into, for checking before anything replaces the live library. Defaults to samsung_frame_director/restore-check.db in the config folder. Must not be the live database. (Called target before 2.1.5; that name still works but is deprecated.)"
       example: "/config/samsung_frame_director/restore-check.db"
       selector:
         text:

@@ -306,6 +306,10 @@
     "migration_incomplete": {
       "title": "{frame}: Playlist-Migration nicht abgeschlossen",
       "description": "Die Migration konnte die Playlist von {frame} nicht bestätigen ({reason}: erwartet {expected} Bilder, zurückgelesen {got}). Die Tags current rotation blieben erhalten und nichts wurde gelöscht. Der Frame läuft weiter, und die Migration wird beim nächsten Start erneut versucht. Bleibt das bestehen, prüfe die Frame-Datenbank im Ordner samsung_frame_director."
+    },
+    "library_restore_target_deprecated": {
+      "title": "Bibliothek aus Export wiederherstellen: target in check_db umbenennen",
+      "description": "Eine Automatisierung oder ein Skript hat Bibliothek aus Export wiederherstellen mit dem Feld target aufgerufen. Das funktioniert weiterhin, ist aber veraltet: Das Feld heißt jetzt check_db (die Datenbank, in die der Export zur Prüfung neu aufgebaut wird), damit es nicht mit dem target der Aktion selbst verwechselt wird. Benenne target: im Aufruf in check_db: um und ignoriere oder schließe danach diese Reparatur."
     }
   }
 }

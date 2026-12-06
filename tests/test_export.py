@@ -205,7 +205,7 @@ async def test_restore_refused_on_client_and_for_live_target(hass, tmp_path):
     assert await async_setup(hass, {})
     with pytest.raises(ServiceValidationError, match="live database"):
         await hass.services.async_call(
-            DOMAIN, "library_restore", {"target": str(db)}, blocking=True, return_response=True
+            DOMAIN, "library_restore", {"check_db": str(db)}, blocking=True, return_response=True
         )
     MockConfigEntry(
         domain=DOMAIN, data={CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_CLIENT}
@@ -214,6 +214,78 @@ async def test_restore_refused_on_client_and_for_live_target(hass, tmp_path):
         await hass.services.async_call(
             DOMAIN, "library_restore", {}, blocking=True, return_response=True
         )
+
+
+# -- 2.1.5: library_restore's check database is `check_db` (was `target`) ------
+
+
+async def _restore_setup(hass, tmp_path):
+    db, export_dir, _library_dir = _install_primary(hass, tmp_path)
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    assert await async_setup(hass, {})
+    await hass.async_add_executor_job(write_export, str(db), export_dir, NOW)
+    return db
+
+
+async def test_restore_into_the_named_check_db(hass, tmp_path):
+    await _restore_setup(hass, tmp_path)
+    check = Path(hass.config.path("checks", "mine.db"))
+    check.parent.mkdir()
+    result = await hass.services.async_call(
+        DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
+    )
+    assert result["target_rows"] == 3
+    assert check.exists()
+    assert not Path(hass.config.path("samsung_frame_director", "restore-check.db")).exists()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated") is None
+
+
+async def test_the_old_target_name_still_works_warns_once_and_raises_a_repair(hass, tmp_path, caplog):
+    await _restore_setup(hass, tmp_path)
+    old = Path(hass.config.path("old.db"))
+    for _ in range(2):
+        result = await hass.services.async_call(
+            DOMAIN, "library_restore", {"target": str(old)}, blocking=True, return_response=True
+        )
+        assert result["target_rows"] == 3
+    assert old.exists()
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "check_db" in r.getMessage()]
+    assert len(warnings) == 1, "warned once"
+    assert "'target' is deprecated" in warnings[0].getMessage()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated")
+    assert issue is not None
+    assert issue.translation_key == "library_restore_target_deprecated"
+    assert issue.severity == ir.IssueSeverity.WARNING
+
+
+async def test_with_both_names_check_db_wins(hass, tmp_path):
+    await _restore_setup(hass, tmp_path)
+    new = Path(hass.config.path("new.db"))
+    old = Path(hass.config.path("old.db"))
+    await hass.services.async_call(
+        DOMAIN,
+        "library_restore",
+        {"check_db": str(new), "target": str(old)},
+        blocking=True,
+        return_response=True,
+    )
+    assert new.exists()
+    assert not old.exists()
+
+
+def test_the_restore_field_is_check_db_in_services_and_translations():
+    import yaml
+
+    component = Path(__file__).parent.parent / "custom_components" / "samsung_frame_art_director"
+    services = yaml.safe_load((component / "services.yaml").read_text(encoding="utf-8"))
+    fields = services["library_restore"]["fields"]
+    assert "check_db" in fields and "target" not in fields
+    # Service fields come from services.yaml (no "services" translations);
+    # the deprecation repair is translated in all three files.
+    for name in ("strings.json", "translations/en.json", "translations/de.json"):
+        data = json.loads((component / name).read_text(encoding="utf-8"))
+        issue = data["issues"]["library_restore_target_deprecated"]
+        assert "check_db" in issue["description"], name
 
 
 def _load(path: Path) -> dict:
