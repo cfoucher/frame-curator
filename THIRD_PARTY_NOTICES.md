@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Samsung Frame Art Director is an independent open-source project.
+Frame Curator (a fork of janstrm's Samsung Frame Art Director) is an independent open-source project.
 
 ## samsungtvws
 

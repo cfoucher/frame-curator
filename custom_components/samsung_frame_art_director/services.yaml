@@ -302,7 +302,7 @@ library_restore:
     source:
       name: "Source"
       description: "Export file to restore. Defaults to library.json in the export folder."
-      example: "/media/FrameArt/.export/library-20261201.json"
+      example: "/media/frame/.export/library-20261201.json"
       selector:
         text:
     target:

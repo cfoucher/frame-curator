@@ -1,0 +1,171 @@
+# Changelog
+
+All notable changes to Frame Curator. Versions follow semantic versioning from
+2.0.0; each one is a [GitHub release](https://github.com/cfoucher/frame-curator/releases)
+tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
+are in [`docs/local/release.md`](docs/local/release.md).
+
+## 2.1.4 (2026-12-06)
+
+Text and metadata only; no change to runtime behaviour.
+
+- The English setup texts now match the integration's source strings (pairing
+  and PIN steps, the frame step and the authorization error).
+- German: the library, client-key, cache, folder and AI-tagging texts and
+  their errors, still in English since 2.0.0, are translated; the missing IP
+  Control "cannot connect" error and the Image options section are added.
+- The Restore Library From Export action's example path matches the default
+  layout (`/media/frame/.export/`).
+- `@janstrm` is no longer listed as a code owner; the original project is
+  credited in the README and LICENSE.
+- Documentation brought up to date with 2.1.3: README, the example
+  dashboard, this changelog, a glossary and the image-fit decision record.
+
+## 2.1.3 (2026-12-05)
+
+- The tag filter keeps its text when you open a tag, switch or close views,
+  step through photos, and when the card refreshes. A new × button clears it.
+- Image fit is now four options: **Smart** (default; always the best 16:9
+  crop, never blurred sides), **Center Crop** (was "Crop to fill"),
+  **Fit Black** (was "Fit"), and the new **Fit Blurred** (every non-16:9 image
+  whole with blurred sides). A per-photo **Show whole** still works under
+  Smart. Frames stay on their setting; nothing is migrated.
+- TV copies that the old Smart showed with blurred sides are re-uploaded once
+  as crops, as they come round.
+
+## 2.1.2 (2026-12-05)
+
+- The share API now serves every library image format (PNG and WebP originals
+  reach client libraries), with the right content type.
+- GIF, BMP and AVIF (when Home Assistant's Pillow has AVIF) are accepted in the
+  library and inbox; everything is still sent to the TV as JPEG.
+- One shared list of image formats across inbox, library and share.
+
+## 2.1.1 (2026-12-05)
+
+- The Art Mode switch stays usable while the TV is asleep when Wake-on-LAN or
+  the power key is configured.
+- Turning Art Mode on wakes a sleeping TV, waits for it (up to 60 s), then
+  retries Art Mode until the TV confirms it (up to 45 s). Clear errors when the
+  TV doesn't answer or doesn't enter Art Mode. Worst case about 145 s.
+- One wake sequence per frame at a time; extra requests join it. Reset TV
+  connection cancels it.
+- The power key is never sent to a TV that is already on.
+- Open library views refresh expired thumbnail URLs.
+
+## 2.1.0 (2026-12-04)
+
+- Photo popup: previous/next with buttons, arrow keys and swipe, following the
+  view's order; Escape closes.
+- The frame entry loads and works while the TV is asleep; TV controls come back
+  within about 90 s of the TV waking (Reset TV connection reconnects at once).
+  Startup waits up to 8 s per sleeping TV.
+- Sort options for All, Favorites and tag views (All defaults to newest first).
+- Continuous scroll; the Show more button works again.
+- Card title "Art Library" on its own line (`title: ""` hides it).
+- Other cards can open the photo popup (`tap_action: fire-dom-event` with
+  `frame_curator: {open: current, frame: ...}`).
+- New Art Mode switch.
+- Opening a popup no longer scrolls the dashboard to the top.
+- Faster card: updates patch the grid in place.
+
+## 2.0.4 (2026-12-03)
+
+Smart crop.
+
+- Gemini now returns a subject box and whether the image is an artwork to keep
+  whole.
+- New **Image fit: Smart** (existing Crop users move to it): uploads crop a
+  16:9 window centred on the subject; paintings, drawings, posters and images
+  with text are shown whole with blurred sides. (2.1.3 changed this: Smart
+  always crops.)
+- Existing non-16:9 art is analysed once in the background (one request every
+  2 s, bounded retries, pauses if files can't be read); progress on the
+  library's Smart Crop Back-fill sensor.
+- Photo popup: see where the crop falls, drag it, **Save crop**, **Reset to AI**
+  or **Show whole**. Manual choices win and reach client libraries.
+- Changed crops are re-uploaded to the TV; unchanged copies are kept.
+
+## 2.0.3 (2026-12-02)
+
+Card fixes.
+
+- The page behind every popup (tag and rotation views, rule builder, photo) no
+  longer scrolls; scrolling inside a popup and pinch-zoom still work.
+- Header: title, view chips, filter and buttons share one height; narrow cards
+  use two tidy rows.
+
+## 2.0.2 (2026-12-02)
+
+- Art preview reads the current art from the frame cache instead of waiting on
+  a TV thumbnail.
+- A stuck TV call can no longer hold the connection: deadline enforced inside
+  each read, aborted on timeout, hard cap on how long any call holds the line,
+  bounded unload, and a new **Reset TV connection** button.
+- **Send to Frame** on a playlist item moves the rotation to it and restarts the
+  timer.
+- New **Auto Shuffle** switch: reshuffles the playlist each time it wraps.
+- Card: drag-to-reorder drops again; one status chip per tile (Cached TV /
+  Cached HA); the page behind the photo popup no longer scrolls; larger All /
+  Favorites / Current chips on the title row.
+
+## 2.0.1 (2026-12-02)
+
+Maintenance release for 2.0.0. No change to runtime behaviour.
+
+- Translations: the client setup hint passes its example URL as a placeholder
+  (Home Assistant's validator rejects URLs in translation strings). The "old
+  rule selects different art" repair keeps all its text in the fix dialog.
+- Tests: the dashboard-resource tests use the integration's own lookup, so they
+  pass on current Home Assistant as well as the pinned test harness.
+
+## 2.0.0 (2026-12-02)
+
+Frame Curator turns the fork into its own product: shared, tagged art
+libraries and per-frame playlists. Requires Home Assistant 2026.11.0 or later.
+
+### New
+
+- **Library roles.** Each Home Assistant has one library entry, either
+  **primary** (owns the library folder, imports and AI-tags new art, serves it)
+  or **client** (reads a primary through a URL and a key).
+- **Share API** on the primary, with per-household client keys you add and
+  revoke in the library options, designed to sit behind a reverse proxy that
+  exposes only `/api/samsung_frame_art_director/share/`.
+- **Per-frame playlists.** Each TV has its own rule, ordered playlist,
+  favourites and history. Shuffle, drag to reorder, Play next, Move to end,
+  Next, Previous and Show now.
+- **Prefetch windows.** The next images are uploaded to the TV ahead of time
+  (TV window, default 15) and cached on Home Assistant (HA window, default 15).
+- **The card ships with the integration** (`custom:frame-art-browser`) and
+  registers itself as a dashboard resource. Pin each card to one frame with
+  `frame:`.
+- **Tag durability.** A flat `library.json` export next to the library, shrink
+  protection, `export_now`, and a `library_restore` action.
+- **Safety guards.** `sync_library` and `purge_database` refuse bulk deletes
+  without `confirm_bulk_delete: true`, and do nothing while the library folder
+  is unreadable.
+
+### Removed
+
+- Actions `rotate_art_now`, `rotate_favorites` and `cleanup_storage` (replaced
+  by Next/Previous and automatic TV trim).
+- The slideshow filter text, the slideshow source select and the gallery
+  favourites-only switch.
+- Options `cleanup_max_items`, `cleanup_max_age_days`,
+  `cleanup_preserve_current`, `cleanup_dry_run`, `favorites_filter_enabled`,
+  `slideshow_filter`, `slideshow_source_type`, `slideshow_source_dir`.
+
+### Upgrading from 1.x
+
+Take a partial Home Assistant backup that includes `.storage` before you
+update. See [Migrating from 1.x](README.md#migrating-from-1x), including
+rollback (restore the backup, then reinstall 1.11.7.2).
+
+## 1.x
+
+The 1.x line (up to 1.11.7.2) continued janstrm's
+[Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration),
+which this project forks, with four-part version numbers. See the
+[GitHub releases](https://github.com/cfoucher/frame-curator/releases) for
+those notes.

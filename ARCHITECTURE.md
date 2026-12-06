@@ -7,7 +7,7 @@ This document explains *how* the Frame Curator integration is put
 together and — just as importantly — *why* it is built the way it is. A large
 fraction of the code exists to survive Samsung's undocumented, model-dependent,
 and frequently-flaky internal WebSocket API. Before "simplifying" any of the
-fallback logic, read [The resilience layer](#the-resilience-layer).
+fallback logic, read [The resilience layer](#7-the-resilience-layer).
 
 ---
 
@@ -15,7 +15,9 @@ fallback logic, read [The resilience layer](#the-resilience-layer).
 
 A [Home Assistant](https://www.home-assistant.io/) **custom integration**
 (domain: `samsung_frame_art_director`) that manages **Art Mode** on a Samsung
-The Frame TV. It is installable via HACS as a custom repository.
+The Frame TV. It is installable from the Home Assistant Marketplace (HACS
+before Home Assistant 2026.11) as a custom repository. The display name is
+**Frame Curator**; the domain stays the forked project's.
 
 Runtime Art and remote-key behavior communicates through Samsung's **internal
 WebSocket API**, via the
@@ -35,9 +37,13 @@ Core capabilities:
   (reads a primary's share API with a key).
 - Any number of **frame entries**, one per TV, each with its own rule, ordered
   playlist, favourites, prefetch windows and settings.
-- Toggle Art Mode on/off **with state verification**.
-- Upload local images or fetch trusted HTTP(S) image URLs (auto
-  center-cropped/resized to 3840×2160).
+- Toggle Art Mode on/off **with state verification**, waking a sleeping TV
+  with Wake-on-LAN first (`art_mode_on.py`).
+- Upload local images or fetch trusted HTTP(S) image URLs, rendered to
+  3840×2160 by the frame's **Image fit** (`crop.py`: Smart, Center Crop, Fit
+  Black, Fit Blurred; see [ADR 0001](docs/adr/0001-image-fit-modes.md)).
+- A smart-crop subject box (`focus`) per image, from Gemini or a manual crop
+  in the card, shared with every box.
 - AI tagging of imported images on the primary.
 - **Prefetch** the playlist's next items to the TV and **trim** the
   integration's own uploads it no longer needs.
@@ -117,6 +123,14 @@ custom_components/samsung_frame_art_director/
 ├── playlist.py        # Pure playlist operations (recompute, shuffle, move, advance)
 ├── windows.py         # Pure TV / cache window planning around the cursor
 ├── frame_runtime.py   # FrameRuntime: tick, Next/Previous, fill, trim, rule
+├── art_mode_on.py     # Art Mode on: wake, wait, verified retries (one sequence per frame)
+├── crop.py            # Image fit: placement, 3840x2160 render, upload fingerprint
+├── focus_backfill.py  # Primary: Gemini subject boxes for images tagged before 2.0.4
+├── tv_entity.py       # Base for entities whose state comes from the TV (TV may sleep)
+├── io_abort.py        # Abort a worker thread's TV I/O from the event loop
+├── preview_deadline.py # Bounded preview receive loops
+├── log_safety.py      # Credential filters for integration and SDK loggers
+├── compat.py          # Helpers across supported Home Assistant releases
 ├── rules.py           # Rule grammar: "a+b-c, favorites"
 ├── index.py           # Card index WS commands + local thumbnail/image views
 ├── frontend.py        # Serves the card and registers its Lovelace resource
@@ -135,12 +149,12 @@ custom_components/samsung_frame_art_director/
 ├── const.py           # Constants, option keys, defaults
 ├── file_access.py     # Canonical local-path boundary, opaque IDs, image MIME types
 ├── media_source.py    # Media Source provider (browse library in the Media panel)
-├── sensor.py          # Art library + playlist sensors (frame), Library Sync (library)
-├── button.py          # Next, Previous, Shuffle, Trim TV now
+├── sensor.py          # Art library + playlist (frame); Library Sync, Smart Crop Back-fill (library)
+├── button.py          # Next, Previous, Shuffle, Trim TV now, Reset TV connection
 ├── text.py            # The frame's rotation rule
 ├── image.py           # Live "current artwork" preview entity
 ├── media_player.py    # Main control entity (power/art-mode status)
-├── switch.py          # slideshow_enabled, auto-brightness
+├── switch.py          # Art Mode, slideshow_enabled, Auto Shuffle, auto-brightness
 ├── select.py          # interval presets; matte style/color; motion timer
 ├── number.py          # slideshow interval, TV/HA windows, gallery page, Art Mode settings
 ├── services.yaml      # Service schemas (UI metadata)
@@ -149,8 +163,12 @@ custom_components/samsung_frame_art_director/
 ├── strings.json       # config/options flow and repair strings
 ├── translations/      # en.json, de.json
 ├── manifest.json      # domain, version, requirements (samsungtvws>=3.0.5)
+├── brand/             # icon.png, icon@2x.png
 └── icon.png
 examples/frame-art-dashboard.yaml # Example dashboard for one frame
+CONTEXT.md              # Domain glossary
+docs/adr/               # Architecture decision records
+CHANGELOG.md            # Release history
 ARCHITECTURE.md         # (this file)
 ```
 
@@ -334,9 +352,16 @@ interval/enabled, windows, matte style/color, gallery page) are marked
 - `media_player.py` — primary entity; exposes `art_mode_status` attribute.
 - `image.py` — serves `async_get_current_art()` bytes as a camera-style preview.
 - `text.py` — `..._rotation_rule`; a state change calls `FrameRuntime.set_rule`.
-- `button.py` — Next, Previous, Shuffle, Trim TV now.
+- `button.py` — Next, Previous, Shuffle, Trim TV now, and Reset TV connection
+  (aborts stuck TV I/O and frees the Art lock without a reload).
+- `switch.py` — Art Mode (follows the Art Mode poll; on runs
+  `art_mode_on.py`), Slideshow Enabled, Auto Shuffle, Auto Brightness.
 - `sensor.py` — `..._playlist` (length, cursor, current, presence counts),
-  `..._art_library` (replica count + one bounded gallery page).
+  `..._art_library` (replica count + one bounded gallery page); on the
+  library device, Library Sync and (primary) Smart Crop Back-fill.
+- `tv_entity.py` — entities that read the TV are unavailable until the TV
+  answers the startup handshake, so platform setup never waits on a sleeping
+  TV.
 
 ---
 
@@ -364,6 +389,7 @@ table; they read the replica.
 | `processed_at` | ISO timestamp; new matching items are appended in this order |
 | `width`, `height`, `file_size` | probed metadata |
 | `sha256` | content hash, checked by every download |
+| `focus` | smart-crop JSON (2.0.4): the AI subject box and `keep_whole`, and/or a manual crop or Show whole |
 | `revision` | stamped by triggers on every change |
 | `is_favorite` | legacy; no longer used for selection |
 
@@ -415,8 +441,11 @@ The columns the code reads/writes are: `content_id` (PK), `name`, `tags`,
    `UnauthorizedError` becomes `AuthenticationRejectedError` and then
    `ConfigEntryAuthFailed`, which starts the **reauth flow**
    (`async_step_reauth` → `async_step_reauth_confirm`) once. Offline/timeouts or
-   missing device info become `ConfigEntryNotReady`, so HA retries without an
-   approval prompt. A rotated token is persisted and the obsolete pairing file
+   missing device info no longer fail setup (2.1.0): setup waits at most 8 s
+   (`TV_PROBE_SECONDS`) for the handshake, then the entry loads without the
+   TV and a background connect loop retries with a 15, 30, 60, then 90 s
+   back-off, never opening a websocket before REST reports PowerState on, so
+   it never shows an approval prompt. A rotated token is persisted and the obsolete pairing file
    is removed after successful validation.
 
 User-entered hosts are cleaned by `_normalize_host()` (trims whitespace,
@@ -449,6 +478,15 @@ port asleep, it may fall back to the entry's already configured Wake-on-LAN MAC
 address. There is no IP Control polling or Art Mode routing.
 
 ### Set Art Mode (with verification)
+
+Art Mode **on** from the Art Mode switch or `set_artmode` runs through
+`art_mode_on.py` (2.1.1): one REST wake-gate probe; for a sleeping TV with
+Wake-on-LAN, the packet, a connect-loop kick and up to 60 s for PowerState on
+and the handshake; then verified `async_apply_artmode` attempts every 4 s for
+up to 45 s, each taking and releasing the Art lock. Each phase has a hard
+bound (+20 s), so the worst case is about 145 s. One sequence runs per frame
+(`runtime.art_on_task`); Reset TV connection cancels it. The POWER key is
+never sent to a TV that reports PowerState on. Each attempt then goes through:
 
 `async_set_artmode(enabled)` → `_async_set_artmode_locked()` (under `_art_lock`):
 
@@ -483,8 +521,10 @@ The `upload_art` service obtains the source bytes, then calls
    lookup, TV check, and selection failures abort to avoid duplicate copies.
    The check is repeated under `_art_lock` immediately before upload so
    concurrent calls for one source cannot both create a copy.
-3. `async_preprocess_image()` — Pillow: scale-to-fill + center-crop to
-   **3840×2160**, JPEG q85.
+3. `async_preprocess_image()` — Pillow: render to **3840×2160** JPEG q85.
+   For library images the frame's fill uses `crop.place()` (the frame's Image
+   fit plus the image's `focus`) and `crop.render()`, and records
+   `crop.fingerprint()` with the upload, so a changed decision re-uploads.
 4. Under `_art_lock`, use the synchronous, tokenless Art API on the working
    8001/8002 port in a worker thread to upload, select, and apply the landscape
    matte. On samsungtvws
@@ -519,8 +559,8 @@ The `upload_art` service obtains the source bytes, then calls
 
 1. **Dedup** `local_art` (keep newest rowid per `file_path`).
 2. **Remove stale** rows whose files no longer exist on disk.
-3. **Add untracked** files present on disk but absent from the DB (AI-tagged).
-   Phases 1–2 run even without an API key; phase 3 needs the analyzer.
+3. **Add untracked** files present on disk but absent from the DB (AI-tagged,
+   or imported without tags under **Without AI**).
 
 Primary only, and only on the authoritative table and the mount; nothing runs
 it against a frame cache. Because deletions propagate to every box, phase 2
@@ -629,7 +669,9 @@ and keep the debug logging — it is the only diagnostic tool users have.
 - `GeminiAnalyzer` — Google Gemini via REST over Home Assistant's shared aiohttp
   session, default model `gemini-3.5-flash-lite`. The API key travels in the
   `x-goog-api-key` header, never in the request URL or analyzer state.
-  Prompts for ~15 keywords including weather/lighting/mood.
+  Asks for 1–15 tags and a description and, for the smart crop, a `focus`
+  object (`box_2d`, `subject`, `keep_whole`); the back-fill sends a
+  focus-only request on a copy of at most 1536 px. Only Gemini returns focus.
 - `OpenAIAnalyzer` — OpenAI vision through Chat Completions over the same shared
   aiohttp session; the configured model defaults to `gpt-4.1-mini`.
 - `AnthropicAnalyzer` — Claude vision through the Messages endpoint, defaulting

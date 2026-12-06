@@ -265,12 +265,36 @@ After installing, verify:
 - an artwork that used to show with blurred sides fills the screen the next
   time it comes round, and its photo popup shows a crop window.
 
+## 2.1.4: translations, metadata and documentation
+
+No runtime change. `translations/en.json` is now a copy of `strings.json`
+(it had drifted in the frame, pairing and PIN steps and `auth_missing`);
+`translations/de.json` has exactly the `strings.json` key set (three extra
+step titles removed), gains `config.error.ip_control_cannot_connect` and a
+German Image section, and translates the 74 library and client-key values
+that were still English; the `library_restore` `source`
+example in `services.yaml` reads `/media/frame/.export/library-20261201.json`,
+the default export folder beside `/media/frame/library`; `manifest.json`
+codeowners is `@cfoucher` only. The docs refresh (README, example dashboard,
+`CHANGELOG.md`, `CONTEXT.md`, ADR 0001) ships with it. Set the CHANGELOG date
+when tagging.
+
+After installing, verify:
+
+- the card resource reads `?v=2.1.4`;
+- **Add integration → Frame Curator → Add a frame (TV)** shows the
+  `strings.json` wording ("Enter your Samsung Frame TV IP address…");
+- with Home Assistant in German, the frame's **Configure** shows the
+  section **Bild**.
+
 ## Steps
 
 1. Bump `version` in
-   `custom_components/samsung_frame_art_director/manifest.json` to `X.Y.Z`.
+   `custom_components/samsung_frame_art_director/manifest.json` to `X.Y.Z`,
+   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
+   with the same summary the GitHub release will carry.
 2. Commit the bump:
-   `git add custom_components/samsung_frame_art_director/manifest.json`
+   `git add custom_components/samsung_frame_art_director/manifest.json CHANGELOG.md`
    `git commit -m "chore(release): X.Y.Z"`
 3. Tag the release commit:
    `git tag -a vX.Y.Z -m "X.Y.Z"`
@@ -280,7 +304,11 @@ After installing, verify:
 5. Wait for CI on the tagged commit
    (`gh run list --repo cfoucher/frame-curator --limit 2`; the run titled
    `chore(release): X.Y.Z` must be green), then publish the GitHub release:
-   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "X.Y.Z" --notes "<summary of the changes>"`
+   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
+   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
+   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
+   become a tab and a form feed (the published 2.1.0 notes lost `title` and
+   `frame_curator` that way).
 6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
    Home Assistant.
 7. After the restart, verify:

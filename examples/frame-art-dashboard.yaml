@@ -13,12 +13,16 @@
 # and favourite entities by itself.
 #
 # Everything below uses built-in cards plus the card that Frame Curator
-# registers itself. The "Now Showing" stack can optionally look seamless with
-# two third-party plugins from the Home Assistant Marketplace (HACS):
-#   - vertical-stack-in-card: replace `type: vertical-stack` with
-#     `type: custom:vertical-stack-in-card`;
-#   - card-mod: add a `card_mod:` block to remove the inner card borders.
-# Neither is needed.
+# registers itself; no Marketplace plugin is needed.
+#
+# - Now Showing: tapping the picture opens the Art Library card's photo popup
+#   on the art that is on the TV (fire-dom-event, see the README). The Art
+#   Library card must stay on this view for that to work.
+# - Art Mode: on wakes a sleeping TV first when Wake-on-LAN or the power-key
+#   fallback is set in the frame's Configure -> Connection & Power.
+# - The Display card's brightness, colour temperature, motion and
+#   auto-brightness rows exist only while the frame's "Show Art-Mode setting
+#   entities" option is on (the default).
 
 title: Frame Art
 views:
@@ -32,77 +36,37 @@ views:
         cards:
           - type: heading
             heading: Now Showing
-          - type: vertical-stack
-            cards:
-              - type: markdown
-                content: >-
-                  ![Current art]({{ state_attr('image.YOUR_FRAME_art_preview','entity_picture') }}&t={{
-                  state_attr('media_player.YOUR_FRAME','content_id') }})
-              - type: markdown
-                content: >-
-                  {% if not is_state_attr('media_player.YOUR_FRAME','connected', true) %}⚫
-                  Offline — the integration cannot reach the TV.{% elif
-                  is_state_attr('media_player.YOUR_FRAME','art_mode_status','on') %}🟢 Art
-                  mode — art is on the wall.{% else %}⚪ Connected — the TV is not in Art
-                  mode.{% endif %}
-              - type: entities
-                entities:
-                  - type: button
-                    name: Start Art Mode
-                    icon: mdi:image-frame
-                    tap_action:
-                      action: perform-action
-                      perform_action: samsung_frame_art_director.set_artmode
-                      target:
-                        entity_id: media_player.YOUR_FRAME
-                      data:
-                        enabled: true
+          - type: picture-entity
+            entity: image.YOUR_FRAME_art_preview
+            show_state: false
+            show_name: false
+            tap_action:
+              action: fire-dom-event
+              frame_curator:
+                open: current
+                frame: media_player.YOUR_FRAME
+          - type: entities
+            entities:
+              - entity: switch.YOUR_FRAME_art_mode
+                name: Art Mode
       - type: grid
         cards:
           - type: heading
             heading: Rotation
-          - type: horizontal-stack
-            cards:
-              - type: button
-                entity: button.YOUR_FRAME_previous
-                name: Previous
-                icon: mdi:skip-previous
-                show_state: false
-                tap_action:
-                  action: perform-action
-                  perform_action: button.press
-                  target:
-                    entity_id: button.YOUR_FRAME_previous
-              - type: button
-                entity: button.YOUR_FRAME_next
-                name: Next
-                icon: mdi:skip-next
-                show_state: false
-                tap_action:
-                  action: perform-action
-                  perform_action: button.press
-                  target:
-                    entity_id: button.YOUR_FRAME_next
-              - type: button
-                entity: button.YOUR_FRAME_shuffle
-                name: Shuffle
-                icon: mdi:shuffle-variant
-                show_state: false
-                tap_action:
-                  action: perform-action
-                  perform_action: button.press
-                  target:
-                    entity_id: button.YOUR_FRAME_shuffle
           - type: entities
             entities:
               - entity: switch.YOUR_FRAME_slideshow_enabled
                 name: Rotation
+              - entity: button.YOUR_FRAME_previous
+                name: Previous
+              - entity: button.YOUR_FRAME_next
+                name: Next
+              - entity: switch.YOUR_FRAME_auto_shuffle
+                name: Auto Shuffle
               - entity: text.YOUR_FRAME_rotation_rule
-                name: Current Rotation Tags
+                name: Rotation rule
               - entity: select.YOUR_FRAME_slideshow_interval
                 name: Interval
-              - entity: sensor.YOUR_FRAME_playlist
-                name: Playlist
       - type: grid
         cards:
           - type: heading
@@ -126,10 +90,10 @@ views:
       - type: grid
         column_span: 3
         cards:
+          - type: heading
+            heading: Art Library
           - type: custom:frame-art-browser
             frame: media_player.YOUR_FRAME
-            title: Art
-            column_span: 3
+            title: ""
             grid_options:
-              columns: 36
-              min_columns: 12
+              columns: full

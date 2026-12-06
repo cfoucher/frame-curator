@@ -49,9 +49,12 @@ def test_strings_use_the_product_name_and_a_source_error(path):
     assert strings["config"]["flow_title"] == "Frame Curator"
     assert "Frame Curator" in strings["config"]["step"]["discovery_confirm"]["description"]
     assert "Art Director" not in path.read_text(encoding="utf-8")
-    # The library client step reports an unreachable primary, not a TV.
-    assert "primary" in strings["config"]["error"]["cannot_reach_source"]
-    assert "primary" in strings["options"]["error"]["cannot_reach_source"]
+    # The library client step reports an unreachable primary, not a TV
+    # ("primary" in English, "Primärsystem" in German).
+    for section in ("config", "options"):
+        text = strings[section]["error"]["cannot_reach_source"].lower()
+        assert "prim" in text
+        assert "tv" not in text
     assert "cannot_connect" not in strings["options"]["error"]
 
 

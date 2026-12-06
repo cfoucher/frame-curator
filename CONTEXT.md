@@ -1,0 +1,28 @@
+# Frame Curator domain glossary
+
+Use these terms in issues, proposals, tests and code. The integration's
+domain is `samsung_frame_art_director` (kept from the forked project); the
+product and display name is **Frame Curator**.
+
+| Term | Meaning |
+|---|---|
+| **Box** | One Home Assistant install running Frame Curator. |
+| **Library** | The tagged art collection, and the one config entry per box that holds its settings. |
+| **Primary** | The library role that holds the image files and the authoritative tag table (`local_art`), tags images, and serves the share API. |
+| **Client** | The library role that reads a primary's share API with a client key and stores only what its frames need soon. |
+| **Share API** | The primary's read-only HTTP views under `/api/samsung_frame_art_director/share/` (`library`, `image/<name>`, `thumb/<name>`). |
+| **Client key** | A per-household bearer key for the share API, shown once and stored as a SHA-256 digest. The **internal key** is the hidden one the primary uses over loopback. |
+| **Replica** | Every box's local copy of the library table (`library_replica.db`), written only by the sync. |
+| **Frame cache** | `/media/frameart_cache`: the image files a box's frames need soon. |
+| **Sync** | One run that applies the library's change set to the replica and fills the frame cache. |
+| **Frame** | One Samsung Frame TV and its config entry, device and entities. |
+| **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`. |
+| **Playlist** | A frame's ordered list of artwork names, built from its rule; the **cursor** marks the current item. The card calls it *Current Rotation*. |
+| **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. |
+| **Fill / Trim** | Uploading the TV window's missing items; deleting tracked uploads the frame no longer needs. |
+| **Artwork name** | The library file name (`<slug>.jpg`), an artwork's identity on every box. |
+| **Content ID** | The TV's ID for one upload (`MY-C…`). |
+| **Image fit** | A frame's rule for non-16:9 images: Smart, Center Crop, Fit Black or Fit Blurred (`resize_mode` in code). See [ADR 0001](docs/adr/0001-image-fit-modes.md). |
+| **Focus** | An image's smart-crop data: the AI subject box (Gemini) and/or a manual crop or Show whole. |
+| **Back-fill** | The primary's background job that asks Gemini for the focus of images tagged before 2.0.4. |
+| **Art Mode on sequence** | Wake, wait, then verified Art Mode retries; one per frame at a time. |

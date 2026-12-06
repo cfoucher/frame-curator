@@ -3,8 +3,7 @@
   "name": "Frame Curator",
   "after_dependencies": ["frontend", "input_text", "wake_on_lan"],
   "codeowners": [
-    "@cfoucher",
-    "@janstrm"
+    "@cfoucher"
   ],
   "config_flow": true,
   "dependencies": ["http", "lovelace", "media_source"],
@@ -22,7 +21,7 @@
   "requirements": [
     "samsungtvws[async,encrypted]>=3.0.5"
   ],
-  "version": "2.1.3",
+  "version": "2.1.4",
   "zeroconf": [
     "_samsungmsf._tcp.local."
   ]
