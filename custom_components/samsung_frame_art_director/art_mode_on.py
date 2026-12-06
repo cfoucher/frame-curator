@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import weakref
 from collections.abc import Callable
 
 from homeassistant.core import HomeAssistant
@@ -190,6 +191,9 @@ async def _async_sequence(hass: HomeAssistant, opts, client, kick: Callable[[], 
 
 
 RESET_MESSAGE = "Art Mode on was stopped by Reset TV connection"
+OFF_MESSAGE = "Art Mode on was cancelled by Art Mode off"
+# Why a sequence was cancelled, for its callers (Reset, or an Art Mode off).
+_CANCEL_REASONS: weakref.WeakKeyDictionary[asyncio.Task, str] = weakref.WeakKeyDictionary()
 
 
 def _retrieve(task: asyncio.Task) -> None:
@@ -248,10 +252,11 @@ async def _async_join(task: asyncio.Task) -> None:
         await asyncio.shield(task)
     except asyncio.CancelledError:
         if task.cancelled():
-            # Cancelled by abort_art_mode_on (Reset TV connection), not this caller.
+            # Cancelled by abort_art_mode_on (Reset TV connection, or an Art
+            # Mode off), not this caller.
             current = asyncio.current_task()
             if current is None or not current.cancelling():
-                raise TvResetError(RESET_MESSAGE) from None
+                raise TvResetError(_CANCEL_REASONS.get(task, RESET_MESSAGE)) from None
         raise
 
 
@@ -274,9 +279,14 @@ async def async_entity_set_art_mode(hass: HomeAssistant, entry, client, enabled:
     """
     from . import art_mode_error, async_apply_artmode
 
+    runtime = entry.runtime_data
+    if not enabled:
+        # 2.1.5 review: an On still running (waking, retrying) would turn Art
+        # Mode back on after this Off. Cancel it first, even for a TV that is
+        # asleep; its callers get "cancelled by Art Mode off".
+        await async_cancel_art_mode_on(runtime, OFF_MESSAGE)
     if not tv_ready(client) and not (enabled and has_wake_path(entry.options)):
         raise TvAsleepError
-    runtime = entry.runtime_data
 
     def _kick() -> None:
         kick = getattr(runtime, "kick_tv_connect", None)
@@ -295,14 +305,26 @@ async def async_entity_set_art_mode(hass: HomeAssistant, entry, client, enabled:
         raise error from err
 
 
-def abort_art_mode_on(runtime) -> bool:
+def abort_art_mode_on(runtime, reason: str = RESET_MESSAGE) -> bool:
     """Cancel the frame's running Art Mode on sequence; True when one ran.
 
+    Used by Reset TV connection, unload and (2.1.5) every Art Mode off.
     Cancelling aborts an in-flight TV call (its worker's I/O) and ends the
-    waits; the Art lock is released by its holder's ``async with``.
+    waits; the Art lock is released by its holder's ``async with``. Every
+    caller of the sequence gets :class:`TvResetError` with ``reason``.
     """
     task = getattr(runtime, "art_on_task", None)
     if task is None or task.done():
         return False
+    _CANCEL_REASONS[task] = reason
     task.cancel()
     return True
+
+
+async def async_cancel_art_mode_on(runtime, reason: str = OFF_MESSAGE) -> None:
+    """Cancel a running On sequence and wait (bounded) until it has stopped,
+    so nothing it was doing can land after the caller's Art Mode off."""
+    task = getattr(runtime, "art_on_task", None)
+    if not abort_art_mode_on(runtime, reason):
+        return
+    await asyncio.wait({task}, timeout=HARD_BOUND_GRACE)

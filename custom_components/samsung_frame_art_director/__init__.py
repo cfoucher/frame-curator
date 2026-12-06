@@ -435,7 +435,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     async def _svc_set_artmode(call: ServiceCall) -> None:
         enabled = bool(call.data.get("enabled"))
         _LOGGER.debug("Action set_artmode called: enabled=%s, data=%s", enabled, dict(call.data))
-        from .art_mode_on import async_turn_art_mode_on
+        from .art_mode_on import OFF_MESSAGE, async_cancel_art_mode_on, async_turn_art_mode_on
 
         targets = await async_resolve_action_targets(hass, call)
         failures: list[tuple[str, HomeAssistantError]] = []
@@ -455,6 +455,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         hass, target.entry.options, client, kick, runtime=target.runtime
                     )
                 else:
+                    # 2.1.5 review: an On still running would turn Art Mode
+                    # back on after this Off; cancel it first.
+                    await async_cancel_art_mode_on(target.runtime, OFF_MESSAGE)
                     try:
                         await async_apply_artmode(
                             hass, target.entry.options, client, False, verify=True
