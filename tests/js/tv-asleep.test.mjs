@@ -8,10 +8,10 @@ import { DOMAIN, FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard, 
 
 const ASLEEP = "The TV is asleep or off the network";
 
-async function card(state = "unavailable", service) {
+async function card(state = "unavailable", service, attributes = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const states = {
-    [FRAME_A.media_player]: { entity_id: FRAME_A.media_player, state, attributes: {} },
+    [FRAME_A.media_player]: { entity_id: FRAME_A.media_player, state, attributes },
     [a.ids.art_brightness]: { entity_id: a.ids.art_brightness, state: state === "unavailable" ? "unavailable" : "5", attributes: {} },
   };
   const hass = makeHass({
@@ -61,6 +61,20 @@ test("a TV setting while asleep says so; a DB action still calls", async () => {
   await flush();
   assert.equal(serviceCalls(hass, DOMAIN, "toggle_favorite").length, 1);
   assert.deepEqual(hass.calls.services.filter((s) => s.service === "set_value"), []);
+});
+
+// 2.1.5: with a wake path the media player stays available (off) while the
+// TV sleeps; tv_reachable: false still marks it asleep.
+test("an available player whose TV is not reachable counts as asleep", async () => {
+  const { c, hass } = await card("off", undefined, { tv_reachable: false, connected: false });
+  assert.equal(c._tvAsleep(), true);
+  act(c, "pl-next");
+  assert.equal(c._status, ASLEEP);
+  await flush();
+  assert.deepEqual(serviceCalls(hass, DOMAIN), []);
+  // Art Mode off on a reachable TV is not asleep.
+  const awake = await card("off", undefined, { tv_reachable: true, connected: true });
+  assert.equal(awake.c._tvAsleep(), false);
 });
 
 test("with the TV up the actions call as before, and a service error flashes its message", async () => {

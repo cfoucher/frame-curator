@@ -473,7 +473,9 @@ remain distinct user-facing validation errors without exposing raw responses.
 
 These actions are deliberately separate from the media-player power methods.
 `media_player.turn_on` and `turn_off` still enter and leave Art Mode through the
-established WebSocket client. When explicit power-on finds the paired IP Control
+established WebSocket client; since 2.1.5 they share the Art Mode switch's path
+(`art_mode_on.async_entity_set_art_mode`: wake, wait, verified retries, one
+sequence per frame). When explicit power-on finds the paired IP Control
 port asleep, it may fall back to the entry's already configured Wake-on-LAN MAC
 address. There is no IP Control polling or Art Mode routing.
 
@@ -719,7 +721,7 @@ target, the action raises `ServiceValidationError`. Internal coordination finds
 renamable entities through their stable registry unique IDs. `media_player.py`
 deliberately does **not** register entity-platform services for the same names
 (it would double-register and diverge); it only implements the native
-`turn_on`/`turn_off` Art-Mode toggle.
+`turn_on`/`turn_off` Art-Mode toggle, the same path as the Art Mode switch (2.1.5).
 
 The dashboard card (`www/frame-art-browser.js`) reads one frame's index over
 the **WebSocket commands** `samsung_frame_art_director/frames` and

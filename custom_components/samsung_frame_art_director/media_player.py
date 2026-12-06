@@ -127,8 +127,27 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
             self.async_write_ha_state()
 
     @property
+    def available(self) -> bool:
+        # 2.1.5, as the Art Mode switch (2.1.1): with a wake path configured,
+        # turn_on can wake the TV, so the player stays available while the TV
+        # sleeps (state off). Without one it follows the TV, as before.
+        from .art_mode_on import has_wake_path
+
+        if has_wake_path(self._entry.options):
+            return True
+        return super().available
+
+    def _reachable(self) -> bool:
+        """The TV answered the handshake and the last poll."""
+        return tv_ready(self._client) and self.coordinator.last_update_success
+
+    @property
     def state(self):
         """Return the state of the entity based on art mode."""
+        if not self._reachable():
+            # Asleep (only reached with a wake path; otherwise unavailable):
+            # off, not the failed poll's stale value.
+            return "off"
         # Prefer the coordinator's status: a poll that failed over a dropped
         # socket still carries the last known art mode, so a cached poll must
         # not flip the state to off just because the TV socket is closed.
@@ -145,19 +164,37 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
         """Return the state attributes."""
         data = self.coordinator.data or {}
         status = data.get("status")
+        reachable = self._reachable()
         return {
             "art_mode_status": status if status is not None else "unknown",
-            "connected": self.coordinator.last_update_success and self._client.is_connected,
+            # 2.1.5: false whenever the TV is asleep, also since startup
+            # (the poll then succeeds with no status and is_connected may be
+            # a stale flag from an earlier session).
+            "connected": bool(reachable and self._client.is_connected),
+            # The TV answered the handshake and the last poll. The card reads
+            # it: with a wake path the player stays available while asleep.
+            "tv_reachable": reachable,
             "content_id": data.get("content_id"),
         }
 
+    async def _async_set_art_mode(self, enabled: bool) -> None:
+        # 2.1.5: the Art Mode switch's path (art_mode_on): on wakes the TV
+        # (Wake-on-LAN, wait, verified retries) and shares one sequence per
+        # frame with the switch and set_artmode; off is a verified
+        # set_artmode(False). 2.1.4 called set_artmode directly: no wake, no
+        # power key, no retries and no error.
+        from .art_mode_on import async_entity_set_art_mode
+
+        await async_entity_set_art_mode(self.hass, self._entry, self._client, enabled)
+        await self.coordinator.async_request_refresh()
+
     async def async_turn_on(self) -> None:
-        """Turn the media player on (enter Art Mode)."""
-        await self._client.async_set_artmode(True)
+        """Turn the media player on (enter Art Mode, waking the TV if needed)."""
+        await self._async_set_art_mode(True)
 
     async def async_turn_off(self) -> None:
         """Turn the media player off (leave Art Mode)."""
-        await self._client.async_set_artmode(False)
+        await self._async_set_art_mode(False)
 
     async def async_browse_media(self, media_content_type=None, media_content_id=None):
         """Browse media sources, limited to images (the art library)."""

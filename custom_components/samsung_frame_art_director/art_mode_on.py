@@ -255,6 +255,46 @@ async def _async_join(task: asyncio.Task) -> None:
         raise
 
 
+def has_wake_path(options) -> bool:
+    """Wake-on-LAN (with a MAC) or the power key is configured: On can wake
+    the TV, so the Art Mode entities stay available while it sleeps."""
+    options = options or {}
+    wol = bool(options.get("use_wol_before_on") and options.get("mac_address"))
+    return wol or bool(options.get("use_power_key_on_off"))
+
+
+async def async_entity_set_art_mode(hass: HomeAssistant, entry, client, enabled: bool) -> None:
+    """Art Mode on or off for an entity (the Art Mode switch and, since 2.1.5,
+    the media player): one path, one sequence per frame, the same errors.
+
+    On runs :func:`async_turn_art_mode_on` (wake, wait, verified retries),
+    shared with set_artmode through ``runtime.art_on_task``. Off is one
+    verified ``set_artmode(False)``. Before the handshake only On with a
+    wake path is tried; anything else is the asleep error.
+    """
+    from . import art_mode_error, async_apply_artmode
+
+    if not tv_ready(client) and not (enabled and has_wake_path(entry.options)):
+        raise TvAsleepError
+    runtime = entry.runtime_data
+
+    def _kick() -> None:
+        kick = getattr(runtime, "kick_tv_connect", None)
+        if callable(kick):
+            kick()
+
+    try:
+        if enabled:
+            await async_turn_art_mode_on(hass, entry.options, client, _kick, runtime=runtime)
+        else:
+            await async_apply_artmode(hass, entry.options, client, False, verify=True)
+    except Exception as err:  # noqa: BLE001
+        error = art_mode_error(err, enabled)
+        if error is err:
+            raise
+        raise error from err
+
+
 def abort_art_mode_on(runtime) -> bool:
     """Cancel the frame's running Art Mode on sequence; True when one ran.
 

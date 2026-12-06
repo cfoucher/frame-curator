@@ -1,7 +1,7 @@
 """Security behavior for artwork selected through the Media panel."""
 
 import logging
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call, patch
 from urllib.parse import quote
 
 import pytest
@@ -65,7 +65,9 @@ async def test_media_player_without_frame_runtime_raises(hass):
 async def test_media_player_power_keeps_existing_art_mode_semantics(hass):
     """Entity power remains Art Mode and never routes through IP Control."""
     client = MagicMock()
+    client.tv_ready = True
     client.async_set_artmode = AsyncMock()
+    client.async_tv_awake = AsyncMock(return_value=True)
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -77,7 +79,11 @@ async def test_media_player_power_keeps_existing_art_mode_semantics(hass):
     entry.add_to_hass(hass)
     entity = _media_player(hass, entry, client)
 
-    await entity.async_turn_on()
-    await entity.async_turn_off()
+    # The poll refreshes after a change (2.1.5, as the switch); this test's
+    # coordinator has no update method.
+    with patch.object(entity.coordinator, "async_request_refresh", AsyncMock()):
+        await entity.async_turn_on()
+        await entity.async_turn_off()
 
-    assert client.async_set_artmode.await_args_list == [call(True), call(False)]
+    # 2.1.5: the Art Mode switch's verified path (wake, retries, errors).
+    assert client.async_set_artmode.await_args_list == [call(True, verify=True), call(False, verify=True)]
