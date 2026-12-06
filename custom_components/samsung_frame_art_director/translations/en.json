@@ -47,36 +47,22 @@
         }
       },
       "frame": {
-        "title": "Connect to your Samsung Frame TV",
-        "description": "Enter your TV's IP address. If this is the first connection, a prompt will appear on your TV asking for authorization.",
+        "description": "Enter your Samsung Frame TV IP address. If this is the first connection you should see a popup on your TV asking for authorization.",
         "data": {
-          "host": "Your TV's IP",
+          "host": "Host",
           "name": "Name"
         },
         "data_description": {
-          "host": "The IP or hostname of your TV (e.g., 192.168.1.50).",
-          "name": "Display name for the device in Home Assistant."
+          "host": "The IP or hostname of your TV.",
+          "name": "The display name for the device in Home Assistant."
         }
       },
       "pairing": {
-        "title": "Authorize on your TV",
-        "description": "A pairing prompt should be visible on {device}. Select Allow (prefer 'Always allow'). After accepting, click Submit here to finish pairing. If no prompt appears, make sure the TV is awake and check Device Connection Manager > Access Notifications.",
-        "data": {}
-      },
-      "encrypted_pairing": {
-        "title": "Enter PIN from TV",
-        "description": "Please enter the PIN displayed on {device}.",
-        "data": {
-          "pin": "PIN"
-        },
-        "data_description": {
-          "pin": "The PIN shown on your TV screen."
-        }
+        "description": "Accept the authorization popup on {device}. After accepting, click Submit to finish pairing."
       },
       "reauth_confirm": {
         "title": "Re-authorize {device}",
-        "description": "The stored authorization for {device} is no longer valid. Make sure the TV is on, accept the authorization popup on the TV, then click Submit to re-pair.",
-        "data": {}
+        "description": "The stored authorization for {device} is no longer valid. Make sure the TV is on, accept the authorization popup on the TV, then click Submit to re-pair."
       },
       "discovery_confirm": {
         "title": "Set up {device}",
@@ -100,12 +86,20 @@
       },
       "ip_control": {
         "title": "Pair IP Control",
-        "description": "IP Control needs its own pairing; the initial Art/remote approval does not enable panel power commands. On the TV, enable IP Remote and switch to normal TV viewing (not Art Mode). Then click Submit and approve the access prompt on {device}. Use IP Control only on a trusted local network.",
-        "data": {}
+        "description": "IP Control needs its own pairing; the initial Art/remote approval does not enable panel power commands. On the TV, enable IP Remote and switch to normal TV viewing (not Art Mode). Then click Submit and approve the access prompt on {device}. Use IP Control only on a trusted local network."
+      },
+      "encrypted_pairing": {
+        "description": "Please enter the PIN displayed on {device}.",
+        "data": {
+          "pin": "PIN"
+        },
+        "data_description": {
+          "pin": "The PIN displayed on your TV."
+        }
       }
     },
     "error": {
-      "auth_missing": "Authorization required. Accept the popup on your TV, then submit again.",
+      "auth_missing": "Authorization is required. Accept the popup on your TV, then submit again.",
       "cannot_connect": "Cannot connect to the TV. Verify the IP, network, and that the TV is awake.",
       "invalid_pin": "PIN is invalid, please try again.",
       "not_supported": "This Samsung device is currently not supported.",

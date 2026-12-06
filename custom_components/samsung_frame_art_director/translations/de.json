@@ -112,6 +112,7 @@
       "ip_control_rejected": "Der TV hat die IP-Control-Kopplung abgelehnt. Öffne erneut Neu konfigurieren → IP Control und bestätige die Anfrage auf dem TV.",
       "ip_control_unavailable": "IP Control ist im aktuellen Zustand des TVs nicht verfügbar. Aktiviere IP Remote, verlasse den Art Mode und versuche es erneut.",
       "ip_control_pairing_failed": "Der TV hat eine unerwartete IP-Control-Antwort gesendet. Es wurde kein Token gespeichert.",
+      "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
       "invalid_auth": "The primary refused this client key.",
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online."
@@ -135,8 +136,8 @@
         "description": "Alle Einstellungen sind optional und vorkonfiguriert. KI-Tagging und die Bibliotheksordner stehen in den Optionen des Bibliothekseintrags. Diashow, Passepartout und Favoriten werden über eigene Entitäten gesteuert.",
         "sections": {
           "image": {
-            "name": "Image",
-            "description": "How images are fitted to the screen.",
+            "name": "Bild",
+            "description": "Wie Bilder an den Bildschirm angepasst werden.",
             "data": {
               "resize_mode": "Bildanpassung"
             },
