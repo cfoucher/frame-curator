@@ -265,6 +265,26 @@ After installing, verify:
 - an artwork that used to show with blurred sides fills the screen the next
   time it comes round, and its photo popup shows a crop window.
 
+## 2.1.4: translations, metadata and documentation
+
+No runtime change. `translations/en.json` is now a copy of `strings.json`
+(it had drifted in the frame, pairing and PIN steps and `auth_missing`);
+`translations/de.json` gains `config.error.ip_control_cannot_connect` and a
+German Image section name and description; the `library_restore` `source`
+example in `services.yaml` reads `/media/frame/.export/library-20261201.json`,
+the default export folder beside `/media/frame/library`; `manifest.json`
+codeowners is `@cfoucher` only. The docs refresh (README, example dashboard,
+`CHANGELOG.md`, `CONTEXT.md`, ADR 0001) ships with it. Set the CHANGELOG date
+when tagging.
+
+After installing, verify:
+
+- the card resource reads `?v=2.1.4`;
+- **Add integration → Frame Curator → Add a frame (TV)** shows the
+  `strings.json` wording ("Enter your Samsung Frame TV IP address…");
+- with Home Assistant in German, the frame's **Configure** shows the
+  section **Bild**.
+
 ## Steps
 
 1. Bump `version` in

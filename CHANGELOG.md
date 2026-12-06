@@ -5,6 +5,21 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 2.1.4 (unreleased)
+
+Text and metadata only; no change to runtime behaviour.
+
+- The English setup texts now match the integration's source strings (pairing
+  and PIN steps, the frame step and the authorization error).
+- German: the missing IP Control "cannot connect" error is added, and the
+  Image options section is translated.
+- The Restore Library From Export action's example path matches the default
+  layout (`/media/frame/.export/`).
+- `@janstrm` is no longer listed as a code owner; the original project is
+  credited in the README and LICENSE.
+- Documentation brought up to date with 2.1.3: README, the example
+  dashboard, this changelog, a glossary and the image-fit decision record.
+
 ## 2.1.3 (2026-12-05)
 
 - The tag filter keeps its text when you open a tag, switch or close views,
