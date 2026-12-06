@@ -102,13 +102,16 @@ A client stores only the files of its frames' prefetch windows: about 30 files p
 
 There can be only one library entry per Home Assistant. To change it later, open the library entry's **Configure**.
 
+When a primary is added on a box that ran 2.x, the form also offers to use the existing library data (a ticked box). It copies the 2.x library databases into `<config>/frame_curator/` before the entry is created and leaves the old folder untouched. If the copy fails, the form says why and nothing is created; try again, or untick the box to start with an empty library. See [Upgrading from 2.x to 3.0](#upgrading-from-2x-to-30).
+
 ## Adding a frame
 
 Add the library first; a frame cannot be added before it.
 
 1. If your TV is on, Home Assistant usually discovers it: look for **Frame Curator** under **Settings → Devices & services** and select **Configure**. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
 2. Enter the TV's IP address and a name (pre-filled when discovered).
-3. Follow the prompt on your TV to "Allow" the connection.
+3. Follow the prompt on your TV to "Allow" the connection. The TV lists the client as **Frame Curator**.
+   - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Auto Shuffle; the file is copied when the frame first starts.
 4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
 
@@ -269,6 +272,7 @@ Everything is sent to the TV as a 3840×2160 JPEG. GIF, BMP and AVIF go to an AI
 A client reads the primary's library with a **client key**. Keys are managed in the primary's library entry, under **Configure**:
 
 - **Add a client key**: name the household. The key is shown **once**, on the next page; copy it then. Only a SHA-256 digest is stored, so it cannot be shown again. Give the key and the primary's public URL to the client's owner, who enters both when adding the library as a client.
+- Keys belong to the library entry: deleting the entry (as the 3.0 upgrade does) deletes them, and every client needs a new one.
 - **Revoke client keys**: pick one or more keys. The list shows each key's last-seen time. A revoked key is refused from its very next request; that client's frames keep playing what they have cached.
 - **Recreate the internal key**: replaces the hidden key the primary uses to read its own share API over loopback. The library reloads.
 
@@ -809,6 +813,26 @@ run it again with `replace_live: true`. The live database is first copied to
 **Outside Home Assistant.** The export lives on the same storage as the images. If that is a NAS, take daily snapshots of the dataset (for example a TrueNAS periodic snapshot task on the library dataset, keeping 30) and copy `library.json` to another machine. Home Assistant backups usually exclude `/media`.
 
 ---
+
+## Upgrading from 2.x to 3.0
+
+3.0.0 gives the integration its own ID, `frame_curator`. Home Assistant cannot rename an integration in place, so this upgrade is a **clean reinstall**; your library and frame data are copied over. Nothing answers to the old names any more:
+
+- actions are `frame_curator.<action>`;
+- the card is `custom:frame-curator-card` (the resource is replaced by itself; change the card's `type:`);
+- the share API is under `/api/frame_curator/share/` only (change the reverse-proxy `location`);
+- the event is `frame_curator_art_changed`, and the databases live in `<config>/frame_curator/`. `/media` paths are unchanged.
+
+Steps (the [changelog](CHANGELOG.md) has the details):
+
+1. Take a full backup, and copy the 2.x database folder in your config folder aside, including any `*.db-journal` files.
+2. Note your frame options (image fit, MAC, Wake-on-LAN, windows) and entity settings; they are not carried over.
+3. Delete the frame entries, then the library entry, and any ignored Frame Curator discoveries. The database files stay on disk. Do **not** press **Update** (it fails because the ID changed) and do not use **Delete and uninstall**.
+4. In the Marketplace, uninstall Frame Curator, install 3.0.0, and restart.
+5. Add the library with the adoption box ticked, then each frame: accept **Frame Curator** on the TV, give the frame **its old name** so its entity IDs stay the same, and use its old data.
+6. Re-apply the frame options, change automations, the card type and the proxy path to the new names, and create new client keys.
+
+While a 2.x entry is still configured, adding Frame Curator stops and asks you to remove it first.
 
 ## Upgrading within 2.x
 

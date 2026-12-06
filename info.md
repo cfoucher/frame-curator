@@ -12,7 +12,7 @@ Curate art for Samsung The Frame TVs from Home Assistant. One Home Assistant hol
 
 You need Home Assistant 2026.11.0 or newer, the Home Assistant Marketplace (called HACS before 2026.11), and a Samsung Frame TV on the same local network as its Home Assistant. Samsung changes its internal Art Mode API between models and firmware versions, so some controls may not work on every Frame.
 
-Upgrading within 2.x needs no manual step; see [Upgrading within 2.x](https://github.com/cfoucher/frame-curator#upgrading-within-2x).
+**Upgrading from 2.x to 3.0.0 is a clean reinstall.** 3.0.0 gives the integration its own ID, `frame_curator`: actions, the card (`custom:frame-curator-card`) and the share API path change, and no old name is kept. Do not press **Update**; delete the 2.x entries, uninstall, install 3.0.0 and add the library and frames again. Your library and frame data are copied over. See [Upgrading from 2.x to 3.0](https://github.com/cfoucher/frame-curator#upgrading-from-2x-to-30) and the [changelog](https://github.com/cfoucher/frame-curator/blob/main/CHANGELOG.md).
 
 ## Install and connect
 

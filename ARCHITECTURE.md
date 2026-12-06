@@ -138,7 +138,8 @@ custom_components/frame_curator/
 ├── migration.py       # Entry migration v2/v3 → v4 and the one-time frame data move
 ├── repairs.py         # "Apply the rule now" repair flow after migration
 ├── api.py             # SamsungFrameClient: the core TV facade + per-frame SQLite access
-├── database.py        # Entry-owned DB paths and preparation
+├── database.py        # Entry-owned DB paths, preparation, frame DB adoption
+├── adoption.py        # 3.0: copy and verify the 2.x databases (no HA imports)
 ├── bridge.py          # Pairing/handshake + port/method selection (used by config_flow)
 ├── ip_control.py      # Isolated HTTPS JSON-RPC power client
 ├── ip_control_pairing.py # User-initiated port fallback + token acquisition
@@ -307,7 +308,18 @@ or modify any WebSocket Art Mode behavior.
   exists). The client step validates the URL and key with one change-set
   request. The frame step probes the host, picks a port, sets a unique id
   from the DUID, and runs either the standard pairing step or the encrypted
-  PIN step (selected by model-name prefix `H`/`J`).
+  PIN step (selected by model-name prefix `H`/`J`). Every entry point aborts with
+  `legacy_entries_present` while 2.x entries exist (`LEGACY_DOMAIN`).
+- **3.0 data adoption** (`adoption.py`, see [ADR 0002](docs/adr/0002-domain-rename-clean-install.md)) -
+  the primary step offers `adopt_legacy_library` when the 2.x `art_library.db`
+  exists and the 3.0 one does not, and copies the library databases in the
+  flow, before `async_create_entry` (failure: `adopt_failed`, no entry).
+  After pairing, `frame_adopt` offers the 2.x per-frame databases and stores
+  the choice as `adopt_frame_db`; `database.async_adopt_frame_database` copies
+  it in `_async_setup_frame` before `async_prepare_entry_database` (failure:
+  `ConfigEntryError`), and marks the entry `adopted`. Copies stage the file
+  and its `-journal`, use the backup API, and check `integrity_check` and
+  per-table row counts; the 2.x folder is only read.
 - **`OptionsFlowHandler`** — for a frame: image fit, Wake-on-LAN/power key,
   Art Mode setting entities and verbose logging, in collapsible
   **sections** (`data_entry_flow.section`), flattened on save (driven by
@@ -367,7 +379,9 @@ interval/enabled, windows, matte style/color, gallery page) are marked
 
 ## 5. Data model (SQLite)
 
-All databases live in `<config>/frame_curator/`.
+All databases live in `<config>/frame_curator/`. Since 3.0.0; 2.x kept them in
+another folder, from which the config flow adopts (copies) them
+(`adoption.py`).
 
 | File | Where | Tables | Written by |
 |---|---|---|---|
