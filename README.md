@@ -143,7 +143,7 @@ Each frame works with its defaults after pairing. Select **Configure** on the fr
   See [Image fit and smart crop](#image-fit-and-smart-crop) for what each one does.
 - **Connection & Power:**
   - **TV MAC address**: needed only for Wake-on-LAN.
-  - **Send Wake-on-LAN before turning Art Mode on**: wakes a sleeping TV before Art Mode on, from the **Art Mode** switch and `set_artmode` (the media player's own turn on does not use it). See [Wake-on-LAN](#wake-on-lan).
+  - **Send Wake-on-LAN before turning Art Mode on**: wakes a sleeping TV before Art Mode on, from the **Art Mode** switch, the media player's turn on (since 2.1.5) and `set_artmode`. See [Wake-on-LAN](#wake-on-lan).
   - **Use the power key as an ON/OFF fallback**: if the TV stays off after Art Mode on, or stays on after Art Mode off, send the TV's power key. When turning Art Mode on, it is never sent to a TV that reports it is already on, because on a TV in normal TV mode the power key turns it off; only a TV in standby without Wake-on-LAN gets one attempt that may use it.
 - **Advanced:**
   - **Show Art-Mode setting entities**: the brightness, colour temperature, motion and auto-brightness entities (on by default; reload after changing).
@@ -519,8 +519,11 @@ homeassistant:
 
 Optional fields: `matte` (`{style}_{color}` such as `shadowbox_polar`, or
 `none`; empty uses the frame's Matte Style and Matte Color) and `tags`
-(comma-separated). A bare file name is looked up in `/media/frame/library/`, even when the library
-folder is set elsewhere; pass a full path in that case.
+(comma-separated). A bare file name (or a relative path) is looked up in the
+library folder set on the library entry (2.1.5; earlier versions always used
+`/media/frame/library/`). A client library has no library folder: there a bare
+name is looked up in the client's frame cache, which holds only the art its
+frames need; for anything else pass a full path or a URL.
 
 Local paths must reside in `/media` or `/config`. Home Assistant fetches remote
 URLs directly from its network, rejects embedded credentials and non-HTTP(S)
@@ -709,7 +712,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 ### Media player
 | Entity | Description |
 |---|---|
-| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Attributes include `art_mode_status` and the current `content_id`. Supports browse/play from the Media panel. |
+| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Turn on and off work like the **Art Mode** switch (since 2.1.5): On wakes the TV with the Wake-on-LAN or power-key option, waits and retries, sharing one sequence with the switch and `set_artmode`; with a wake path it stays available while the TV sleeps and shows off. Attributes: `art_mode_status`, the current `content_id`, `connected` (false whenever the TV is asleep) and `tv_reachable` (the TV answered its last poll). Supports browse/play from the Media panel. |
 
 ### Image
 | Entity | Description |
@@ -795,7 +798,9 @@ response_variable: restore
 
 Read the response. The check database defaults to
 `samsung_frame_director/restore-check.db` in the config folder (the
-`target` field under `data:` changes it; it must not be the live database). To replace the live library,
+`check_db` field under `data:` changes it; it must not be the live database).
+Before 2.1.5 that field was called `target`; the old name still works but logs
+a warning and raises a repair, so rename it in your automations. To replace the live library,
 run it again with `replace_live: true`. The live database is first copied to
 `art_library.db.pre-restore`, and every client then resyncs in full.
 

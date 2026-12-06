@@ -5,6 +5,22 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 2.1.5 (2026-12-06)
+
+- `upload_art` with a bare file name looks it up in the library folder set on
+  the library entry, not always in `/media/frame/library`. A client library,
+  which has no library folder, looks it up in its frame cache.
+- Restore Library From Export: the check-database field is now `check_db`
+  (it was `target`, easy to confuse with the action's own target). The old
+  name still works; it logs a warning and raises a repair.
+- The frame's media player turns Art Mode on the way the Art Mode switch does:
+  it wakes the TV with Wake-on-LAN or the power key, waits for it and retries,
+  sharing one sequence with the switch and `set_artmode`, and reports a TV
+  that did not answer. With a wake path set it stays available (off) while
+  the TV sleeps. Its turn-off is the switch's verified turn-off. The
+  `connected` attribute is false whenever the TV is asleep, and a new
+  `tv_reachable` attribute says whether the TV answered.
+
 ## 2.1.4 (2026-12-06)
 
 Text and metadata only; no change to runtime behaviour.
