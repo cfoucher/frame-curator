@@ -31,7 +31,11 @@
           "openai_model": "OpenAI model",
           "anthropic_api_key": "Anthropic API key",
           "anthropic_model": "Anthropic model",
-          "focus_backfill": "Smart crop back-fill"
+          "focus_backfill": "Smart crop back-fill",
+          "adopt_legacy_library": "Use the existing Frame Art Director library data"
+        },
+        "data_description": {
+          "adopt_legacy_library": "Copies the library database from the version 2 folder into this version's folder. The old folder is left untouched."
         }
       },
       "library_client": {
@@ -59,6 +63,16 @@
       },
       "pairing": {
         "description": "Accept the authorization popup on {device}. After accepting, click Submit to finish pairing."
+      },
+      "frame_adopt": {
+        "title": "Existing frame data",
+        "description": "A frame database from version 2 was found. Using it keeps this frame's rotation rule, playlist and position, favourites, shown history and uploads. The old file is copied, never changed.\n\n{candidates}",
+        "data": {
+          "adopt_frame_db": "Use this frame data"
+        },
+        "data_description": {
+          "adopt_frame_db": "Pick the old frame this TV was, or leave it off to start with an empty playlist."
+        }
       },
       "reauth_confirm": {
         "title": "Re-authorize {device}",
@@ -109,7 +123,8 @@
       "ip_control_cannot_connect": "Cannot reach Samsung IP Control on ports 1516 or 1515. Enable IP Remote on the TV, keep normal TV viewing active, and check access from Home Assistant to these ports. Art/remote control can still work on ports 8001/8002. Existing credentials have not been changed.",
       "invalid_auth": "The primary refused this client key.",
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
-      "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online."
+      "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
+      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or untick the option to start with an empty library."
     },
     "abort": {
       "already_in_progress": "A configuration flow is already in progress.",
@@ -120,7 +135,8 @@
       "wrong_device": "That address belongs to a different TV than the one configured here.",
       "ip_control_pairing_successful": "IP Control pairing was successful for this TV.",
       "library_required": "Add the library first, then add frames.",
-      "use_library_options": "The library is changed in its options (Configure)."
+      "use_library_options": "The library is changed in its options (Configure).",
+      "legacy_entries_present": "Remove the version 2 entries of this integration first (Settings > Devices & services), including ignored ones. Their data stays on disk and is offered for use during setup."
     }
   },
   "options": {

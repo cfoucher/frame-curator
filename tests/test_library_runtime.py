@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -23,6 +24,7 @@ from custom_components.frame_curator.const import (
     DOMAIN,
     KIND_FRAME,
     KIND_LIBRARY,
+    LEGACY_DOMAIN,
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
@@ -175,6 +177,24 @@ async def test_primary_setup_and_unload(http, hass, tmp_path, cache_root, aiocli
     await hass.async_block_till_done()
     assert get_share_context(hass) is None
     assert library_runtime(hass) is None
+
+
+async def test_library_setup_deletes_old_domain_issues(http, hass, tmp_path, cache_root, aioclient_mock):
+    """3.0: repairs left by the 2.x integration go when the new library loads."""
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    ir.async_create_issue(
+        hass, LEGACY_DOMAIN, "export_failed", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+        translation_key="export_failed",
+    )
+    entry, _secret, _internal = _primary(tmp_path)
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert ir.async_get(hass).async_get_issue(LEGACY_DOMAIN, "export_failed") is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 async def test_primary_without_frames_creates_db_and_serves(

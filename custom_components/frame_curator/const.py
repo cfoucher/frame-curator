@@ -72,6 +72,21 @@ CONF_SESSION_ID = "session_id"
 DB_DIR = "frame_curator"
 DB_FILE = "art_library.db"
 
+# 3.0.0 clean break from the 2.x domain. Only these constants name it: the
+# config flow refuses to run beside 2.x entries, the library and frame data
+# are adopted (copied) from the 2.x folder, and the 2.x card resource and
+# repair issues are removed. Nothing else answers to the old names.
+LEGACY_DOMAIN = "samsung_frame_art_director"
+LEGACY_DB_DIR = "samsung_frame_director"
+LEGACY_CARD_URL_PATH = "/samsung_frame_art_director/frame-art-browser.js"
+
+# Adoption keys (config flow and entry data).
+CONF_ADOPT_LEGACY_LIBRARY = "adopt_legacy_library"
+CONF_ADOPT_FRAME_DB = "adopt_frame_db"
+CONF_ADOPTED = "adopted"
+CONF_ADOPTED_FROM = "adopted_from"
+CONF_ADOPTED_ROWS = "adopted_rows"
+
 # Slideshow constants
 CONF_SLIDESHOW_INTERVAL = "slideshow_interval"
 CONF_SLIDESHOW_ENABLED = "slideshow_enabled"

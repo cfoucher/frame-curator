@@ -31,7 +31,11 @@
           "openai_model": "OpenAI-Modell",
           "anthropic_api_key": "Anthropic-API-Schlüssel",
           "anthropic_model": "Anthropic-Modell",
-          "focus_backfill": "Smart Crop für vorhandene Bilder"
+          "focus_backfill": "Smart Crop für vorhandene Bilder",
+          "adopt_legacy_library": "Vorhandene Bibliotheksdaten von Frame Art Director verwenden"
+        },
+        "data_description": {
+          "adopt_legacy_library": "Kopiert die Bibliotheksdatenbank aus dem Ordner von Version 2 in den Ordner dieser Version. Der alte Ordner bleibt unverändert."
         }
       },
       "library_client": {
@@ -60,6 +64,16 @@
       "pairing": {
         "description": "Auf {device} sollte eine Verbindungsanfrage sichtbar sein. Wähle Erlauben, vorzugsweise Immer erlauben. Klicke danach hier auf Absenden. Falls keine Anfrage erscheint, stelle sicher, dass der TV wach ist, und prüfe Gerätemanager → Zugriffsbenachrichtigung.",
         "data": {}
+      },
+      "frame_adopt": {
+        "title": "Vorhandene Frame-Daten",
+        "description": "Es wurde eine Frame-Datenbank aus Version 2 gefunden. Damit bleiben Rotationsregel, Playlist und Position, Favoriten, Anzeigeverlauf und Uploads dieses Frames erhalten. Die alte Datei wird kopiert, nie geändert.\n\n{candidates}",
+        "data": {
+          "adopt_frame_db": "Diese Frame-Daten verwenden"
+        },
+        "data_description": {
+          "adopt_frame_db": "Wähle den alten Frame, der dieser Fernseher war, oder lass es aus, um mit einer leeren Playlist zu beginnen."
+        }
       },
       "encrypted_pairing": {
         "description": "Gib die auf {device} angezeigte PIN ein.",
@@ -112,7 +126,8 @@
       "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
-      "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist."
+      "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
+      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen."
     },
     "abort": {
       "already_in_progress": "Eine Konfiguration läuft bereits.",
@@ -123,7 +138,8 @@
       "wrong_device": "Diese Adresse gehört zu einem anderen TV als dem bereits eingerichteten Gerät.",
       "ip_control_pairing_successful": "IP Control wurde erfolgreich mit diesem TV gekoppelt.",
       "library_required": "Füge zuerst die Bibliothek hinzu, dann die Frames.",
-      "use_library_options": "Die Bibliothek wird in ihren Optionen geändert (Konfigurieren)."
+      "use_library_options": "Die Bibliothek wird in ihren Optionen geändert (Konfigurieren).",
+      "legacy_entries_present": "Entferne zuerst die Einträge dieser Integration aus Version 2 (Einstellungen > Geräte & Dienste), auch ignorierte. Ihre Daten bleiben auf dem Datenträger und werden bei der Einrichtung zur Übernahme angeboten."
     }
   },
   "options": {

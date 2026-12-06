@@ -85,7 +85,9 @@ async def _start_frame_flow(hass):
     )
 
 
-async def test_user_flow_success(hass):
+async def test_user_flow_success(hass, tmp_path):
+    # Its own config dir: 2.x frame databases there would add the adoption step.
+    hass.config.config_dir = str(tmp_path)
     _add_library(hass)
     with patch(
         f"{_CF}.async_probe_device_info",

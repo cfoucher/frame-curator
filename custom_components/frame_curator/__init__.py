@@ -41,7 +41,7 @@ from .const import (
     ROLE_CLIENT,
     resolve_matte,
 )
-from .database import async_prepare_entry_database
+from .database import async_adopt_frame_database, async_prepare_entry_database
 from .file_access import (
     UnsafeLocalPathError,
     bare_name_root,
@@ -1163,6 +1163,10 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     client.set_name_dirs(name_dirs)
     # Previews read the uploaded file from the frame cache, not the TV.
     client.set_cache_dir(library.cache.root if library is not None else CACHE_DIR)
+
+    # 3.0: copy the 2.x frame database chosen in the config flow first, so
+    # the prepare below keeps it instead of seeding a new one.
+    await async_adopt_frame_database(hass, entry)
 
     # Provide DB path for cleanup service (directory may not exist yet)
     try:

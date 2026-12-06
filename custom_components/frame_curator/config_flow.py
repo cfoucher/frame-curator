@@ -28,12 +28,17 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from . import adoption
 from .bridge import async_encrypted_start_pairing, async_encrypted_try_pin, async_probe_device_info, async_try_connect
 from .const import (
     AI_PROVIDER_ANTHROPIC,
     AI_PROVIDER_GEMINI,
     AI_PROVIDER_NONE,
     AI_PROVIDER_OPENAI,
+    CONF_ADOPT_FRAME_DB,
+    CONF_ADOPT_LEGACY_LIBRARY,
+    CONF_ADOPTED_FROM,
+    CONF_ADOPTED_ROWS,
     CONF_AI_MODEL,
     CONF_AI_PROVIDER,
     CONF_ANTHROPIC_API_KEY,
@@ -59,6 +64,7 @@ from .const import (
     CONF_SOURCE_URL,
     CONF_SYNC_INTERVAL,
     DATA_REAUTH_CONNECTION,
+    DB_DIR,
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_CACHE_CAP_GB,
     DEFAULT_ENABLE_ART_SETTINGS,
@@ -73,6 +79,8 @@ from .const import (
     INTERNAL_KEY_NAME,
     KIND_FRAME,
     KIND_LIBRARY,
+    LEGACY_DB_DIR,
+    LEGACY_DOMAIN,
     LIBRARY_UNIQUE_ID,
     REAUTH_CONNECTION_IP_CONTROL,
     RESIZE_MODE_BLUR,
@@ -238,13 +246,23 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._duid: str | None = None
         self._token: str | None = None
         self._encrypted_auth = None
+        self._frame_data: dict[str, Any] = {}
+        self._frame_candidates: list[adoption.LegacyFrameDb] = []
+
+    def _legacy_entries_present(self) -> bool:
+        """3.0 is a clean install: the 2.x entries (ignored ones too) must go first."""
+        return bool(self.hass.config_entries.async_entries(LEGACY_DOMAIN))
 
     async def async_step_user(self, user_input: dict | None = None):
         """Ask whether to add the library or a frame."""
+        if self._legacy_entries_present():
+            return self.async_abort(reason="legacy_entries_present")
         return self.async_show_menu(step_id="user", menu_options=["library", "frame"])
 
     async def async_step_library(self, user_input: dict | None = None):
         """At most one library entry per Home Assistant."""
+        if self._legacy_entries_present():
+            return self.async_abort(reason="legacy_entries_present")
         await self.async_set_unique_id(LIBRARY_UNIQUE_ID)
         self._abort_if_unique_id_configured()
         return await self.async_step_library_role()
@@ -255,18 +273,45 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def async_step_library_primary(self, user_input: dict | None = None):
-        """The primary: library and inbox folders, AI tagging."""
+        """The primary: library and inbox folders, AI tagging.
+
+        3.0: when the 2.x library exists and this version's does not, offer to
+        adopt it. The copy runs here, before the entry exists, so a failure
+        leaves no half-adopted entry: the form comes back with ``adopt_failed``.
+        """
+        src_dir = self.hass.config.path(LEGACY_DB_DIR)
+        dst_dir = self.hass.config.path(DB_DIR)
+        offer = await self.hass.async_add_executor_job(adoption.library_adoption_offered, src_dir, dst_dir)
+        errors: dict[str, str] = {}
+        reason = ""
         if user_input is not None:
+            options = dict(user_input)
+            adopt = options.pop(CONF_ADOPT_LEGACY_LIBRARY, False)
             secret, internal = new_key(INTERNAL_KEY_NAME, internal=True)
-            options = {**user_input, CONF_CLIENT_KEYS: keys_to_options([internal])}
-            return self.async_create_entry(
-                title=LIBRARY_TITLE,
-                data={CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_PRIMARY, CONF_INTERNAL_KEY: secret},
-                options=options,
-            )
+            data = {CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_PRIMARY, CONF_INTERNAL_KEY: secret}
+            if adopt and offer:
+                try:
+                    rows = await self.hass.async_add_executor_job(adoption.adopt_library, src_dir, dst_dir)
+                except adoption.AdoptionError as err:
+                    _LOGGER.warning("Could not adopt the old library data: %s", err)
+                    errors = {"base": "adopt_failed"}
+                    reason = str(err)
+                else:
+                    _LOGGER.info("Adopted the old library data from %s: %s", src_dir, rows)
+                    data[CONF_ADOPTED_FROM] = src_dir
+                    data[CONF_ADOPTED_ROWS] = rows
+            if not errors:
+                options[CONF_CLIENT_KEYS] = keys_to_options([internal])
+                return self.async_create_entry(title=LIBRARY_TITLE, data=data, options=options)
+        defaults = user_input or {}
+        fields = {**_folder_fields(defaults), **_ai_fields(defaults)}
+        if offer:
+            fields[vol.Optional(CONF_ADOPT_LEGACY_LIBRARY, default=True)] = BooleanSelector()
         return self.async_show_form(
             step_id="library_primary",
-            data_schema=vol.Schema({**_folder_fields({}), **_ai_fields({})}),
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={"reason": reason},
         )
 
     async def async_step_import(self, import_data: dict[str, Any]):
@@ -309,6 +354,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_frame(self, user_input: dict | None = None):
         """Pair a TV. A frame needs the library first."""
+        if self._legacy_entries_present():
+            return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
         # Enable verbose logs during flow to capture early diagnostics
@@ -406,7 +453,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                     data["method"] = "websocket"
                 if self._token:
                     data["token"] = self._token
-                return self.async_create_entry(title=self._name or self._host, data=data)
+                return await self._async_finish_frame(data)
             if result.result == RESULT_AUTH_MISSING:
                 _LOGGER.debug("Pairing pending (auth_missing): host=%s", self._host)
                 errors = {"base": RESULT_AUTH_MISSING}
@@ -448,7 +495,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                     "token": res.token,
                     "session_id": res.session_id,
                 }
-                return self.async_create_entry(title=self._name or self._host, data=data)
+                return await self._async_finish_frame(data)
             errors = {"base": RESULT_INVALID_PIN}
 
         self.context["title_placeholders"] = {"device": self._name or self._host}
@@ -457,6 +504,45 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             data_schema=vol.Schema({vol.Required("pin"): str}),
             errors=errors,
             description_placeholders={"device": self._name or self._host},
+        )
+
+    async def _async_finish_frame(self, data: dict[str, Any]):
+        """After pairing: offer the 2.x frame databases, if any, then create the entry."""
+        self._frame_data = data
+        found = await self.hass.async_add_executor_job(
+            adoption.scan_frame_dbs, self.hass.config.path(LEGACY_DB_DIR)
+        )
+        taken = {entry.data.get(CONF_ADOPT_FRAME_DB) for entry in frame_entries(self.hass)}
+        self._frame_candidates = [found_db for found_db in found if found_db.path not in taken]
+        if not self._frame_candidates:
+            return self.async_create_entry(title=self._name or self._host, data=data)
+        return await self.async_step_frame_adopt()
+
+    async def async_step_frame_adopt(self, user_input: dict | None = None):
+        """Choose a 2.x frame database to adopt (copied at the entry's first setup)."""
+        candidates = self._frame_candidates
+        if user_input is not None:
+            data = dict(self._frame_data)
+            choice = user_input.get(CONF_ADOPT_FRAME_DB)
+            if len(candidates) == 1 and choice is True:
+                data[CONF_ADOPT_FRAME_DB] = candidates[0].path
+            elif choice in {candidate.path for candidate in candidates}:
+                data[CONF_ADOPT_FRAME_DB] = choice
+            return self.async_create_entry(title=self._name or self._host, data=data)
+        if len(candidates) == 1:
+            field = {vol.Optional(CONF_ADOPT_FRAME_DB, default=True): BooleanSelector()}
+        else:
+            options = [SelectOptionDict(value=adoption.DONT_ADOPT, label="Don't adopt")]
+            options += [SelectOptionDict(value=c.path, label=c.label) for c in candidates]
+            field = {
+                vol.Required(CONF_ADOPT_FRAME_DB, default=adoption.DONT_ADOPT): SelectSelector(
+                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
+                )
+            }
+        return self.async_show_form(
+            step_id="frame_adopt",
+            data_schema=vol.Schema(field),
+            description_placeholders={"candidates": "\n".join(c.label for c in candidates)},
         )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]):
@@ -524,6 +610,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_zeroconf(self, discovery_info):
         """Handle a Samsung TV discovered via zeroconf (_samsungmsf._tcp)."""
+        if self._legacy_entries_present():
+            return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
         host = _normalize_host(getattr(discovery_info, "host", "") or "")

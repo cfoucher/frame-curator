@@ -20,6 +20,7 @@ from datetime import timedelta
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.start import async_at_started
@@ -51,6 +52,7 @@ from .const import (
     DEFAULT_SYNC_INTERVAL_MIN,
     DEFAULT_THUMB_CAP_MB,
     DOMAIN,
+    LEGACY_DOMAIN,
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
@@ -194,8 +196,22 @@ def _build_client(hass: HomeAssistant, entry: ConfigEntry, role: str) -> ShareCl
     return ShareClient(async_get_clientsession(hass), url, key)
 
 
+@callback
+def async_delete_legacy_issues(hass: HomeAssistant) -> None:
+    """Delete repair issues left by the 2.x domain.
+
+    Deleting a config entry clears only that entry's issues; domain-level
+    ones (export, library, card resource) would stay forever.
+    """
+    registry = ir.async_get(hass)
+    for domain, issue_id in list(registry.issues):
+        if domain == LEGACY_DOMAIN:
+            ir.async_delete_issue(hass, LEGACY_DOMAIN, issue_id)
+
+
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the library entry for either role."""
+    async_delete_legacy_issues(hass)
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
