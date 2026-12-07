@@ -295,7 +295,9 @@ async def test_client_setup_uses_configured_source(http, hass, cache_root, aiocl
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    # The first sync runs as a background task next to the TV scan-offer:
+    # wait for both, or the sync may not have made its request yet.
+    await hass.async_block_till_done(wait_background_tasks=True)
     runtime = entry.runtime_data
     assert runtime.role == ROLE_CLIENT
     assert runtime.primary is None
