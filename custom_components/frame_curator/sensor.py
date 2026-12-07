@@ -115,6 +115,8 @@ class SmartCropSensor(SensorEntity):
     _attr_translation_key = "smart_crop"
     _attr_icon = "mdi:crop"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # Disabled for new installs (3.1.1); the back-fill itself still runs.
+    _attr_entity_registry_enabled_default = False
     _attr_should_poll = False
 
     def __init__(self, entry: ConfigEntry, focus: FocusBackfill) -> None:

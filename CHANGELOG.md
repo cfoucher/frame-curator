@@ -5,7 +5,15 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
-## 3.1.0 (unreleased)
+## 3.1.1 (2026-12-07)
+
+### Changed
+
+- The Smart crop back-fill sensor is disabled by default for new installs; the
+  back-fill itself still runs. Enable the sensor in the entity settings to
+  watch its progress.
+
+## 3.1.0 (2026-12-06)
 
 One clear name per setting, one interval, and a tidier device page.
 
@@ -88,7 +96,7 @@ One clear name per setting, one interval, and a tidier device page.
 - The card file can be loaded twice (for example a leftover resource) without
   an error.
 
-## 3.0.0 (unreleased)
+## 3.0.0 (2026-12-06)
 
 ### Breaking: new integration ID — clean reinstall
 
