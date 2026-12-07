@@ -96,7 +96,7 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from .discovery import FoundTV, async_offer_tvs, async_scan_tvs, unconfigured
+from .discovery import FoundTV, async_scan_tvs, unconfigured
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -657,16 +657,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         raw_host = getattr(discovery_info, "host", "") or ""
         _LOGGER.debug("Zeroconf discovery: host=%s props=%s", raw_host, props)
         return await self._async_handle_discovered_host(raw_host, props.get("fn"))
-
-    async def async_step_unignore(self, user_input: dict[str, Any]):
-        """An ignored TV was un-ignored: scan, and offer it again if it answers.
-
-        HA passes only the unique ID, not the host, so scan the network in the
-        background (each TV found gets its own discovered flow) and end this one.
-        """
-        _LOGGER.debug("Unignore: unique_id=%s; scanning for TVs", (user_input or {}).get("unique_id"))
-        self.hass.async_create_background_task(async_offer_tvs(self.hass), f"{self.handler} unignore scan")
-        return self.async_abort(reason="unignore_scan")
 
     async def async_step_integration_discovery(self, discovery_info: dict[str, Any]):
         """Handle a TV the library-setup scan found (``{"host": ip}``)."""

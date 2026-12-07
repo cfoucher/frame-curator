@@ -119,7 +119,7 @@ The TV must be on (or in Art Mode) to be found on the network.
 
 Repeat for every TV. Each frame is its own config entry and device with its own entities; two frames never share a selection.
 
-If you ignored a TV's Discovered card and change your mind, select **Stop ignoring** on its ignored Frame Curator entry under **Settings → Devices & services**. Frame Curator then looks for TVs again, and the TV comes back as a Discovered card if it is on. An ignored TV is also still listed in **Add a frame**.
+If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
 If the TV's IP later changes, use **Reconfigure → TV Connection** on the frame to update it (no need to delete and re-add); discovery also updates it automatically.
 

@@ -18,8 +18,9 @@ are in [`docs/local/release.md`](docs/local/release.md).
   don't say are listed unmarked; nothing is hidden.
 - **Ignored TVs stay available in Add a frame.** A TV you ignored is no longer
   offered as a Discovered card, but it is still listed when you add a frame.
-- **Un-ignoring a TV offers it again.** **Stop ignoring** on an ignored Frame
-  Curator TV starts a scan, and the TV comes back as a Discovered card if it is on.
+  After you remove the ignored entry (Settings → Devices & services → Ignored
+  → Stop ignoring), Home Assistant offers the TV again the next time it
+  announces itself.
 - **TVs are offered after the library is set up.** Each time the library entry
   is set up, Frame Curator looks for TVs and offers every one that isn't set up
   yet as a Discovered card, so a TV heard before the library existed is no

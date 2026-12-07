@@ -514,35 +514,6 @@ async def test_library_setup_skips_an_ignored_tv(hass, library_client):
     probe.assert_not_awaited()
 
 
-async def test_unignoring_a_tv_offers_it_again(hass):
-    """Removing an ignored entry starts an unignore flow: it scans and offers TVs."""
-    _add_library(hass)
-    ignored = _add_ignored(hass, "uuid:B")
-    offer = AsyncMock()
-    with patch(f"{_CF}.async_offer_tvs", offer):
-        await hass.config_entries.async_remove(ignored.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
-    offer.assert_awaited_once_with(hass)
-
-
-async def test_unignore_step_aborts_with_a_translated_reason(hass):
-    _add_library(hass)
-    with patch(f"{_CF}.async_offer_tvs", AsyncMock()) as offer:
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": config_entries.SOURCE_UNIGNORE}, data={"unique_id": "uuid:B"}
-        )
-        await hass.async_block_till_done(wait_background_tasks=True)
-    assert result["type"] == FlowResultType.ABORT
-    assert result["reason"] == "unignore_scan"
-    offer.assert_awaited_once_with(hass)
-    for path in (
-        Path("custom_components/frame_curator/strings.json"),
-        Path("custom_components/frame_curator/translations/en.json"),
-        Path("custom_components/frame_curator/translations/de.json"),
-    ):
-        assert json.loads(path.read_text(encoding="utf-8"))["config"]["abort"]["unignore_scan"]
-
-
 @pytest.mark.no_library
 async def test_scan_failure_still_loads_the_library(hass, library_client, caplog):
     caplog.set_level(logging.DEBUG)
