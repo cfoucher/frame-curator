@@ -27,12 +27,20 @@ const FRAME_ENTITY_SUFFIXES = [
   "ha_window",
   "playlist",
   "slideshow_enabled",
-  "interval_preset",
   "slideshow_interval",
   "matte_style",
   "matte_color",
   "art_brightness",
 ];
+// Fallback lookup only: entity-ID endings besides `_<unique-ID suffix>`.
+// 3.1.0 renamed these entities (the unique IDs did not change): domain and
+// the 3.1 ending.
+const ENTITY_ID_ENDINGS = {
+  slideshow_enabled: ["switch", "rotation"],
+  slideshow_interval: ["number", "rotation_interval"],
+  tv_window: ["number", "cache_on_tv"],
+  ha_window: ["number", "cache_in_ha"],
+};
 const LIBRARY_SYNC_SUFFIX = "_library_sync";
 
 // Keys of the helper-based card (v40 and earlier); ignored without a warning.
@@ -56,13 +64,23 @@ const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
 // ⚙ panel controls: unique-ID suffix, label and kind, in display order.
 const SETTINGS = [
   ["slideshow_enabled", "Slideshow", "switch"],
-  ["interval_preset", "Interval", "select"],
-  ["slideshow_interval", "Interval (minutes)", "number"],
+  ["slideshow_interval", "Rotation interval", "number"],
   ["matte_style", "Matte style", "select"],
   ["matte_color", "Matte colour", "select"],
   ["art_brightness", "Brightness", "number"],
-  ["tv_window", "TV window", "number"],
-  ["ha_window", "HA window", "number"],
+  ["tv_window", "Cache on TV", "number"],
+  ["ha_window", "Cache in HA", "number"],
+];
+// Rotation interval presets (minutes, label) for frame-curator-interval-row.
+const INTERVAL_PRESETS = [
+  [15, "15 min"],
+  [30, "30 min"],
+  [60, "1 h"],
+  [120, "2 h"],
+  [240, "4 h"],
+  [360, "6 h"],
+  [720, "12 h"],
+  [1440, "24 h"],
 ];
 const FAV_WORDS = ["favorites", "favourites", "favorite", "favourite", "faves"];
 
@@ -570,8 +588,12 @@ class FrameCuratorCard extends HTMLElement {
             if (!found.library_sync) found.library_sync = e.id;
           }
           if (!device || e.device !== device) continue;
+          const [domain, object] = [e.id.slice(0, e.id.indexOf(".")), e.id.slice(e.id.indexOf(".") + 1)];
+          const ends = (end) => object === end || object.endsWith(`_${end}`);
           for (const suffix of FRAME_ENTITY_SUFFIXES) {
-            if (!found[suffix] && e.id.endsWith(`_${suffix}`)) found[suffix] = e.id;
+            if (found[suffix]) continue;
+            const renamed = ENTITY_ID_ENDINGS[suffix];
+            if (ends(suffix) || (renamed && domain === renamed[0] && ends(renamed[1]))) found[suffix] = e.id;
           }
         }
       }
@@ -2720,6 +2742,96 @@ class FrameCuratorCard extends HTMLElement {
 }
 
 customElements.define("frame-curator-card", FrameCuratorCard);
+
+// 3.1.0: an entities-card row for the frame's Rotation interval number
+// (`type: custom:frame-curator-interval-row`, `entity: number.…`, optional
+// `name`). A dropdown of INTERVAL_PRESETS; a value that is not a preset shows
+// as "Custom (N min)". Choosing a preset calls number.set_value (minutes).
+class FrameCuratorIntervalRow extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = null;
+    this._hass = null;
+    this._sig = null;
+    this.shadowRoot.addEventListener("change", (event) => this._onChange(event));
+  }
+
+  setConfig(config) {
+    if (!config || typeof config.entity !== "string" || !config.entity) {
+      throw new Error("frame-curator-interval-row needs an entity (the frame's Rotation interval number)");
+    }
+    this._config = { ...config };
+    this._sig = null;
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  _state() {
+    const states = this._hass && this._hass.states;
+    return (states && this._config && states[this._config.entity]) || null;
+  }
+
+  // The entity's value in whole minutes, or null when it has none.
+  _minutes(state) {
+    if (!state || EMPTY_STATES.includes(state.state)) return null;
+    const value = Number(state.state);
+    return Number.isFinite(value) ? Math.round(value) : null;
+  }
+
+  _render(force = false) {
+    if (!this._config) return;
+    const state = this._state();
+    const attrs = (state && state.attributes) || {};
+    const name = this._config.name || attrs.friendly_name || this._config.entity;
+    const icon = this._config.icon || attrs.icon || "mdi:timer-outline";
+    const minutes = this._minutes(state);
+    const disabled = !state || state.state === "unavailable";
+    const sig = JSON.stringify([name, icon, minutes, disabled]);
+    if (!force && sig === this._sig) return;
+    this._sig = sig;
+    const esc = FrameCuratorCard.prototype._esc;
+    const options = [...INTERVAL_PRESETS];
+    if (minutes !== null && !INTERVAL_PRESETS.some(([value]) => value === minutes)) {
+      options.unshift([minutes, `Custom (${minutes} min)`]);
+    }
+    this.shadowRoot.innerHTML = `<style>
+        :host { display: flex; align-items: center; gap: 16px; min-height: 40px; }
+        ha-icon { color: var(--state-icon-color, var(--paper-item-icon-color, #44739e)); flex: none; width: 40px; text-align: center; }
+        .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        select { font: inherit; color: var(--primary-text-color); background: var(--card-background-color, transparent);
+          border: 1px solid var(--divider-color, #ccc); border-radius: 4px; padding: 4px 6px; }
+      </style><ha-icon icon="${esc(icon)}"></ha-icon><div class="name">${esc(name)}</div><select aria-label="${esc(name)}"${disabled ? " disabled" : ""}>${options
+        .map(([value, label]) => `<option value="${value}"${value === minutes && !disabled ? " selected" : ""}>${esc(label)}</option>`)
+        .join("")}</select>`;
+  }
+
+  _onChange(event) {
+    const field = event && event.target;
+    if (!field || field.tagName !== "SELECT" || !this._hass || !this._config) return;
+    const state = this._state();
+    if (!state || state.state === "unavailable") return;
+    const value = Number(field.value);
+    if (!Number.isFinite(value) || value === this._minutes(state)) return;
+    Promise.resolve()
+      .then(() => this._hass.callService("number", "set_value", { entity_id: this._config.entity, value }))
+      .catch(() => this._render(true));
+  }
+
+  getCardSize() {
+    return 1;
+  }
+}
+
+customElements.define("frame-curator-interval-row", FrameCuratorIntervalRow);
 
 window.customCards = window.customCards || [];
 window.customCards.push({

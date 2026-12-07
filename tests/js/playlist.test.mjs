@@ -234,8 +234,8 @@ test("play next and move to end call services", async () => {
 test("settings panel binds to resolved entities", async () => {
   const { hass, a } = oneFrameHass();
   hass.states[a.ids.slideshow_enabled] = { state: "on", attributes: {} };
-  hass.states[a.ids.interval_preset] = { state: "15 minutes", attributes: { options: ["5 minutes", "15 minutes", "1 hour <x>"] } };
-  hass.states[a.ids.matte_style] = { state: "none", attributes: { options: ["none", "modern"] } };
+  hass.states[a.ids.slideshow_interval] = { state: "45", attributes: { min: 1, max: 1440, step: 1 } };
+  hass.states[a.ids.matte_style] = { state: "none", attributes: { options: ["none", "modern <x>"] } };
   hass.states[a.ids.matte_color] = { state: "black", attributes: { options: ["black", "warm"] } };
   hass.states[a.ids.art_brightness] = { state: "5", attributes: { min: 1, max: 10, step: 1 } };
   hass.states[a.ids.tv_window] = { state: "20", attributes: { min: 1, max: 200, step: 1 } };
@@ -246,21 +246,19 @@ test("settings panel binds to resolved entities", async () => {
   click(card, "builder");
   let html = card.shadowRoot.innerHTML;
   assert.match(html, /<input type="checkbox" data-set="slideshow_enabled" checked/);
-  assert.match(html, /data-set="interval_preset"[^>]*>.*<option value="15 minutes" selected>15 minutes<\/option>/s);
-  assert.match(html, /<option value="1 hour &lt;x&gt;">1 hour &lt;x&gt;<\/option>/);
-  assert.match(html, /data-set="matte_style"/);
+  assert.match(html, /<input type="number" data-set="slideshow_interval"[^>]*value="45"/);
+  assert.match(html, /data-set="matte_style"[^>]*>.*<option value="none" selected>none<\/option>/s);
+  assert.match(html, /<option value="modern &lt;x&gt;">modern &lt;x&gt;<\/option>/);
   assert.match(html, /data-set="matte_color"/);
   assert.match(html, /data-set="art_brightness"[^>]*value="5"/);
   assert.match(html, /data-set="tv_window"[^>]*value="20"/);
   assert.match(html, /data-set="ha_window"[^>]*value="50"/);
   assert.match(html, /data-act="press" data-key="trim_tv"/);
-  // Not resolved: no control.
-  assert.doesNotMatch(html, /data-set="slideshow_interval"/);
 
   const change = (key, props) => card._onChange({ target: { dataset: { set: key }, ...props } });
   change("slideshow_enabled", { type: "checkbox", checked: false });
-  change("interval_preset", { tagName: "SELECT", value: "1 hour <x>" });
-  change("matte_style", { tagName: "SELECT", value: "modern" });
+  change("slideshow_interval", { type: "number", value: "240" });
+  change("matte_style", { tagName: "SELECT", value: "modern <x>" });
   change("matte_color", { tagName: "SELECT", value: "warm" });
   change("art_brightness", { type: "range", value: "7" });
   change("tv_window", { type: "number", value: "30" });
@@ -271,8 +269,8 @@ test("settings panel binds to resolved entities", async () => {
   const calls = hass.calls.services.filter((c) => c.domain !== DOMAIN);
   assert.deepEqual(calls.map((c) => [c.domain, c.service, c.data, c.target]), [
     ["switch", "turn_off", {}, { entity_id: a.ids.slideshow_enabled }],
-    ["select", "select_option", { option: "1 hour <x>" }, { entity_id: a.ids.interval_preset }],
-    ["select", "select_option", { option: "modern" }, { entity_id: a.ids.matte_style }],
+    ["number", "set_value", { value: 240 }, { entity_id: a.ids.slideshow_interval }],
+    ["select", "select_option", { option: "modern <x>" }, { entity_id: a.ids.matte_style }],
     ["select", "select_option", { option: "warm" }, { entity_id: a.ids.matte_color }],
     ["number", "set_value", { value: 7 }, { entity_id: a.ids.art_brightness }],
     ["number", "set_value", { value: 30 }, { entity_id: a.ids.tv_window }],

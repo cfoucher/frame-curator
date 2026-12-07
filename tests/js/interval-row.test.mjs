@@ -1,0 +1,144 @@
+// 3.1.0: `custom:frame-curator-interval-row`, an entities-card row that sets
+// the frame's Rotation interval number from a dropdown of presets.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  FRAME_A,
+  flush,
+  frameRegistry,
+  librarySyncRegistry,
+  loadCard,
+  makeHass,
+  makeIndex,
+  mountCard,
+  serviceCalls,
+} from "./helpers.mjs";
+
+const ENTITY = "number.living_room_frame_rotation_interval";
+const LABELS = ["15 min", "30 min", "1 h", "2 h", "4 h", "6 h", "12 h", "24 h"];
+const MINUTES = [15, 30, 60, 120, 240, 360, 720, 1440];
+
+function intervalState(state, attributes = {}) {
+  return {
+    entity_id: ENTITY,
+    state,
+    attributes: { friendly_name: "Living Room Rotation interval", icon: "mdi:timer-outline", min: 1, max: 1440, step: 1, ...attributes },
+  };
+}
+
+function mountRow(state, config = {}) {
+  const { defined } = loadCard();
+  const Row = defined["frame-curator-interval-row"];
+  assert.ok(Row, "frame-curator-interval-row is registered");
+  const row = new Row();
+  row.setConfig({ entity: ENTITY, ...config });
+  const hass = makeHass({ states: state ? { [ENTITY]: state } : {} });
+  row.hass = hass;
+  return { row, hass };
+}
+
+// [value, label, selected] for each <option>.
+function options(html) {
+  return [...html.matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)].map((m) => [m[1], m[3], !!m[2]]);
+}
+
+test("renders presets and selects current (120 → \"2 h\")", () => {
+  const { row } = mountRow(intervalState("120"));
+  const html = row.shadowRoot.innerHTML;
+  const opts = options(html);
+  assert.deepEqual(opts.map(([v]) => v), MINUTES.map(String));
+  assert.deepEqual(opts.map(([, l]) => l), LABELS);
+  assert.deepEqual(opts.filter(([, , s]) => s).map(([, l]) => l), ["2 h"]);
+  assert.match(html, /Living Room Rotation interval/);
+  assert.match(html, /<ha-icon icon="mdi:timer-outline"/);
+  assert.match(html, /<select/);
+  assert.doesNotMatch(html, /<select[^>]*disabled/);
+});
+
+test("config name replaces the friendly name", () => {
+  const { row } = mountRow(intervalState("120"), { name: "Every <x>" });
+  const html = row.shadowRoot.innerHTML;
+  assert.match(html, /Every &lt;x&gt;/);
+  assert.doesNotMatch(html, /Living Room Rotation interval/);
+});
+
+test("a float state such as \"120.0\" still selects its preset", () => {
+  const { row } = mountRow(intervalState("120.0"));
+  const opts = options(row.shadowRoot.innerHTML);
+  assert.equal(opts.length, 8);
+  assert.deepEqual(opts.filter(([, , s]) => s).map(([, l]) => l), ["2 h"]);
+});
+
+test("non-preset 45 shows \"Custom (45 min)\" selected", () => {
+  const { row } = mountRow(intervalState("45"));
+  const opts = options(row.shadowRoot.innerHTML);
+  assert.deepEqual(opts[0], ["45", "Custom (45 min)", true]);
+  assert.deepEqual(opts.slice(1).map(([, l]) => l), LABELS);
+  assert.equal(opts.filter(([, , s]) => s).length, 1);
+});
+
+test("choosing 4 h calls number.set_value with 240", async () => {
+  const { row, hass } = mountRow(intervalState("45"));
+  row.shadowRoot.dispatch("change", { target: { tagName: "SELECT", value: "240" } });
+  await flush();
+  assert.deepEqual(
+    serviceCalls(hass, "number", "set_value").map((c) => c.data),
+    [{ entity_id: ENTITY, value: 240 }],
+  );
+  // Re-selecting the current value does not call again.
+  hass.states = { [ENTITY]: intervalState("240") };
+  row.hass = hass;
+  row.shadowRoot.dispatch("change", { target: { tagName: "SELECT", value: "240" } });
+  await flush();
+  assert.equal(serviceCalls(hass, "number", "set_value").length, 1);
+});
+
+test("missing entity throws in setConfig", () => {
+  const { defined } = loadCard();
+  const row = new defined["frame-curator-interval-row"]();
+  assert.throws(() => row.setConfig({}), /entity/);
+  assert.throws(() => row.setConfig(null), /entity/);
+});
+
+test("unavailable entity renders disabled", async () => {
+  for (const state of [intervalState("unavailable"), null]) {
+    const { row, hass } = mountRow(state);
+    const html = row.shadowRoot.innerHTML;
+    assert.match(html, /<select[^>]*disabled/);
+    assert.equal(options(html).filter(([, , s]) => s).length, 0);
+    row.shadowRoot.dispatch("change", { target: { tagName: "SELECT", value: "240" } });
+    await flush();
+    assert.equal(serviceCalls(hass, "number").length, 0);
+  }
+});
+
+test("the row registers alongside the card, but is not a picker card", () => {
+  const window = {};
+  const { defined } = loadCard({ globals: { window } });
+  assert.deepEqual(Object.keys(defined).sort(), ["frame-curator-card", "frame-curator-interval-row"]);
+  assert.deepEqual(window.customCards.map((c) => c.type), ["frame-curator-card"]);
+});
+
+test("card settings labels renamed", async () => {
+  const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const lib = librarySyncRegistry();
+  const states = {
+    [a.ids.slideshow_interval]: { state: "60", attributes: { min: 1, max: 1440, step: 1 } },
+    [a.ids.tv_window]: { state: "20", attributes: { min: 1, max: 200, step: 1 } },
+    [a.ids.ha_window]: { state: "50", attributes: { min: 0, max: 500, step: 1 } },
+  };
+  const hass = makeHass({
+    display: { ...a.display, ...lib.display },
+    full: { ...a.full, ...lib.full },
+    states,
+    indexes: { entryA: makeIndex("entryA") },
+  });
+  const { card } = await mountCard(hass);
+  card._builder = true;
+  card._render();
+  const labels = [...card.shadowRoot.innerHTML.matchAll(/<span class="sl">([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(labels, ["Slideshow", "Rotation interval", "Matte style", "Matte colour", "Brightness", "Cache on TV", "Cache in HA"]);
+  for (const old of ["Interval", "Interval (minutes)", "TV window", "HA window"]) assert.ok(!labels.includes(old), old);
+});

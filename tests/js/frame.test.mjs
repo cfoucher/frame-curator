@@ -120,7 +120,7 @@ test("entity ids resolve from device", async () => {
   assert.equal(card._entities.tv_window, b.ids.tv_window);
   assert.equal(card._entities.ha_window, b.ids.ha_window);
   assert.equal(card._entities.slideshow_enabled, b.ids.slideshow_enabled);
-  assert.equal(card._entities.interval_preset, b.ids.interval_preset);
+  assert.equal(card._entities.slideshow_interval, b.ids.slideshow_interval);
   assert.equal(card._entities.matte_style, b.ids.matte_style);
   assert.equal(card._entities.matte_color, b.ids.matte_color);
   assert.equal(card._entities.art_brightness, b.ids.art_brightness);
@@ -142,6 +142,34 @@ test("entity ids fall back to the media player's device", async () => {
   assert.equal(card._entities.rotation_rule, a.ids.rotation_rule);
   assert.equal(card._entities.playlist, a.ids.playlist);
   assert.equal(card._entities.next, a.ids.next);
+  // 3.1 entity IDs.
+  assert.equal(card._entities.slideshow_enabled, a.ids.slideshow_enabled);
+  assert.equal(card._entities.slideshow_interval, a.ids.slideshow_interval);
+  assert.equal(card._entities.tv_window, a.ids.tv_window);
+  assert.equal(card._entities.ha_window, a.ids.ha_window);
+});
+
+test("entity id fallback still matches the pre-3.1 entity IDs", async () => {
+  const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const old = {
+    slideshow_enabled: "switch.living_room_frame_slideshow_enabled",
+    slideshow_interval: "number.living_room_frame_slideshow_interval",
+    tv_window: "number.living_room_frame_tv_window",
+    ha_window: "number.living_room_frame_ha_window",
+  };
+  const display = { ...a.display };
+  for (const key of Object.keys(old)) delete display[a.ids[key]];
+  for (const id of Object.values(old)) display[id] = { entity_id: id, platform: DOMAIN, device_id: "devA" };
+  const hass = makeHass({
+    display,
+    indexes: { entryA: makeIndex("entryA") },
+    getEntries() {
+      throw { code: "unknown_command", message: "Unknown command." };
+    },
+  });
+  const { card } = await mountCard(hass, { frame: FRAME_A.media_player });
+
+  for (const [key, id] of Object.entries(old)) assert.equal(card._entities[key], id, key);
 });
 
 test("apply calls set_rule and shows success", async () => {
