@@ -96,7 +96,7 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from .discovery import FoundTV, async_scan_tvs, unconfigured
+from .discovery import FoundTV, async_offer_tvs, async_scan_tvs, unconfigured
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -115,21 +115,36 @@ LIBRARY_TITLE = "Frame Curator library"
 DATA_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str, vol.Optional(CONF_NAME, default="Samsung Frame"): str})
 
 
+NOT_A_FRAME_SUFFIX = " — not a Frame"
+
+
 def _tv_label(tv: FoundTV) -> str:
-    """``"<name> (<model>, <host>)"``, or ``"<name> (<host>)"`` when the model is unknown."""
-    return f"{tv.name} ({tv.model}, {tv.host})" if tv.model else f"{tv.name} ({tv.host})"
+    """``"<name> (<model>, <host>)"``, or ``"<name> (<host>)"`` when the model is unknown.
+
+    A TV that reports it is not a Frame gets ``NOT_A_FRAME_SUFFIX``; one that
+    does not say (older models) gets no suffix.
+    """
+    label = f"{tv.name} ({tv.model}, {tv.host})" if tv.model else f"{tv.name} ({tv.host})"
+    return label + NOT_A_FRAME_SUFFIX if tv.is_frame is False else label
+
+
+def _frame_rank(tv: FoundTV) -> int:
+    """Frames first, then TVs that do not say, then TVs that are not Frames."""
+    return {True: 0, None: 1, False: 2}[tv.is_frame]
 
 
 def _frame_schema(found: list[FoundTV]) -> vol.Schema:
     """The Add a frame form: a dropdown of found TVs that also takes a typed host.
 
-    With no TVs found the host is a plain text field.
+    With no TVs found the host is a plain text field. Nothing is hidden:
+    non-Frames are listed last and labelled.
     """
     if not found:
         return DATA_SCHEMA
+    ordered = sorted(found, key=_frame_rank)  # stable: keeps the scan's name order
     host = SelectSelector(
         SelectSelectorConfig(
-            options=[SelectOptionDict(value=tv.host, label=_tv_label(tv)) for tv in found],
+            options=[SelectOptionDict(value=tv.host, label=_tv_label(tv)) for tv in ordered],
             custom_value=True,
             mode=SelectSelectorMode.DROPDOWN,
         )
@@ -417,8 +432,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                 return await self.async_step_pairing()
 
         # Scan when the form is shown, once per flow: a re-shown form reuses the list.
+        # Ignored TVs are listed: the user opened Add a frame on purpose.
         if self._found_tvs is None:
-            self._found_tvs = unconfigured(self.hass, await async_scan_tvs(self.hass))
+            self._found_tvs = unconfigured(self.hass, await async_scan_tvs(self.hass), include_ignored=True)
         return self.async_show_form(
             step_id="frame",
             data_schema=_frame_schema(self._found_tvs),
@@ -641,6 +657,16 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         raw_host = getattr(discovery_info, "host", "") or ""
         _LOGGER.debug("Zeroconf discovery: host=%s props=%s", raw_host, props)
         return await self._async_handle_discovered_host(raw_host, props.get("fn"))
+
+    async def async_step_unignore(self, user_input: dict[str, Any]):
+        """An ignored TV was un-ignored: scan, and offer it again if it answers.
+
+        HA passes only the unique ID, not the host, so scan the network in the
+        background (each TV found gets its own discovered flow) and end this one.
+        """
+        _LOGGER.debug("Unignore: unique_id=%s; scanning for TVs", (user_input or {}).get("unique_id"))
+        self.hass.async_create_background_task(async_offer_tvs(self.hass), f"{self.handler} unignore scan")
+        return self.async_abort(reason="unignore_scan")
 
     async def async_step_integration_discovery(self, discovery_info: dict[str, Any]):
         """Handle a TV the library-setup scan found (``{"host": ip}``)."""

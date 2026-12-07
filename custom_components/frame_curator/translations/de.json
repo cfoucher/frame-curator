@@ -137,6 +137,7 @@
       "cannot_connect": "Verbindung zum TV nicht möglich. Prüfe, ob er eingeschaltet und im Netzwerk erreichbar ist.",
       "wrong_device": "Diese Adresse gehört zu einem anderen TV als dem bereits eingerichteten Gerät.",
       "ip_control_pairing_successful": "IP Control wurde erfolgreich mit diesem TV gekoppelt.",
+      "unignore_scan": "Frame Curator sucht den TV im Netzwerk. Ist er eingeschaltet, erscheint er gleich als entdeckt.",
       "library_required": "Füge zuerst die Bibliothek hinzu, dann die Frames.",
       "use_library_options": "Die Bibliothek wird in ihren Optionen geändert (Konfigurieren).",
       "legacy_entries_present": "Entferne zuerst die Einträge dieser Integration aus Version 2 (Einstellungen > Geräte & Dienste), auch ignorierte. Ihre Daten bleiben auf dem Datenträger und werden bei der Einrichtung zur Übernahme angeboten."

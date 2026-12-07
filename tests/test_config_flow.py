@@ -28,6 +28,7 @@ _CF = "custom_components.frame_curator.config_flow"
         Path(
             "custom_components/frame_curator/translations/en.json"
         ),
+        Path("custom_components/frame_curator/translations/de.json"),
     ],
 )
 def test_flow_title_uses_only_the_device_placeholder(path):

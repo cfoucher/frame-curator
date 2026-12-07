@@ -111,13 +111,15 @@ Add the library first; a frame cannot be added before it.
 The TV must be on (or in Art Mode) to be found on the network.
 
 1. If your TV is on, Home Assistant usually discovers it: look for a **Discovered** card titled **Frame Curator: <TV name>** under **Settings → Devices & services** and select **Add** (**Configure** on older Home Assistant versions). Frame Curator also looks for TVs each time the library is set up (at every start), so a TV that was found before the library existed is offered again. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
-2. In **Add a frame**, pick your TV from the dropdown of Samsung TVs found on the network (listed as name, model and IP address), or type its IP address or host name if it isn't listed. Then enter a name (default "Samsung Frame"). TVs that are already set up are not listed.
+2. In **Add a frame**, pick your TV from the dropdown of Samsung TVs found on the network (listed as name, model and IP address), or type its IP address or host name if it isn't listed. Then enter a name (default "Samsung Frame"). Frames are listed first; a TV that reports it is not a Frame is listed last and marked "— not a Frame". TVs that are already set up are not listed, but TVs you ignored are. Looking for TVs takes a few seconds (up to about 5) before the form appears.
 3. Follow the prompt on your TV to "Allow" the connection. The TV lists the client as **Frame Curator**.
    - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
 4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
 
 Repeat for every TV. Each frame is its own config entry and device with its own entities; two frames never share a selection.
+
+If you ignored a TV's Discovered card and change your mind, select **Stop ignoring** on its ignored Frame Curator entry under **Settings → Devices & services**. Frame Curator then looks for TVs again, and the TV comes back as a Discovered card if it is on. An ignored TV is also still listed in **Add a frame**.
 
 If the TV's IP later changes, use **Reconfigure → TV Connection** on the frame to update it (no need to delete and re-add); discovery also updates it automatically.
 

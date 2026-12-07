@@ -77,20 +77,98 @@ async def test_scan_returns_empty_when_a_probe_raises(hass):
         assert await async_scan_tvs(hass) == []
 
 
-async def test_scan_is_bounded_by_the_timeout(hass):
+async def test_scan_is_bounded_by_the_probe_budget(hass, monkeypatch):
     import asyncio
 
     async def _slow_probe(host, **_kwargs):
         await asyncio.sleep(10)
         return 8002, _info("uuid:S", "Slow")
 
+    monkeypatch.setattr(discovery, "PROBE_SECONDS", 0.2)
     loop = asyncio.get_running_loop()
     start = loop.time()
     with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.9"])), patch(
         f"{_DISC}.async_probe_device_info", AsyncMock(side_effect=_slow_probe)
     ):
-        assert await async_scan_tvs(hass, timeout=0.2) == []
+        assert await async_scan_tvs(hass) == []
     assert loop.time() - start < 2
+
+
+async def test_scan_is_bounded_when_the_browse_hangs(hass, monkeypatch):
+    import asyncio
+
+    async def _hang(*_args):
+        await asyncio.sleep(10)
+        return ["10.0.0.9"]
+
+    monkeypatch.setattr(discovery, "BROWSE_SECONDS", 0.1)
+    monkeypatch.setattr(discovery, "RESOLVE_SECONDS", 0.1)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(side_effect=_hang)):
+        assert await async_scan_tvs(hass) == []
+    assert loop.time() - start < 2
+
+
+def test_scan_timing_constants():
+    """One place to tune; the probes always get at least 3 s; worst case about 5 s."""
+    assert discovery.BROWSE_SECONDS == pytest.approx(1.2)
+    assert discovery.RESOLVE_SECONDS == pytest.approx(0.6)
+    assert discovery.PROBE_SECONDS >= 3.0
+    assert discovery.SCAN_TIMEOUT <= 5.0
+
+
+async def test_probes_keep_their_budget_after_a_slow_browse(hass):
+    """A slow TLS handshake must not be cut short by the time browse and resolve used.
+
+    Real timings: browse + resolve take 1.7 s (inside their 1.8 s share), the
+    probe 2.3 s. Before 3.2.0 the probes only had what was left of 3 s.
+    """
+    import asyncio
+
+    async def _slow_browse(*_args):
+        await asyncio.sleep(1.7)
+        return ["10.0.0.2"]
+
+    async def _slow_probe(host, **_kwargs):
+        await asyncio.sleep(2.3)
+        return 8002, _info("uuid:B", "Bedroom")
+
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(side_effect=_slow_browse)), patch(
+        f"{_DISC}.async_probe_device_info", AsyncMock(side_effect=_slow_probe)
+    ):
+        found = await async_scan_tvs(hass)
+    assert [tv.name for tv in found] == ["Bedroom"]
+
+
+async def test_scan_probes_plain_http_first(hass):
+    probe = _probe_for({"10.0.0.2": (8001, _info("uuid:B", "Bedroom"))})
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
+        f"{_DISC}.async_probe_device_info", probe
+    ):
+        await async_scan_tvs(hass)
+    probe.assert_awaited_once_with("10.0.0.2", quiet=True, ports=(8001, 8002))
+
+
+async def test_probe_tries_the_given_port_order_and_manual_keeps_8002_first():
+    from custom_components.frame_curator.bridge import async_probe_device_info
+
+    answers = {"10.0.0.2": _info("uuid:B", "Bedroom")}
+    with patch.dict(sys.modules, _fake_samsungtvws(answers)):
+        assert (await async_probe_device_info("10.0.0.2", quiet=True, ports=(8001, 8002)))[0] == 8001
+        assert (await async_probe_device_info("10.0.0.2"))[0] == 8002
+
+
+@pytest.mark.parametrize(("flag", "expected"), [("true", True), ("false", False), (None, None)])
+async def test_scan_marks_frames(hass, flag, expected):
+    info = _info("uuid:B", "Bedroom")
+    if flag is not None:
+        info["device"]["FrameTVSupport"] = flag
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
+        f"{_DISC}.async_probe_device_info", _probe_for({"10.0.0.2": (8001, info)})
+    ):
+        (tv,) = await async_scan_tvs(hass)
+    assert tv.is_frame is expected
 
 
 class _FakeInfo:
@@ -135,7 +213,7 @@ async def test_browse_resolves_services_with_the_shared_instance(hass, monkeypat
     monkeypatch.setitem(sys.modules, "zeroconf.asyncio", aio_mod)
     shared = types.SimpleNamespace(zeroconf=object())
     with patch(f"{_DISC}._async_get_aiozc", AsyncMock(return_value=shared)):
-        hosts = await discovery._async_browse_hosts(hass, 0.05)
+        hosts = await discovery._async_browse_hosts(hass, 0.05, 0.05)
     assert hosts == ["10.0.0.7"]
     assert _FakeBrowser.cancelled
 
@@ -154,6 +232,19 @@ def test_unconfigured_drops_configured_duid_and_host(hass):
         FoundTV("10.0.0.5", "D no duid", None, None),
     ]
     assert [tv.name for tv in unconfigured(hass, found)] == ["C new", "D no duid"]
+
+
+def _add_ignored(hass, unique_id: str = "uuid:B") -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=unique_id, source=config_entries.SOURCE_IGNORE, data={})
+    entry.add_to_hass(hass)
+    return entry
+
+
+def test_unconfigured_keeps_ignored_tvs_only_when_asked(hass):
+    _add_ignored(hass, "uuid:A")
+    found = [FoundTV("10.0.0.2", "A ignored", None, "uuid:A"), FoundTV("10.0.0.3", "B new", None, "uuid:B")]
+    assert [tv.name for tv in unconfigured(hass, found)] == ["B new"]
+    assert [tv.name for tv in unconfigured(hass, found, include_ignored=True)] == ["A ignored", "B new"]
 
 
 # --- the Add a frame form ----------------------------------------------------
@@ -200,6 +291,37 @@ async def test_frame_form_offers_found_tvs(hass):
         {"value": "10.0.0.3", "label": "Kitchen (10.0.0.3)"},
     ]
     scan.assert_awaited_once()
+
+
+async def test_frame_form_offers_an_ignored_tv_and_it_pairs(hass):
+    """The user opened Add a frame on purpose: an ignored TV is listed and can be set up."""
+    _add_library(hass)
+    _add_ignored(hass, "uuid:B")
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_CF}.async_scan_tvs", AsyncMock(return_value=list(_FOUND))), patch(
+        f"{_CF}.async_probe_device_info", probe
+    ):
+        result = await _start_frame_flow(hass)
+        values = [option["value"] for option in _host_field(result).config["options"]]
+        assert "10.0.0.2" in values
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": "10.0.0.2"})
+    assert result["step_id"] == "pairing"
+
+
+async def test_frame_form_lists_frames_first_and_marks_other_tvs(hass):
+    _add_library(hass)
+    found = [
+        FoundTV("10.0.0.2", "Attic", "UE55TU7000", "uuid:A", is_frame=False),
+        FoundTV("10.0.0.3", "Bedroom", None, "uuid:B"),
+        FoundTV("10.0.0.4", "Zimmer", "QE55LS03B", "uuid:Z", is_frame=True),
+    ]
+    with patch(f"{_CF}.async_scan_tvs", AsyncMock(return_value=found)):
+        result = await _start_frame_flow(hass)
+    assert _host_field(result).config["options"] == [
+        {"value": "10.0.0.4", "label": "Zimmer (QE55LS03B, 10.0.0.4)"},
+        {"value": "10.0.0.3", "label": "Bedroom (10.0.0.3)"},
+        {"value": "10.0.0.2", "label": "Attic (UE55TU7000, 10.0.0.2) — not a Frame"},
+    ]
 
 
 async def test_typed_host_not_in_the_list_proceeds_to_pairing(hass, tmp_path):
@@ -380,6 +502,48 @@ async def test_library_setup_skips_a_tv_configured_under_another_host(hass, libr
 
 
 @pytest.mark.no_library
+async def test_library_setup_skips_an_ignored_tv(hass, library_client):
+    _add_ignored(hass, "uuid:B")
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_DISC}.async_scan_tvs", AsyncMock(return_value=[_FOUND[0]])), patch(
+        f"{_CF}.async_probe_device_info", probe
+    ):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert _discovery_flows(hass) == []
+    probe.assert_not_awaited()
+
+
+async def test_unignoring_a_tv_offers_it_again(hass):
+    """Removing an ignored entry starts an unignore flow: it scans and offers TVs."""
+    _add_library(hass)
+    ignored = _add_ignored(hass, "uuid:B")
+    offer = AsyncMock()
+    with patch(f"{_CF}.async_offer_tvs", offer):
+        await hass.config_entries.async_remove(ignored.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    offer.assert_awaited_once_with(hass)
+
+
+async def test_unignore_step_aborts_with_a_translated_reason(hass):
+    _add_library(hass)
+    with patch(f"{_CF}.async_offer_tvs", AsyncMock()) as offer:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_UNIGNORE}, data={"unique_id": "uuid:B"}
+        )
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "unignore_scan"
+    offer.assert_awaited_once_with(hass)
+    for path in (
+        Path("custom_components/frame_curator/strings.json"),
+        Path("custom_components/frame_curator/translations/en.json"),
+        Path("custom_components/frame_curator/translations/de.json"),
+    ):
+        assert json.loads(path.read_text(encoding="utf-8"))["config"]["abort"]["unignore_scan"]
+
+
+@pytest.mark.no_library
 async def test_scan_failure_still_loads_the_library(hass, library_client, caplog):
     caplog.set_level(logging.DEBUG)
     with patch(f"{_DISC}.async_scan_tvs", AsyncMock(side_effect=RuntimeError("boom"))):
@@ -496,18 +660,6 @@ async def test_discovered_card_shows_the_tv_name(hass, source, data):
     assert result["step_id"] == "discovery_confirm"
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["context"]["title_placeholders"] == {"device": "Bedroom"}
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        Path("custom_components/frame_curator/strings.json"),
-        Path("custom_components/frame_curator/translations/en.json"),
-        Path("custom_components/frame_curator/translations/de.json"),
-    ],
-)
-def test_flow_title_names_the_device(path):
-    assert json.loads(path.read_text(encoding="utf-8"))["config"]["flow_title"] == "Frame Curator: {device}"
 
 
 def test_every_title_placeholder_is_device():

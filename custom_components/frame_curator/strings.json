@@ -134,6 +134,7 @@
       "cannot_connect": "Cannot connect to the TV. Verify it is on and reachable on the network.",
       "wrong_device": "That address belongs to a different TV than the one configured here.",
       "ip_control_pairing_successful": "IP Control pairing was successful for this TV.",
+      "unignore_scan": "Frame Curator is looking for the TV on the network. If it is on, it appears as discovered in a moment.",
       "library_required": "Add the library first, then add frames.",
       "use_library_options": "The library is changed in its options (Configure).",
       "legacy_entries_present": "Remove the version 2 entries of this integration first (Settings > Devices & services), including ignored ones. Their data stays on disk and is offered for use during setup."

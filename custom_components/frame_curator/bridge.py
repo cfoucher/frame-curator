@@ -50,14 +50,18 @@ class PairResult:
         self.session_id = session_id
 
 
-async def async_probe_device_info(host: str, *, quiet: bool = False) -> tuple[int | None, dict[str, Any] | None]:
+async def async_probe_device_info(
+    host: str, *, quiet: bool = False, ports: tuple[int, ...] = WEBSOCKET_PORTS
+) -> tuple[int | None, dict[str, Any] | None]:
     """Try to fetch device info to determine a working port.
 
     Returns (port, info) where port may be 8002 or 8001, or None if unreachable.
     ``quiet`` logs the success at debug: scans and discovery probe on their
     own, so they must not add INFO lines (a manual Add a frame keeps INFO).
+    ``ports`` is the order to try: 8002 (TLS) first by default; the network
+    scan tries 8001 first to skip the TLS handshake.
     """
-    _LOGGER.debug("Probe start: host=%s trying ports=%s", host, WEBSOCKET_PORTS)
+    _LOGGER.debug("Probe start: host=%s trying ports=%s", host, ports)
 
     def _get_info_with_port(port: int) -> dict[str, Any] | None:
         try:
@@ -67,8 +71,7 @@ async def async_probe_device_info(host: str, *, quiet: bool = False) -> tuple[in
         except Exception:
             return None
 
-    # Prefer SSL port first
-    for port in WEBSOCKET_PORTS:
+    for port in ports:
         _LOGGER.debug("Probing device info on %s:%s", host, port)
         info = await asyncio.to_thread(_get_info_with_port, port)
         if info:

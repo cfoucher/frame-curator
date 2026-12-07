@@ -13,6 +13,13 @@ are in [`docs/local/release.md`](docs/local/release.md).
   of the Samsung TVs found on the network ("name (model, IP)"); you can still
   type any IP address or host name. TVs that are already set up are not
   listed. The TV must be on to be found.
+- **Frames first.** In that dropdown Frames are listed first; a TV that reports
+  it is not a Frame is listed last and marked "— not a Frame". Older TVs that
+  don't say are listed unmarked; nothing is hidden.
+- **Ignored TVs stay available in Add a frame.** A TV you ignored is no longer
+  offered as a Discovered card, but it is still listed when you add a frame.
+- **Un-ignoring a TV offers it again.** **Stop ignoring** on an ignored Frame
+  Curator TV starts a scan, and the TV comes back as a Discovered card if it is on.
 - **TVs are offered after the library is set up.** Each time the library entry
   is set up, Frame Curator looks for TVs and offers every one that isn't set up
   yet as a Discovered card, so a TV heard before the library existed is no
@@ -23,6 +30,8 @@ are in [`docs/local/release.md`](docs/local/release.md).
 ### Changed
 
 - Discovery probes now log at debug level instead of info.
+- A network scan takes up to about 5 seconds: each TV's probe always gets 3
+  seconds, and scans try port 8001 before 8002 to skip the TLS handshake.
 
 ### Fixed
 
