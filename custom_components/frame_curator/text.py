@@ -38,7 +38,7 @@ class FrameRotationRuleText(TextEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Rotation Rule"
+    _attr_translation_key = "rotation_rule"
     _attr_icon = "mdi:filter-variant"
     _attr_should_poll = False
     _attr_native_min = 0

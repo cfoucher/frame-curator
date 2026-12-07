@@ -51,7 +51,7 @@
         }
       },
       "frame": {
-        "description": "Gib die IP-Adresse deines TVs ein. Bei der ersten Verbindung erscheint auf dem TV eine Aufforderung zur Autorisierung.",
+        "description": "Gib die IP-Adresse deines TVs ein.",
         "data": {
           "host": "IP-Adresse deines TVs",
           "name": "Name"
@@ -62,7 +62,7 @@
         }
       },
       "pairing": {
-        "description": "Auf {device} sollte eine Verbindungsanfrage sichtbar sein. Wähle Erlauben, vorzugsweise Immer erlauben. Klicke danach hier auf Absenden. Falls keine Anfrage erscheint, stelle sicher, dass der TV wach ist, und prüfe Gerätemanager → Zugriffsbenachrichtigung.",
+        "description": "Stelle sicher, dass {device} eingeschaltet ist und TV zeigt, nicht den Art Mode. Klicke auf Absenden und wähle danach innerhalb von 30 Sekunden Erlauben auf dem TV.",
         "data": {}
       },
       "frame_adopt": {
@@ -86,7 +86,7 @@
       },
       "reauth_confirm": {
         "title": "{device} erneut autorisieren",
-        "description": "Die gespeicherte Autorisierung für {device} ist nicht mehr gültig. Schalte den TV ein, bestätige die Verbindungsanfrage auf dem TV und klicke danach auf Absenden.",
+        "description": "Die gespeicherte Autorisierung für {device} ist nicht mehr gültig. Stelle sicher, dass der TV eingeschaltet ist und TV zeigt, nicht den Art Mode, klicke auf Absenden und wähle danach Erlauben auf dem TV.",
         "data": {}
       },
       "discovery_confirm": {
@@ -116,7 +116,7 @@
       }
     },
     "error": {
-      "auth_missing": "Autorisierung erforderlich. Bestätige die Verbindungsanfrage auf deinem TV und sende das Formular erneut ab.",
+      "auth_missing": "Autorisierung erforderlich. Stelle sicher, dass der TV TV zeigt (nicht den Art Mode), sende das Formular ab und wähle danach Erlauben auf dem TV.",
       "cannot_connect": "Verbindung zum TV nicht möglich. Prüfe die IP-Adresse, das Netzwerk und ob der TV wach ist.",
       "invalid_pin": "Die PIN ist ungültig. Versuche es erneut.",
       "not_supported": "Dieses Samsung-Gerät wird derzeit nicht unterstützt.",
@@ -146,7 +146,7 @@
     "step": {
       "init": {
         "title": "Frame-Optionen",
-        "description": "Alle Einstellungen sind optional und vorkonfiguriert. KI-Tagging und die Bibliotheksordner stehen in den Optionen des Bibliothekseintrags. Diashow, Passepartout und Favoriten werden über eigene Entitäten gesteuert.",
+        "description": "Alle Einstellungen sind optional und vorkonfiguriert. KI-Tagging und die Bibliotheksordner stehen in den Optionen des Bibliothekseintrags. Rotation, Passepartout und Favoriten werden über eigene Entitäten gesteuert.",
         "sections": {
           "image": {
             "name": "Bild",
@@ -326,6 +326,94 @@
     "library_restore_target_deprecated": {
       "title": "Bibliothek aus Export wiederherstellen: target in check_db umbenennen",
       "description": "Eine Automatisierung oder ein Skript hat Bibliothek aus Export wiederherstellen mit dem Feld target aufgerufen. Das funktioniert weiterhin, ist aber veraltet: Das Feld heißt jetzt check_db (die Datenbank, in die der Export zur Prüfung neu aufgebaut wird), damit es nicht mit dem target der Aktion selbst verwechselt wird. Benenne target: im Aufruf in check_db: um und ignoriere oder schließe danach diese Reparatur."
+    }
+  },
+  "entity": {
+    "switch": {
+      "art_mode": {
+        "name": "Art Mode"
+      },
+      "rotation": {
+        "name": "Rotation"
+      },
+      "rotation_auto_shuffle": {
+        "name": "Rotation automatisch mischen"
+      },
+      "art_mode_auto_brightness": {
+        "name": "Art Mode automatische Helligkeit"
+      }
+    },
+    "number": {
+      "rotation_interval": {
+        "name": "Rotationsintervall"
+      },
+      "cache_on_tv": {
+        "name": "Cache auf dem TV"
+      },
+      "cache_in_ha": {
+        "name": "Cache in HA"
+      },
+      "art_mode_brightness": {
+        "name": "Art Mode Helligkeit"
+      },
+      "art_mode_color_temperature": {
+        "name": "Art Mode Farbtemperatur"
+      },
+      "motion_sensitivity": {
+        "name": "Bewegungsempfindlichkeit"
+      }
+    },
+    "select": {
+      "matte_style": {
+        "name": "Passepartout-Stil"
+      },
+      "matte_color": {
+        "name": "Passepartout-Farbe"
+      },
+      "motion_timer": {
+        "name": "Bewegungstimer"
+      }
+    },
+    "text": {
+      "rotation_rule": {
+        "name": "Rotationsregel"
+      }
+    },
+    "button": {
+      "next": {
+        "name": "Weiter"
+      },
+      "previous": {
+        "name": "Zurück"
+      },
+      "shuffle": {
+        "name": "Mischen"
+      },
+      "trim_tv_now": {
+        "name": "TV jetzt aufräumen"
+      },
+      "reset_tv_connection": {
+        "name": "TV-Verbindung zurücksetzen"
+      }
+    },
+    "image": {
+      "art_preview": {
+        "name": "Kunstvorschau"
+      }
+    },
+    "sensor": {
+      "playlist": {
+        "name": "Playlist"
+      },
+      "images": {
+        "name": "Bilder"
+      },
+      "library_sync": {
+        "name": "Bibliotheks-Sync"
+      },
+      "smart_crop": {
+        "name": "Smart-Crop-Nachtrag"
+      }
     }
   }
 }

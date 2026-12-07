@@ -11,7 +11,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import (
@@ -477,6 +480,7 @@ async def test_tv_entities_are_unavailable_until_the_tv_answers(hass, sleepy):
         entities += await _entities(module, hass, entry)
     for index, entity in enumerate(entities):
         entity.hass = hass
+        entity.platform = MockEntityPlatform(hass)  # resolves translated names
         entity.entity_id = f"sensor.test_{index}"
     suffix = {e: (e.unique_id or "").removeprefix(f"{entry.entry_id}_") for e in entities}
     tv_backed = [e for e in entities if suffix[e] in TV_BACKED]

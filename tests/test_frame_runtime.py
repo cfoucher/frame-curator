@@ -672,6 +672,45 @@ async def test_frame_setup_loads_playlist_before_registering(hass, tmp_path, lib
     library_loaded.unregister_frame.assert_called_once_with(entry.entry_id)
 
 
+async def test_frame_setup_unregisters_frame_when_id_migration_fails(
+    hass, tmp_path, library_loaded
+):
+    """The 3.1 entity-ID migration runs inside the setup's cleanup scope."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local", "token": "SAVED"})
+    entry.add_to_hass(hass)
+    client = MagicMock()
+    client.token = "SAVED"
+    client.async_initialize_database = AsyncMock()
+    client.async_connect_and_pair = AsyncMock()
+    client.async_disconnect = AsyncMock()
+    forward = AsyncMock()
+
+    with (
+        patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
+        patch(
+            "custom_components.frame_curator.api.SamsungFrameClient",
+            return_value=client,
+        ),
+        patch(
+            "custom_components.frame_curator.async_migrate_entity_ids",
+            AsyncMock(side_effect=RuntimeError("registry broke")),
+        ),
+        patch.object(hass.config_entries, "async_forward_entry_setups", forward),
+        patch(
+            "custom_components.frame_curator._reload_slideshow_timer",
+            AsyncMock(),
+        ),
+        pytest.raises(RuntimeError, match="registry broke"),
+    ):
+        await api_init.async_setup_entry(hass, entry)
+
+    library_loaded.register_frame.assert_called_once()
+    library_loaded.unregister_frame.assert_called_once_with(entry.entry_id)
+    forward.assert_not_called()
+    client.async_disconnect.assert_awaited()
+    assert entry.runtime_data is None
+
+
 @pytest.fixture
 async def services(hass, frame):
     hass.http = MagicMock(async_register_static_paths=AsyncMock())

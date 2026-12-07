@@ -1061,7 +1061,7 @@ class SamsungFrameClient:
         return artwork["data"], artwork["content_type"]
 
     async def async_get_library_data(self) -> dict:
-        """Get all library items for the gallery dashboard."""
+        """Get all library items for the dashboard card."""
         if not self._db_path:
              return {"items": []}
         

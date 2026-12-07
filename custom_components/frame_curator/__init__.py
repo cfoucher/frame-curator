@@ -42,6 +42,7 @@ from .const import (
     resolve_matte,
 )
 from .database import async_adopt_frame_database, async_prepare_entry_database
+from .entity_migration import async_migrate_entity_ids, clear_adoption_paths
 from .file_access import (
     UnsafeLocalPathError,
     bare_name_root,
@@ -58,7 +59,7 @@ from .ip_control_actions import (
 from .log_safety import install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
-from .targets import async_resolve_action_targets, entry_entity_id
+from .targets import async_resolve_action_targets
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -1008,48 +1009,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
     hass.services.async_register(DOMAIN, "delete_art", async_fav_handler)
 
-    # Service to change gallery page (Avoiding Jinja in frontend tap_action)
-    async def async_change_page(call: ServiceCall) -> None:
-        step = call.data.get("step", 0)
-        for target in await async_resolve_action_targets(hass, call):
-            page_entity_id = entry_entity_id(hass, target.entry, "number", "gallery_page")
-            library_entity_id = entry_entity_id(hass, target.entry, "sensor", "art_library")
-            page_state = hass.states.get(page_entity_id) if page_entity_id else None
-            library_state = hass.states.get(library_entity_id) if library_entity_id else None
-
-            total_items = 0
-            if library_state and library_state.state not in (
-                "unknown",
-                "unavailable",
-            ):
-                try:
-                    total_items = int(library_state.state)
-                except ValueError:
-                    pass
-
-            page_size = 25
-            max_page = max(1, (total_items + page_size - 1) // page_size)
-            if page_state and page_state.state not in ("unknown", "unavailable"):
-                try:
-                    current = int(float(page_state.state))
-                    new_val = max(1, min(max_page, current + step))
-                    await hass.services.async_call(
-                        "number",
-                        "set_value",
-                        {"entity_id": page_entity_id, "value": new_val},
-                        blocking=False,
-                    )
-                except ValueError:
-                    pass
-
-    hass.services.async_register(DOMAIN, "change_gallery_page", async_change_page)
-
 
 async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up a library entry or a frame entry."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_setup_library
 
+        clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
     # A frame migrated from version 3 creates the library entry from its
     # stashed settings; the new entry is set up before this returns.
@@ -1167,6 +1133,9 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # 3.0: copy the 2.x frame database chosen in the config flow first, so
     # the prepare below keeps it instead of seeding a new one.
     await async_adopt_frame_database(hass, entry)
+    # 3.1: once adopted (or the frame database was already there, which
+    # also sets ``adopted``), the source path is no longer stored.
+    clear_adoption_paths(hass, entry)
 
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
@@ -1328,9 +1297,11 @@ async def _async_setup_frame_runtime(
     frame.restart_timer = partial(_reload_slideshow_timer, hass, entry)
     entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame)
     library.register_frame(entry.entry_id, frame)
-    _remove_superseded_entities(hass, entry)
-
     try:
+        _remove_superseded_entities(hass, entry)
+        # 3.1, once: entity IDs follow the new names before the platforms add
+        # them. Inside the try: a failure must not leave the frame registered.
+        await async_migrate_entity_ids(hass, entry)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         await _reload_slideshow_timer(hass, entry)
     except Exception:

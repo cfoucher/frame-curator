@@ -150,14 +150,15 @@ custom_components/frame_curator/
 ├── const.py           # Constants, option keys, defaults
 ├── file_access.py     # Canonical local-path boundary, opaque IDs, image MIME types
 ├── media_source.py    # Media Source provider (browse library in the Media panel)
-├── sensor.py          # Art library + playlist (frame); Library Sync, Smart Crop Back-fill (library)
+├── sensor.py          # Playlist (frame); Images, Library sync, Smart crop back-fill (library)
 ├── button.py          # Next, Previous, Shuffle, Trim TV now, Reset TV connection
 ├── text.py            # The frame's rotation rule
 ├── image.py           # Live "current artwork" preview entity
 ├── media_player.py    # Main control entity (power/art-mode status)
-├── switch.py          # Art Mode, slideshow_enabled, Auto Shuffle, auto-brightness
-├── select.py          # interval presets; matte style/color; motion timer
-├── number.py          # slideshow interval, TV/HA windows, gallery page, Art Mode settings
+├── switch.py          # Art mode, Rotation, Rotation auto shuffle, Art mode auto brightness
+├── select.py          # Matte style/color; motion timer
+├── number.py          # Rotation interval, Cache on TV / in HA, Art mode settings
+├── entity_migration.py # 3.1 one-time entity-ID renames; adoption path cleanup
 ├── services.yaml      # Service schemas (UI metadata)
 ├── runtime.py         # Typed ConfigEntry runtime ownership
 ├── targets.py         # Target/registry resolution for loaded Frames
@@ -268,7 +269,7 @@ Responsibilities:
   on the disposable preview child, so unrelated events or trickling bytes cannot
   reset the receive budget. Worker draining and Art serialization remain unchanged.
 - **Library DB** — schema init/migration (`_ensure_db()`), tracking, favorites,
-  delete, dedup, stale-cleanup, purge, and the gallery data query.
+  delete, dedup, stale-cleanup, purge, and the library items query.
 - **TV storage** — `async_reconcile_on_tv()`, `async_delete_content()` (one
   call; never the current image; nothing when the current image is unknown).
 - **Diagnostics** — `async_art_diagnostics()`.
@@ -324,7 +325,8 @@ or modify any WebSocket Art Mode behavior.
   Art Mode setting entities and verbose logging, in collapsible
   **sections** (`data_entry_flow.section`), flattened on save (driven by
   `OPTION_SECTIONS`) and merged so entity-managed keys are preserved.
-  Slideshow, interval, matte, windows and favourites live as **entities**.
+  Rotation, rotation interval, matte, cache sizes and favourites live as
+  **entities**.
   For the library: a menu with AI tagging, folders and client keys (primary)
   or URL/key and cache/sync (client).
 - **Config-entry migration** — `migration.async_migrate_entry` upgrades to
@@ -355,11 +357,19 @@ see [§8](#8-ai-tagging-layer).
 
 All entities are thin and read from / write to either the `ConfigEntry.options`,
 the `FrameRuntime` or the `SamsungFrameClient`. Every entity uses
-`_attr_has_entity_name = True`. Frame entities attach to the TV's device (keyed
-on the DUID); the library entry has its own *Frame Curator library* device with
-the **Library Sync** sensor. Behaviour-config entities (slideshow
-interval/enabled, windows, matte style/color, gallery page) are marked
-`EntityCategory.CONFIG`. Notable:
+`_attr_has_entity_name = True` and takes its name from a `translation_key`
+(`strings.json`, `translations/en.json`, `translations/de.json`). Frame
+entities attach to the TV's device (keyed on the DUID); the library entry has
+its own *Frame Curator library* device with the **Images**, **Library sync**
+and (primary) **Smart crop back-fill** sensors. Settings (Rotation interval,
+Rotation auto shuffle, Cache on TV / in HA, Art mode auto brightness, matte
+style/color, motion sensitivity and timer, Art mode brightness and color
+temperature, Rotation rule) are `EntityCategory.CONFIG`; Trim TV now and Reset TV
+connection are `DIAGNOSTIC`; the Rotation switch is a control. On the first
+setup after 3.1, `entity_migration.async_migrate_entity_ids` renames six
+default entity IDs to the new names and deletes the registry entries of the
+removed interval select, gallery page and art library entities, before the
+platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
 
 - `media_player.py` — primary entity; exposes `art_mode_status` attribute.
 - `image.py` — serves `async_get_current_art()` bytes as a camera-style preview.
@@ -367,10 +377,11 @@ interval/enabled, windows, matte style/color, gallery page) are marked
 - `button.py` — Next, Previous, Shuffle, Trim TV now, and Reset TV connection
   (aborts stuck TV I/O and frees the Art lock without a reload).
 - `switch.py` — Art Mode (follows the Art Mode poll; on runs
-  `art_mode_on.py`), Slideshow Enabled, Auto Shuffle, Auto Brightness.
-- `sensor.py` — `..._playlist` (length, cursor, current, presence counts),
-  `..._art_library` (replica count + one bounded gallery page); on the
-  library device, Library Sync and (primary) Smart Crop Back-fill.
+  `art_mode_on.py`), Rotation, Rotation auto shuffle, Art mode auto
+  brightness.
+- `sensor.py` — `..._playlist` (length, cursor, current, presence counts);
+  on the library device, Images (the sync's item count), Library sync and
+  (primary) Smart crop back-fill.
 - `tv_entity.py` — entities that read the TV are unavailable until the TV
   answers the startup handshake, so platform setup never waits on a sleeping
   TV.
@@ -743,9 +754,12 @@ the **WebSocket commands** `frame_curator/frames` and
 frame with `frame: media_player.<frame>`. It finds the frame's entities through
 the entity registry (`config/entity_registry/get_entries` gives their unique
 IDs, `<entry_id>_<suffix>`) and sets the rule with the `set_rule` action, whose
-response (`error`, `count`) drives its notices. The gallery is also exposed via the `..._art_library` sensor's `items`
-attribute for template use. Thumbnail and image requests require
-Home Assistant authentication; the index, gallery and Media Source results
+response (`error`, `count`) drives its notices. The same file registers
+`custom:frame-curator-interval-row`, an entities-card row that sets the
+Rotation interval number from a preset dropdown (`number.set_value`). Both
+`customElements.define` calls are guarded, so a second load does not throw.
+Thumbnail and image requests require
+Home Assistant authentication; the index and Media Source results
 carry signed paths so browser image requests work without exposing an
 unauthenticated endpoint.
 The full user-facing service/entity catalog is in

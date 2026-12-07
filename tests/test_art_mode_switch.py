@@ -10,7 +10,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
 from custom_components.frame_curator import art_mode_on, switch
 from custom_components.frame_curator.api import (
@@ -48,6 +51,7 @@ async def art(hass, options):
     assert len(found) == 1, [e.unique_id for e in entities]
     entity = found[0]
     entity.hass = hass
+    entity.platform = MockEntityPlatform(hass)  # resolves the translated name
     entity.entity_id = "switch.living_art_mode"
     coordinator = entry.runtime_data.coordinator
     assert coordinator is ensure_art_coordinator(hass, entry), "one shared coordinator"
@@ -58,7 +62,7 @@ async def art(hass, options):
 
 async def test_identity(art):
     entity, _client, _coordinator = art
-    assert entity.name == "Art Mode"
+    assert entity.translation_key == "art_mode"
     assert entity.icon == "mdi:image-frame"
 
 

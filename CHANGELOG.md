@@ -5,6 +5,89 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.1.0 (unreleased)
+
+One clear name per setting, one interval, and a tidier device page.
+
+### Breaking
+
+- **The interval select is removed.** `select.<frame>_slideshow_interval` is
+  gone; the frame has one interval setting, `number.<frame>_rotation_interval`
+  (minutes). On a dashboard, use the new
+  [interval row](README.md#rotation-interval-row) for the preset dropdown.
+  Your interval value is kept.
+- **The gallery is removed.** The `number.<frame>_gallery_page` number, the
+  `sensor.<frame>_art_library` sensor and the `change_gallery_page` action
+  were the original project's paged gallery, which the card replaced. Their
+  registry entries are deleted on upgrade. The library's image count is now on
+  the library device (see Added).
+- **Six entity IDs are renamed automatically**, once, on the first start of
+  each frame:
+
+  | Old entity ID | New entity ID |
+  |---|---|
+  | `switch.<frame>_slideshow_enabled` | `switch.<frame>_rotation` |
+  | `switch.<frame>_auto_shuffle` | `switch.<frame>_rotation_auto_shuffle` |
+  | `switch.<frame>_auto_brightness` | `switch.<frame>_art_mode_auto_brightness` |
+  | `number.<frame>_slideshow_interval` | `number.<frame>_rotation_interval` |
+  | `number.<frame>_tv_window` | `number.<frame>_cache_on_tv` |
+  | `number.<frame>_ha_window` | `number.<frame>_cache_in_ha` |
+
+  Only the part of the ID generated from the old name is replaced, so the
+  device prefix stays. An ID you customised is left alone, and a rename whose
+  new ID is already taken is skipped with a warning in the log. Unique IDs do
+  not change, so history is kept.
+- **The rename does not rewrite your automations, scripts or dashboards.**
+  Update their references to the six old IDs above yourself.
+
+### Added
+
+- **Images** sensor on the *Frame Curator library* device
+  (`sensor.frame_curator_library_images`): the number of images in the
+  library, from the last library sync. That is the ID without an area: on
+  recent Home Assistant versions, a new entity ID starts with the device's
+  area name when the device has one (for example
+  `sensor.living_room_frame_curator_library_images`). You can rename it in
+  the entity's settings.
+- **Interval row**, `custom:frame-curator-interval-row`, for an entities card.
+  It shows the Rotation interval as a dropdown of presets (15 min to 24 h),
+  shows any other value as "Custom (N min)", and sets the number. It ships in
+  the card file, so there is nothing extra to install. Clicking the row does
+  not open the more-info dialog.
+
+  ```yaml
+  type: entities
+  entities:
+    - type: custom:frame-curator-interval-row
+      entity: number.living_room_frame_rotation_interval
+  ```
+
+### Changed
+
+- **Names.** Entity names follow Home Assistant's style (sentence case,
+  American English) and come from translations, in English and German. They
+  share prefixes so related settings sort together: Art mode …, Cache …,
+  Matte …, Motion …, Rotation …. For example *Slideshow Enabled* is now
+  **Rotation**, *TV window* **Cache on TV** and *HA window* **Cache in HA**.
+  The library's *Library Sync* and *Smart Crop Back-fill* sensors are now
+  **Library sync** and **Smart crop back-fill**; their entity IDs do not
+  change.
+- **Categories.** The Rotation switch moves to Controls; the settings,
+  including Art mode brightness and color temperature, are under
+  Configuration; Trim TV now and Reset TV connection are Diagnostic.
+- **The card.** Its ⚙ panel says Rotation, Rotation interval, Cache on TV and
+  Cache in HA.
+- **Pairing text.** The pairing, re-authorization and "authorization
+  required" messages now say to have the TV on and showing TV (not Art Mode),
+  click Submit first, and then choose Allow on the TV.
+- After adoption succeeds, the stored source paths of the old data are cleared
+  from the entries.
+
+### Fixed
+
+- The card file can be loaded twice (for example a leftover resource) without
+  an error.
+
 ## 3.0.0 (unreleased)
 
 ### Breaking: new integration ID — clean reinstall

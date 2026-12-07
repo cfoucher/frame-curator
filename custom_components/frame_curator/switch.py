@@ -51,8 +51,7 @@ class SamsungFrameSlideshowSwitch(SwitchEntity):
     """Switch entity to enable/disable slideshow."""
 
     _attr_has_entity_name = True
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Slideshow Enabled"
+    _attr_translation_key = "rotation"
     _attr_icon = "mdi:play-pause"
 
     def __init__(self, entry: ConfigEntry) -> None:
@@ -99,7 +98,7 @@ class FrameAutoShuffleSwitch(SwitchEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Auto Shuffle"
+    _attr_translation_key = "rotation_auto_shuffle"
     _attr_icon = "mdi:shuffle"
     _attr_should_poll = False
 
@@ -135,7 +134,7 @@ class FrameArtModeSwitch(TvBackedEntity, CoordinatorEntity, SwitchEntity):
     """
 
     _attr_has_entity_name = True
-    _attr_name = "Art Mode"
+    _attr_translation_key = "art_mode"
     _attr_icon = "mdi:image-frame"
 
     def __init__(self, entry: ConfigEntry, client, coordinator: DataUpdateCoordinator) -> None:
@@ -213,7 +212,7 @@ class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_name = "Auto Brightness"
+    _attr_translation_key = "art_mode_auto_brightness"
     _attr_icon = "mdi:brightness-auto"
     _attr_should_poll = False
 
