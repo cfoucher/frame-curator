@@ -55,11 +55,11 @@ EXPECTED = {
     "slideshow_interval": ("number", "rotation_interval", CONFIG, "Rotation interval"),
     "tv_window": ("number", "cache_on_tv", CONFIG, "Cache on TV"),
     "ha_window": ("number", "cache_in_ha", CONFIG, "Cache in HA"),
-    "art_brightness": ("number", "art_mode_brightness", None, "Art mode brightness"),
+    "art_brightness": ("number", "art_mode_brightness", CONFIG, "Art mode brightness"),
     "art_color_temp": (
         "number",
         "art_mode_color_temperature",
-        None,
+        CONFIG,
         "Art mode color temperature",
     ),
     "motion_sensitivity": ("number", "motion_sensitivity", CONFIG, "Motion sensitivity"),

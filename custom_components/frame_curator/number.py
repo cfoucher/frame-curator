@@ -148,6 +148,8 @@ class _SamsungFrameArtSetting(TvBackedEntity, NumberEntity):
     made with the TV remote won't be reflected until HA restarts.
     """
 
+    _attr_entity_category = EntityCategory.CONFIG
+
     _attr_has_entity_name = True
     _attr_should_poll = False
     _attr_native_step = 1

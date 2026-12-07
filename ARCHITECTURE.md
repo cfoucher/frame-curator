@@ -363,7 +363,8 @@ entities attach to the TV's device (keyed on the DUID); the library entry has
 its own *Frame Curator library* device with the **Images**, **Library sync**
 and (primary) **Smart crop back-fill** sensors. Settings (Rotation interval,
 Rotation auto shuffle, Cache on TV / in HA, Art mode auto brightness, matte
-style/color, motion sensitivity and timer, Rotation rule) are `EntityCategory.CONFIG`; Trim TV now and Reset TV
+style/color, motion sensitivity and timer, Art mode brightness and color
+temperature, Rotation rule) are `EntityCategory.CONFIG`; Trim TV now and Reset TV
 connection are `DIAGNOSTIC`; the Rotation switch is a control. On the first
 setup after 3.1, `entity_migration.async_migrate_entity_ids` renames six
 default entity IDs to the new names and deletes the registry entries of the

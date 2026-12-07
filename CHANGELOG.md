@@ -44,7 +44,11 @@ One clear name per setting, one interval, and a tidier device page.
 
 - **Images** sensor on the *Frame Curator library* device
   (`sensor.frame_curator_library_images`): the number of images in the
-  library, from the last library sync.
+  library, from the last library sync. That is the ID without an area: on
+  recent Home Assistant versions, a new entity ID starts with the device's
+  area name when the device has one (for example
+  `sensor.living_room_frame_curator_library_images`). You can rename it in
+  the entity's settings.
 - **Interval row**, `custom:frame-curator-interval-row`, for an entities card.
   It shows the Rotation interval as a dropdown of presets (15 min to 24 h),
   shows any other value as "Custom (N min)", and sets the number. It ships in
@@ -68,9 +72,9 @@ One clear name per setting, one interval, and a tidier device page.
   The library's *Library Sync* and *Smart Crop Back-fill* sensors are now
   **Library sync** and **Smart crop back-fill**; their entity IDs do not
   change.
-- **Categories.** The Rotation switch moves to Controls; the other settings
-  are under Configuration, except Art mode brightness and color temperature,
-  which stay in Controls; Trim TV now and Reset TV connection are Diagnostic.
+- **Categories.** The Rotation switch moves to Controls; the settings,
+  including Art mode brightness and color temperature, are under
+  Configuration; Trim TV now and Reset TV connection are Diagnostic.
 - **The card.** Its ⚙ panel says Rotation, Rotation interval, Cache on TV and
   Cache in HA.
 - **Pairing text.** The pairing, re-authorization and "authorization
@@ -81,9 +85,6 @@ One clear name per setting, one interval, and a tidier device page.
 
 ### Fixed
 
-- A failure in the entity-ID rename during frame setup now cleans up like any
-  other setup failure, instead of leaving the frame registered with the
-  library.
 - The card file can be loaded twice (for example a leftover resource) without
   an error.
 

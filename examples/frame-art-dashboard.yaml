@@ -16,8 +16,9 @@
 # Frame Curator registers itself; no Marketplace plugin is needed.
 #
 # - Interval: custom:frame-curator-interval-row shows the Rotation interval
-#   number as a dropdown of presets (15 min to 24 h). It sets the number, so
-#   there is no separate interval entity.
+#   number as a dropdown of presets (15 min to 24 h). It sets
+#   `number.YOUR_FRAME_rotation_interval` directly; the old interval select
+#   entity is gone.
 # - Now Showing: tapping the picture opens the Art Library card's photo popup
 #   on the art that is on the TV (fire-dom-event, see the README). The Art
 #   Library card must stay on this view for that to work.
@@ -51,7 +52,7 @@ views:
           - type: entities
             entities:
               - entity: switch.YOUR_FRAME_art_mode
-                name: Art Mode
+                name: Art mode
       - type: grid
         cards:
           - type: heading
@@ -78,19 +79,19 @@ views:
           - type: entities
             entities:
               - entity: select.YOUR_FRAME_matte_style
-                name: Matte Style
+                name: Matte style
               - entity: select.YOUR_FRAME_matte_color
-                name: Matte Colour
+                name: Matte colour
               - entity: number.YOUR_FRAME_art_mode_brightness
                 name: Brightness
               - entity: number.YOUR_FRAME_art_mode_color_temperature
-                name: Colour Temperature
+                name: Colour temperature
               - entity: switch.YOUR_FRAME_art_mode_auto_brightness
-                name: Auto Brightness
+                name: Auto brightness
               - entity: number.YOUR_FRAME_motion_sensitivity
-                name: Motion Sensitivity
+                name: Motion sensitivity
               - entity: select.YOUR_FRAME_motion_timer
-                name: Motion Timer
+                name: Motion timer
       - type: grid
         column_span: 3
         cards:

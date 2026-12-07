@@ -721,7 +721,9 @@ target:
 
 Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the cache sizes and Rotation auto shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art mode brightness, color temperature, motion and auto brightness entities exist only while **Show Art-Mode setting entities** is on (the default).
 
-On the device page the entities are grouped: **Controls** (Art mode, Rotation, Next, Previous, Shuffle, Art mode brightness and color temperature), **Configuration** (the settings) and **Diagnostic** (Trim TV now, Reset TV connection). Entity names follow the Home Assistant language (English and German). The IDs below are the defaults for a new frame.
+On the device page the entities are grouped: **Controls** (Art mode, Rotation, Next, Previous, Shuffle), **Configuration** (the settings, including Art mode brightness and color temperature) and **Diagnostic** (Trim TV now, Reset TV connection). Entity names follow the Home Assistant language (English and German). The IDs below are the defaults for a new frame.
+
+> **Entity IDs and areas.** On recent Home Assistant versions, a new entity ID starts with the device's area name when the device has an area, for example `switch.living_room_samsung_frame_rotation` or `sensor.living_room_frame_curator_library_images`. The IDs in these tables are the ones you get without an area. Look up yours, or rename them, in each entity's settings.
 
 ### Media player
 | Entity | Description |
@@ -781,7 +783,7 @@ The library entry has one device, *Frame Curator library*:
 
 | Entity | Description |
 |---|---|
-| `sensor.frame_curator_library_images` | **Images.** The number of images in the library (unit `images`), from the last library sync. Unknown until the first sync has run. |
+| `sensor.frame_curator_library_images` | **Images.** The number of images in the library (unit `images`), from the last library sync. Unknown until the first sync has run. If the library device has an area, the ID starts with the area name (see [Entity IDs and areas](#-entities)). |
 | `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`. |
 | `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
 
@@ -840,7 +842,7 @@ Update through the Marketplace and restart. Settings are kept, including the rot
 
 - An entity ID you changed yourself is left as it is, and a rename whose new ID is already taken is skipped with a warning in the log.
 - **The rename does not rewrite your automations, scripts or dashboards.** Change their references to the six old IDs above yourself.
-- `select.<frame>_slideshow_interval`, `number.<frame>_gallery_page`, `sensor.<frame>_art_library` and the `change_gallery_page` action are removed. Replace an interval select row with the [interval row](#rotation-interval-row); the library's image count is now `sensor.frame_curator_library_images`.
+- `select.<frame>_slideshow_interval`, `number.<frame>_gallery_page`, `sensor.<frame>_art_library` and the `change_gallery_page` action are removed. Replace an interval select row with the [interval row](#rotation-interval-row); the library's image count is now `sensor.frame_curator_library_images`. That is the ID without an area: on recent Home Assistant versions, a new entity ID starts with the device's area name when the device has one (for example `sensor.living_room_frame_curator_library_images`). Check or rename it in the entity's settings.
 
 ## Upgrading from 2.x to 3.0
 
