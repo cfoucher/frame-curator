@@ -96,6 +96,7 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
+from .discovery import FoundTV, async_scan_tvs, unconfigured
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -112,6 +113,28 @@ _LOGGER = logging.getLogger(__name__)
 LIBRARY_TITLE = "Frame Curator library"
 
 DATA_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str, vol.Optional(CONF_NAME, default="Samsung Frame"): str})
+
+
+def _tv_label(tv: FoundTV) -> str:
+    """``"<name> (<model>, <host>)"``, or ``"<name> (<host>)"`` when the model is unknown."""
+    return f"{tv.name} ({tv.model}, {tv.host})" if tv.model else f"{tv.name} ({tv.host})"
+
+
+def _frame_schema(found: list[FoundTV]) -> vol.Schema:
+    """The Add a frame form: a dropdown of found TVs that also takes a typed host.
+
+    With no TVs found the host is a plain text field.
+    """
+    if not found:
+        return DATA_SCHEMA
+    host = SelectSelector(
+        SelectSelectorConfig(
+            options=[SelectOptionDict(value=tv.host, label=_tv_label(tv)) for tv in found],
+            custom_value=True,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+    return vol.Schema({vol.Required(CONF_HOST): host, vol.Optional(CONF_NAME, default="Samsung Frame"): str})
 
 
 def _normalize_host(raw: str) -> str:
@@ -249,6 +272,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._encrypted_auth = None
         self._frame_data: dict[str, Any] = {}
         self._frame_candidates: list[adoption.LegacyFrameDb] = []
+        self._found_tvs: list[FoundTV] | None = None
 
     def _legacy_entries_present(self) -> bool:
         """3.0 is a clean install: the 2.x entries (ignored ones too) must go first."""
@@ -359,15 +383,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
-        # Enable verbose logs during flow to capture early diagnostics
-        try:
-            logging.getLogger("custom_components.frame_curator").setLevel(logging.DEBUG)
-            logging.getLogger("frame_curator").setLevel(logging.DEBUG)
-            logging.getLogger(__name__).setLevel(logging.DEBUG)
-            logging.getLogger("samsungtvws").setLevel(logging.INFO)
-            logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)
-        except Exception:  # noqa: BLE001
-            pass
         _LOGGER.debug("Flow step_frame: user_input=%s", bool(user_input))
         errors: dict[str, str] | None = None
         if user_input is not None:
@@ -401,9 +416,12 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                 self.context["title_placeholders"] = {"device": self._name or self._host}
                 return await self.async_step_pairing()
 
+        # Scan when the form is shown, once per flow: a re-shown form reuses the list.
+        if self._found_tvs is None:
+            self._found_tvs = unconfigured(self.hass, await async_scan_tvs(self.hass))
         return self.async_show_form(
             step_id="frame",
-            data_schema=DATA_SCHEMA,
+            data_schema=_frame_schema(self._found_tvs),
             errors=errors or {},
         )
 

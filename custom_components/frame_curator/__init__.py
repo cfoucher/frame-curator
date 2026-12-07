@@ -186,28 +186,43 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return await migration.async_migrate_entry(hass, entry)
 
 
-def _enable_verbose_logging() -> None:
-    """Enable verbose logging for this integration and samsungtvws at startup."""
+# The frame option ``diagnostics_verbose`` raises these loggers while any
+# frame entry has it on; the levels they had before come back when none does.
+# Only parents are set: child loggers stay NOTSET and follow them, so Home
+# Assistant's own log level for the integration keeps working.
+_VERBOSE_LEVELS = {
+    "custom_components.frame_curator": logging.DEBUG,
+    "frame_curator": logging.DEBUG,
+    "samsungtvws": logging.INFO,
+}
+_VERBOSE_ENTRIES: set[str] = set()
+_SAVED_LEVELS: dict[str, int] = {}
+
+
+def _install_log_safety() -> None:
+    """Always on: credential filters, and the token-printing SDK logger clamped."""
     install_credential_log_filters()
-    try:
-        # Our package under custom_components
-        logging.getLogger("custom_components.frame_curator").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.frame_curator.bridge").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.frame_curator.config_flow").setLevel(logging.DEBUG)
-        logging.getLogger("custom_components.frame_curator.api").setLevel(logging.DEBUG)
-        # Direct module names (when imported as a package)
-        logging.getLogger("frame_curator.bridge").setLevel(logging.DEBUG)
-        logging.getLogger("frame_curator.config_flow").setLevel(logging.DEBUG)
-        logging.getLogger("frame_curator.api").setLevel(logging.DEBUG)
-        logging.getLogger("frame_curator").setLevel(logging.DEBUG)
-        # Third-party lib at info
-        logging.getLogger("samsungtvws").setLevel(logging.INFO)
-        # samsungtvws 3.0.5 includes token values in connection INFO logs.
-        logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)
-        _LOGGER.info("Verbose logging enabled for Frame Curator (debug) and samsungtvws (info)")
-    except Exception:  # noqa: BLE001
-        # Best effort; logging config is managed by HA logger integration normally
-        pass
+    # samsungtvws 3.0.5 includes token values in connection INFO logs.
+    logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)
+
+
+def _set_verbose_logging(entry_id: str, enabled: bool) -> None:
+    """Record one frame's ``diagnostics_verbose`` and apply the union of all frames."""
+    if enabled:
+        _VERBOSE_ENTRIES.add(entry_id)
+    else:
+        _VERBOSE_ENTRIES.discard(entry_id)
+    if _VERBOSE_ENTRIES:
+        if not _SAVED_LEVELS:
+            for name, level in _VERBOSE_LEVELS.items():
+                logger = logging.getLogger(name)
+                _SAVED_LEVELS[name] = logger.level
+                logger.setLevel(level)
+            _LOGGER.info("Verbose logging enabled for Frame Curator (debug) and samsungtvws (info)")
+    elif _SAVED_LEVELS:
+        for name, level in _SAVED_LEVELS.items():
+            logging.getLogger(name).setLevel(level)
+        _SAVED_LEVELS.clear()
 
 
 def _validate_remote_image_url(hass: HomeAssistant, url: str) -> None:
@@ -1044,8 +1059,9 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # Import here to avoid blocking config_flow import on package import
     from .api import AuthenticationRejectedError, SamsungFrameClient
 
-    # Enable verbose logs from the beginning for diagnostics
-    _enable_verbose_logging()
+    # Credential filters always; verbose levels only with the diagnostics_verbose option.
+    _install_log_safety()
+    _set_verbose_logging(entry.entry_id, bool(entry.options.get("diagnostics_verbose", False)))
 
     # Compatibility Patch: fix missing is_true in samsungtvws.helper
     try:
@@ -1082,13 +1098,6 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         _LOGGER.info("samsungtvws package version: %s", ver)
     except Exception as e:  # noqa: BLE001
         _LOGGER.info("samsungtvws package not importable: %r", e)
-
-    # Respect diagnostics verbosity option (off by default)
-    try:
-        if entry.options.get("diagnostics_verbose", False):
-            _enable_verbose_logging()
-    except Exception:  # noqa: BLE001
-        pass
 
     # The inbox and library folders belong to the library primary, which
     # creates them at its own setup.
@@ -1332,6 +1341,8 @@ async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEnt
     # If connection-critical options were in 'options', we would check them here.
 
     # Re-apply runtime client preferences
+    _set_verbose_logging(entry.entry_id, bool(entry.options.get("diagnostics_verbose", False)))
+
     runtime = entry.runtime_data
     if runtime is None:
         return
@@ -1439,6 +1450,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         return await async_unload_library(hass, entry)
 
     _LOGGER.info("Unloading Frame Curator")
+    _set_verbose_logging(entry.entry_id, False)
 
     runtime = entry.runtime_data
     if runtime.timer_unsub:

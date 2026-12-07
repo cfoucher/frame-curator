@@ -16,7 +16,8 @@ from homeassistant.exceptions import (
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import (
-    _enable_verbose_logging,
+    _install_log_safety,
+    _set_verbose_logging,
     async_setup,
     async_setup_entry,
     async_unload_entry,
@@ -1309,7 +1310,9 @@ def test_verbose_logging_suppresses_library_token_messages():
     connection_logger = logging.getLogger("samsungtvws.connection")
     previous_level = connection_logger.level
     try:
-        _enable_verbose_logging()
+        _install_log_safety()
+        _set_verbose_logging("test", True)
         assert connection_logger.getEffectiveLevel() >= logging.WARNING
     finally:
+        _set_verbose_logging("test", False)
         connection_logger.setLevel(previous_level)

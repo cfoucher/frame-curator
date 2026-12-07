@@ -1,7 +1,7 @@
 """Shared pytest fixtures."""
 import sqlite3
 from contextlib import closing
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -25,6 +25,19 @@ def pytest_configure(config):
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable loading of custom integrations in every test."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_real_zeroconf():
+    """No test reaches the real network: the TV scan's zeroconf seam fails fast.
+
+    Tests that exercise the browse patch ``_async_get_aiozc`` themselves.
+    """
+    with patch(
+        "custom_components.frame_curator.discovery._async_get_aiozc",
+        AsyncMock(side_effect=RuntimeError("zeroconf is disabled in tests")),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)

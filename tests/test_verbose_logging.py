@@ -1,0 +1,116 @@
+"""The integration only raises its log level when ``diagnostics_verbose`` is on."""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+import custom_components.frame_curator as api_init
+from custom_components.frame_curator.const import DOMAIN
+
+_NAMES = (
+    "custom_components.frame_curator",
+    "custom_components.frame_curator.bridge",
+    "custom_components.frame_curator.config_flow",
+    "custom_components.frame_curator.api",
+    "frame_curator",
+    "samsungtvws",
+)
+_PARENT = "custom_components.frame_curator"
+
+
+@pytest.fixture
+def levels():
+    """Start from HA's ``log_level: warning`` for the integration; put levels back after."""
+    before = {name: logging.getLogger(name).level for name in _NAMES}
+    for name in _NAMES:
+        logging.getLogger(name).setLevel(logging.NOTSET)
+    logging.getLogger(_PARENT).setLevel(logging.WARNING)
+    api_init._VERBOSE_ENTRIES.clear()
+    api_init._SAVED_LEVELS.clear()
+    yield
+    for name, level in before.items():
+        logging.getLogger(name).setLevel(level)
+    api_init._VERBOSE_ENTRIES.clear()
+    api_init._SAVED_LEVELS.clear()
+
+
+def _client():
+    client = MagicMock()
+    client.token = None
+    client.async_initialize_database = AsyncMock()
+    client.async_connect_and_pair = AsyncMock()
+    client.async_disconnect = AsyncMock()
+    return client
+
+
+def _patches(hass, tmp_path):
+    return (
+        patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
+        patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=_client()),
+        patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
+        patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)),
+        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
+    )
+
+
+def _effective():
+    return {name: logging.getLogger(name).getEffectiveLevel() for name in _NAMES[:4]}
+
+
+async def test_frame_setup_without_the_option_keeps_the_configured_level(hass, tmp_path, levels):
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={})
+    entry.add_to_hass(hass)
+    p1, p2, p3, p4, p5 = _patches(hass, tmp_path)
+    with p1, p2, p3, p4, p5:
+        assert await api_init.async_setup_entry(hass, entry)
+        assert _effective() == dict.fromkeys(_NAMES[:4], logging.WARNING)
+        assert logging.getLogger(_PARENT).level == logging.WARNING
+        assert await api_init.async_unload_entry(hass, entry)
+
+
+async def test_verbose_option_raises_the_level_and_turning_it_off_restores_it(hass, tmp_path, levels):
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={"diagnostics_verbose": True})
+    entry.add_to_hass(hass)
+    p1, p2, p3, p4, p5 = _patches(hass, tmp_path)
+    with p1, p2, p3, p4, p5:
+        assert await api_init.async_setup_entry(hass, entry)
+        assert _effective() == dict.fromkeys(_NAMES[:4], logging.DEBUG)
+
+        hass.config_entries.async_update_entry(entry, options={"diagnostics_verbose": False})
+        await api_init.async_update_options(hass, entry)
+        await hass.async_block_till_done()
+        assert _effective() == dict.fromkeys(_NAMES[:4], logging.WARNING)
+        assert logging.getLogger(_PARENT).level == logging.WARNING
+
+        hass.config_entries.async_update_entry(entry, options={"diagnostics_verbose": True})
+        await api_init.async_update_options(hass, entry)
+        await hass.async_block_till_done()
+        assert logging.getLogger(_PARENT).getEffectiveLevel() == logging.DEBUG
+
+        assert await api_init.async_unload_entry(hass, entry)
+        assert logging.getLogger(_PARENT).level == logging.WARNING
+
+
+async def test_verbose_stays_on_while_another_frame_still_wants_it(hass, tmp_path, levels):
+    loud = MockConfigEntry(domain=DOMAIN, data={"host": "a.local"}, options={"diagnostics_verbose": True})
+    quiet = MockConfigEntry(domain=DOMAIN, data={"host": "b.local"}, options={})
+    loud.add_to_hass(hass)
+    quiet.add_to_hass(hass)
+    p1, p2, p3, p4, p5 = _patches(hass, tmp_path)
+    with p1, p2, p3, p4, p5:
+        assert await api_init.async_setup_entry(hass, loud)
+        assert await api_init.async_setup_entry(hass, quiet)
+        assert logging.getLogger(_PARENT).getEffectiveLevel() == logging.DEBUG
+        assert await api_init.async_unload_entry(hass, quiet)
+        assert logging.getLogger(_PARENT).getEffectiveLevel() == logging.DEBUG
+        assert await api_init.async_unload_entry(hass, loud)
+        assert logging.getLogger(_PARENT).level == logging.WARNING
+
+
+def test_token_logger_stays_clamped_without_the_option(levels):
+    api_init._install_log_safety()
+    assert logging.getLogger("samsungtvws.connection").getEffectiveLevel() >= logging.WARNING

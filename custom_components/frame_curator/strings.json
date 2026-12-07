@@ -51,13 +51,13 @@
         }
       },
       "frame": {
-        "description": "Enter your Samsung Frame TV IP address.",
+        "description": "Pick your Samsung Frame TV, or enter its IP address.",
         "data": {
-          "host": "Host",
+          "host": "TV",
           "name": "Name"
         },
         "data_description": {
-          "host": "The IP or hostname of your TV.",
+          "host": "Pick a TV found on your network, or type its IP address or hostname.",
           "name": "The display name for the device in Home Assistant."
         }
       },
