@@ -1,18 +1,24 @@
-"""Find the Samsung TVs on the network (mDNS ``_samsungmsf._tcp``).
+"""Find the Samsung TVs on the network (SSDP).
 
-The scan browses with Home Assistant's shared zeroconf instance for a bounded
-time, resolves each service to an IPv4 address and confirms it with the same
-device-info probe the pairing uses. It never raises: any failure is logged at
-debug level and gives fewer (or no) TVs, so a form can always fall back to a
-plain text field.
+The scan takes candidate hosts from SSDP: what Home Assistant's ``ssdp``
+integration has already seen, plus one active M-SEARCH, for the DIAL and
+MediaRenderer search targets a Frame answers. Only Samsung answers are kept;
+each host is then confirmed with the same device-info probe the pairing uses.
+mDNS (``_samsungmsf._tcp``) is not used for the scan: Frames announce the
+service but never answer the resolve, so it gives no address.
+
+The scan never raises: any failure is logged at debug level and gives fewer
+(or no) TVs, so a form can always fall back to a plain text field.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 from homeassistant.config_entries import SOURCE_IGNORE, SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import CONF_HOST
@@ -25,16 +31,22 @@ from .roles import frame_entries
 
 _LOGGER = logging.getLogger(__name__)
 
-SERVICE_TYPE = "_samsungmsf._tcp.local."
+# The search targets a Frame answers (measured on a QN55LS03B in Art Mode);
+# it does not answer urn:samsung.com:device:RemoteControlReceiver:1.
+SSDP_STS = (
+    "urn:dial-multiscreen-org:service:dial:1",
+    "urn:schemas-upnp-org:device:MediaRenderer:1",
+)
+SSDP_TARGET = ("239.255.255.250", 1900)
+_SSDP_MX = 1  # seconds a device may wait before it answers
 
 # Scan timing in seconds: the one place to tune it after measuring real TVs.
-# The probes always get PROBE_SECONDS, however long browse and resolve took:
-# a Frame can be slow on the 8002 TLS handshake.
-BROWSE_SECONDS = 1.2  # listening for announcements
-RESOLVE_SECONDS = 0.6  # resolving each announcement to an address
+# The probes always get PROBE_SECONDS, however long the search took: a Frame
+# can be slow on the 8002 TLS handshake.
+SEARCH_SECONDS = 1.0  # listening for M-SEARCH answers (a Frame answers in < 0.1 s; MX is 1)
 PROBE_SECONDS = 3.0  # the device-info probes, all hosts concurrently
-_SLACK_SECONDS = 0.2  # browse + resolve bookkeeping before the browse is cut off
-SCAN_TIMEOUT = BROWSE_SECONDS + RESOLVE_SECONDS + _SLACK_SECONDS + PROBE_SECONDS  # worst case, about 5 s
+_SLACK_SECONDS = 0.5  # socket setup and the cache read before the search is cut off
+SCAN_TIMEOUT = SEARCH_SECONDS + _SLACK_SECONDS + PROBE_SECONDS  # worst case, about 4.5 s
 
 # A scan tries plain HTTP first: Frames answer /api/v2/ on 8001 without the
 # TLS cost. Manual and discovered-flow probes keep 8002 first.
@@ -54,51 +66,152 @@ class FoundTV:
     is_frame: bool | None = None
 
 
-async def _async_get_aiozc(hass: HomeAssistant) -> Any:
-    """Return Home Assistant's shared async zeroconf instance."""
-    from homeassistant.components import zeroconf as ha_zeroconf
-
-    return await ha_zeroconf.async_get_async_instance(hass)
+def _is_samsung(*values: Any) -> bool:
+    """True when a SERVER header or UPnP manufacturer names Samsung."""
+    return any(isinstance(value, str) and "samsung" in value.casefold() for value in values)
 
 
-async def _async_browse_hosts(hass: HomeAssistant, browse: float, resolve: float) -> list[str]:
-    """Listen for ``_samsungmsf._tcp`` for ``browse`` seconds; resolve each within ``resolve``.
+def _ipv4_host(location: Any, sender: Any) -> str | None:
+    """The host from LOCATION, else the sender address; IPv4 or a name only."""
+    host = None
+    if isinstance(location, str) and location:
+        try:
+            host = urlparse(location).hostname
+        except ValueError:
+            host = None
+    if not host and isinstance(sender, str):
+        host = sender
+    if not host or ":" in host:
+        return None
+    return host
 
-    Returns their IPv4 hosts.
+
+def ssdp_info_host(info: Any) -> str | None:
+    """The TV's host from an ``SsdpServiceInfo`` (LOCATION, else the sender).
+
+    Duck-typed: the class lives in ``homeassistant.helpers.service_info.ssdp``
+    on current Home Assistant and in ``homeassistant.components.ssdp`` before.
     """
-    from zeroconf import IPVersion, ServiceStateChange
-    from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
+    headers = getattr(info, "ssdp_headers", None) or {}
+    sender = headers.get("_host") if hasattr(headers, "get") else None
+    return _ipv4_host(getattr(info, "ssdp_location", None), sender)
 
-    aiozc = await _async_get_aiozc(hass)
-    zc = aiozc.zeroconf
-    names: list[str] = []
 
-    def _on_change(zeroconf: Any, service_type: str, name: str, state_change: Any) -> None:
-        if state_change in (ServiceStateChange.Added, ServiceStateChange.Updated) and name not in names:
-            names.append(name)
+async def _async_ssdp_infos(hass: HomeAssistant, st: str) -> list[Any]:
+    """What Home Assistant's ``ssdp`` integration has seen for ``st``."""
+    from homeassistant.components import ssdp
 
-    browser = AsyncServiceBrowser(zc, SERVICE_TYPE, handlers=[_on_change])
-    try:
-        await asyncio.sleep(browse)
-    finally:
-        await browser.async_cancel()
+    return list(await ssdp.async_get_discovery_info_by_st(hass, st))
 
-    resolve_ms = max(int(resolve * 1000), 100)
 
-    async def _resolve(name: str) -> list[str]:
-        info = AsyncServiceInfo(SERVICE_TYPE, name)
-        await info.async_request(zc, resolve_ms)
-        return list(info.parsed_addresses(IPVersion.V4Only))
-
-    resolved = await asyncio.gather(*(_resolve(name) for name in names), return_exceptions=True)
+async def _async_cached_hosts(hass: HomeAssistant) -> list[str]:
+    """Samsung hosts in Home Assistant's SSDP cache; [] when ``ssdp`` is not loaded."""
+    if "ssdp" not in hass.config.components:
+        return []
     hosts: list[str] = []
-    for name, addresses in zip(names, resolved, strict=True):
-        if isinstance(addresses, BaseException):
-            _LOGGER.debug("TV scan: could not resolve %s: %r", name, addresses)
+    for st in SSDP_STS:
+        for info in await _async_ssdp_infos(hass, st):
+            upnp = getattr(info, "upnp", None) or {}
+            manufacturer = upnp.get("manufacturer") if hasattr(upnp, "get") else None
+            if not _is_samsung(getattr(info, "ssdp_server", None), manufacturer):
+                continue
+            host = ssdp_info_host(info)
+            if host and host not in hosts:
+                hosts.append(host)
+    return hosts
+
+
+def _msearch(st: str) -> bytes:
+    return (
+        "M-SEARCH * HTTP/1.1\r\n"
+        f"HOST: {SSDP_TARGET[0]}:{SSDP_TARGET[1]}\r\n"
+        'MAN: "ssdp:discover"\r\n'
+        f"MX: {_SSDP_MX}\r\n"
+        f"ST: {st}\r\n"
+        "\r\n"
+    ).encode()
+
+
+class _ReplyCollector(asyncio.DatagramProtocol):
+    def __init__(self) -> None:
+        self.replies: list[tuple[bytes, str]] = []
+
+    def datagram_received(self, data: bytes, addr: Any) -> None:
+        self.replies.append((data, str(addr[0])))
+
+    def error_received(self, exc: Exception) -> None:
+        _LOGGER.debug("TV scan: SSDP socket error: %r", exc)
+
+
+async def _async_send_msearch(seconds: float) -> list[tuple[bytes, str]]:
+    """Send one M-SEARCH per search target; return the (reply, sender) pairs heard in ``seconds``.
+
+    The only code in the scan that touches the network; tests replace it.
+    """
+    loop = asyncio.get_running_loop()
+    target = SSDP_TARGET
+    transport, collector = await loop.create_datagram_endpoint(
+        _ReplyCollector, family=socket.AF_INET, local_addr=("0.0.0.0", 0)
+    )
+    try:
+        # Twice, a moment apart: UDP may drop the first.
+        gap = min(0.25, seconds / 2)
+        for _ in range(2):
+            for st in SSDP_STS:
+                transport.sendto(_msearch(st), target)
+            await asyncio.sleep(gap)
+        await asyncio.sleep(max(seconds - 2 * gap, 0))
+    finally:
+        transport.close()
+    return list(collector.replies)
+
+
+def _parse_ssdp_reply(data: bytes) -> dict[str, str] | None:
+    """The headers of an M-SEARCH answer (lower-case keys); None if it is not one."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    lines = text.split("\r\n")
+    if not lines or not lines[0].upper().startswith("HTTP/1.1 200"):
+        return None
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        key, sep, value = line.partition(":")
+        if sep:
+            headers[key.strip().lower()] = value.strip()
+    return headers
+
+
+async def _async_active_hosts() -> list[str]:
+    """Samsung hosts that answer an M-SEARCH within ``SEARCH_SECONDS``."""
+    hosts: list[str] = []
+    for data, sender in await _async_send_msearch(SEARCH_SECONDS):
+        headers = _parse_ssdp_reply(data)
+        if headers is None or not _is_samsung(headers.get("server")):
             continue
-        for address in addresses[:1]:
-            if address not in hosts:
-                hosts.append(address)
+        host = _ipv4_host(headers.get("location"), sender)
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+async def _async_ssdp_hosts(hass: HomeAssistant) -> list[str]:
+    """The cache and the active search, merged (cache first) without duplicates.
+
+    One source failing keeps the other's hosts.
+    """
+    results = await asyncio.gather(_async_cached_hosts(hass), _async_active_hosts(), return_exceptions=True)
+    hosts: list[str] = []
+    for source, result in zip(("cache", "M-SEARCH"), results, strict=True):
+        if isinstance(result, BaseException):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            _LOGGER.debug("TV scan: SSDP %s unavailable: %r", source, result)
+            continue
+        for host in result:
+            if host not in hosts:
+                hosts.append(host)
     return hosts
 
 
@@ -123,15 +236,12 @@ async def _async_probe(host: str) -> FoundTV | None:
 async def async_scan_tvs(hass: HomeAssistant) -> list[FoundTV]:
     """Return the Samsung TVs found, sorted by name; at most about ``SCAN_TIMEOUT`` seconds."""
     try:
-        hosts = await asyncio.wait_for(
-            _async_browse_hosts(hass, BROWSE_SECONDS, RESOLVE_SECONDS),
-            BROWSE_SECONDS + RESOLVE_SECONDS + _SLACK_SECONDS,
-        )
+        hosts = await asyncio.wait_for(_async_ssdp_hosts(hass), SEARCH_SECONDS + _SLACK_SECONDS)
     except Exception as err:  # noqa: BLE001 - a scan must never fail the caller
-        _LOGGER.debug("TV scan: zeroconf browse unavailable: %r", err)
+        _LOGGER.debug("TV scan: SSDP search unavailable: %r", err)
         return []
     if not hosts:
-        _LOGGER.debug("TV scan: no %s services found", SERVICE_TYPE)
+        _LOGGER.debug("TV scan: no Samsung device answered SSDP")
         return []
 
     tasks = [asyncio.ensure_future(_async_probe(host)) for host in hosts]
@@ -178,8 +288,9 @@ async def async_offer_tvs(hass: HomeAssistant) -> None:
 
     Run when a library entry is set up: a TV announced before the library
     existed was aborted (``library_required``) and is offered here instead.
-    Each flow probes again and sets the TV's unique ID, so a TV that zeroconf
-    is offering already gets no second card. Never raises; logs at debug only.
+    Each flow probes again and sets the TV's unique ID, so a TV that SSDP or
+    zeroconf discovery is offering already gets no second card. Never raises;
+    logs at debug only.
     """
     try:
         found = unconfigured(hass, await async_scan_tvs(hass))

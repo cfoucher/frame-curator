@@ -96,7 +96,7 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from .discovery import FoundTV, async_scan_tvs, unconfigured
+from .discovery import FoundTV, async_scan_tvs, ssdp_info_host, unconfigured
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -658,6 +658,17 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         _LOGGER.debug("Zeroconf discovery: host=%s props=%s", raw_host, props)
         return await self._async_handle_discovered_host(raw_host, props.get("fn"))
 
+    async def async_step_ssdp(self, discovery_info):
+        """Handle a Samsung TV found by Home Assistant's SSDP discovery (DIAL or MediaRenderer).
+
+        ``discovery_info`` is an ``SsdpServiceInfo``, read by attribute: its
+        module moved between Home Assistant versions.
+        """
+        raw_host = ssdp_info_host(discovery_info) or ""
+        upnp = getattr(discovery_info, "upnp", None) or {}
+        _LOGGER.debug("SSDP discovery: host=%s st=%s", raw_host, getattr(discovery_info, "ssdp_st", None))
+        return await self._async_handle_discovered_host(raw_host, upnp.get("friendlyName"))
+
     async def async_step_integration_discovery(self, discovery_info: dict[str, Any]):
         """Handle a TV the library-setup scan found (``{"host": ip}``)."""
         raw_host = str((discovery_info or {}).get(CONF_HOST) or "")
@@ -667,7 +678,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
     async def _async_handle_discovered_host(self, raw_host: str, fallback_name: str | None):
         """Probe a discovered host, claim its unique ID, then ask to confirm.
 
-        Shared by zeroconf and the library-setup scan: one unique ID (the
+        Shared by SSDP, zeroconf and the library-setup scan: one unique ID (the
         duid) per TV, so the second source aborts with ``already_in_progress``.
         The probe is quiet: discovery runs unasked and logs at debug only.
         """

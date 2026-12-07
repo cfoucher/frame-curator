@@ -28,14 +28,15 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 
 
 @pytest.fixture(autouse=True)
-def no_real_zeroconf():
-    """No test reaches the real network: the TV scan's zeroconf seam fails fast.
+def no_real_ssdp():
+    """No test sends a real SSDP M-SEARCH: the TV scan's network seam fails fast.
 
-    Tests that exercise the browse patch ``_async_get_aiozc`` themselves.
+    The one test of the sender itself calls the original, aimed at a loopback
+    responder.
     """
     with patch(
-        "custom_components.frame_curator.discovery._async_get_aiozc",
-        AsyncMock(side_effect=RuntimeError("zeroconf is disabled in tests")),
+        "custom_components.frame_curator.discovery._async_send_msearch",
+        AsyncMock(side_effect=RuntimeError("SSDP is disabled in tests")),
     ):
         yield
 

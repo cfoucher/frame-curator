@@ -27,11 +27,18 @@ are in [`docs/local/release.md`](docs/local/release.md).
   longer lost.
 - **The Discovered card shows the TV's name** ("Frame Curator: Living Room")
   instead of "Frame Curator" for every TV.
+- **SSDP discovery.** Home Assistant's own SSDP discovery now offers a Frame
+  as a Discovered card (DIAL and MediaRenderer answers from "Samsung
+  Electronics"). The zeroconf (`_samsungmsf._tcp`) discovery stays.
 
 ### Changed
 
 - Discovery probes now log at debug level instead of info.
-- A network scan takes up to about 5 seconds: each TV's probe always gets 3
+- TVs are found by network discovery over SSDP, not mDNS: a Frame announces
+  its mDNS service but never answers the address lookup, while it answers an
+  SSDP search in under 0.1 s. The scan reads Home Assistant's SSDP cache and
+  sends its own search.
+- A network scan takes up to about 4.5 seconds: each TV's probe always gets 3
   seconds, and scans try port 8001 before 8002 to skip the TLS handshake.
 
 ### Fixed

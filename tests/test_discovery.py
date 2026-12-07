@@ -22,6 +22,8 @@ from custom_components.frame_curator.discovery import FoundTV, async_scan_tvs, u
 
 _CF = "custom_components.frame_curator.config_flow"
 _DISC = "custom_components.frame_curator.discovery"
+# Captured at import, before the autouse guard replaces it.
+_REAL_SEND_MSEARCH = getattr(discovery, "_async_send_msearch", None)
 
 
 def _info(duid: str, name: str, model: str | None = "QN65LS03D") -> dict:
@@ -43,7 +45,7 @@ def _probe_for(answers: dict[str, tuple]):
 
 async def test_scan_keeps_tvs_the_probe_reaches(hass):
     probe = _probe_for({"10.0.0.2": (8002, _info("uuid:B", "Bedroom"))})
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2", "10.0.0.3"])), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.2", "10.0.0.3"])), patch(
         f"{_DISC}.async_probe_device_info", probe
     ):
         found = await async_scan_tvs(hass)
@@ -56,7 +58,7 @@ async def test_scan_sorts_by_name_and_falls_back_to_udn(hass):
         "10.0.0.5": (8002, {"device": {"udn": "uuid:Z", "name": "Zimmer"}}),
         "10.0.0.4": (8001, _info("uuid:A", "Attic", model=None)),
     }
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=list(answers))), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=list(answers))), patch(
         f"{_DISC}.async_probe_device_info", _probe_for(answers)
     ):
         found = await async_scan_tvs(hass)
@@ -65,13 +67,21 @@ async def test_scan_sorts_by_name_and_falls_back_to_udn(hass):
     assert found[1].duid == "uuid:Z"
 
 
-async def test_scan_returns_empty_when_zeroconf_fails(hass):
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(side_effect=RuntimeError("no zeroconf"))):
+async def test_scan_returns_empty_when_ssdp_fails(hass):
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(side_effect=RuntimeError("no ssdp"))):
+        assert await async_scan_tvs(hass) == []
+
+
+async def test_scan_returns_empty_when_both_ssdp_sources_fail(hass):
+    """The HA cache and the active search both raising: no TVs, no exception."""
+    with patch(f"{_DISC}._async_ssdp_infos", AsyncMock(side_effect=KeyError("ssdp"))), patch(
+        f"{_DISC}._async_send_msearch", AsyncMock(side_effect=OSError("no multicast"))
+    ):
         assert await async_scan_tvs(hass) == []
 
 
 async def test_scan_returns_empty_when_a_probe_raises(hass):
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
         f"{_DISC}.async_probe_device_info", AsyncMock(side_effect=OSError("boom"))
     ):
         assert await async_scan_tvs(hass) == []
@@ -87,54 +97,49 @@ async def test_scan_is_bounded_by_the_probe_budget(hass, monkeypatch):
     monkeypatch.setattr(discovery, "PROBE_SECONDS", 0.2)
     loop = asyncio.get_running_loop()
     start = loop.time()
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.9"])), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.9"])), patch(
         f"{_DISC}.async_probe_device_info", AsyncMock(side_effect=_slow_probe)
     ):
         assert await async_scan_tvs(hass) == []
     assert loop.time() - start < 2
 
 
-async def test_scan_is_bounded_when_the_browse_hangs(hass, monkeypatch):
+async def test_scan_is_bounded_when_the_search_hangs(hass, monkeypatch):
     import asyncio
 
     async def _hang(*_args):
         await asyncio.sleep(10)
         return ["10.0.0.9"]
 
-    monkeypatch.setattr(discovery, "BROWSE_SECONDS", 0.1)
-    monkeypatch.setattr(discovery, "RESOLVE_SECONDS", 0.1)
+    monkeypatch.setattr(discovery, "SEARCH_SECONDS", 0.1)
     loop = asyncio.get_running_loop()
     start = loop.time()
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(side_effect=_hang)):
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(side_effect=_hang)):
         assert await async_scan_tvs(hass) == []
     assert loop.time() - start < 2
 
 
 def test_scan_timing_constants():
-    """One place to tune; the probes always get at least 3 s; worst case about 5 s."""
-    assert discovery.BROWSE_SECONDS == pytest.approx(1.2)
-    assert discovery.RESOLVE_SECONDS == pytest.approx(0.6)
+    """One place to tune; the probes always get at least 3 s; SSDP answers in < 0.1 s."""
+    assert discovery.SEARCH_SECONDS <= 1.0
     assert discovery.PROBE_SECONDS >= 3.0
-    assert discovery.SCAN_TIMEOUT <= 5.0
+    assert discovery.SCAN_TIMEOUT <= 4.5
+    assert not hasattr(discovery, "BROWSE_SECONDS")
 
 
-async def test_probes_keep_their_budget_after_a_slow_browse(hass):
-    """A slow TLS handshake must not be cut short by the time browse and resolve used.
-
-    Real timings: browse + resolve take 1.7 s (inside their 1.8 s share), the
-    probe 2.3 s. Before 3.2.0 the probes only had what was left of 3 s.
-    """
+async def test_probes_keep_their_budget_after_a_slow_search(hass):
+    """A slow TLS handshake must not be cut short by the time the search used."""
     import asyncio
 
-    async def _slow_browse(*_args):
-        await asyncio.sleep(1.7)
+    async def _slow_search(*_args):
+        await asyncio.sleep(discovery.SEARCH_SECONDS)
         return ["10.0.0.2"]
 
     async def _slow_probe(host, **_kwargs):
         await asyncio.sleep(2.3)
         return 8002, _info("uuid:B", "Bedroom")
 
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(side_effect=_slow_browse)), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(side_effect=_slow_search)), patch(
         f"{_DISC}.async_probe_device_info", AsyncMock(side_effect=_slow_probe)
     ):
         found = await async_scan_tvs(hass)
@@ -143,7 +148,7 @@ async def test_probes_keep_their_budget_after_a_slow_browse(hass):
 
 async def test_scan_probes_plain_http_first(hass):
     probe = _probe_for({"10.0.0.2": (8001, _info("uuid:B", "Bedroom"))})
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
         f"{_DISC}.async_probe_device_info", probe
     ):
         await async_scan_tvs(hass)
@@ -164,58 +169,167 @@ async def test_scan_marks_frames(hass, flag, expected):
     info = _info("uuid:B", "Bedroom")
     if flag is not None:
         info["device"]["FrameTVSupport"] = flag
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.2"])), patch(
         f"{_DISC}.async_probe_device_info", _probe_for({"10.0.0.2": (8001, info)})
     ):
         (tv,) = await async_scan_tvs(hass)
     assert tv.is_frame is expected
 
 
-class _FakeInfo:
-    """Stands in for zeroconf.asyncio.AsyncServiceInfo."""
+# --- the SSDP source ---------------------------------------------------------
 
-    addresses = {"Living._samsungmsf._tcp.local.": ["10.0.0.7"], "Ghost._samsungmsf._tcp.local.": []}
-
-    def __init__(self, service_type, name):
-        self.name = name
-
-    async def async_request(self, zc, timeout_ms):
-        return True
-
-    def parsed_addresses(self, *args):
-        return self.addresses[self.name]
-
-
-class _FakeBrowser:
-    """Stands in for zeroconf.asyncio.AsyncServiceBrowser: announces two services."""
-
-    cancelled = False
-
-    def __init__(self, zc, service_type, handlers):
-        assert service_type == discovery.SERVICE_TYPE
-        for name in ("Living._samsungmsf._tcp.local.", "Ghost._samsungmsf._tcp.local."):
-            for handler in handlers:
-                handler(zeroconf=zc, service_type=service_type, name=name, state_change="added")
-
-    async def async_cancel(self):
-        type(self).cancelled = True
+_DIAL = "urn:dial-multiscreen-org:service:dial:1"
+_DMR = "urn:schemas-upnp-org:device:MediaRenderer:1"
+_SAMSUNG_SERVER = "Samsung-Linux/4.1, UPnP/1.0, Samsung_UPnP_SDK/1.0"
+# Captured from the owner's Frame (QN55LS03BAFXZC) in Art Mode.
+_FRAME_DIAL_REPLY = (
+    "HTTP/1.1 200 OK\r\n"
+    "CACHE-CONTROL: max-age=1800\r\n"
+    "EXT:\r\n"
+    "LOCATION: http://192.168.1.8:7678/nservice/\r\n"
+    f"SERVER: {_SAMSUNG_SERVER}\r\n"
+    f"ST: {_DIAL}\r\n"
+    f"USN: uuid:780ce50f-0000-0000-0000-000000000000::{_DIAL}\r\n"
+    "\r\n"
+).encode()
 
 
-async def test_browse_resolves_services_with_the_shared_instance(hass, monkeypatch):
-    zc_mod = types.ModuleType("zeroconf")
-    zc_mod.IPVersion = types.SimpleNamespace(V4Only="v4")
-    zc_mod.ServiceStateChange = types.SimpleNamespace(Added="added", Updated="updated", Removed="removed")
-    aio_mod = types.ModuleType("zeroconf.asyncio")
-    aio_mod.AsyncServiceBrowser = _FakeBrowser
-    aio_mod.AsyncServiceInfo = _FakeInfo
-    zc_mod.asyncio = aio_mod
-    monkeypatch.setitem(sys.modules, "zeroconf", zc_mod)
-    monkeypatch.setitem(sys.modules, "zeroconf.asyncio", aio_mod)
-    shared = types.SimpleNamespace(zeroconf=object())
-    with patch(f"{_DISC}._async_get_aiozc", AsyncMock(return_value=shared)):
-        hosts = await discovery._async_browse_hosts(hass, 0.05, 0.05)
-    assert hosts == ["10.0.0.7"]
-    assert _FakeBrowser.cancelled
+def _ssdp_info(location, server=_SAMSUNG_SERVER, manufacturer=None, sender=None, name=None):
+    """Duck-typed SsdpServiceInfo (its import path differs across HA versions)."""
+    upnp = {}
+    if manufacturer:
+        upnp["manufacturer"] = manufacturer
+    if name:
+        upnp["friendlyName"] = name
+    return types.SimpleNamespace(
+        ssdp_location=location,
+        ssdp_server=server,
+        ssdp_headers={"_host": sender} if sender else {},
+        upnp=upnp,
+    )
+
+
+def test_ssdp_sts_are_the_frames_answers():
+    assert set(discovery.SSDP_STS) == {_DIAL, _DMR}
+
+
+def test_parse_reply_reads_headers_case_insensitively():
+    headers = discovery._parse_ssdp_reply(_FRAME_DIAL_REPLY)
+    assert headers["location"] == "http://192.168.1.8:7678/nservice/"
+    assert headers["server"] == _SAMSUNG_SERVER
+    assert discovery._parse_ssdp_reply(b"NOTIFY * HTTP/1.1\r\nHOST: x\r\n\r\n") is None
+    assert discovery._parse_ssdp_reply(b"\xff\xfe garbage") is None
+
+
+async def test_active_search_keeps_samsung_hosts_and_ignores_others(hass):
+    other = (
+        b"HTTP/1.1 200 OK\r\nLOCATION: http://10.0.0.50:1400/xml/device_description.xml\r\n"
+        b"SERVER: Linux UPnP/1.0 Sonos/70.3\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+    )
+    no_location = f"HTTP/1.1 200 OK\r\nSERVER: {_SAMSUNG_SERVER}\r\nST: {_DMR}\r\n\r\n".encode()
+    replies = [
+        (_FRAME_DIAL_REPLY, "192.168.1.8"),
+        (other, "10.0.0.50"),
+        (no_location, "192.168.1.9"),
+        (b"junk", "10.0.0.51"),
+    ]
+    with patch(f"{_DISC}._async_send_msearch", AsyncMock(return_value=replies)):
+        assert await discovery._async_active_hosts() == ["192.168.1.8", "192.168.1.9"]
+
+
+async def test_cache_keeps_samsung_hosts_and_ignores_others(hass):
+    hass.config.components.add("ssdp")
+    infos = {
+        _DIAL: [
+            _ssdp_info("http://192.168.1.8:7678/nservice/"),
+            _ssdp_info("http://10.0.0.50:8008/ssdp/device-desc.xml", server="Linux/3.8 UPnP/1.0 Chromecast"),
+        ],
+        _DMR: [
+            _ssdp_info("http://192.168.1.8:9197/dmr"),
+            _ssdp_info("http://10.0.0.7:9197/dmr", server=None, manufacturer="Samsung Electronics"),
+            _ssdp_info(None, server=_SAMSUNG_SERVER, sender="10.0.0.8"),
+            _ssdp_info("http://10.0.0.51:1400/xml", server="Sonos", manufacturer="Sonos, Inc."),
+        ],
+    }
+
+    async def _by_st(_hass, st):
+        return infos.get(st, [])
+
+    with patch(f"{_DISC}._async_ssdp_infos", AsyncMock(side_effect=_by_st)):
+        assert await discovery._async_cached_hosts(hass) == ["192.168.1.8", "10.0.0.7", "10.0.0.8"]
+
+
+async def test_cache_is_skipped_when_ssdp_is_not_loaded(hass):
+    infos = AsyncMock(return_value=[_ssdp_info("http://192.168.1.8:7678/nservice/")])
+    with patch(f"{_DISC}._async_ssdp_infos", infos):
+        assert await discovery._async_cached_hosts(hass) == []
+    infos.assert_not_awaited()
+
+
+async def test_cache_and_active_search_are_merged_and_deduplicated(hass):
+    with patch(f"{_DISC}._async_cached_hosts", AsyncMock(return_value=["192.168.1.8", "10.0.0.7"])), patch(
+        f"{_DISC}._async_active_hosts", AsyncMock(return_value=["10.0.0.9", "192.168.1.8"])
+    ):
+        assert await discovery._async_ssdp_hosts(hass) == ["192.168.1.8", "10.0.0.7", "10.0.0.9"]
+
+
+async def test_one_failing_ssdp_source_keeps_the_other(hass):
+    with patch(f"{_DISC}._async_cached_hosts", AsyncMock(side_effect=KeyError("ssdp"))), patch(
+        f"{_DISC}._async_active_hosts", AsyncMock(return_value=["10.0.0.9"])
+    ):
+        assert await discovery._async_ssdp_hosts(hass) == ["10.0.0.9"]
+    with patch(f"{_DISC}._async_cached_hosts", AsyncMock(return_value=["10.0.0.7"])), patch(
+        f"{_DISC}._async_active_hosts", AsyncMock(side_effect=OSError("no multicast"))
+    ):
+        assert await discovery._async_ssdp_hosts(hass) == ["10.0.0.7"]
+
+
+async def test_msearch_sends_each_st_and_collects_replies(monkeypatch):
+    """The real sender, on a fake datagram endpoint (tests may not open sockets)."""
+    import asyncio
+    import socket
+
+    sent: list[tuple[bytes, tuple]] = []
+    opened: dict = {}
+
+    class _Transport:
+        closed = False
+
+        def __init__(self, protocol):
+            self.protocol = protocol
+
+        def sendto(self, data, addr):
+            sent.append((data, addr))
+            self.protocol.datagram_received(_FRAME_DIAL_REPLY, ("192.168.1.8", 1900))
+
+        def close(self):
+            self.closed = True
+
+    async def _endpoint(factory, **kwargs):
+        opened.update(kwargs)
+        protocol = factory()
+        opened["transport"] = _Transport(protocol)
+        return opened["transport"], protocol
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "create_datagram_endpoint", _endpoint)
+    start = loop.time()
+    replies = await _REAL_SEND_MSEARCH(0.3)
+    assert 0.25 < loop.time() - start < 1
+    assert opened["family"] == socket.AF_INET
+    assert opened["transport"].closed
+    assert {addr for _data, addr in sent} == {("239.255.255.250", 1900)}
+    sts = {line.split(":", 1)[1].strip() for data, _ in sent for line in data.decode().split("\r\n") if line.startswith("ST:")}
+    assert sts == {_DIAL, _DMR}
+    assert len(sent) == 4  # each ST twice
+    assert all(data.startswith(b"M-SEARCH * HTTP/1.1\r\n") and b'MAN: "ssdp:discover"\r\nMX: 1\r\n' in data for data, _ in sent)
+    assert replies == [(_FRAME_DIAL_REPLY, "192.168.1.8")] * 4
+
+
+async def test_no_test_sends_real_ssdp():
+    """The autouse guard replaces the M-SEARCH sender in every test."""
+    with pytest.raises(RuntimeError, match="SSDP is disabled in tests"):
+        await discovery._async_send_msearch(0.1)
 
 
 # --- unconfigured ------------------------------------------------------------
@@ -529,7 +643,7 @@ async def test_scan_failure_still_loads_the_library(hass, library_client, caplog
 @pytest.mark.no_library
 async def test_library_setup_with_the_tv_off_logs_nothing_above_debug(hass, library_client, caplog):
     caplog.set_level(logging.DEBUG)
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=[])):
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=[])):
         assert await hass.config_entries.async_setup(library_client.entry_id)
         await hass.async_block_till_done()
     assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
@@ -556,7 +670,7 @@ def _fake_samsungtvws(answers: dict[str, dict]):
 async def test_library_setup_with_the_tv_on_logs_nothing_above_debug(hass, library_client, caplog):
     """The scan probe and the discovered flow's probe both log at debug only."""
     caplog.set_level(logging.DEBUG)
-    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch.dict(
+    with patch(f"{_DISC}._async_ssdp_hosts", AsyncMock(return_value=["10.0.0.2"])), patch.dict(
         sys.modules, _fake_samsungtvws({"10.0.0.2": _info("uuid:B", "Bedroom")})
     ):
         assert await hass.config_entries.async_setup(library_client.entry_id)
@@ -670,3 +784,79 @@ async def test_integration_discovery_confirm_proceeds_to_pairing(hass):
         assert result["description_placeholders"] == {"device": "Bedroom"}
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["step_id"] == "pairing"
+
+
+# --- HA's own SSDP discovery -------------------------------------------------
+
+
+def _flow_ssdp_info(location: str, st: str = _DIAL):
+    info = _ssdp_info(location, manufacturer="Samsung Electronics", name="[TV] Samsung Frame")
+    info.ssdp_st = st
+    return info
+
+
+def test_manifest_matches_the_frames_ssdp_answers():
+    manifest = json.loads(Path("custom_components/frame_curator/manifest.json").read_text(encoding="utf-8"))
+    assert {"st": _DIAL, "manufacturer": "Samsung Electronics"} in manifest["ssdp"]
+    assert {"st": _DMR, "manufacturer": "Samsung Electronics"} in manifest["ssdp"]
+    assert manifest["zeroconf"] == ["_samsungmsf._tcp.local."]
+
+
+async def test_ssdp_discovery_gives_one_flow_per_tv(hass):
+    """The Frame answers both STs: two SSDP matches, one Discovered card."""
+    _add_library(hass)
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_CF}.async_probe_device_info", probe):
+        first = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_SSDP},
+            data=_flow_ssdp_info("http://10.0.0.2:7678/nservice/"),
+        )
+        second = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_SSDP},
+            data=_flow_ssdp_info("http://10.0.0.2:9197/dmr", _DMR),
+        )
+        third = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY}, data={"host": "10.0.0.2"}
+        )
+    assert first["type"] == FlowResultType.FORM
+    assert first["step_id"] == "discovery_confirm"
+    assert first["description_placeholders"] == {"device": "Bedroom"}
+    assert (second["type"], second["reason"]) == (FlowResultType.ABORT, "already_in_progress")
+    assert (third["type"], third["reason"]) == (FlowResultType.ABORT, "already_in_progress")
+    assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+    probe.assert_any_await("10.0.0.2", quiet=True)
+
+
+async def test_ssdp_discovery_aborts_for_a_configured_tv(hass):
+    _add_library(hass)
+    frame = MockConfigEntry(domain=DOMAIN, version=4, unique_id="uuid:B", data={"kind": "frame", "host": "10.0.0.9"})
+    frame.add_to_hass(hass)
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_SSDP}, data=_flow_ssdp_info("http://10.0.0.2:7678/nservice/")
+        )
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "already_configured")
+    assert frame.data["host"] == "10.0.0.2"
+
+
+async def test_ssdp_discovery_falls_back_to_the_sender_address(hass):
+    _add_library(hass)
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    info = _ssdp_info(None, manufacturer="Samsung Electronics", sender="10.0.0.3")
+    info.ssdp_st = _DIAL
+    with patch(f"{_CF}.async_probe_device_info", probe):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_SSDP}, data=info
+        )
+    assert result["step_id"] == "discovery_confirm"
+    probe.assert_awaited_once_with("10.0.0.3", quiet=True)
+
+
+async def test_ssdp_discovery_without_a_library_aborts(hass):
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_SSDP}, data=_flow_ssdp_info("http://10.0.0.2:7678/nservice/")
+        )
+    assert (result["type"], result["reason"]) == (FlowResultType.ABORT, "library_required")
