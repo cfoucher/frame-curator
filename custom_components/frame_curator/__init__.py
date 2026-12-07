@@ -42,6 +42,7 @@ from .const import (
     resolve_matte,
 )
 from .database import async_adopt_frame_database, async_prepare_entry_database
+from .entity_migration import async_migrate_entity_ids, clear_adoption_paths
 from .file_access import (
     UnsafeLocalPathError,
     bare_name_root,
@@ -1014,6 +1015,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_setup_library
 
+        clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
     # A frame migrated from version 3 creates the library entry from its
     # stashed settings; the new entry is set up before this returns.
@@ -1131,6 +1133,9 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # 3.0: copy the 2.x frame database chosen in the config flow first, so
     # the prepare below keeps it instead of seeding a new one.
     await async_adopt_frame_database(hass, entry)
+    # 3.1: once adopted (or the frame database was already there, which
+    # also sets ``adopted``), the source path is no longer stored.
+    clear_adoption_paths(hass, entry)
 
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
@@ -1293,6 +1298,8 @@ async def _async_setup_frame_runtime(
     entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame)
     library.register_frame(entry.entry_id, frame)
     _remove_superseded_entities(hass, entry)
+    # 3.1, once: entity IDs follow the new names before the platforms add them.
+    await async_migrate_entity_ids(hass, entry)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

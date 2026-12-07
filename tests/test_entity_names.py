@@ -77,6 +77,9 @@ EXPECTED = {
 
 REMOVED = ("interval_preset", "gallery_page", "art_library")
 
+# The device name the test entry produces, as HA slugs it into entity IDs.
+DEVICE_SLUG = "living"
+
 
 @pytest.fixture
 def frame_db(tmp_path):
@@ -136,6 +139,9 @@ async def test_frame_entities_use_translation_keys_and_categories(
             assert reg.translation_key == key, suffix
             assert reg.entity_category == category, suffix
             assert reg.original_name == name, suffix
+            # The default object ID is the device slug plus the translation
+            # key: the 3.1 entity-ID migration renames to exactly this.
+            assert reg.entity_id == f"{platform}.{DEVICE_SLUG}_{key}", suffix
 
         assert await async_setup(hass, {})
         assert not hass.services.has_service(DOMAIN, "change_gallery_page")

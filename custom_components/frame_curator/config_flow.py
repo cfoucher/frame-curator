@@ -37,6 +37,7 @@ from .const import (
     AI_PROVIDER_OPENAI,
     CONF_ADOPT_FRAME_DB,
     CONF_ADOPT_LEGACY_LIBRARY,
+    CONF_ADOPTED_FRAME_ID,
     CONF_ADOPTED_FROM,
     CONF_ADOPTED_ROWS,
     CONF_AI_MODEL,
@@ -512,8 +513,16 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         found = await self.hass.async_add_executor_job(
             adoption.scan_frame_dbs, self.hass.config.path(LEGACY_DB_DIR)
         )
-        taken = {entry.data.get(CONF_ADOPT_FRAME_DB) for entry in frame_entries(self.hass)}
-        self._frame_candidates = [found_db for found_db in found if found_db.path not in taken]
+        # Taken: a frame entry still to copy it (its path), or one that
+        # adopted it (3.1 keeps only the old entry ID once the copy is done).
+        entries = frame_entries(self.hass)
+        taken = {entry.data.get(CONF_ADOPT_FRAME_DB) for entry in entries}
+        taken_ids = {entry.data.get(CONF_ADOPTED_FRAME_ID) for entry in entries} - {None}
+        self._frame_candidates = [
+            found_db
+            for found_db in found
+            if found_db.path not in taken and found_db.old_entry_id not in taken_ids
+        ]
         if not self._frame_candidates:
             return self.async_create_entry(title=self._name or self._host, data=data)
         return await self.async_step_frame_adopt()

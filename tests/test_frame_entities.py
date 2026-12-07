@@ -301,7 +301,8 @@ async def test_frame_setup_removes_superseded_registry_entries(
 
     for suffix, platform in platforms.items():
         assert registry.async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{suffix}") is None
-    assert registry.async_get(kept.entity_id) is not None
+    # Kept (the 3.1 entity-ID migration may rename it, so look it up by unique ID).
+    assert registry.async_get_entity_id("switch", DOMAIN, kept.unique_id) is not None
     assert "button" in api_init.PLATFORMS
 
     with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):

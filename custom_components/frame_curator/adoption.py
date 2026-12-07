@@ -188,8 +188,13 @@ class LegacyFrameDb:
         return f"{self.old_entry_id[:8]}… — {rule}, {self.playlist} in playlist, {shown}"
 
 
+def old_entry_id(path: str) -> str:
+    """The 2.x entry ID in an old frame database's name, ``art_library_<id>.db``."""
+    return os.path.basename(path)[len("art_library_") : -len(".db")]
+
+
 def _describe(path: str) -> LegacyFrameDb:
-    old_id = os.path.basename(path)[len("art_library_") : -len(".db")]
+    old_id = old_entry_id(path)
     rule, playlist, last_shown = "", 0, None
     try:
         # immutable: read the file as it is, take no locks, write nothing.

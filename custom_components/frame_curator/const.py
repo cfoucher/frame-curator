@@ -86,6 +86,12 @@ CONF_ADOPT_FRAME_DB = "adopt_frame_db"
 CONF_ADOPTED = "adopted"
 CONF_ADOPTED_FROM = "adopted_from"
 CONF_ADOPTED_ROWS = "adopted_rows"
+# 3.1: the adopted 2.x frame database's old entry ID, kept when its path is
+# cleared so the config flow still knows that database is taken.
+CONF_ADOPTED_FRAME_ID = "adopted_frame_id"
+
+# 3.1: set in a frame entry's data once its entity IDs follow the 3.1 names.
+CONF_ENTITY_IDS_V31 = "entity_ids_v31"
 
 # Slideshow constants
 CONF_SLIDESHOW_INTERVAL = "slideshow_interval"
