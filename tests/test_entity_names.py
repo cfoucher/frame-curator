@@ -13,10 +13,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    MockEntityPlatform,
-)
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup, sensor
 from custom_components.frame_curator.cache import FrameCache
@@ -198,12 +195,23 @@ def _images(entry, entities):
     return found[0]
 
 
-async def _add(hass, entity, entity_id):
-    entity.hass = hass
-    entity.platform = MockEntityPlatform(hass)
-    entity.entity_id = entity_id
-    await entity.async_added_to_hass()
-    entity.async_write_ha_state()
+async def _forward_sensors(hass, entry) -> None:
+    """Set the library's sensors up through the real platform (registry and state)."""
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    hass.config.components.add(DOMAIN)
+    await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
+    await hass.async_block_till_done()
+
+
+def _state(hass, entry, suffix: str):
+    """The state of a library sensor, found by unique ID (IDs vary by HA version)."""
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{suffix}"
+    )
+    assert entity_id is not None, suffix
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    return state
 
 
 async def test_library_images_sensor_reports_library_count(hass, tmp_path):
@@ -219,37 +227,32 @@ async def test_library_images_sensor_reports_library_count(hass, tmp_path):
     assert images.device_info["identifiers"] == {(DOMAIN, LIBRARY_UNIQUE_ID)}
     assert images.device_info == sync_sensor.device_info
 
-    await _add(hass, images, "sensor.frame_curator_library_images")
-    await _add(hass, sync_sensor, "sensor.frame_curator_library_sync")
+    await _forward_sensors(hass, entry)
     # No sync run yet: no count to show.
-    assert hass.states.get("sensor.frame_curator_library_images").state == "unknown"
+    assert _state(hass, entry, "images").state == "unknown"
 
     # A sync run updates it, with the count Library Sync reports.
     await sync.run()
     await hass.async_block_till_done()
-    state = hass.states.get("sensor.frame_curator_library_images")
+    state = _state(hass, entry, "images")
     assert state.state == "7"
     assert state.attributes["unit_of_measurement"] == "images"
     key = f"component.{DOMAIN}.entity.sensor.images.name"
     assert (await async_get_translations(hass, "en", "entity", [DOMAIN]))[key] == "Images"
     assert (await async_get_translations(hass, "de", "entity", [DOMAIN]))[key] == "Bilder"
-    sync_attrs = hass.states.get("sensor.frame_curator_library_sync").attributes
-    assert sync_attrs["items"] == 7
-    images._call_on_remove_callbacks()
-    sync_sensor._call_on_remove_callbacks()
+    assert _state(hass, entry, "library_sync").attributes["items"] == 7
 
 
 async def test_library_images_sensor_on_client_library(hass, tmp_path):
     """A client has a replica and a sync too: it shows the replica count."""
     entry, sync, entities = await _library_sensors(hass, tmp_path, ROLE_CLIENT, 3)
-    images = _images(entry, entities)
-    await _add(hass, images, "sensor.frame_curator_library_images")
-    assert hass.states.get("sensor.frame_curator_library_images").state == "unknown"
+    _images(entry, entities)
+    await _forward_sensors(hass, entry)
+    assert _state(hass, entry, "images").state == "unknown"
 
     await sync.run()
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.frame_curator_library_images").state == "3"
-    images._call_on_remove_callbacks()
+    assert _state(hass, entry, "images").state == "3"
 
 
 async def test_library_diagnostic_sensor_names_keep_their_entity_ids(hass, tmp_path):
