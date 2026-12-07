@@ -637,17 +637,33 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_zeroconf(self, discovery_info):
         """Handle a Samsung TV discovered via zeroconf (_samsungmsf._tcp)."""
+        props = getattr(discovery_info, "properties", {}) or {}
+        raw_host = getattr(discovery_info, "host", "") or ""
+        _LOGGER.debug("Zeroconf discovery: host=%s props=%s", raw_host, props)
+        return await self._async_handle_discovered_host(raw_host, props.get("fn"))
+
+    async def async_step_integration_discovery(self, discovery_info: dict[str, Any]):
+        """Handle a TV the library-setup scan found (``{"host": ip}``)."""
+        raw_host = str((discovery_info or {}).get(CONF_HOST) or "")
+        _LOGGER.debug("Integration discovery: host=%s", raw_host)
+        return await self._async_handle_discovered_host(raw_host, None)
+
+    async def _async_handle_discovered_host(self, raw_host: str, fallback_name: str | None):
+        """Probe a discovered host, claim its unique ID, then ask to confirm.
+
+        Shared by zeroconf and the library-setup scan: one unique ID (the
+        duid) per TV, so the second source aborts with ``already_in_progress``.
+        The probe is quiet: discovery runs unasked and logs at debug only.
+        """
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
-        host = _normalize_host(getattr(discovery_info, "host", "") or "")
+        host = _normalize_host(raw_host)
         if not host:
             return self.async_abort(reason="cannot_connect")
-        props = getattr(discovery_info, "properties", {}) or {}
-        _LOGGER.debug("Zeroconf discovery: host=%s props=%s", host, props)
 
-        port, info = await async_probe_device_info(host)
+        port, info = await async_probe_device_info(host, quiet=True)
         if not port:
             return self.async_abort(reason="cannot_connect")
         self._host = host
@@ -655,7 +671,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._device_info = info or {}
         dev = self._device_info.get("device", {}) if isinstance(self._device_info, dict) else {}
         self._duid = dev.get("duid") or dev.get("udn") or host
-        self._name = dev.get("name") or props.get("fn") or "Samsung Frame"
+        self._name = dev.get("name") or fallback_name or "Samsung Frame"
 
         await self.async_set_unique_id(self._duid)
         self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})

@@ -32,7 +32,7 @@ def _info(duid: str, name: str, model: str | None = "QN65LS03D") -> dict:
 
 
 def _probe_for(answers: dict[str, tuple]):
-    async def _probe(host):
+    async def _probe(host, **_kwargs):
         return answers.get(host, (None, None))
 
     return AsyncMock(side_effect=_probe)
@@ -80,7 +80,7 @@ async def test_scan_returns_empty_when_a_probe_raises(hass):
 async def test_scan_is_bounded_by_the_timeout(hass):
     import asyncio
 
-    async def _slow_probe(host):
+    async def _slow_probe(host, **_kwargs):
         await asyncio.sleep(10)
         return 8002, _info("uuid:S", "Slow")
 
@@ -289,3 +289,201 @@ def test_host_description_mentions_picking_a_found_tv(path):
     step = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]["frame"]
     text = step["data_description"]["host"].lower()
     assert ("pick" in text) or ("wähle" in text)
+
+
+# --- offering TVs once the library is set up ---------------------------------
+
+_SHARE = "https://primary.example/api/frame_curator/share/library"
+_BRIDGE = "custom_components.frame_curator.bridge"
+_QUIET_LOGGERS = (_DISC, _CF, _BRIDGE)
+
+
+@pytest.fixture
+async def library_client(hass, tmp_path, aioclient_mock):
+    """A real library client entry (not yet set up) with HTTP and its own dirs."""
+    from homeassistant.setup import async_setup_component
+
+    assert await async_setup_component(hass, "http", {})
+    hass.config.api = None
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    hass.config.config_dir = str(config_dir)
+    aioclient_mock.get(_SHARE, status=304)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        unique_id="library",
+        data={"kind": "library", "role": "client"},
+        options={"source_url": "https://primary.example", "source_key": "CLIENT-SECRET"},
+    )
+    entry.add_to_hass(hass)
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", tmp_path / "cache"):
+        yield entry
+        if entry.state is config_entries.ConfigEntryState.LOADED:
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+
+
+def _discovery_flows(hass) -> list:
+    return [
+        flow
+        for flow in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if flow["context"]["source"] == config_entries.SOURCE_INTEGRATION_DISCOVERY
+    ]
+
+
+@pytest.mark.no_library
+async def test_library_setup_offers_an_unconfigured_tv(hass, library_client):
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_DISC}.async_scan_tvs", AsyncMock(return_value=[_FOUND[0]])), patch(
+        f"{_CF}.async_probe_device_info", probe
+    ):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert library_client.state is config_entries.ConfigEntryState.LOADED
+    flows = _discovery_flows(hass)
+    assert len(flows) == 1
+    assert flows[0]["step_id"] == "discovery_confirm"
+    assert flows[0]["context"]["unique_id"] == "uuid:B"
+    probe.assert_awaited_once_with("10.0.0.2", quiet=True)
+
+
+@pytest.mark.no_library
+async def test_library_setup_skips_a_configured_tv(hass, library_client):
+    MockConfigEntry(
+        domain=DOMAIN, version=4, unique_id="uuid:B", data={"kind": "frame", "host": "10.0.0.2"}
+    ).add_to_hass(hass)
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_DISC}.async_scan_tvs", AsyncMock(return_value=[_FOUND[0]])), patch(
+        f"{_CF}.async_probe_device_info", probe
+    ):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert _discovery_flows(hass) == []
+    probe.assert_not_awaited()
+
+
+@pytest.mark.no_library
+async def test_scan_failure_still_loads_the_library(hass, library_client, caplog):
+    caplog.set_level(logging.DEBUG)
+    with patch(f"{_DISC}.async_scan_tvs", AsyncMock(side_effect=RuntimeError("boom"))):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert library_client.state is config_entries.ConfigEntryState.LOADED
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+    loud = [r for r in caplog.records if r.name in _QUIET_LOGGERS and r.levelno > logging.DEBUG]
+    assert loud == []
+
+
+@pytest.mark.no_library
+async def test_library_setup_with_the_tv_off_logs_nothing_above_debug(hass, library_client, caplog):
+    caplog.set_level(logging.DEBUG)
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=[])):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+    loud = [r for r in caplog.records if r.name in _QUIET_LOGGERS and r.levelno > logging.DEBUG]
+    assert loud == []
+
+
+def _fake_samsungtvws(answers: dict[str, dict]):
+    class FakeRest:
+        def __init__(self, host, port, timeout):
+            self.host = host
+
+        def rest_device_info(self):
+            return answers.get(self.host)
+
+    pkg = types.ModuleType("samsungtvws")
+    rest = types.ModuleType("samsungtvws.rest")
+    rest.SamsungTVRest = FakeRest
+    pkg.rest = rest
+    return {"samsungtvws": pkg, "samsungtvws.rest": rest}
+
+
+@pytest.mark.no_library
+async def test_library_setup_with_the_tv_on_logs_nothing_above_debug(hass, library_client, caplog):
+    """The scan probe and the discovered flow's probe both log at debug only."""
+    caplog.set_level(logging.DEBUG)
+    with patch(f"{_DISC}._async_browse_hosts", AsyncMock(return_value=["10.0.0.2"])), patch.dict(
+        sys.modules, _fake_samsungtvws({"10.0.0.2": _info("uuid:B", "Bedroom")})
+    ):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert len(_discovery_flows(hass)) == 1
+    assert any(r.name == _BRIDGE and "Probe success" in r.getMessage() for r in caplog.records)
+    loud = [r for r in caplog.records if r.name in _QUIET_LOGGERS and r.levelno > logging.DEBUG]
+    assert loud == []
+
+
+async def test_manual_probe_still_logs_success_at_info(caplog):
+    from custom_components.frame_curator.bridge import async_probe_device_info
+
+    caplog.set_level(logging.DEBUG)
+    with patch.dict(sys.modules, _fake_samsungtvws({"10.0.0.2": _info("uuid:B", "Bedroom")})):
+        assert (await async_probe_device_info("10.0.0.2"))[0] == 8002
+    assert [r.levelno for r in caplog.records if "Probe success" in r.getMessage()] == [logging.INFO]
+
+
+@pytest.mark.no_library
+async def test_unload_cancels_a_running_scan(hass, library_client):
+    import asyncio
+
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def _endless_scan(_hass):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    with patch(f"{_DISC}.async_scan_tvs", _endless_scan):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await asyncio.wait_for(started.wait(), 5)
+        assert await hass.config_entries.async_unload(library_client.entry_id)
+        await asyncio.wait_for(cancelled.wait(), 5)
+
+
+async def test_zeroconf_and_integration_discovery_of_one_tv_give_one_flow(hass):
+    _add_library(hass)
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_CF}.async_probe_device_info", probe):
+        first = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_ZEROCONF},
+            data=types.SimpleNamespace(host="10.0.0.2", properties={}),
+        )
+        second = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY}, data={"host": "10.0.0.2"}
+        )
+    assert first["type"] == FlowResultType.FORM
+    assert first["step_id"] == "discovery_confirm"
+    assert second["type"] == FlowResultType.ABORT
+    assert second["reason"] == "already_in_progress"
+    assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+
+
+async def test_integration_discovery_aborts_for_a_configured_tv(hass):
+    _add_library(hass)
+    frame = MockConfigEntry(domain=DOMAIN, version=4, unique_id="uuid:B", data={"kind": "frame", "host": "10.0.0.9"})
+    frame.add_to_hass(hass)
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY}, data={"host": "10.0.0.2"}
+        )
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert frame.data["host"] == "10.0.0.2"
+
+
+async def test_integration_discovery_confirm_proceeds_to_pairing(hass):
+    _add_library(hass)
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY}, data={"host": "10.0.0.2"}
+        )
+        assert result["description_placeholders"] == {"device": "Bedroom"}
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "pairing"

@@ -14,10 +14,13 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import discovery_flow
 
 from .bridge import async_probe_device_info
+from .const import DOMAIN
 from .roles import frame_entries
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,7 +90,7 @@ async def _async_browse_hosts(hass: HomeAssistant, timeout: float) -> list[str]:
 
 async def _async_probe(host: str) -> FoundTV | None:
     """Confirm one host with the device-info probe; None when it does not answer."""
-    port, info = await async_probe_device_info(host)
+    port, info = await async_probe_device_info(host, quiet=True)
     if not port:
         return None
     device = (info or {}).get("device", {}) if isinstance(info, dict) else {}
@@ -143,3 +146,25 @@ def unconfigured(hass: HomeAssistant, found: list[FoundTV]) -> list[FoundTV]:
     duids = {entry.unique_id for entry in entries if entry.unique_id}
     hosts = {entry.data.get(CONF_HOST) for entry in entries if entry.data.get(CONF_HOST)}
     return [tv for tv in found if not (tv.duid and tv.duid in duids) and tv.host not in hosts]
+
+
+async def async_offer_tvs(hass: HomeAssistant) -> None:
+    """Scan once and start a discovered flow for each TV no frame has yet.
+
+    Run when a library entry is set up: a TV announced before the library
+    existed was aborted (``library_required``) and is offered here instead.
+    Each flow probes again and sets the TV's unique ID, so a TV that zeroconf
+    is offering already gets no second card. Never raises; logs at debug only.
+    """
+    try:
+        found = unconfigured(hass, await async_scan_tvs(hass))
+    except asyncio.CancelledError:
+        raise
+    except Exception as err:  # noqa: BLE001 - a scan must never disturb the library
+        _LOGGER.debug("TV scan after library setup failed: %r", err)
+        return
+    for tv in found:
+        _LOGGER.debug("Offering discovered TV %s (%s)", tv.name, tv.host)
+        discovery_flow.async_create_flow(
+            hass, DOMAIN, {"source": SOURCE_INTEGRATION_DISCOVERY}, {CONF_HOST: tv.host}
+        )

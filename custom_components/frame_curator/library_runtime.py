@@ -57,6 +57,7 @@ from .const import (
     ROLE_PRIMARY,
 )
 from .database import sqlite_connection
+from .discovery import async_offer_tvs
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .library_db import prepare_library_database
@@ -290,6 +291,13 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if entry.runtime_data is not runtime:
             return
         runtime.unsubs.append(sync.async_start(interval))
+        # Both roles pair their own TVs: offer the ones found on the network
+        # (a TV heard before the library existed was not offered). Unload
+        # cancels the scan.
+        offer = hass.async_create_background_task(
+            async_offer_tvs(hass), f"{DOMAIN} offer discovered TVs"
+        )
+        runtime.unsubs.append(offer.cancel)
         if primary is not None:
             runtime.unsubs.append(primary.watcher.async_start())
             if primary.exporter is not None:

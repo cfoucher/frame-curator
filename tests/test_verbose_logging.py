@@ -114,3 +114,19 @@ async def test_verbose_stays_on_while_another_frame_still_wants_it(hass, tmp_pat
 def test_token_logger_stays_clamped_without_the_option(levels):
     api_init._install_log_safety()
     assert logging.getLogger("samsungtvws.connection").getEffectiveLevel() >= logging.WARNING
+
+
+async def test_failed_frame_setup_restores_the_level(hass, tmp_path, levels):
+    """Setup that raises never reaches unload, so it must turn verbose off itself."""
+    from homeassistant.exceptions import ConfigEntryNotReady
+
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={"diagnostics_verbose": True})
+    entry.add_to_hass(hass)
+    client = _client()
+    client.async_initialize_database = AsyncMock(side_effect=OSError("disk"))
+    p1, _p2, p3, p4, p5 = _patches(hass, tmp_path)
+    with p1, patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=client), p3, p4, p5:
+        with pytest.raises(ConfigEntryNotReady):
+            await api_init.async_setup_entry(hass, entry)
+    assert logging.getLogger(_PARENT).level == logging.WARNING
+    assert entry.entry_id not in api_init._VERBOSE_ENTRIES

@@ -220,6 +220,9 @@ def _set_verbose_logging(entry_id: str, enabled: bool) -> None:
                 logger.setLevel(level)
             _LOGGER.info("Verbose logging enabled for Frame Curator (debug) and samsungtvws (info)")
     elif _SAVED_LEVELS:
+        # Restores the levels saved when verbose turned on. A level that
+        # Home Assistant's logger integration set while verbose was on (for
+        # example logger.set_level) is overwritten here.
         for name, level in _SAVED_LEVELS.items():
             logging.getLogger(name).setLevel(level)
         _SAVED_LEVELS.clear()
@@ -1038,7 +1041,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
     if roles.library_runtime(hass) is None:
         # Library setup reloads waiting frames once it is loaded.
         raise ConfigEntryNotReady("library entry not loaded")
-    return await _async_setup_frame(hass, entry)
+    try:
+        ok = await _async_setup_frame(hass, entry)
+    except BaseException:
+        # A failed setup is never unloaded: turn its verbose logging off here.
+        _set_verbose_logging(entry.entry_id, False)
+        raise
+    if not ok:
+        _set_verbose_logging(entry.entry_id, False)
+    return ok
 
 
 async def _async_current_content_id(client) -> str | None:
