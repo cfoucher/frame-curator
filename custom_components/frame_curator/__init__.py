@@ -1297,11 +1297,11 @@ async def _async_setup_frame_runtime(
     frame.restart_timer = partial(_reload_slideshow_timer, hass, entry)
     entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame)
     library.register_frame(entry.entry_id, frame)
-    _remove_superseded_entities(hass, entry)
-    # 3.1, once: entity IDs follow the new names before the platforms add them.
-    await async_migrate_entity_ids(hass, entry)
-
     try:
+        _remove_superseded_entities(hass, entry)
+        # 3.1, once: entity IDs follow the new names before the platforms add
+        # them. Inside the try: a failure must not leave the frame registered.
+        await async_migrate_entity_ids(hass, entry)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         await _reload_slideshow_timer(hass, entry)
     except Exception:

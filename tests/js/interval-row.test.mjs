@@ -108,6 +108,7 @@ test("unavailable entity renders disabled", async () => {
     const html = row.shadowRoot.innerHTML;
     assert.match(html, /<select[^>]*disabled/);
     assert.equal(options(html).filter(([, , s]) => s).length, 0);
+    assert.deepEqual(allOptions(html).filter(([, , s]) => s).map(([, l]) => l), ["—"]);
     row.shadowRoot.dispatch("change", { target: { tagName: "SELECT", value: "240" } });
     await flush();
     assert.equal(serviceCalls(hass, "number").length, 0);
@@ -139,6 +140,57 @@ test("card settings labels renamed", async () => {
   card._builder = true;
   card._render();
   const labels = [...card.shadowRoot.innerHTML.matchAll(/<span class="sl">([^<]*)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(labels, ["Slideshow", "Rotation interval", "Matte style", "Matte colour", "Brightness", "Cache on TV", "Cache in HA"]);
-  for (const old of ["Interval", "Interval (minutes)", "TV window", "HA window"]) assert.ok(!labels.includes(old), old);
+  assert.deepEqual(labels, ["Rotation", "Rotation interval", "Matte style", "Matte colour", "Brightness", "Cache on TV", "Cache in HA"]);
+  for (const old of ["Slideshow", "Interval", "Interval (minutes)", "TV window", "HA window"]) assert.ok(!labels.includes(old), old);
+});
+
+// Every <option> with its attributes: [value, label, selected, disabled].
+function allOptions(html) {
+  return [...html.matchAll(/<option value="([^"]*)"([^>]*)>([^<]*)<\/option>/g)].map((m) => [
+    m[1],
+    m[3],
+    / selected/.test(m[2]),
+    / disabled/.test(m[2]),
+  ]);
+}
+
+test("unknown state selects a disabled placeholder, not the first preset", async () => {
+  const { row, hass } = mountRow(intervalState("unknown"));
+  const html = row.shadowRoot.innerHTML;
+  // Not unavailable: the select itself stays usable.
+  assert.doesNotMatch(html, /<select[^>]*disabled/);
+  const opts = allOptions(html);
+  assert.deepEqual(opts[0], ["", "—", true, true]);
+  assert.deepEqual(opts.slice(1).map(([, l]) => l), LABELS);
+  assert.deepEqual(opts.filter(([, , s]) => s).map(([, l]) => l), ["—"]);
+  // Choosing a preset from there still sets it.
+  row.shadowRoot.dispatch("change", { target: { tagName: "SELECT", value: "60" } });
+  await flush();
+  assert.deepEqual(
+    serviceCalls(hass, "number", "set_value").map((c) => c.data),
+    [{ entity_id: ENTITY, value: 60 }],
+  );
+});
+
+test("a known value shows no placeholder", () => {
+  const { row } = mountRow(intervalState("120"));
+  assert.ok(!allOptions(row.shadowRoot.innerHTML).some(([v]) => v === ""));
+});
+
+test("loading the module twice does not define either element twice", () => {
+  const registry = {};
+  const customElements = {
+    define(name, cls) {
+      if (registry[name]) throw new Error(`${name} has already been defined`);
+      registry[name] = cls;
+    },
+    get(name) {
+      return registry[name];
+    },
+  };
+  const first = loadCard({ globals: { customElements } });
+  assert.doesNotThrow(() => loadCard({ globals: { customElements } }));
+  assert.deepEqual(Object.keys(registry).sort(), ["frame-curator-card", "frame-curator-interval-row"]);
+  // The first load's classes stay registered.
+  assert.equal(registry["frame-curator-card"], first.Card);
 });

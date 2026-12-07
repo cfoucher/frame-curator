@@ -29,6 +29,7 @@ from custom_components.frame_curator.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
+from custom_components.frame_curator.focus_backfill import FocusStatus
 from custom_components.frame_curator.frame_runtime import FrameRuntime
 from custom_components.frame_curator.library_runtime import LibraryRuntime
 from custom_components.frame_curator.replica import ensure_replica_schema
@@ -249,3 +250,40 @@ async def test_library_images_sensor_on_client_library(hass, tmp_path):
     await hass.async_block_till_done()
     assert hass.states.get("sensor.frame_curator_library_images").state == "3"
     images._call_on_remove_callbacks()
+
+
+async def test_library_diagnostic_sensor_names_keep_their_entity_ids(hass, tmp_path):
+    """Library sync and Smart crop back-fill use translation keys (3.1.0).
+
+    Their sentence-case names slug to the same object IDs as the old
+    title-case ones, so their entity IDs do not change.
+    """
+    hass.config.language = "en"
+    entry, _sync, _entities = await _library_sensors(hass, tmp_path, ROLE_PRIMARY, 1)
+    entry.runtime_data.focus = MagicMock(status=FocusStatus())
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    hass.config.components.add(DOMAIN)
+
+    await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    expected = {
+        "library_sync": ("Library sync", "Bibliotheks-Sync", "library_sync"),
+        "smart_crop": ("Smart crop back-fill", "Smart-Crop-Nachtrag", "smart_crop_back_fill"),
+    }
+    en = await async_get_translations(hass, "en", "entity", [DOMAIN])
+    de = await async_get_translations(hass, "de", "entity", [DOMAIN])
+    for key, (name, german, slug) in expected.items():
+        reg = registry.async_get(
+            registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_{key}")
+        )
+        assert reg.translation_key == key
+        assert reg.entity_category == DIAGNOSTIC
+        assert reg.original_name == name
+        # The same ID 3.0 generated from "Library Sync" / "Smart Crop Back-fill".
+        assert reg.entity_id == f"sensor.frame_curator_library_{slug}"
+        assert en[f"component.{DOMAIN}.entity.sensor.{key}.name"] == name
+        assert de[f"component.{DOMAIN}.entity.sensor.{key}.name"] == german
+    for cls in (sensor.LibrarySyncSensor, sensor.SmartCropSensor):
+        assert "_attr_name" not in vars(cls), cls

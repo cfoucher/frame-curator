@@ -112,7 +112,7 @@ class SmartCropSensor(SensorEntity):
     """Smart-crop back-fill progress (primary only): images still without a focus."""
 
     _attr_has_entity_name = True
-    _attr_name = "Smart Crop Back-fill"
+    _attr_translation_key = "smart_crop"
     _attr_icon = "mdi:crop"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_should_poll = False
@@ -152,7 +152,7 @@ class LibrarySyncSensor(SensorEntity):
     """The library sync's last result: ``ok`` or ``error``."""
 
     _attr_has_entity_name = True
-    _attr_name = "Library Sync"
+    _attr_translation_key = "library_sync"
     _attr_icon = "mdi:sync"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_should_poll = False

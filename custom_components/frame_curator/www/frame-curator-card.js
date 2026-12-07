@@ -63,7 +63,7 @@ const EMPTY_STATES = ["", "unknown", "unavailable", "none"];
 const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
 // ⚙ panel controls: unique-ID suffix, label and kind, in display order.
 const SETTINGS = [
-  ["slideshow_enabled", "Slideshow", "switch"],
+  ["slideshow_enabled", "Rotation", "switch"],
   ["slideshow_interval", "Rotation interval", "number"],
   ["matte_style", "Matte style", "select"],
   ["matte_color", "Matte colour", "select"],
@@ -2741,7 +2741,11 @@ class FrameCuratorCard extends HTMLElement {
   }
 }
 
-customElements.define("frame-curator-card", FrameCuratorCard);
+// Guarded: the module may be loaded twice (a stale resource next to the
+// auto-registered one), and a second define would throw.
+if (!customElements.get("frame-curator-card")) {
+  customElements.define("frame-curator-card", FrameCuratorCard);
+}
 
 // 3.1.0: an entities-card row for the frame's Rotation interval number
 // (`type: custom:frame-curator-interval-row`, `entity: number.…`, optional
@@ -2809,7 +2813,11 @@ class FrameCuratorIntervalRow extends HTMLElement {
         .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         select { font: inherit; color: var(--primary-text-color); background: var(--card-background-color, transparent);
           border: 1px solid var(--divider-color, #ccc); border-radius: 4px; padding: 4px 6px; }
-      </style><ha-icon icon="${esc(icon)}"></ha-icon><div class="name">${esc(name)}</div><select aria-label="${esc(name)}"${disabled ? " disabled" : ""}>${options
+      </style><ha-icon icon="${esc(icon)}"></ha-icon><div class="name">${esc(name)}</div><select aria-label="${esc(name)}"${disabled ? " disabled" : ""}>${
+        // No value (unknown, unavailable or missing): a placeholder is
+        // selected, so the first preset never looks like the current value.
+        minutes === null ? '<option value="" selected disabled>—</option>' : ""
+      }${options
         .map(([value, label]) => `<option value="${value}"${value === minutes && !disabled ? " selected" : ""}>${esc(label)}</option>`)
         .join("")}</select>`;
   }
@@ -2831,7 +2839,9 @@ class FrameCuratorIntervalRow extends HTMLElement {
   }
 }
 
-customElements.define("frame-curator-interval-row", FrameCuratorIntervalRow);
+if (!customElements.get("frame-curator-interval-row")) {
+  customElements.define("frame-curator-interval-row", FrameCuratorIntervalRow);
+}
 
 window.customCards = window.customCards || [];
 window.customCards.push({

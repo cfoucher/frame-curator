@@ -51,7 +51,7 @@
         }
       },
       "frame": {
-        "description": "Gib die IP-Adresse deines TVs ein. Bei der ersten Verbindung erscheint auf dem TV eine Aufforderung zur Autorisierung.",
+        "description": "Gib die IP-Adresse deines TVs ein.",
         "data": {
           "host": "IP-Adresse deines TVs",
           "name": "Name"
@@ -62,7 +62,7 @@
         }
       },
       "pairing": {
-        "description": "Auf {device} sollte eine Verbindungsanfrage sichtbar sein. Wähle Erlauben, vorzugsweise Immer erlauben. Klicke danach hier auf Absenden. Falls keine Anfrage erscheint, stelle sicher, dass der TV wach ist, und prüfe Gerätemanager → Zugriffsbenachrichtigung.",
+        "description": "Stelle sicher, dass {device} eingeschaltet ist und TV zeigt, nicht den Art Mode. Klicke auf Absenden und wähle danach innerhalb von 30 Sekunden Erlauben auf dem TV.",
         "data": {}
       },
       "frame_adopt": {
@@ -86,7 +86,7 @@
       },
       "reauth_confirm": {
         "title": "{device} erneut autorisieren",
-        "description": "Die gespeicherte Autorisierung für {device} ist nicht mehr gültig. Schalte den TV ein, bestätige die Verbindungsanfrage auf dem TV und klicke danach auf Absenden.",
+        "description": "Die gespeicherte Autorisierung für {device} ist nicht mehr gültig. Stelle sicher, dass der TV eingeschaltet ist und TV zeigt, nicht den Art Mode, klicke auf Absenden und wähle danach Erlauben auf dem TV.",
         "data": {}
       },
       "discovery_confirm": {
@@ -116,7 +116,7 @@
       }
     },
     "error": {
-      "auth_missing": "Autorisierung erforderlich. Bestätige die Verbindungsanfrage auf deinem TV und sende das Formular erneut ab.",
+      "auth_missing": "Autorisierung erforderlich. Stelle sicher, dass der TV TV zeigt (nicht den Art Mode), sende das Formular ab und wähle danach Erlauben auf dem TV.",
       "cannot_connect": "Verbindung zum TV nicht möglich. Prüfe die IP-Adresse, das Netzwerk und ob der TV wach ist.",
       "invalid_pin": "Die PIN ist ungültig. Versuche es erneut.",
       "not_supported": "Dieses Samsung-Gerät wird derzeit nicht unterstützt.",
@@ -407,6 +407,12 @@
       },
       "images": {
         "name": "Bilder"
+      },
+      "library_sync": {
+        "name": "Bibliotheks-Sync"
+      },
+      "smart_crop": {
+        "name": "Smart-Crop-Nachtrag"
       }
     }
   }

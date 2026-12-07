@@ -51,7 +51,7 @@
         }
       },
       "frame": {
-        "description": "Enter your Samsung Frame TV IP address. If this is the first connection you should see a popup on your TV asking for authorization.",
+        "description": "Enter your Samsung Frame TV IP address.",
         "data": {
           "host": "Host",
           "name": "Name"
@@ -62,7 +62,7 @@
         }
       },
       "pairing": {
-        "description": "Accept the authorization popup on {device}. After accepting, click Submit to finish pairing."
+        "description": "Make sure {device} is on and showing TV, not Art Mode. Click Submit, then choose Allow on the TV within 30 seconds."
       },
       "frame_adopt": {
         "title": "Existing frame data",
@@ -76,7 +76,7 @@
       },
       "reauth_confirm": {
         "title": "Re-authorize {device}",
-        "description": "The stored authorization for {device} is no longer valid. Make sure the TV is on, accept the authorization popup on the TV, then click Submit to re-pair."
+        "description": "The stored authorization for {device} is no longer valid. Make sure the TV is on and showing TV, not Art Mode, click Submit, then choose Allow on the TV."
       },
       "discovery_confirm": {
         "title": "Set up {device}",
@@ -113,7 +113,7 @@
       }
     },
     "error": {
-      "auth_missing": "Authorization is required. Accept the popup on your TV, then submit again.",
+      "auth_missing": "Authorization is required. Make sure the TV is showing TV (not Art Mode), submit, then choose Allow on the TV.",
       "cannot_connect": "Cannot connect to the TV. Verify the IP, network, and that the TV is awake.",
       "invalid_pin": "PIN is invalid, please try again.",
       "not_supported": "This Samsung device is currently not supported.",
@@ -404,6 +404,12 @@
       },
       "images": {
         "name": "Images"
+      },
+      "library_sync": {
+        "name": "Library sync"
+      },
+      "smart_crop": {
+        "name": "Smart crop back-fill"
       }
     }
   }
