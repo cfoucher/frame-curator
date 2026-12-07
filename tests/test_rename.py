@@ -109,7 +109,7 @@ def test_domain_manifest_and_version():
     assert DOMAIN == "frame_curator"
     assert manifest["domain"] == "frame_curator"
     assert manifest["name"] == "Frame Curator"
-    assert manifest["version"] == "3.1.0"
+    assert manifest["version"] == "3.1.1"
     hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
     assert hacs["name"] == "Frame Curator"
 

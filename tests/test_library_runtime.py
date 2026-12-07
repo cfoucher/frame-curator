@@ -500,6 +500,11 @@ async def test_primary_runs_the_focus_backfill_and_shows_its_sensor(
     aioclient_mock.get(LOOPBACK + SHARE, status=304)
     entry, _, _ = _primary(tmp_path)
     entry.add_to_hass(hass)
+    # Disabled by default for new installs (3.1.1): an existing, enabled
+    # registry entry (an upgrade, or a user who enabled it) stays enabled.
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{entry.entry_id}_smart_crop", config_entry=entry
+    )
     runs, started, cancelled = await _setup_with_fake_focus(hass, entry)
     await asyncio.wait_for(started.wait(), 5)
     assert runs == [entry.runtime_data.focus]

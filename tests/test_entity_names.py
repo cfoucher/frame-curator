@@ -290,3 +290,24 @@ async def test_library_diagnostic_sensor_names_keep_their_entity_ids(hass, tmp_p
         assert de[f"component.{DOMAIN}.entity.sensor.{key}.name"] == german
     for cls in (sensor.LibrarySyncSensor, sensor.SmartCropSensor):
         assert "_attr_name" not in vars(cls), cls
+
+
+async def test_smart_crop_sensor_is_disabled_by_default(hass, tmp_path):
+    """Smart crop back-fill is disabled by default for new installs (3.1.1).
+
+    The back-fill keeps running; only the sensor starts disabled.
+    """
+    entry, _sync, _entities = await _library_sensors(hass, tmp_path, ROLE_PRIMARY, 1)
+    entry.runtime_data.focus = MagicMock(status=FocusStatus())
+    smart_crop = sensor.SmartCropSensor(entry, entry.runtime_data.focus)
+    assert smart_crop.entity_registry_enabled_default is False
+    await _forward_sensors(hass, entry)
+
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_smart_crop")
+    assert entity_id is not None
+    reg = registry.async_get(entity_id)
+    assert reg.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(entity_id) is None
+    # Library sync stays enabled.
+    assert _state(hass, entry, "library_sync") is not None
