@@ -9,12 +9,15 @@
 #
 # For a second frame, paste the file again into a new dashboard and replace
 # YOUR_FRAME with that frame's prefix. The custom:frame-curator-card card is
-# pinned to one frame by its `frame:` line; it finds that frame's rule, window
+# pinned to one frame by its `frame:` line; it finds that frame's rule, cache
 # and favourite entities by itself.
 #
-# Everything below uses built-in cards plus the card that Frame Curator
-# registers itself; no Marketplace plugin is needed.
+# Everything below uses built-in cards plus the card and the interval row that
+# Frame Curator registers itself; no Marketplace plugin is needed.
 #
+# - Interval: custom:frame-curator-interval-row shows the Rotation interval
+#   number as a dropdown of presets (15 min to 24 h). It sets the number, so
+#   there is no separate interval entity.
 # - Now Showing: tapping the picture opens the Art Library card's photo popup
 #   on the art that is on the TV (fire-dom-event, see the README). The Art
 #   Library card must stay on this view for that to work.
@@ -55,17 +58,18 @@ views:
             heading: Rotation
           - type: entities
             entities:
-              - entity: switch.YOUR_FRAME_slideshow_enabled
+              - entity: switch.YOUR_FRAME_rotation
                 name: Rotation
               - entity: button.YOUR_FRAME_previous
                 name: Previous
               - entity: button.YOUR_FRAME_next
                 name: Next
-              - entity: switch.YOUR_FRAME_auto_shuffle
-                name: Auto Shuffle
+              - entity: switch.YOUR_FRAME_rotation_auto_shuffle
+                name: Auto shuffle
               - entity: text.YOUR_FRAME_rotation_rule
                 name: Rotation rule
-              - entity: select.YOUR_FRAME_slideshow_interval
+              - type: custom:frame-curator-interval-row
+                entity: number.YOUR_FRAME_rotation_interval
                 name: Interval
       - type: grid
         cards:
@@ -81,7 +85,7 @@ views:
                 name: Brightness
               - entity: number.YOUR_FRAME_art_mode_color_temperature
                 name: Colour Temperature
-              - entity: switch.YOUR_FRAME_auto_brightness
+              - entity: switch.YOUR_FRAME_art_mode_auto_brightness
                 name: Auto Brightness
               - entity: number.YOUR_FRAME_motion_sensitivity
                 name: Motion Sensitivity

@@ -83,7 +83,7 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 
 Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client.
 
-The sync runs on the library's timer (default every 15 minutes) and, on the primary, within about a minute of any import or tag change, including tag changes written to the database by tools outside Home Assistant. The **Library Sync** sensor on the *Frame Curator library* device reports the last result.
+The sync runs on the library's timer (default every 15 minutes) and, on the primary, within about a minute of any import or tag change, including tag changes written to the database by tools outside Home Assistant. The **Library sync** sensor on the *Frame Curator library* device reports the last result, and its **Images** sensor the number of images.
 
 A client stores only the files of its frames' prefetch windows: about 30 files per frame with the default windows (around 80 MB). The cache cap in the client's options (default 4 GB) is a safety limit only. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
 
@@ -167,7 +167,7 @@ Every image is sent to the TV as a 3840×2160 JPEG. An image that is already 16:
 | **Fit Black** | The whole image with black bars. |
 | **Fit Blurred** | Every image that is not 16:9 shown whole, with blurred, darkened sides. |
 
-**Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the centre unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs a Gemini key, and its progress is on the **Smart Crop Back-fill** sensor.
+**Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the centre unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs a Gemini key, and its progress is on the **Smart crop back-fill** sensor.
 
 **The crop editor.** In the card's photo popup the crop window is drawn over the image. On the primary, drag it (or focus it and use the arrow keys) and select **Save crop**, or choose **Show whole** or **Reset to AI**. The same choices are available as the [`set_crop`](#set_crop) action. A manual choice always wins over the AI and reaches every box with the next library sync. A saved crop or Show whole is used only by frames on **Smart**.
 
@@ -351,7 +351,7 @@ title: ""
 | `title` | `Art Library` | The card's title line. `title: ""` removes it; use that when a `heading` card above names the section. |
 | `page_size` | `60` | How many photos a view loads at a time before continuous scroll loads more. |
 
-The card finds the frame's rule, window and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
+The card finds the frame's rule, cache and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
 
 **Views.** The header holds the **All**, **Favorites** and **Current Rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
@@ -360,7 +360,7 @@ The card finds the frame's rule, window and favourite entities through the frame
 - Every view loads more photos as you scroll.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
 - The rule editor builds the rotation rule from tag chips and **Apply to rotation** sets it.
-- The ⚙ panel shows the frame's slideshow switch, interval (preset and minutes), matte style and colour, brightness, and the TV and HA windows.
+- The ⚙ panel shows the frame's Rotation switch, Rotation interval (minutes), matte style and colour, brightness, and Cache on TV and Cache in HA.
 - The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favourites, the playlist and the rule follow the card's frame.
 
 **The photo popup.** Select a photo to open it:
@@ -369,6 +369,24 @@ The card finds the frame's rule, window and favourite entities through the frame
 - **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it and restarts the timer. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind any popup does not scroll, and opening one leaves the dashboard where it was.
+
+### Rotation interval row
+
+The card file also registers `custom:frame-curator-interval-row`, a row for an **entities** card. It shows the frame's **Rotation interval** number as a dropdown of presets: 15 min, 30 min, 1 h, 2 h, 4 h, 6 h, 12 h and 24 h. Choosing one sets the number with `number.set_value`, so the interval stays a single setting on the device.
+
+```yaml
+type: entities
+entities:
+  - entity: switch.living_room_frame_rotation
+  - type: custom:frame-curator-interval-row
+    entity: number.living_room_frame_rotation_interval
+    name: Interval   # optional; default: the entity's name
+```
+
+- `entity` is required and must be the frame's `number.…_rotation_interval`.
+- A value that is not a preset, for example 45 set from an automation, shows as **Custom (45 min)** and stays selected.
+- While the number has no value the row shows **—**; while it is unavailable, or missing, the dropdown is disabled too.
+- Unlike a normal entity row, clicking the row does not open the more-info dialog. Use the number entity itself (Settings → Entities) for its history.
 
 ### Open the photo popup from another card
 
@@ -391,7 +409,7 @@ tap_action:
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
 - An Art Library card for that frame must be loaded on the page (the same dashboard view); it is the card that handles the event.
 
-The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (the Rotation switch, Previous, Next, Auto Shuffle, the rotation rule and the interval), display settings, and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
+The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 
 To create a frame's dashboard:
 
@@ -489,7 +507,7 @@ Pair IP Control under **Reconfigure → IP Control** before using these three ac
 
 #### upload_art
 Upload and immediately display an image from your HA filesystem, an opaque
-`local-…` gallery ID, or a trusted HTTP(S) URL. Remote downloads have a
+`local-…` library ID, or a trusted HTTP(S) URL. Remote downloads have a
 30-second timeout and a 20 MiB size limit. The upload is a one-off: the frame's
 next fill removes it from the TV once something else is shown.
 
@@ -670,7 +688,7 @@ data:
 #### export_now and library_restore
 See [Backup and restore of tags](#backup-and-restore-of-tags).
 
-### Gallery management actions
+### Library management actions
 
 #### delete_art
 Permanently delete a tracked local artwork file and its library records. Use
@@ -722,7 +740,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 | `button.samsung_frame_previous` | **Previous.** Show the previous playlist item now. |
 | `button.samsung_frame_shuffle` | **Shuffle.** Shuffle the playlist once, current item first. |
 | `button.samsung_frame_trim_tv_now` | **Trim TV now** (diagnostic). Fill the TV cache and trim old uploads now. |
-| `button.samsung_frame_reset_tv_connection` | Reset TV connection: abort any stuck TV operation, close its connections and free the TV lock, without reloading the integration. TV operations also recover on their own: one that outlives its timeout has its connections closed, and after a further 15 s at most it is abandoned with a warning in the log. |
+| `button.samsung_frame_reset_tv_connection` | **Reset TV connection** (diagnostic). Abort any stuck TV operation, close its connections and free the TV lock, without reloading the integration. TV operations also recover on their own: one that outlives its timeout has its connections closed, and after a further 15 s at most it is abandoned with a warning in the log. |
 
 ### Text
 | Entity | Description |
@@ -732,9 +750,9 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Switches
 | Entity | Description |
 |---|---|
-| `switch.samsung_frame_art_mode` | Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
+| `switch.samsung_frame_art_mode` | **Art mode.** Art Mode on the TV, from the media player's Art Mode poll (no extra polling). On does the same as `set_artmode` with `enabled: true`, including the Wake-on-LAN and power-key options. **Off leaves Art Mode, so the TV switches to normal TV**, as `set_artmode` with `enabled: false` does. The state changes at once after a successful call and stays until a poll agrees, or for up to 10 s. Unavailable while the TV is asleep or off the network, unless Wake-on-LAN (with a MAC address) or the power-key option is set. In that case it stays available and shows off, and On wakes the TV, waits for it and retries Art Mode until the TV confirms it (worst case about 145 s; see [Wake-on-LAN](#wake-on-lan)). A failure is reported as an error. |
 | `switch.samsung_frame_rotation` | **Rotation.** Enable/disable automatic advance of the playlist. |
-| `switch.samsung_frame_rotation_auto_shuffle` | Rotation auto shuffle: each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
+| `switch.samsung_frame_rotation_auto_shuffle` | **Rotation auto shuffle.** Each time the playlist wraps (a tick or Next from the last item), reshuffle it and start the new order, never with the item just shown. Off (default): wrap in the same order. Previous and the Shuffle button are unchanged. |
 | `switch.samsung_frame_art_mode_auto_brightness` | **Art mode auto brightness.** The TV's light sensor. |
 
 ### Select entities
@@ -759,7 +777,13 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 |---|---|
 | `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`. |
 
-The library entry has one device, *Frame Curator library*, with **Library Sync** (`sensor.frame_curator_library_library_sync`; `ok` or `error`; attributes `last_run`, `items`, `cached_bytes`, `pending`, `last_error`) and, on the primary, **Smart Crop Back-fill** (`sensor.frame_curator_library_smart_crop_back_fill`; `idle`, `running`, `done`, `backoff` or `disabled`; attributes `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`).
+The library entry has one device, *Frame Curator library*:
+
+| Entity | Description |
+|---|---|
+| `sensor.frame_curator_library_images` | **Images.** The number of images in the library (unit `images`), from the last library sync. Unknown until the first sync has run. |
+| `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`. |
+| `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
 
 ---
 
@@ -800,6 +824,23 @@ run it again with `replace_live: true`. The live database is first copied to
 **Outside Home Assistant.** The export lives on the same storage as the images. If that is a NAS, take daily snapshots of the dataset (for example a TrueNAS periodic snapshot task on the library dataset, keeping 30) and copy `library.json` to another machine. Home Assistant backups usually exclude `/media`.
 
 ---
+
+## Upgrading from 3.0 to 3.1
+
+Update through the Marketplace and restart. Settings are kept, including the rotation interval, rule and playlist. On the first start each frame renames six entity IDs to match the new names:
+
+| Old entity ID | New entity ID |
+|---|---|
+| `switch.<frame>_slideshow_enabled` | `switch.<frame>_rotation` |
+| `switch.<frame>_auto_shuffle` | `switch.<frame>_rotation_auto_shuffle` |
+| `switch.<frame>_auto_brightness` | `switch.<frame>_art_mode_auto_brightness` |
+| `number.<frame>_slideshow_interval` | `number.<frame>_rotation_interval` |
+| `number.<frame>_tv_window` | `number.<frame>_cache_on_tv` |
+| `number.<frame>_ha_window` | `number.<frame>_cache_in_ha` |
+
+- An entity ID you changed yourself is left as it is, and a rename whose new ID is already taken is skipped with a warning in the log.
+- **The rename does not rewrite your automations, scripts or dashboards.** Change their references to the six old IDs above yourself.
+- `select.<frame>_slideshow_interval`, `number.<frame>_gallery_page`, `sensor.<frame>_art_library` and the `change_gallery_page` action are removed. Replace an interval select row with the [interval row](#rotation-interval-row); the library's image count is now `sensor.frame_curator_library_images`.
 
 ## Upgrading from 2.x to 3.0
 
@@ -856,19 +897,19 @@ trigger:
 | The TV repeatedly asks to allow Home Assistant | Update the integration, restart HA, and confirm the TV's **Device Connection Manager → Access Notification** setting is **First Time Only**. A normal restart reuses the saved token and must not show a prompt; a single new prompt is expected only when HA starts reauthentication, which happens when the saved token is rejected or expired, or when the TV leaves the handshake hanging on its approval dialog. |
 | The integration stays unavailable and never asks for anything | The TV is most likely showing **"Allow this device?"** and waiting. Home Assistant starts reauthentication for this, so answer the repair under **Settings → Devices & services**; approve the prompt on the panel while the integration is connecting. If no prompt appears, remove Home Assistant from the TV's **Device Connection Manager → Device List** and reload the entry to force a fresh one. |
 | A frame cannot be added | Add the library first (**Add integration → Frame Curator → Add the library**). |
-| Library Sync shows `error` | Read its `last_error` attribute. On a client, check the primary URL, the key (it may have been revoked) and the reverse proxy; on the primary, use **Recreate the internal key** if the error is an authentication failure. |
-| The playlist does not advance | The playlist holds while the TV is off or not in Art Mode. Check `switch.<frame>_slideshow_enabled` and the interval. |
+| Library sync shows `error` | Read its `last_error` attribute. On a client, check the primary URL, the key (it may have been revoked) and the reverse proxy; on the primary, use **Recreate the internal key** if the error is an authentication failure. |
+| The playlist does not advance | The playlist holds while the TV is off or not in Art Mode. Check `switch.<frame>_rotation` and `number.<frame>_rotation_interval`. |
 | TV entities are unavailable after the TV was off | Normal: the frame entry runs without the TV and reconnects within about 90 seconds of the TV waking. Press **Reset TV connection** to retry at once. |
 | A TV call seems stuck, or every TV action times out | Press `button.<frame>_reset_tv_connection`. It aborts the stuck operation, closes the TV connections and frees the TV lock without reloading the integration. |
 | The Art Mode switch is unavailable while the TV sleeps | Set a **TV MAC address** with **Send Wake-on-LAN before turning Art Mode on**, or the power-key fallback, under **Configure → Connection & Power**. Without either, nothing can wake the TV. |
 | "Sent Wake-on-LAN; the TV did not answer within 60 s" | Turn on **Power On with Mobile** on the TV, check the MAC address, and keep Home Assistant on the TV's network segment. See [Wake-on-LAN](#wake-on-lan). |
 | "The TV did not enter Art Mode within 45 s" | The TV answered but did not switch to Art Mode within the retries. Try the switch again, or use the TV remote. Automations that should not stop on this can call `set_artmode` with `continue_on_error: true`. |
 | An image is cropped where it should be whole, or the reverse | Check the frame's **Image fit**. A saved crop or Show whole applies only under **Smart**; use **Fit Blurred** or **Fit Black** to show every image whole. |
-| No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart Crop Back-fill** sensor (`backoff` or `last_error`), or save a crop in the photo popup. |
+| No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart crop back-fill** sensor (`backoff` or `last_error`), or save a crop in the photo popup. |
 | The card shows a configuration error | Several frames are set up: add `frame: media_player.<frame>` to the card. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
-| Gallery or card shows no images | On the primary, ensure images exist in the library folder and run **Sync Library**; then check Library Sync. |
+| The card shows no images | On the primary, ensure images exist in the library folder and run **Sync Library**; then check Library sync. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
 
 Check HA logs filtered by `frame_curator` for detailed error messages.

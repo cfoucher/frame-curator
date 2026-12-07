@@ -146,7 +146,7 @@
     "step": {
       "init": {
         "title": "Frame-Optionen",
-        "description": "Alle Einstellungen sind optional und vorkonfiguriert. KI-Tagging und die Bibliotheksordner stehen in den Optionen des Bibliothekseintrags. Diashow, Passepartout und Favoriten werden über eigene Entitäten gesteuert.",
+        "description": "Alle Einstellungen sind optional und vorkonfiguriert. KI-Tagging und die Bibliotheksordner stehen in den Optionen des Bibliothekseintrags. Rotation, Passepartout und Favoriten werden über eigene Entitäten gesteuert.",
         "sections": {
           "image": {
             "name": "Bild",

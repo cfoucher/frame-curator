@@ -143,7 +143,7 @@
     "step": {
       "init": {
         "title": "Frame options",
-        "description": "Everything here is optional and preconfigured. AI tagging and the library folders are in the library entry's options. Slideshow, matte and favorites are controlled by their own entities.",
+        "description": "Everything here is optional and preconfigured. AI tagging and the library folders are in the library entry's options. Rotation, matte and favorites are controlled by their own entities.",
         "sections": {
           "image": {
             "name": "Image",
