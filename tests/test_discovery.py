@@ -284,6 +284,32 @@ async def test_one_failing_ssdp_source_keeps_the_other(hass):
         assert await discovery._async_ssdp_hosts(hass) == ["10.0.0.7"]
 
 
+async def test_a_hanging_cache_read_keeps_the_msearch_hosts(hass):
+    """HA's cache read can fetch descriptions over HTTP: a slow one costs only its own hosts."""
+    import asyncio
+
+    hass.config.components.add("ssdp")
+
+    async def _hang(_hass, _st):
+        await asyncio.sleep(10)
+        return []
+
+    probe = _probe_for({"192.168.1.8": (8001, _info("uuid:F", "Frame"))})
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    with patch(f"{_DISC}._async_ssdp_infos", AsyncMock(side_effect=_hang)), patch(
+        f"{_DISC}._async_send_msearch", AsyncMock(return_value=[(_FRAME_DIAL_REPLY, "192.168.1.8")])
+    ), patch(f"{_DISC}.async_probe_device_info", probe):
+        found = await async_scan_tvs(hass)
+    assert [tv.host for tv in found] == ["192.168.1.8"]
+    assert loop.time() - start < discovery.SCAN_TIMEOUT
+
+
+def test_the_cache_read_has_its_own_share_of_the_search_budget():
+    assert 0 < discovery.CACHE_SECONDS <= discovery.SEARCH_SECONDS
+    assert discovery.CACHE_SECONDS < discovery.SEARCH_SECONDS + discovery._SLACK_SECONDS
+
+
 async def test_msearch_sends_each_st_and_collects_replies(monkeypatch):
     """The real sender, on a fake datagram endpoint (tests may not open sockets)."""
     import asyncio
@@ -797,8 +823,13 @@ def _flow_ssdp_info(location: str, st: str = _DIAL):
 
 def test_manifest_matches_the_frames_ssdp_answers():
     manifest = json.loads(Path("custom_components/frame_curator/manifest.json").read_text(encoding="utf-8"))
-    assert {"st": _DIAL, "manufacturer": "Samsung Electronics"} in manifest["ssdp"]
-    assert {"st": _DMR, "manufacturer": "Samsung Electronics"} in manifest["ssdp"]
+    # HA compares these with exact equality against the device description.
+    # Live, from the owner's Frame: :7678/nservice/ (DIAL) says "Samsung",
+    # :9197/dmr (MediaRenderer) says "Samsung Electronics".
+    assert manifest["ssdp"] == [
+        {"manufacturer": "Samsung", "st": _DIAL},
+        {"manufacturer": "Samsung Electronics", "st": _DMR},
+    ]
     assert manifest["zeroconf"] == ["_samsungmsf._tcp.local."]
 
 

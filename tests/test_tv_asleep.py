@@ -138,12 +138,16 @@ async def test_a_later_answer_connects_persists_the_token_and_fills(hass, tmp_pa
     entry.add_to_hass(hass)
     client = _client()
     attempts = 0
+    # The answer must come after the setup probe; gate it on setup returning,
+    # not on the probe and back-off timers racing on a loaded loop.
+    probe_over = asyncio.Event()
 
     async def _connect():
         nonlocal attempts
         attempts += 1
         if attempts < 3:
             raise DeviceUnavailableError("asleep")
+        await probe_over.wait()
         client.tv_ready = True
         client.token = "FRESH"
 
@@ -156,7 +160,8 @@ async def test_a_later_answer_connects_persists_the_token_and_fills(hass, tmp_pa
         patch.object(FrameRuntime, "request_fill") as fill,
     ):
         assert await api_init.async_setup_entry(hass, entry)
-        assert not fill.called and attempts < 3, "still asleep when setup returns"
+        assert not fill.called and not client.tv_ready, "still asleep when setup returns"
+        probe_over.set()
         await _until(lambda: fill.called)
         await asyncio.sleep(0.05)
         assert attempts == 3, "no more attempts once connected"
@@ -168,9 +173,19 @@ async def test_a_later_answer_connects_persists_the_token_and_fills(hass, tmp_pa
 async def test_a_later_invalid_token_starts_reauth(hass, tmp_path):
     entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local", "token": "SAVED"})
     entry.add_to_hass(hass)
-    client = _client(
-        side_effect=[DeviceUnavailableError("asleep"), AuthenticationRejectedError("rejected")]
-    )
+    # The rejection must come after the setup probe (inside it, setup raises
+    # ConfigEntryAuthFailed by design): gate it on setup returning.
+    probe_over = asyncio.Event()
+    attempts: list[int] = []
+
+    async def _asleep_then_rejected():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise DeviceUnavailableError("asleep")
+        await probe_over.wait()
+        raise AuthenticationRejectedError("rejected")
+
+    client = _client(side_effect=_asleep_then_rejected)
     p = _setup_patches(hass, tmp_path, client)
     with (
         p[0], p[1], p[2], p[3], p[4], p[5],
@@ -178,6 +193,7 @@ async def test_a_later_invalid_token_starts_reauth(hass, tmp_path):
         patch.object(MockConfigEntry, "async_start_reauth") as reauth,
     ):
         assert await api_init.async_setup_entry(hass, entry)
+        probe_over.set()
         await _until(lambda: reauth.called)
         await asyncio.sleep(0.15)
         assert client.async_connect_and_pair.await_count == 2, "reauth ends the loop"
@@ -263,13 +279,28 @@ async def test_kick_restarts_a_finished_loop_but_not_after_a_rejection(hass, tmp
 
     entry2 = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local", "token": "SAVED"})
     entry2.add_to_hass(hass)
-    client2 = _client(side_effect=[DeviceUnavailableError("asleep"), AuthenticationRejectedError("no")])
+    # The rejection must come after the setup probe: one inside the probe makes
+    # setup raise ConfigEntryAuthFailed (by design). Gate it on an event set
+    # once setup returned, not on the probe and back-off timers racing.
+    probe_over = asyncio.Event()
+    attempts: list[int] = []
+
+    async def _asleep_then_rejected():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise DeviceUnavailableError("asleep")
+        await probe_over.wait()
+        raise AuthenticationRejectedError("no")
+
+    client2 = _client(side_effect=_asleep_then_rejected)
     p = _setup_patches(hass, tmp_path, client2)
-    with p[0], p[1], p[2], p[3], p[4], patch.object(api_init, "TV_RECONNECT_DELAYS", (0.1,)), \
-            patch.object(MockConfigEntry, "async_start_reauth"):
+    with p[0], p[1], p[2], p[3], p[4], p[5], patch.object(MockConfigEntry, "async_start_reauth") as reauth:
         assert await api_init.async_setup_entry(hass, entry2)
-        await _until(lambda: client2.async_connect_and_pair.await_count == 2)
-        await asyncio.sleep(0.02)
+        probe_over.set()
+        # The loop calls reauth and returns in the same step: once it is
+        # called, the loop task is done.
+        await _until(lambda: reauth.called)
+        assert client2.async_connect_and_pair.await_count == 2
         entry2.runtime_data.kick_tv_connect()
         await asyncio.sleep(0.05)
         assert client2.async_connect_and_pair.await_count == 2, "reauth owns it now"

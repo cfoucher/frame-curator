@@ -44,6 +44,9 @@ _SSDP_MX = 1  # seconds a device may wait before it answers
 # The probes always get PROBE_SECONDS, however long the search took: a Frame
 # can be slow on the 8002 TLS handshake.
 SEARCH_SECONDS = 1.0  # listening for M-SEARCH answers (a Frame answers in < 0.1 s; MX is 1)
+# HA's cache read runs beside the search and may fetch device descriptions
+# over HTTP on a miss: its own limit, so a slow one costs only its own hosts.
+CACHE_SECONDS = SEARCH_SECONDS
 PROBE_SECONDS = 3.0  # the device-info probes, all hosts concurrently
 _SLACK_SECONDS = 0.5  # socket setup and the cache read before the search is cut off
 SCAN_TIMEOUT = SEARCH_SECONDS + _SLACK_SECONDS + PROBE_SECONDS  # worst case, about 4.5 s
@@ -199,9 +202,14 @@ async def _async_active_hosts() -> list[str]:
 async def _async_ssdp_hosts(hass: HomeAssistant) -> list[str]:
     """The cache and the active search, merged (cache first) without duplicates.
 
-    One source failing keeps the other's hosts.
+    One source failing, or the cache read running past ``CACHE_SECONDS``,
+    keeps the other's hosts.
     """
-    results = await asyncio.gather(_async_cached_hosts(hass), _async_active_hosts(), return_exceptions=True)
+    results = await asyncio.gather(
+        asyncio.wait_for(_async_cached_hosts(hass), CACHE_SECONDS),
+        _async_active_hosts(),
+        return_exceptions=True,
+    )
     hosts: list[str] = []
     for source, result in zip(("cache", "M-SEARCH"), results, strict=True):
         if isinstance(result, BaseException):

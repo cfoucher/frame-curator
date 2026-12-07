@@ -23,7 +23,7 @@
   ],
   "ssdp": [
     {
-      "manufacturer": "Samsung Electronics",
+      "manufacturer": "Samsung",
       "st": "urn:dial-multiscreen-org:service:dial:1"
     },
     {

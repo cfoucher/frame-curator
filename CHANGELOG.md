@@ -28,8 +28,8 @@ are in [`docs/local/release.md`](docs/local/release.md).
 - **The Discovered card shows the TV's name** ("Frame Curator: Living Room")
   instead of "Frame Curator" for every TV.
 - **SSDP discovery.** Home Assistant's own SSDP discovery now offers a Frame
-  as a Discovered card (DIAL and MediaRenderer answers from "Samsung
-  Electronics"). The zeroconf (`_samsungmsf._tcp`) discovery stays.
+  as a Discovered card (its DIAL service, manufacturer "Samsung", and its
+  MediaRenderer, manufacturer "Samsung Electronics"). The zeroconf (`_samsungmsf._tcp`) discovery stays.
 
 ### Changed
 

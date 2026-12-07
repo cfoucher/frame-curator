@@ -31,8 +31,8 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 def no_real_ssdp():
     """No test sends a real SSDP M-SEARCH: the TV scan's network seam fails fast.
 
-    The one test of the sender itself calls the original, aimed at a loopback
-    responder.
+    The one test of the sender itself calls the original on a fake datagram
+    endpoint (pytest-socket blocks real sockets), so no packet is sent.
     """
     with patch(
         "custom_components.frame_curator.discovery._async_send_msearch",
