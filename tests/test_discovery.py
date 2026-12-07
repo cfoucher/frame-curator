@@ -364,6 +364,22 @@ async def test_library_setup_skips_a_configured_tv(hass, library_client):
 
 
 @pytest.mark.no_library
+async def test_library_setup_skips_a_tv_configured_under_another_host(hass, library_client):
+    """Same duid, different host: the duid check alone must skip it."""
+    MockConfigEntry(
+        domain=DOMAIN, version=4, unique_id="uuid:B", data={"kind": "frame", "host": "10.0.0.99"}
+    ).add_to_hass(hass)
+    probe = AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))
+    with patch(f"{_DISC}.async_scan_tvs", AsyncMock(return_value=[_FOUND[0]])), patch(
+        f"{_CF}.async_probe_device_info", probe
+    ):
+        assert await hass.config_entries.async_setup(library_client.entry_id)
+        await hass.async_block_till_done()
+    assert _discovery_flows(hass) == []
+    probe.assert_not_awaited()
+
+
+@pytest.mark.no_library
 async def test_scan_failure_still_loads_the_library(hass, library_client, caplog):
     caplog.set_level(logging.DEBUG)
     with patch(f"{_DISC}.async_scan_tvs", AsyncMock(side_effect=RuntimeError("boom"))):
@@ -463,6 +479,50 @@ async def test_zeroconf_and_integration_discovery_of_one_tv_give_one_flow(hass):
     assert second["type"] == FlowResultType.ABORT
     assert second["reason"] == "already_in_progress"
     assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "data"),
+    [
+        (config_entries.SOURCE_ZEROCONF, types.SimpleNamespace(host="10.0.0.2", properties={"fn": "Ignored"})),
+        (config_entries.SOURCE_INTEGRATION_DISCOVERY, {"host": "10.0.0.2"}),
+    ],
+)
+async def test_discovered_card_shows_the_tv_name(hass, source, data):
+    """The Discovered card's title is ``flow_title`` with ``{device}`` = the TV's name."""
+    _add_library(hass)
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):
+        result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": source}, data=data)
+    assert result["step_id"] == "discovery_confirm"
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["title_placeholders"] == {"device": "Bedroom"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        Path("custom_components/frame_curator/strings.json"),
+        Path("custom_components/frame_curator/translations/en.json"),
+        Path("custom_components/frame_curator/translations/de.json"),
+    ],
+)
+def test_flow_title_names_the_device(path):
+    assert json.loads(path.read_text(encoding="utf-8"))["config"]["flow_title"] == "Frame Curator: {device}"
+
+
+def test_every_title_placeholder_is_device():
+    """flow_title has only ``{device}``: a step setting another key would show a raw ``{device}``.
+
+    HA core seeds reauth and reconfigure flows with ``{"name": ...}``; each of
+    those steps replaces it with ``{"device": ...}`` before showing a form.
+    """
+    import re
+
+    source = Path("custom_components/frame_curator/config_flow.py").read_text(encoding="utf-8")
+    assigned = re.findall(r'self\.context\["title_placeholders"\] = (\{[^}]*\})', source)
+    assert assigned
+    assert all(value.startswith('{"device": ') and value.count(":") == 1 for value in assigned)
+    assert "title_placeholders" not in source.replace('self.context["title_placeholders"] = {"device": ', "")
 
 
 async def test_integration_discovery_aborts_for_a_configured_tv(hass):

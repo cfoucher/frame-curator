@@ -5,6 +5,31 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.2.0 (2026-12-07)
+
+### Added
+
+- **Add a frame lists the TVs on your network.** The host field is a dropdown
+  of the Samsung TVs found on the network ("name (model, IP)"); you can still
+  type any IP address or host name. TVs that are already set up are not
+  listed. The TV must be on to be found.
+- **TVs are offered after the library is set up.** Each time the library entry
+  is set up, Frame Curator looks for TVs and offers every one that isn't set up
+  yet as a Discovered card, so a TV heard before the library existed is no
+  longer lost.
+- **The Discovered card shows the TV's name** ("Frame Curator: Living Room")
+  instead of "Frame Curator" for every TV.
+
+### Changed
+
+- Discovery probes now log at debug level instead of info.
+
+### Fixed
+
+- Frames no longer force debug logging on at every setup or when adding a
+  frame. Debug logging follows the frame's "Verbose debug logging" option
+  (Enable detailed debug logging for troubleshooting) only.
+
 ## 3.1.1 (2026-12-07)
 
 ### Changed

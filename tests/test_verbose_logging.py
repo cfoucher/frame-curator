@@ -130,3 +130,19 @@ async def test_failed_frame_setup_restores_the_level(hass, tmp_path, levels):
             await api_init.async_setup_entry(hass, entry)
     assert logging.getLogger(_PARENT).level == logging.WARNING
     assert entry.entry_id not in api_init._VERBOSE_ENTRIES
+
+
+async def test_frame_setup_returning_false_restores_the_level(hass, levels):
+    """Setup that returns False is never unloaded either: verbose must go off."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={"diagnostics_verbose": True})
+    entry.add_to_hass(hass)
+
+    async def _verbose_then_fail(_hass, failed_entry):
+        api_init._set_verbose_logging(failed_entry.entry_id, True)
+        assert logging.getLogger(_PARENT).getEffectiveLevel() == logging.DEBUG
+        return False
+
+    with patch.object(api_init, "_async_setup_frame", side_effect=_verbose_then_fail):
+        assert await api_init.async_setup_entry(hass, entry) is False
+    assert logging.getLogger(_PARENT).level == logging.WARNING
+    assert entry.entry_id not in api_init._VERBOSE_ENTRIES

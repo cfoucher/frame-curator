@@ -30,9 +30,11 @@ _CF = "custom_components.frame_curator.config_flow"
         ),
     ],
 )
-def test_flow_title_does_not_require_runtime_placeholders(path):
+def test_flow_title_uses_only_the_device_placeholder(path):
+    # 3.2.0: "Frame Curator: {device}". The frontend uses flow_title only when
+    # a flow sets title_placeholders, and every step here sets {"device": ...}.
     strings = json.loads(path.read_text(encoding="utf-8"))
-    assert strings["config"]["flow_title"] == "Frame Curator"
+    assert strings["config"]["flow_title"] == "Frame Curator: {device}"
     assert "{" not in strings["config"]["step"]["reconfigure"]["title"]
 
 
@@ -46,7 +48,7 @@ _ALL_STRINGS = [
 @pytest.mark.parametrize("path", _ALL_STRINGS)
 def test_strings_use_the_product_name_and_a_source_error(path):
     strings = json.loads(path.read_text(encoding="utf-8"))
-    assert strings["config"]["flow_title"] == "Frame Curator"
+    assert strings["config"]["flow_title"].startswith("Frame Curator")
     assert "Frame Curator" in strings["config"]["step"]["discovery_confirm"]["description"]
     # The old product name appears only in the 3.0 adoption label (A11 in test_rename.py).
     lines = path.read_text(encoding="utf-8").splitlines()

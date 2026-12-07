@@ -1,6 +1,6 @@
 {
   "config": {
-    "flow_title": "Frame Curator",
+    "flow_title": "Frame Curator: {device}",
     "step": {
       "user": {
         "title": "Frame Curator",
