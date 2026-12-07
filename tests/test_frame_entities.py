@@ -357,6 +357,22 @@ async def test_playlist_sensor_attributes(hass, frame, library):
     writes.assert_not_called()
 
 
+async def test_frame_without_runtime_adds_no_sensors(hass, library_loaded):
+    """No frame runtime, no playlist sensor, and no library gallery in its place."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"host": "frame.local"},
+        unique_id="frame-no-runtime",
+    )
+    entry.add_to_hass(hass)
+    entry.runtime_data = SamsungFrameRuntimeData(client=MagicMock())
+    add_entities = MagicMock()
+
+    await sensor.async_setup_entry(hass, entry, add_entities)
+
+    add_entities.assert_not_called()
+
+
 async def test_sync_sensor_reports_error(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -368,13 +384,15 @@ async def test_sync_sensor_reports_error(hass):
     runtime = MagicMock(spec=LibraryRuntime)
     runtime.sync = MagicMock()
     runtime.sync.status = SyncStatus(None, 0, 0, 0, None)
-    runtime.focus = None  # no smart-crop back-fill: only the sync sensor
+    runtime.focus = None  # no smart-crop back-fill: sync and images sensors only
     entry.runtime_data = runtime
 
     entities = await _entities(sensor, hass, entry)
-    assert len(entities) == 1
-    sync_sensor = entities[0]
-    assert sync_sensor.unique_id == f"{entry.entry_id}_library_sync"
+    assert sorted(e.unique_id for e in entities) == [
+        f"{entry.entry_id}_images",
+        f"{entry.entry_id}_library_sync",
+    ]
+    sync_sensor = _by_suffix(entities, entry, "library_sync")
     assert sync_sensor.device_info["identifiers"] == {(DOMAIN, "library")}
     assert sync_sensor.device_info["name"] == "Frame Curator library"
 

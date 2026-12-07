@@ -1,11 +1,11 @@
-"""Sensors: the frame's playlist and the library sync status."""
+"""Sensors: the frame's playlist; the library's sync status and image count."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity
+from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
@@ -33,7 +33,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up the sensors for a library entry or a frame entry."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
-        entities: list[SensorEntity] = [LibrarySyncSensor(entry, entry.runtime_data)]
+        entities: list[SensorEntity] = [
+            LibrarySyncSensor(entry, entry.runtime_data),
+            LibraryImagesSensor(entry, entry.runtime_data),
+        ]
         if getattr(entry.runtime_data, "focus", None) is not None:
             entities.append(SmartCropSensor(entry, entry.runtime_data.focus))
         async_add_entities(entities)
@@ -42,6 +45,14 @@ async def async_setup_entry(
     frame = entry.runtime_data.frame
     if frame is not None:
         async_add_entities([FramePlaylistSensor(entry, frame)], True)
+
+
+def _library_device_info() -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, LIBRARY_UNIQUE_ID)},
+        name=LIBRARY_DEVICE_NAME,
+    )
+
 
 class FramePlaylistSensor(SensorEntity):
     """The frame's playlist: length, cursor, current item and presence counts."""
@@ -108,10 +119,7 @@ class SmartCropSensor(SensorEntity):
 
     def __init__(self, entry: ConfigEntry, focus: FocusBackfill) -> None:
         self._attr_unique_id = f"{entry.entry_id}_smart_crop"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, LIBRARY_UNIQUE_ID)},
-            name=LIBRARY_DEVICE_NAME,
-        )
+        self._attr_device_info = _library_device_info()
         self._status: FocusStatus = focus.status
 
     @property
@@ -151,10 +159,7 @@ class LibrarySyncSensor(SensorEntity):
 
     def __init__(self, entry: ConfigEntry, runtime) -> None:
         self._attr_unique_id = f"{entry.entry_id}_library_sync"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, LIBRARY_UNIQUE_ID)},
-            name=LIBRARY_DEVICE_NAME,
-        )
+        self._attr_device_info = _library_device_info()
         self._status: SyncStatus = runtime.sync.status
 
     @property
@@ -174,6 +179,40 @@ class LibrarySyncSensor(SensorEntity):
             "pending": status.pending,
             "last_error": status.last_error,
         }
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(self.hass, SIGNAL_SYNC_STATUS, self._on_status)
+        )
+
+    @callback
+    def _on_status(self, status: SyncStatus) -> None:
+        self._status = status
+        self.async_write_ha_state()
+
+
+class LibraryImagesSensor(SensorEntity):
+    """The number of images in the library: Library Sync's ``items`` count."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "images"
+    _attr_icon = "mdi:image-multiple"
+    _attr_native_unit_of_measurement = "images"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_should_poll = False
+
+    def __init__(self, entry: ConfigEntry, runtime) -> None:
+        self._attr_unique_id = f"{entry.entry_id}_images"
+        self._attr_device_info = _library_device_info()
+        self._status: SyncStatus = runtime.sync.status
+
+    @property
+    def native_value(self) -> int | None:
+        status = self._status
+        if status.last_run is None and status.last_error is None:
+            return None  # no sync run yet: no count
+        return status.items
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

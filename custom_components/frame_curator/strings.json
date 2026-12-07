@@ -401,6 +401,9 @@
     "sensor": {
       "playlist": {
         "name": "Playlist"
+      },
+      "images": {
+        "name": "Images"
       }
     }
   }

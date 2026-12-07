@@ -8,15 +8,32 @@ from contextlib import closing
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.components.sensor import SensorStateClass
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.helpers.translation import async_get_translations
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntityPlatform,
+)
 
-from custom_components.frame_curator import async_setup
-from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator import async_setup, sensor
+from custom_components.frame_curator.cache import FrameCache
+from custom_components.frame_curator.const import (
+    CONF_KIND,
+    CONF_ROLE,
+    DOMAIN,
+    KIND_LIBRARY,
+    LIBRARY_UNIQUE_ID,
+    ROLE_CLIENT,
+    ROLE_PRIMARY,
+)
 from custom_components.frame_curator.frame_runtime import FrameRuntime
+from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.sync import LibrarySync
 
 FRAME_PLATFORMS = ["number", "switch", "select", "text", "image", "sensor", "button"]
 
@@ -124,3 +141,105 @@ async def test_frame_entities_use_translation_keys_and_categories(
         assert not hass.services.has_service(DOMAIN, "change_gallery_page")
     finally:
         await frame.async_shutdown()
+
+
+# -- the Images sensor on the library device ---------------------------------
+
+
+def _replica_with(tmp_path, count: int) -> str:
+    path = str(tmp_path / "library_replica.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        ensure_replica_schema(conn)
+        for index in range(count):
+            conn.execute(
+                "INSERT INTO replica (name, tags, processed_at, file_size, revision) "
+                "VALUES (?, '', '2026-01-01', 4, 1)",
+                (f"img{index}.jpg",),
+            )
+    return path
+
+
+async def _library_sensors(hass, tmp_path, role: str, count: int):
+    """A library entry of ``role`` whose sync has run once over ``count`` rows."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        unique_id="library",
+        data={CONF_KIND: KIND_LIBRARY, CONF_ROLE: role},
+    )
+    entry.add_to_hass(hass)
+    share = MagicMock()
+    share.fetch_changes = AsyncMock(return_value=None)  # 304: nothing new
+    sync = LibrarySync(
+        hass, _replica_with(tmp_path, count), share, FrameCache(tmp_path / "cache"), list
+    )
+    runtime = MagicMock(spec=LibraryRuntime)
+    runtime.role = role
+    runtime.sync = sync
+    runtime.focus = None
+    entry.runtime_data = runtime
+
+    add = MagicMock()
+    await sensor.async_setup_entry(hass, entry, add)
+    entities = [e for call in add.call_args_list for e in call.args[0]]
+    return entry, sync, entities
+
+
+def _images(entry, entities):
+    found = [e for e in entities if e.unique_id == f"{entry.entry_id}_images"]
+    assert len(found) == 1, [e.unique_id for e in entities]
+    return found[0]
+
+
+async def _add(hass, entity, entity_id):
+    entity.hass = hass
+    entity.platform = MockEntityPlatform(hass)
+    entity.entity_id = entity_id
+    await entity.async_added_to_hass()
+    entity.async_write_ha_state()
+
+
+async def test_library_images_sensor_reports_library_count(hass, tmp_path):
+    hass.config.language = "en"
+    entry, sync, entities = await _library_sensors(hass, tmp_path, ROLE_PRIMARY, 7)
+    images = _images(entry, entities)
+    sync_sensor = next(
+        e for e in entities if e.unique_id == f"{entry.entry_id}_library_sync"
+    )
+    assert images.translation_key == "images"
+    assert images.entity_category is None
+    assert images.state_class == SensorStateClass.MEASUREMENT
+    assert images.device_info["identifiers"] == {(DOMAIN, LIBRARY_UNIQUE_ID)}
+    assert images.device_info == sync_sensor.device_info
+
+    await _add(hass, images, "sensor.frame_curator_library_images")
+    await _add(hass, sync_sensor, "sensor.frame_curator_library_sync")
+    # No sync run yet: no count to show.
+    assert hass.states.get("sensor.frame_curator_library_images").state == "unknown"
+
+    # A sync run updates it, with the count Library Sync reports.
+    await sync.run()
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.frame_curator_library_images")
+    assert state.state == "7"
+    assert state.attributes["unit_of_measurement"] == "images"
+    key = f"component.{DOMAIN}.entity.sensor.images.name"
+    assert (await async_get_translations(hass, "en", "entity", [DOMAIN]))[key] == "Images"
+    assert (await async_get_translations(hass, "de", "entity", [DOMAIN]))[key] == "Bilder"
+    sync_attrs = hass.states.get("sensor.frame_curator_library_sync").attributes
+    assert sync_attrs["items"] == 7
+    images._call_on_remove_callbacks()
+    sync_sensor._call_on_remove_callbacks()
+
+
+async def test_library_images_sensor_on_client_library(hass, tmp_path):
+    """A client has a replica and a sync too: it shows the replica count."""
+    entry, sync, entities = await _library_sensors(hass, tmp_path, ROLE_CLIENT, 3)
+    images = _images(entry, entities)
+    await _add(hass, images, "sensor.frame_curator_library_images")
+    assert hass.states.get("sensor.frame_curator_library_images").state == "unknown"
+
+    await sync.run()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.frame_curator_library_images").state == "3"
+    images._call_on_remove_callbacks()
