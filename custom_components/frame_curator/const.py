@@ -98,19 +98,8 @@ CONF_SLIDESHOW_INTERVAL = "slideshow_interval"
 CONF_SLIDESHOW_ENABLED = "slideshow_enabled"
 # Preconfigured default so enabling the slideshow is a single tap.
 DEFAULT_SLIDESHOW_INTERVAL = 15
-# Friendly slideshow-interval presets (label -> minutes). The option of
-# record stays CONF_SLIDESHOW_INTERVAL in minutes; the select entity is a
-# view over it.
-SLIDESHOW_INTERVAL_PRESETS: dict[str, int] = {
-    "15 min": 15,
-    "30 min": 30,
-    "1 h": 60,
-    "2 h": 120,
-    "4 h": 240,
-    "6 h": 360,
-    "12 h": 720,
-    "24 h": 1440,
-}
+# The dashboard presets for CONF_SLIDESHOW_INTERVAL (minutes) live in the
+# card's frame-curator-interval-row (INTERVAL_PRESETS in frame-curator-card.js).
 CONF_GEMINI_API_KEY = "gemini_api_key"
 CONF_OPENAI_API_KEY = "openai_api_key"
 CONF_ANTHROPIC_API_KEY = "anthropic_api_key"
