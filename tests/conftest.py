@@ -1,7 +1,7 @@
 """Shared pytest fixtures."""
 import sqlite3
 from contextlib import closing
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -25,6 +25,20 @@ def pytest_configure(config):
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Enable loading of custom integrations in every test."""
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_real_ssdp():
+    """No test sends a real SSDP M-SEARCH: the TV scan's network seam fails fast.
+
+    The one test of the sender itself calls the original on a fake datagram
+    endpoint (pytest-socket blocks real sockets), so no packet is sent.
+    """
+    with patch(
+        "custom_components.frame_curator.discovery._async_send_msearch",
+        AsyncMock(side_effect=RuntimeError("SSDP is disabled in tests")),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)

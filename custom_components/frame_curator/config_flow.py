@@ -96,6 +96,7 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
+from .discovery import FoundTV, async_scan_tvs, ssdp_info_host, unconfigured
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -112,6 +113,43 @@ _LOGGER = logging.getLogger(__name__)
 LIBRARY_TITLE = "Frame Curator library"
 
 DATA_SCHEMA = vol.Schema({vol.Required(CONF_HOST): str, vol.Optional(CONF_NAME, default="Samsung Frame"): str})
+
+
+NOT_A_FRAME_SUFFIX = " — not a Frame"
+
+
+def _tv_label(tv: FoundTV) -> str:
+    """``"<name> (<model>, <host>)"``, or ``"<name> (<host>)"`` when the model is unknown.
+
+    A TV that reports it is not a Frame gets ``NOT_A_FRAME_SUFFIX``; one that
+    does not say (older models) gets no suffix.
+    """
+    label = f"{tv.name} ({tv.model}, {tv.host})" if tv.model else f"{tv.name} ({tv.host})"
+    return label + NOT_A_FRAME_SUFFIX if tv.is_frame is False else label
+
+
+def _frame_rank(tv: FoundTV) -> int:
+    """Frames first, then TVs that do not say, then TVs that are not Frames."""
+    return {True: 0, None: 1, False: 2}[tv.is_frame]
+
+
+def _frame_schema(found: list[FoundTV]) -> vol.Schema:
+    """The Add a frame form: a dropdown of found TVs that also takes a typed host.
+
+    With no TVs found the host is a plain text field. Nothing is hidden:
+    non-Frames are listed last and labelled.
+    """
+    if not found:
+        return DATA_SCHEMA
+    ordered = sorted(found, key=_frame_rank)  # stable: keeps the scan's name order
+    host = SelectSelector(
+        SelectSelectorConfig(
+            options=[SelectOptionDict(value=tv.host, label=_tv_label(tv)) for tv in ordered],
+            custom_value=True,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+    return vol.Schema({vol.Required(CONF_HOST): host, vol.Optional(CONF_NAME, default="Samsung Frame"): str})
 
 
 def _normalize_host(raw: str) -> str:
@@ -249,6 +287,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._encrypted_auth = None
         self._frame_data: dict[str, Any] = {}
         self._frame_candidates: list[adoption.LegacyFrameDb] = []
+        self._found_tvs: list[FoundTV] | None = None
 
     def _legacy_entries_present(self) -> bool:
         """3.0 is a clean install: the 2.x entries (ignored ones too) must go first."""
@@ -359,15 +398,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
-        # Enable verbose logs during flow to capture early diagnostics
-        try:
-            logging.getLogger("custom_components.frame_curator").setLevel(logging.DEBUG)
-            logging.getLogger("frame_curator").setLevel(logging.DEBUG)
-            logging.getLogger(__name__).setLevel(logging.DEBUG)
-            logging.getLogger("samsungtvws").setLevel(logging.INFO)
-            logging.getLogger("samsungtvws.connection").setLevel(logging.WARNING)
-        except Exception:  # noqa: BLE001
-            pass
         _LOGGER.debug("Flow step_frame: user_input=%s", bool(user_input))
         errors: dict[str, str] | None = None
         if user_input is not None:
@@ -401,9 +431,13 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                 self.context["title_placeholders"] = {"device": self._name or self._host}
                 return await self.async_step_pairing()
 
+        # Scan when the form is shown, once per flow: a re-shown form reuses the list.
+        # Ignored TVs are listed: the user opened Add a frame on purpose.
+        if self._found_tvs is None:
+            self._found_tvs = unconfigured(self.hass, await async_scan_tvs(self.hass), include_ignored=True)
         return self.async_show_form(
             step_id="frame",
-            data_schema=DATA_SCHEMA,
+            data_schema=_frame_schema(self._found_tvs),
             errors=errors or {},
         )
 
@@ -619,17 +653,44 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_zeroconf(self, discovery_info):
         """Handle a Samsung TV discovered via zeroconf (_samsungmsf._tcp)."""
+        props = getattr(discovery_info, "properties", {}) or {}
+        raw_host = getattr(discovery_info, "host", "") or ""
+        _LOGGER.debug("Zeroconf discovery: host=%s props=%s", raw_host, props)
+        return await self._async_handle_discovered_host(raw_host, props.get("fn"))
+
+    async def async_step_ssdp(self, discovery_info):
+        """Handle a Samsung TV found by Home Assistant's SSDP discovery (DIAL or MediaRenderer).
+
+        ``discovery_info`` is an ``SsdpServiceInfo``, read by attribute: its
+        module moved between Home Assistant versions.
+        """
+        raw_host = ssdp_info_host(discovery_info) or ""
+        upnp = getattr(discovery_info, "upnp", None) or {}
+        _LOGGER.debug("SSDP discovery: host=%s st=%s", raw_host, getattr(discovery_info, "ssdp_st", None))
+        return await self._async_handle_discovered_host(raw_host, upnp.get("friendlyName"))
+
+    async def async_step_integration_discovery(self, discovery_info: dict[str, Any]):
+        """Handle a TV the library-setup scan found (``{"host": ip}``)."""
+        raw_host = str((discovery_info or {}).get(CONF_HOST) or "")
+        _LOGGER.debug("Integration discovery: host=%s", raw_host)
+        return await self._async_handle_discovered_host(raw_host, None)
+
+    async def _async_handle_discovered_host(self, raw_host: str, fallback_name: str | None):
+        """Probe a discovered host, claim its unique ID, then ask to confirm.
+
+        Shared by SSDP, zeroconf and the library-setup scan: one unique ID (the
+        duid) per TV, so the second source aborts with ``already_in_progress``.
+        The probe is quiet: discovery runs unasked and logs at debug only.
+        """
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
         if library_entry(self.hass) is None:
             return self.async_abort(reason="library_required")
-        host = _normalize_host(getattr(discovery_info, "host", "") or "")
+        host = _normalize_host(raw_host)
         if not host:
             return self.async_abort(reason="cannot_connect")
-        props = getattr(discovery_info, "properties", {}) or {}
-        _LOGGER.debug("Zeroconf discovery: host=%s props=%s", host, props)
 
-        port, info = await async_probe_device_info(host)
+        port, info = await async_probe_device_info(host, quiet=True)
         if not port:
             return self.async_abort(reason="cannot_connect")
         self._host = host
@@ -637,7 +698,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._device_info = info or {}
         dev = self._device_info.get("device", {}) if isinstance(self._device_info, dict) else {}
         self._duid = dev.get("duid") or dev.get("udn") or host
-        self._name = dev.get("name") or props.get("fn") or "Samsung Frame"
+        self._name = dev.get("name") or fallback_name or "Samsung Frame"
 
         await self.async_set_unique_id(self._duid)
         self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})

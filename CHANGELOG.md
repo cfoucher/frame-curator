@@ -5,6 +5,48 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.2.0 (2026-12-07)
+
+### Added
+
+- **Add a frame lists the TVs on your network.** The host field is a dropdown
+  of the Samsung TVs found on the network ("name (model, IP)"); you can still
+  type any IP address or host name. TVs that are already set up are not
+  listed. The TV must be on to be found.
+- **Frames first.** In that dropdown Frames are listed first; a TV that reports
+  it is not a Frame is listed last and marked "— not a Frame". Older TVs that
+  don't say are listed unmarked; nothing is hidden.
+- **Ignored TVs stay available in Add a frame.** A TV you ignored is no longer
+  offered as a Discovered card, but it is still listed when you add a frame.
+  After you remove the ignored entry (Settings → Devices & services → Ignored
+  → Stop ignoring), Home Assistant offers the TV again the next time it
+  announces itself.
+- **TVs are offered after the library is set up.** Each time the library entry
+  is set up, Frame Curator looks for TVs and offers every one that isn't set up
+  yet as a Discovered card, so a TV heard before the library existed is no
+  longer lost.
+- **The Discovered card shows the TV's name** ("Frame Curator: Living Room")
+  instead of "Frame Curator" for every TV.
+- **SSDP discovery.** Home Assistant's own SSDP discovery now offers a Frame
+  as a Discovered card (its DIAL service, manufacturer "Samsung", and its
+  MediaRenderer, manufacturer "Samsung Electronics"). The zeroconf (`_samsungmsf._tcp`) discovery stays.
+
+### Changed
+
+- Discovery probes now log at debug level instead of info.
+- TVs are found by network discovery over SSDP, not mDNS: a Frame announces
+  its mDNS service but never answers the address lookup, while it answers an
+  SSDP search in under 0.1 s. The scan reads Home Assistant's SSDP cache and
+  sends its own search.
+- A network scan takes up to about 4.5 seconds: each TV's probe always gets 3
+  seconds, and scans try port 8001 before 8002 to skip the TLS handshake.
+
+### Fixed
+
+- Frames no longer force debug logging on at every setup or when adding a
+  frame. Debug logging follows the frame's "Verbose debug logging" option
+  (Enable detailed debug logging for troubleshooting) only.
+
 ## 3.1.1 (2026-12-07)
 
 ### Changed

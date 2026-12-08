@@ -21,7 +21,17 @@
   "requirements": [
     "samsungtvws[async,encrypted]>=3.0.5"
   ],
-  "version": "3.1.1",
+  "ssdp": [
+    {
+      "manufacturer": "Samsung",
+      "st": "urn:dial-multiscreen-org:service:dial:1"
+    },
+    {
+      "manufacturer": "Samsung Electronics",
+      "st": "urn:schemas-upnp-org:device:MediaRenderer:1"
+    }
+  ],
+  "version": "3.2.0",
   "zeroconf": [
     "_samsungmsf._tcp.local."
   ]

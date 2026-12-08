@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 from contextlib import closing
@@ -133,6 +134,10 @@ async def test_primary_setup_and_unload(http, hass, tmp_path, cache_root, aiocli
 
     runtime = entry.runtime_data
     assert isinstance(runtime, LibraryRuntime)
+    # The first sync is a background task that async_block_till_done() does
+    # not wait for: wait for the sync's own task(s) only (the primary's
+    # back-fill tasks may run on, so not for every background task).
+    await asyncio.gather(*list(runtime.sync._tasks))
     assert library_runtime(hass) is runtime
     assert runtime.role == ROLE_PRIMARY
     assert runtime.replica_path == hass.config.path("frame_curator", "library_replica.db")
@@ -295,7 +300,9 @@ async def test_client_setup_uses_configured_source(http, hass, cache_root, aiocl
     entry.add_to_hass(hass)
 
     assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
+    # The first sync runs as a background task next to the TV scan-offer:
+    # wait for both, or the sync may not have made its request yet.
+    await hass.async_block_till_done(wait_background_tasks=True)
     runtime = entry.runtime_data
     assert runtime.role == ROLE_CLIENT
     assert runtime.primary is None

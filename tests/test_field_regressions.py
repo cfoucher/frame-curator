@@ -12,7 +12,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.art import SamsungTVArt
 
 from custom_components.frame_curator import (
-    _enable_verbose_logging,
+    _install_log_safety,
     _reload_slideshow_timer,
 )
 from custom_components.frame_curator.api import SamsungFrameClient
@@ -101,7 +101,7 @@ async def test_preview_timeout_does_not_start_another_download(hass):
     'Save token to file: FIELD-SECRET',
 ])
 def test_ha_debug_cannot_reenable_credential_payloads(caplog, logger_name, payload):
-    _enable_verbose_logging()
+    _install_log_safety()
     # Home Assistant's debug-log action can override dependency logger levels.
     with caplog.at_level(logging.DEBUG, logger=logger_name):
         logging.getLogger(logger_name).debug("Processing API response: %s", payload)
@@ -109,7 +109,7 @@ def test_ha_debug_cannot_reenable_credential_payloads(caplog, logger_name, paylo
 
 
 def test_wrapped_tv_exception_is_safe_in_integration_logs(caplog):
-    _enable_verbose_logging()
+    _install_log_safety()
     logger = logging.getLogger("custom_components.frame_curator.api")
     try:
         raise RuntimeError({"token": "EXCEPTION-SECRET"})

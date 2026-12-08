@@ -108,14 +108,18 @@ When a primary is added on a box that ran 2.x, the form also offers to use the e
 
 Add the library first; a frame cannot be added before it.
 
-1. If your TV is on, Home Assistant usually discovers it: look for **Frame Curator** under **Settings → Devices & services** and select **Configure**. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
-2. Enter the TV's IP address and a name (pre-filled when discovered).
+The TV must be on (or in Art Mode) to be found on the network. Frame Curator finds TVs by network discovery (SSDP, the protocol a Frame answers at once): it reads what Home Assistant's SSDP discovery has already seen and also asks the network directly. Home Assistant and the TV must be on the same network segment, because SSDP does not cross routers or most VLANs. Frame Curator's own search goes out on the default network interface only (TTL 1); Home Assistant's SSDP listener covers the other interfaces.
+
+1. If your TV is on, Home Assistant usually discovers it: look for a **Discovered** card titled **Frame Curator: <TV name>** under **Settings → Devices & services** and select **Add** (**Configure** on older Home Assistant versions). Frame Curator also looks for TVs each time the library is set up (at every start), so a TV that was found before the library existed is offered again. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
+2. In **Add a frame**, pick your TV from the dropdown of Samsung TVs found on the network (listed as name, model and IP address), or type its IP address or host name if it isn't listed. Then enter a name (default "Samsung Frame"). Frames are listed first; a TV that reports it is not a Frame is listed last and marked "— not a Frame". TVs that are already set up are not listed, but TVs you ignored are. Looking for TVs takes a few seconds (up to about 4.5) before the form appears.
 3. Follow the prompt on your TV to "Allow" the connection. The TV lists the client as **Frame Curator**.
    - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
 4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
 
 Repeat for every TV. Each frame is its own config entry and device with its own entities; two frames never share a selection.
+
+If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
 If the TV's IP later changes, use **Reconfigure → TV Connection** on the frame to update it (no need to delete and re-add); discovery also updates it automatically.
 
