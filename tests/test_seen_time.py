@@ -1,0 +1,179 @@
+"""Unit tests for the pure seen-time accounting module (seen_time.py)."""
+from custom_components.frame_curator.seen_time import (
+    EXPECT_GRACE_SECONDS,
+    MAX_CREDIT_SECONDS,
+    MIN_SESSION_SECONDS,
+    Poll,
+    SeenTimeAccount,
+)
+
+
+def _on(at: float, content_id: str = "X", fresh: bool = True) -> Poll:
+    return Poll(at=at, fresh=fresh, art_on=True, content_id=content_id)
+
+
+def _off(at: float) -> Poll:
+    return Poll(at=at, fresh=True, art_on=False, content_id=None)
+
+
+def test_constants():
+    assert MIN_SESSION_SECONDS == 300
+    assert MAX_CREDIT_SECONDS == 90
+    assert EXPECT_GRACE_SECONDS == 90
+
+
+def test_on_on_on_accumulates():
+    acct = SeenTimeAccount("X")
+    for at in (0, 30, 60):
+        obs = acct.observe(_on(at))
+        assert obs.manual_pick is None
+    assert acct.seen_seconds == 60
+
+
+def test_stale_breaks_segment():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.observe(_on(30, fresh=False))
+    acct.observe(_on(60))
+    assert acct.seen_seconds == 0
+    acct.observe(_on(90))
+    assert acct.seen_seconds == 30
+
+
+def test_gap_capped():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.observe(_on(600))
+    assert acct.seen_seconds == MAX_CREDIT_SECONDS == 90
+
+
+def test_off_starts_new_session():
+    acct = SeenTimeAccount("X")
+    first = acct.observe(_on(0))
+    assert first.session_started is True
+    assert acct.session_start == 0
+    assert acct.observe(_off(30)).session_started is False
+    third = acct.observe(_on(60))
+    assert third.session_started is True
+    assert acct.session_start == 60
+    # Off span isn't credited.
+    assert acct.seen_seconds == 0
+    assert acct.observe(_on(90)).session_started is False
+    assert acct.session_start == 60
+
+
+def test_stale_poll_starts_new_session_on_next_fresh():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.observe(_on(30, fresh=False))
+    assert acct.observe(_on(60)).session_started is True
+    assert acct.session_start == 60
+
+
+def test_manual_pick_switches_account():
+    acct = SeenTimeAccount("X", seen_seconds=1000.0)
+    acct.observe(_on(0))
+    acct.observe(_on(30))
+    obs = acct.observe(_on(60, "Z"))
+    assert obs.manual_pick == "Z"
+    assert acct.content_id == "Z"
+    assert acct.seen_seconds == 0
+    # Z then counts from the pick onward.
+    assert acct.observe(_on(90, "Z")).manual_pick is None
+    assert acct.seen_seconds == 30
+
+
+def test_expected_display_not_manual():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(70))
+    acct.observe(_on(100))
+    acct.expect("Y", 100)
+    assert acct.content_id == "Y"
+    assert acct.seen_seconds == 0
+    assert acct.observe(_on(110, "X")).manual_pick is None
+    assert acct.content_id == "Y"
+    assert acct.observe(_on(140, "Y")).manual_pick is None
+    assert acct.seen_seconds == 0
+    acct.observe(_on(170, "Y"))
+    assert acct.seen_seconds == 30
+    # Once the expected content showed up, the old one is a manual pick.
+    assert acct.observe(_on(180, "X")).manual_pick == "X"
+
+
+def test_expect_grace_expires():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.expect("Y", 10)
+    assert acct.observe(_on(30, "X")).manual_pick is None
+    assert acct.observe(_on(60, "X")).manual_pick is None
+    obs = acct.observe(_on(10 + EXPECT_GRACE_SECONDS, "X"))
+    assert obs.manual_pick == "X"
+    assert acct.content_id == "X"
+    assert acct.seen_seconds == 0
+
+
+def test_expect_other_content_is_manual():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.expect("Y", 10)
+    assert acct.observe(_on(30, "Z")).manual_pick == "Z"
+    assert acct.content_id == "Z"
+
+
+def test_due_requires_session_minimum():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(1000))
+    assert acct.due(1000 + 299, 1800, True) is False
+    assert acct.due(1000 + 300, 1800, True) is True
+
+
+def test_due_without_session_is_false():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    assert acct.session_start is None
+    assert acct.due(10_000, 1800, True) is False
+
+
+def test_due_reads_interval_argument():
+    acct = SeenTimeAccount("X", seen_seconds=3600.0)
+    acct.start_session(0)
+    assert acct.due(400, 1800, True) is True
+    assert acct.due(400, 7200, True) is False
+
+
+def test_disabled_never_due():
+    acct = SeenTimeAccount("X", seen_seconds=1e9)
+    acct.start_session(0)
+    assert acct.due(1e9, 1, False) is False
+
+
+def test_start_session_sets_start():
+    acct = SeenTimeAccount("X")
+    acct.start_session(42.0)
+    assert acct.session_start == 42.0
+
+
+def test_reset_switches_content():
+    acct = SeenTimeAccount("X", seen_seconds=500.0)
+    acct.observe(_on(0))
+    acct.reset("Y")
+    assert acct.content_id == "Y"
+    assert acct.seen_seconds == 0
+    # A poll still showing X is now a manual pick (reset is not expect).
+    assert acct.observe(_on(30, "X")).manual_pick == "X"
+
+
+def test_restored_account_first_poll_is_session_start():
+    acct = SeenTimeAccount("X", seen_seconds=7000.0)
+    obs = acct.observe(_on(5))
+    assert obs.session_started is True
+    assert obs.manual_pick is None
+    assert acct.seen_seconds == 7000.0
+    acct.observe(_on(35))
+    assert acct.seen_seconds == 7030.0
+
+
+def test_unknown_account_adopts_first_content_as_manual_pick():
+    acct = SeenTimeAccount()
+    obs = acct.observe(_on(0, "X"))
+    assert obs.manual_pick == "X"
+    assert acct.content_id == "X"
