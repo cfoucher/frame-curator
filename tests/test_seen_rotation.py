@@ -495,6 +495,72 @@ async def test_playlist_sensor_shows_seen_and_rotates_in(hass, rig):
     assert attrs["rotates_in_minutes"] is None
 
 
+# -- 3.3.1: the Playlist sensor writes the seen time at most once a minute -------
+
+
+def _playlist_writes(hass, r) -> tuple[str, list]:
+    """Record the Playlist sensor's state writes (each one is a recorder row)."""
+    from homeassistant.const import EVENT_STATE_CHANGED
+
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{r.entry.entry_id}_playlist"
+    )
+    writes: list = []
+
+    def _listen(event) -> None:
+        if event.data.get("entity_id") == entity_id:
+            writes.append(event.data["new_state"])
+
+    r.entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _listen))
+    return entity_id, writes
+
+
+async def test_playlist_sensor_writes_seen_time_at_most_once_a_minute(hass, rig):
+    r = await rig()
+    await r.polls(3)
+    _, writes = _playlist_writes(hass, r)
+    await r.polls(8)  # 4 minutes of Art Mode polls, every 30 s
+    assert 4 <= len(writes) <= 5, [w.attributes["seen_minutes"] for w in writes]
+    # Each write carries the seen time of its own poll.
+    last = writes[-1].attributes
+    assert r.frame.account.seen_seconds == 11 * POLL  # 5.5 minutes seen
+    assert last["seen_minutes"] in (5.0, 5.5), "at most one poll behind"
+    assert last["cursor"] == 0
+    assert last["current"] == "a.jpg"
+    # Counting is unaffected: rotation still happens at 30 minutes seen.
+    await r.polls(60 - 11)
+    assert r.selected() == ["MY_B"]
+
+
+async def test_playlist_sensor_writes_at_once_when_the_picture_changes(hass, rig):
+    r = await rig()
+    await r.polls(2)
+    entity_id, writes = _playlist_writes(hass, r)
+    # Find a poll that wrote: the next one comes 30 s later, inside the minute.
+    for _ in range(4):
+        before = len(writes)
+        await r.poll()
+        if len(writes) > before:
+            break
+    assert writes, "no write in 2 minutes"
+    before = len(writes)
+    await r.poll("MY_X")  # a picture that is not ours: cursor and counts unchanged
+    assert len(writes) == before + 1, "a picture change is written at once"
+    assert hass.states.get(entity_id).attributes["seen_minutes"] == 0.0
+    assert r.frame.account.content_id == "MY_X"
+
+
+async def test_playlist_sensor_writes_at_once_when_rotation_turns_off(hass, rig):
+    r = await rig()
+    entity_id, writes = _playlist_writes(hass, r)
+    await r.polls(20)
+    attrs = hass.states.get(entity_id).attributes
+    assert attrs["seen_minutes"] == 10.0
+    await r.set_options(slideshow_enabled=False)
+    await r.poll()
+    assert hass.states.get(entity_id).attributes["rotates_in_minutes"] is None
+
+
 def _our_warnings(caplog) -> list[str]:
     return [
         record.getMessage()

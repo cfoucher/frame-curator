@@ -5,6 +5,14 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.3.1 (2026-12-07)
+
+### Changed
+
+- The Playlist sensor's seen-time attributes update at most once a minute (and
+  immediately when the picture changes), so Home Assistant's history no longer
+  gains a row every 30 seconds.
+
 ## 3.3.0 (2026-12-07)
 
 Each picture now stays on screen for the time you set, counted only while you
