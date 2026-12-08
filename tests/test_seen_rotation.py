@@ -557,7 +557,11 @@ async def test_playlist_sensor_writes_at_once_when_rotation_turns_off(hass, rig)
     attrs = hass.states.get(entity_id).attributes
     assert attrs["seen_minutes"] == 10.0
     await r.set_options(slideshow_enabled=False)
+    before = len(writes)
     await r.poll()
+    assert len(writes) == before + 1, "Rotation turning off is written at once"
+    assert writes[-1].attributes["rotates_in_minutes"] is None
+    assert writes[-1].attributes["seen_minutes"] == 10.5
     assert hass.states.get(entity_id).attributes["rotates_in_minutes"] is None
 
 
