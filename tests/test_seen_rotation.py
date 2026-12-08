@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import sqlite3
 from contextlib import ExitStack, closing
 from datetime import timedelta
@@ -492,3 +493,107 @@ async def test_playlist_sensor_shows_seen_and_rotates_in(hass, rig):
     attrs = hass.states.get(entity_id).attributes
     assert attrs["seen_minutes"] == 10.5
     assert attrs["rotates_in_minutes"] is None
+
+
+def _our_warnings(caplog) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith(PKG) and record.levelno >= logging.WARNING
+    ]
+
+
+async def test_failing_due_advance_warns_once_per_episode(hass, rig, caplog):
+    """Review fix: automatic retries of a due advance warn once, then log at debug."""
+    r = await rig()
+    caplog.set_level(logging.DEBUG, logger=PKG)
+    r.client.async_select_content.return_value = False  # nothing can be shown
+    await r.polls(59)
+    caplog.clear()
+
+    await r.polls(3)  # due: the advance fails on 3 consecutive polls
+    assert r.client.async_select_content.await_count >= 3
+    assert r.frame.playlist().cursor == 0
+    assert len(_our_warnings(caplog)) == 1, _our_warnings(caplog)
+
+    # The manual paths keep warning, even inside a quiet episode.
+    caplog.clear()
+    await r.frame.next()
+    assert len(_our_warnings(caplog)) == 1, _our_warnings(caplog)
+    assert r.frame.account.content_id == "MY_A"  # Next failed: no reset
+
+    # A success ends the episode ...
+    r.client.async_select_content.return_value = True
+    await r.poll()
+    assert r.frame.playlist().cursor == 1
+    assert r.frame.account.content_id == "MY_B"
+
+    # ... so the next failing episode warns once again.
+    r.client.async_select_content.return_value = False
+    await r.polls(59, "MY_B")
+    caplog.clear()
+    await r.polls(3, "MY_B")
+    assert r.frame.playlist().cursor == 1
+    assert len(_our_warnings(caplog)) == 1, _our_warnings(caplog)
+
+
+async def test_failing_due_advance_warns_again_after_a_reset(hass, rig, caplog):
+    """A manual pick (an account reset) starts a new episode."""
+    r = await rig()
+    caplog.set_level(logging.DEBUG, logger=PKG)
+    r.client.async_select_content.return_value = False
+    await r.polls(60)
+    await r.polls(2)
+    caplog.clear()
+    await r.poll("MY_C")  # picked on the TV: the account resets
+    assert r.frame.account.content_id == "MY_C"
+    await r.polls(59, "MY_C")
+    caplog.clear()
+    await r.polls(2, "MY_C")
+    assert len(_our_warnings(caplog)) == 1, _our_warnings(caplog)
+
+
+async def test_shutdown_with_pending_manual_pick_does_no_db_work_after(hass, rig):
+    """Review fix: shutdown cancels the pick task; the final save still happens."""
+    r = await rig()
+    await r.polls(4)
+    frame = r.frame
+    calls: list[str] = []
+    real_db = frame._db
+
+    async def _spy(func, *args):
+        # Only the pick's own work: the entities stay loaded in this test (the
+        # frame is shut down directly), and the Playlist sensor reads the DB.
+        task = asyncio.current_task()
+        name = task.get_name() if task is not None else ""
+        if "manual pick" in name or "shutdown" in name or func is frame_store.save_seen:
+            calls.append(getattr(func, "__name__", repr(func)))
+        return await real_db(func, *args)
+
+    frame._db = _spy
+    # The pick is still looking up the uploads when the unload comes.
+    gate = asyncio.Event()
+    real_uploaded = frame._uploaded
+
+    async def _slow_uploaded():
+        await gate.wait()
+        return await real_uploaded()
+
+    frame._uploaded = _slow_uploaded
+    await r.poll("MY_C", settle=False)  # schedules the manual pick
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert frame.account.content_id == "MY_C"
+    await frame.async_shutdown()
+    after_shutdown = list(calls)
+    gate.set()
+    await hass.async_block_till_done()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    await hass.async_block_till_done()
+
+    assert calls == after_shutdown, f"DB work after shutdown: {calls[len(after_shutdown):]}"
+    assert "save_seen" in after_shutdown, "the final save happened during shutdown"
+    assert _load_seen(r.db) == ("MY_C", 0.0)
+    assert frame.playlist().cursor == 0
+    assert _shown(r.db) == []

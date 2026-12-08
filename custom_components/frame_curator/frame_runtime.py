@@ -181,6 +181,12 @@ class FrameRuntime:
         self._poll_listeners: list[Callable[[], None]] = []
         self._poll_unsub: CALLBACK_TYPE | None = None
         self._advance_task: asyncio.Task | None = None
+        # Manual picks and debounced saves in flight; shutdown cancels them.
+        self._tasks: set[asyncio.Task] = set()
+        # A due advance failed and warned: retries log at debug until a
+        # display succeeds or the account resets.
+        self._advance_quiet = False
+        self._display_log_level = logging.WARNING
         self._seen_lock = asyncio.Lock()
         self._seen_saved_at: float | None = None
         # The (content ID, seconds) last written; unchanged values are not rewritten.
@@ -330,10 +336,11 @@ class FrameRuntime:
         self._closed = True
         if self._poll_unsub is not None:
             self._poll_unsub()
-        for task in (self._fill_task, self._advance_task):
+        for task in (self._fill_task, self._advance_task, *self._tasks):
             if task is not None and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        # The final save, after every pending pick or save is gone.
         try:
             await self._save_seen()
         except Exception as err:  # noqa: BLE001 - an unload must go on
@@ -500,7 +507,9 @@ class FrameRuntime:
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
             if _tv_gone(err):
                 raise _TvUnreachable(repr(err)) from err
-            _LOGGER.warning("Frame %s: cannot show %s: %r", self.entry.title, name, err)
+            _LOGGER.log(
+                self._display_log_level, "Frame %s: cannot show %s: %r", self.entry.title, name, err
+            )
             return False
         if not uploaded:
             return False
@@ -529,6 +538,7 @@ class FrameRuntime:
                     name in uploaded or await self._cached_path(name, fetch=False) is not None
                 )
                 if available and await self.display(name, fetch=False):
+                    # A success: it ends any quiet episode, so it always warns.
                     _LOGGER.warning(
                         "Frame %s: %s is not available; showing %s instead",
                         self.entry.title,
@@ -537,11 +547,17 @@ class FrameRuntime:
                     )
                     return name
         except _TvUnreachable as err:
-            _LOGGER.warning(
-                "Frame %s: the TV stopped answering while showing art: %s", self.entry.title, err
+            # Automatic seen-time retries log this at debug after the first
+            # warning of their episode (see _advance_seen).
+            _LOGGER.log(
+                self._display_log_level,
+                "Frame %s: the TV stopped answering while showing art: %s",
+                self.entry.title,
+                err,
             )
             return None
-        _LOGGER.warning(
+        _LOGGER.log(
+            self._display_log_level,
             "Frame %s: %s is not available and none of the next %d items is on the TV or cached",
             self.entry.title,
             first,
@@ -697,7 +713,7 @@ class FrameRuntime:
 
     def _due(self, now: float) -> bool:
         enabled, interval = self._rotation()
-        return enabled and self._account.due(now, interval, enabled)
+        return self._account.due(now, interval, enabled)
 
     def seen_status(self) -> tuple[float, float | None]:
         """(seen minutes, estimated minutes until rotation or None when it never rotates)."""
@@ -766,15 +782,15 @@ class FrameRuntime:
         had = self._account.content_id
         observation = self._account.observe(poll)
         if observation.manual_pick is not None:
-            self.hass.async_create_task(
+            # The account reset: a failing advance for it warns afresh.
+            self._advance_quiet = False
+            self._spawn(
                 self._manual_pick(observation.manual_pick, adopt=had is None),
                 f"frame manual pick {self.entry.entry_id}",
             )
         elif self._seen_saved_at is None or now - self._seen_saved_at >= SEEN_SAVE_SECONDS:
             self._seen_saved_at = now
-            self.hass.async_create_task(
-                self._save_seen_logged(), f"frame seen save {self.entry.entry_id}"
-            )
+            self._spawn(self._save_seen_logged(), f"frame seen save {self.entry.entry_id}")
         if self._due(now) and (self._advance_task is None or self._advance_task.done()):
             self._advance_task = self.hass.async_create_task(
                 self._advance_seen(), f"frame seen advance {self.entry.entry_id}"
@@ -792,21 +808,32 @@ class FrameRuntime:
     async def _advance_seen(self) -> None:
         """The picture used its turn: show the next one (a tick).
 
-        A display that fails keeps the account, so the next poll retries.
+        A display that fails keeps the account, so the next poll retries. Each
+        due episode warns once: retries log the display failures at debug
+        until a display succeeds or the account resets (a pick, Next, ...).
         """
         async with self._display_lock:
             # Checked again: Next, a manual pick or an options change may have
             # come first while this waited.
             if self._closed or not self._due(_monotonic()):
                 return
-            result, shown = await self._tick_locked()
+            if self._advance_quiet:
+                self._display_log_level = logging.DEBUG
+            try:
+                result, shown = await self._tick_locked()
+            finally:
+                self._display_log_level = logging.WARNING
             if shown is not None:
                 await self._displayed(shown)
             else:
+                if result == TICK_DONE:
+                    # A display was tried and failed: quiet until the episode ends.
+                    self._advance_quiet = True
                 _LOGGER.debug("Frame %s: rotation due, nothing shown (%s)", self.entry.title, result)
 
     async def _displayed(self, name: str) -> None:
         """The frame just showed ``name``: time it from 0 s and save at once."""
+        self._advance_quiet = False
         content_id = self._shown_cid or (await self._uploaded()).get(name)
         self._shown_cid = None
         if content_id:
@@ -825,6 +852,8 @@ class FrameRuntime:
         timed nothing yet, e.g. a first start), the playlist's current item is
         taken as is: no cursor move, nothing recorded.
         """
+        if self._closed:
+            return
         uploaded = await self._uploaded()
         name = next((n for n, cid in uploaded.items() if cid == content_id), None)
         async with self._display_lock:
@@ -844,6 +873,15 @@ class FrameRuntime:
                     content_id,
                 )
         await self._save_seen_logged()
+
+    @callback
+    def _spawn(self, coro, name: str) -> None:
+        """Run ``coro`` as a task that ``async_shutdown`` cancels."""
+        task = self.hass.async_create_task(coro, name)
+        if task.done():
+            return
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     @callback
     def _notify_poll(self) -> None:
