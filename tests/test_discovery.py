@@ -700,7 +700,10 @@ async def test_library_setup_with_the_tv_on_logs_nothing_above_debug(hass, libra
         sys.modules, _fake_samsungtvws({"10.0.0.2": _info("uuid:B", "Bedroom")})
     ):
         assert await hass.config_entries.async_setup(library_client.entry_id)
-        await hass.async_block_till_done()
+        # The scan is a background task (library_runtime ``_start``): wait for
+        # it, or the assertions can run before it probes and offers the TV.
+        await hass.async_block_till_done(wait_background_tasks=True)
+    # The scan ran and offered the TV: the log check below is not vacuous.
     assert len(_discovery_flows(hass)) == 1
     assert any(r.name == _BRIDGE and "Probe success" in r.getMessage() for r in caplog.records)
     loud = [r for r in caplog.records if r.name in _QUIET_LOGGERS and r.levelno > logging.DEBUG]

@@ -351,7 +351,7 @@ With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the n
 - **The entities are optional.** Rotation keeps working with the frame's media player or Art Mode switch disabled.
 - **Never wakes the TV.** Rotation only acts while the TV is in Art Mode, and never interrupts live TV. If a rotation cannot show the next picture, it logs one warning and retries quietly at each later check.
 
-The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off, the interval is 0 or the playlist is empty). Both change at every check, so they are kept out of the recorder history.
+The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off, the interval is 0 or the playlist is empty). Both change at every check, so they are kept out of the recorder history. Since 3.3.1 the sensor writes them at most once a minute, and at once when the picture, the playlist, the counts or the rule change, so the history does not gain a row every 30 seconds; they can lag the live seen time by up to a minute.
 
 ---
 

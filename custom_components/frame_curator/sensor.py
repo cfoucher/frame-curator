@@ -13,8 +13,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import frame_runtime, roles
 from . import playlist as pl
-from . import roles
 from .const import DOMAIN, KIND_LIBRARY, LIBRARY_UNIQUE_ID
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill, FocusStatus
 from .frame_runtime import FrameRuntime
@@ -24,6 +24,9 @@ from .sync import SIGNAL_SYNC_STATUS, SyncStatus
 _LOGGER = logging.getLogger(__name__)
 
 LIBRARY_DEVICE_NAME = "Frame Curator library"
+
+# 3.3.1: an Art Mode poll writes the Playlist sensor's state at most this often.
+POLL_WRITE_SECONDS = 60.0
 
 
 async def async_setup_entry(
@@ -71,6 +74,8 @@ class FramePlaylistSensor(SensorEntity):
         self._attr_device_info = frame_device_info(entry)
         self._on_tv = 0
         self._cached = 0
+        self._written_key: tuple | None = None
+        self._written_at: float | None = None
 
     @property
     def native_value(self) -> int:
@@ -102,7 +107,8 @@ class FramePlaylistSensor(SensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._frame.async_add_listener(self._refresh))
-        # Every Art Mode poll changes the seen time: write the state, no update.
+        # Every Art Mode poll changes the seen time: write the state (throttled,
+        # see _on_poll), no update.
         self.async_on_remove(self._frame.async_add_poll_listener(self._on_poll))
         # A sync run changes what is cached.
         self.async_on_remove(
@@ -117,10 +123,50 @@ class FramePlaylistSensor(SensorEntity):
     def _on_sync(self, _status: SyncStatus) -> None:
         self._refresh()
 
+    def _write_key(self) -> tuple:
+        """Everything the state shows except the seen time itself."""
+        playlist = self._frame.playlist()
+        _seen, rotates_in = self._frame.seen_status()
+        return (
+            len(playlist.names),
+            playlist.cursor,
+            pl.current(playlist),
+            self._frame.rule(),
+            self._on_tv,
+            self._cached,
+            self._frame.account.content_id,  # the picture on screen
+            rotates_in is None,  # Rotation on or off
+        )
+
+    def _mark_written(self) -> None:
+        self._written_key = self._write_key()
+        self._written_at = frame_runtime._monotonic()
+
+    # Every write path (a poll, a refresh, a sync) restarts the minute.
+    @callback
+    def async_write_ha_state(self) -> None:
+        super().async_write_ha_state()
+        self._mark_written()
+
+    async def async_update_ha_state(self, force_refresh: bool = False) -> None:
+        await super().async_update_ha_state(force_refresh)
+        if self.hass is not None and self.entity_id:
+            self._mark_written()
+
     @callback
     def _on_poll(self) -> None:
-        if self.hass is not None and self.entity_id:
-            self.async_write_ha_state()
+        # 3.3.1: every Art Mode poll changes the seen time. Writing it each
+        # 30 s adds a recorder state row each time, so a poll writes at most
+        # once a minute, and at once when anything else changed.
+        if self.hass is None or not self.entity_id:
+            return
+        if (
+            self._written_at is not None
+            and self._write_key() == self._written_key
+            and frame_runtime._monotonic() - self._written_at < POLL_WRITE_SECONDS
+        ):
+            return
+        self.async_write_ha_state()
 
 
 class SmartCropSensor(SensorEntity):
