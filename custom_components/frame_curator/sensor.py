@@ -77,12 +77,18 @@ class FramePlaylistSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         playlist = self._frame.playlist()
+        # 3.3.0: why a picture is still up. rotates_in_minutes is an estimate
+        # (None while Rotation is off): the seen time still missing, or what
+        # remains of the 5-minute Art Mode session minimum, whichever is longer.
+        seen_minutes, rotates_in = self._frame.seen_status()
         return {
             "cursor": playlist.cursor,
             "current": pl.current(playlist),
             "rule": self._frame.rule(),
             "on_tv_count": self._on_tv,
             "cached_count": self._cached,
+            "seen_minutes": seen_minutes,
+            "rotates_in_minutes": rotates_in,
         }
 
     async def async_update(self) -> None:
@@ -94,6 +100,8 @@ class FramePlaylistSensor(SensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._frame.async_add_listener(self._refresh))
+        # Every Art Mode poll changes the seen time: write the state, no update.
+        self.async_on_remove(self._frame.async_add_poll_listener(self._on_poll))
         # A sync run changes what is cached.
         self.async_on_remove(
             async_dispatcher_connect(self.hass, SIGNAL_SYNC_STATUS, self._on_sync)
@@ -106,6 +114,11 @@ class FramePlaylistSensor(SensorEntity):
     @callback
     def _on_sync(self, _status: SyncStatus) -> None:
         self._refresh()
+
+    @callback
+    def _on_poll(self) -> None:
+        if self.hass is not None and self.entity_id:
+            self.async_write_ha_state()
 
 
 class SmartCropSensor(SensorEntity):

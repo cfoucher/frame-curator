@@ -53,7 +53,7 @@ def _patches(hass, tmp_path):
         patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=_client()),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)),
-        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
+        patch("custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll", MagicMock()),
     )
 
 

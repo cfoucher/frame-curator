@@ -11,10 +11,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.art import SamsungTVArt
 
-from custom_components.frame_curator import (
-    _install_log_safety,
-    _reload_slideshow_timer,
-)
+from custom_components.frame_curator import _install_log_safety
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.number import SamsungFrameSlideshowInterval
@@ -204,18 +201,14 @@ def test_native_sdk_thumbnail_wait_is_bounded_despite_unrelated_events():
     socket.close.assert_called_once()
 
 
-async def test_zero_slideshow_interval_stays_zero_and_stops_timer(hass):
+async def test_zero_slideshow_interval_stays_zero(hass):
+    """0 is stored as 0 (3.3.0: the frame then never advances; see test_seen_rotation)."""
     entry = MockConfigEntry(domain=DOMAIN, options={"slideshow_enabled": True, "slideshow_interval": 5})
     entry.add_to_hass(hass)
-    cancel = MagicMock()
-    entry.runtime_data = SamsungFrameRuntimeData(client=MagicMock(), timer_unsub=cancel)
+    entry.runtime_data = SamsungFrameRuntimeData(client=MagicMock())
     entity = SamsungFrameSlideshowInterval(entry)
     entity.hass = hass
     with patch.object(entity, "async_write_ha_state"):
         await entity.async_set_native_value(0)
-    with patch("homeassistant.helpers.event.async_track_time_interval") as start:
-        await _reload_slideshow_timer(hass, entry)
     assert entity.native_value == 0
-    cancel.assert_called_once()
-    start.assert_not_called()
-    assert entry.runtime_data.timer_unsub is None
+    assert entry.options["slideshow_interval"] == 0

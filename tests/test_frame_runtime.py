@@ -115,7 +115,6 @@ async def frame(hass, tv, library, frame_db):
     entry.add_to_hass(hass)
     runtime = FrameRuntime(hass, entry, tv, library, frame_db, rng=random.Random(0))
     await runtime.async_load()
-    runtime.restart_timer = AsyncMock()
     entry.runtime_data = SamsungFrameRuntimeData(client=tv, frame=runtime)
     yield runtime
     await runtime.async_shutdown()
@@ -160,23 +159,16 @@ async def test_gated_tick_holds_cursor(hass, frame, tv):
     tv.async_upload_image.assert_not_awaited()
 
 
-async def test_unknown_status_still_retries(hass, frame, tv, monkeypatch):
+async def test_unknown_status_holds_the_cursor(hass, frame, tv):
+    """3.3.0: no timer retry; a due rotation simply tries again at the next poll."""
     await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
     tv.async_get_artmode_status.return_value = None
-    scheduled = []
-    monkeypatch.setattr(
-        api_init,
-        "async_call_later",
-        lambda _hass, delay, _cb: scheduled.append(delay) or MagicMock(),
-    )
 
     assert await frame.tick() == TICK_UNKNOWN
-    await api_init._do_slideshow_rotation(hass, frame.entry, tv)
 
-    assert scheduled == [300]
-    assert frame.entry.runtime_data.slideshow_retries == 1
     assert frame.playlist().cursor == 0
     assert _shown(frame) == []
+    tv.async_select_content.assert_not_awaited()
 
 
 async def test_tick_selects_uploaded_without_upload(hass, frame, tv):
@@ -433,7 +425,12 @@ async def test_rule_favorites_uses_this_frames_favourites(hass, frame):
     assert frame.playlist().names == ["a.jpg", "c.jpg"]
 
 
-async def test_next_records_shown_and_restarts_timer(hass, frame, tv):
+def _seen(frame):
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        return frame_store.load_seen(conn)
+
+
+async def test_next_records_shown_and_resets_seen_time(hass, frame, tv):
     await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
     _mark_uploaded(frame, "b.jpg", "MY_B")
     frame.fill_and_trim = AsyncMock()
@@ -443,7 +440,8 @@ async def test_next_records_shown_and_restarts_timer(hass, frame, tv):
 
     assert frame.playlist().cursor == 1
     assert _shown(frame) == ["b.jpg"]
-    frame.restart_timer.assert_awaited_once()
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_B", 0)
+    assert _seen(frame) == ("MY_B", 0.0)
     frame.fill_and_trim.assert_awaited()
 
 
@@ -470,7 +468,7 @@ async def test_previous_uses_back_buffer(hass, frame, tv):
     tv.async_upload_image.assert_not_awaited()
     assert frame.playlist().cursor == 1
     assert _shown(frame) == []
-    frame.restart_timer.assert_awaited_once()
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_B", 0)
 
 
 async def test_show_now_moves_cursor_to_playlist_item(hass, frame, tv, library):
@@ -486,7 +484,7 @@ async def test_show_now_moves_cursor_to_playlist_item(hass, frame, tv, library):
     tv.async_select_content.assert_awaited_once_with("MY_C", "none")
     assert frame.playlist() == Playlist(["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 2)
     assert _shown(frame) == ["c.jpg"]
-    frame.restart_timer.assert_awaited_once()
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_C", 0)
     frame.fill_and_trim.assert_awaited()
     frame.library.sync.request_run.assert_called()
 
@@ -508,20 +506,22 @@ async def test_show_now_outside_playlist_keeps_cursor(hass, frame, tv, library):
     assert tv.async_upload_image.await_args.args[0] == b"D"
     assert frame.playlist() == Playlist(["a.jpg", "b.jpg"], 0)
     assert _shown(frame) == []
-    # A full interval for the item shown now.
-    frame.restart_timer.assert_awaited_once()
+    # A full interval for the item shown now (the upload's new content ID).
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_NEW", 0)
     frame.fill_and_trim.assert_awaited()
 
 
-async def test_show_now_gated_or_failed_does_not_restart_timer(hass, frame, tv, library):
+async def test_show_now_gated_or_failed_keeps_seen_time(hass, frame, tv, library):
     await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    frame.account.reset("MY_A")
+    frame.account.seen_seconds = 120.0
     tv.async_get_artmode_status.return_value = "off"
     assert await frame.show_now("b.jpg") is False
     tv.async_get_artmode_status.return_value = "on"
     # b.jpg is neither on the TV nor cached, and the fetch fails.
     assert await frame.show_now("b.jpg") is False
     assert frame.playlist().cursor == 0
-    frame.restart_timer.assert_not_awaited()
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_A", 120.0)
 
 
 async def test_fill_and_trim_follow_plan(hass, frame, tv, library):
@@ -656,10 +656,6 @@ async def test_frame_setup_loads_playlist_before_registering(hass, tmp_path, lib
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
-        ),
     ):
         assert await api_init.async_setup_entry(hass, entry)
 
@@ -696,10 +692,6 @@ async def test_frame_setup_unregisters_frame_when_id_migration_fails(
             AsyncMock(side_effect=RuntimeError("registry broke")),
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", forward),
-        patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
-        ),
         pytest.raises(RuntimeError, match="registry broke"),
     ):
         await api_init.async_setup_entry(hass, entry)
@@ -985,7 +977,9 @@ async def test_next_on_the_last_item_reshuffles_too(hass, frame, tv):
     await frame.next()
 
     assert frame.playlist() == Playlist(expected.names, 0)
-    frame.restart_timer.assert_awaited_once()
+    first = expected.names[0]
+    assert frame.account.content_id == f"MY_{first[0].upper()}"
+    assert frame.account.seen_seconds == 0
 
 
 async def test_wrap_without_auto_shuffle_keeps_order(hass, frame, tv):

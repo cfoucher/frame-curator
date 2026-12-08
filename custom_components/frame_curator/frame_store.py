@@ -1,7 +1,7 @@
 """Per-frame playlist state stored in the frame DB (``art_library_<entry>.db``).
 
 Tables: ``playlist`` (dense positions), ``frame_state`` (``cursor``, ``rule``,
-``auto_shuffle``),
+``auto_shuffle``, ``seen_content_id``, ``seen_seconds``),
 ``frame_favorite`` and ``shown``. ``art_library`` gains a ``name`` column so
 uploads can be matched to library names (see ``upload_name``).
 Callers own the connection and commit; ``save_playlist`` uses a savepoint so
@@ -10,6 +10,7 @@ the rewrite is atomic whether or not a transaction is already open.
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 from collections.abc import Iterable
@@ -158,6 +159,24 @@ def get_auto_shuffle(conn: sqlite3.Connection) -> bool:
 def set_auto_shuffle(conn: sqlite3.Connection, on: bool) -> None:
     """Store the frame's Auto Shuffle setting."""
     _set_state(conn, "auto_shuffle", "1" if on else "0")
+
+
+def save_seen(conn: sqlite3.Connection, content_id: str | None, seconds: float) -> None:
+    """Store the timed picture and its seen seconds (3.3.0)."""
+    _set_state(conn, "seen_content_id", content_id or "")
+    _set_state(conn, "seen_seconds", repr(float(seconds)))
+
+
+def load_seen(conn: sqlite3.Connection) -> tuple[str | None, float]:
+    """(timed picture or None, seen seconds); unset or unreadable values are (None, 0.0)."""
+    content_id = _state(conn, "seen_content_id") or None
+    try:
+        seconds = float(_state(conn, "seen_seconds") or 0.0)
+    except ValueError:
+        seconds = 0.0
+    if not math.isfinite(seconds) or seconds < 0:
+        seconds = 0.0
+    return content_id, seconds
 
 
 def favorites(conn: sqlite3.Connection) -> set[str]:

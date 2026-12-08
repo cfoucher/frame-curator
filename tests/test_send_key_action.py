@@ -37,8 +37,8 @@ async def send_key_action(hass):
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
     ):
         assert await async_setup_entry(hass, entry)
