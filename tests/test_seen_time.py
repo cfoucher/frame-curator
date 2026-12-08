@@ -162,6 +162,54 @@ def test_reset_switches_content():
     assert acct.observe(_on(30, "X")).manual_pick == "X"
 
 
+def test_reset_clears_pending_expectation():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.expect("Y", 10)
+    acct.reset("Y")
+    # Within the grace, X would have been ignored had reset kept the expectation.
+    obs = acct.observe(_on(30, "X"))
+    assert obs.manual_pick == "X"
+    assert acct.content_id == "X"
+
+
+def test_off_poll_ends_session_so_not_due():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(0))
+    assert acct.due(400, 1800, True) is True
+    acct.observe(_off(400))
+    assert acct.session_start is None
+    assert acct.due(400, 1800, True) is False
+
+
+def test_stale_poll_ends_session_so_not_due():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(0))
+    assert acct.due(400, 1800, True) is True
+    acct.observe(_on(400, fresh=False))
+    assert acct.session_start is None
+    assert acct.due(400, 1800, True) is False
+
+
+def test_art_on_none_breaks_segment():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.observe(Poll(at=30, fresh=True, art_on=None, content_id="X"))
+    assert acct.seen_seconds == 0
+    obs = acct.observe(_on(60))
+    assert obs.session_started is True
+    assert acct.seen_seconds == 0
+
+
+def test_clock_backwards_gives_no_credit():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(100))
+    acct.observe(_on(70))
+    assert acct.seen_seconds == 0
+    acct.observe(_on(100))
+    assert acct.seen_seconds == 30
+
+
 def test_restored_account_first_poll_is_session_start():
     acct = SeenTimeAccount("X", seen_seconds=7000.0)
     obs = acct.observe(_on(5))
