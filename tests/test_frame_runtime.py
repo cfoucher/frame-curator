@@ -445,6 +445,21 @@ async def test_next_records_shown_and_resets_seen_time(hass, frame, tv):
     frame.fill_and_trim.assert_awaited()
 
 
+async def test_tick_times_the_shown_picture_from_zero(hass, frame, tv):
+    """Final review: tick() goes through _displayed like every other display."""
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
+    _mark_uploaded(frame, "b.jpg", "MY_B")
+    frame.fill_and_trim = AsyncMock()
+    frame.account.reset("MY_A")
+    frame.account.seen_seconds = 500.0
+
+    assert await frame.tick() == TICK_DONE
+    await hass.async_block_till_done()
+
+    assert (frame.account.content_id, frame.account.seen_seconds) == ("MY_B", 0)
+    assert _seen(frame) == ("MY_B", 0.0)
+
+
 async def test_next_is_gated_too(hass, frame, tv):
     await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
     tv.async_get_artmode_status.return_value = "off"

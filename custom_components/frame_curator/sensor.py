@@ -62,6 +62,8 @@ class FramePlaylistSensor(SensorEntity):
     _attr_icon = "mdi:playlist-play"
     _attr_native_unit_of_measurement = "items"
     _attr_should_poll = False
+    # 3.3.0: these change at every 30 s poll; keep them out of the recorder.
+    _unrecorded_attributes = frozenset({"seen_minutes", "rotates_in_minutes"})
 
     def __init__(self, entry: SamsungFrameConfigEntry, frame: FrameRuntime) -> None:
         self._frame = frame

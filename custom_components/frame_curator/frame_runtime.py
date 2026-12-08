@@ -192,8 +192,13 @@ class FrameRuntime:
         # The (content ID, seconds) last written; unchanged values are not rewritten.
         self._seen_saved: tuple[str | None, float] | None = None
         self._rotation_on = self._rotation()[0]
-        # The content ID of the last successful ``display``.
+        # The content ID of the last successful ``display`` (until _displayed).
         self._shown_cid: str | None = None
+        # Successful displays so far, and the last one's content ID: a manual
+        # pick of the picture we were just putting up is not one (see
+        # _manual_pick).
+        self._display_count = 0
+        self._last_display_cid: str | None = None
 
     # -- listeners ------------------------------------------------------------
 
@@ -487,7 +492,7 @@ class FrameRuntime:
         if content_id:
             try:
                 if await self.client.async_select_content(content_id, matte):
-                    self._shown_cid = content_id
+                    self._shown_now(content_id)
                     return True
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
@@ -514,7 +519,7 @@ class FrameRuntime:
         if not uploaded:
             return False
         # The client returns the new content ID; anything else is unknown.
-        self._shown_cid = uploaded if isinstance(uploaded, str) else None
+        self._shown_now(uploaded if isinstance(uploaded, str) else None)
         return True
 
     async def _display_from(self, start: Playlist) -> str | None:
@@ -589,9 +594,15 @@ class FrameRuntime:
     # -- display operations ---------------------------------------------------
 
     async def tick(self) -> str:
-        """Advance and show the next item; see the module docstring for gating."""
+        """Advance and show the next item; see the module docstring for gating.
+
+        Like every display, the item shown is timed from 0 s. (The seen-time
+        rotation calls ``_tick_locked`` itself, under its own checks.)
+        """
         async with self._display_lock:
-            result, _shown = await self._tick_locked()
+            result, shown = await self._tick_locked()
+            if shown is not None:
+                await self._displayed(shown)
             return result
 
     async def _tick_locked(self) -> tuple[str, str | None]:
@@ -720,7 +731,8 @@ class FrameRuntime:
         account = self._account
         seen = account.seen_seconds
         enabled, interval = self._rotation()
-        if not enabled:
+        if not enabled or pl.current(self._playlist) is None:
+            # Never rotates: Rotation off, interval <= 0, or nothing to show.
             return round(seen / 60, 1), None
         now = _monotonic()
         start = account.session_start
@@ -772,12 +784,16 @@ class FrameRuntime:
         status = data.get("status")
         art_on = None if status is None else str(status).lower() in _ART_ON
         content_id = data.get("content_id")
+        updated = coordinator.last_update_success
         poll = Poll(
             at=now,
-            # A failed update leaves the old data in place: never fresh.
-            fresh=bool(coordinator.last_update_success and data.get("fresh", False)),
+            # A failed update leaves the old data in place: never fresh. It
+            # means the TV did not answer, which ends the Art Mode session; a
+            # tolerated failure (``fresh: False``) is neutral for it.
+            fresh=bool(updated and data.get("fresh", False)),
             art_on=art_on,
             content_id=str(content_id) if content_id else None,
+            unreachable=not updated,
         )
         had = self._account.content_id
         observation = self._account.observe(poll)
@@ -785,13 +801,19 @@ class FrameRuntime:
             # The account reset: a failing advance for it warns afresh.
             self._advance_quiet = False
             self._spawn(
-                self._manual_pick(observation.manual_pick, adopt=had is None),
+                self._manual_pick(
+                    observation.manual_pick, adopt=had is None, displays=self._display_count
+                ),
                 f"frame manual pick {self.entry.entry_id}",
             )
         elif self._seen_saved_at is None or now - self._seen_saved_at >= SEEN_SAVE_SECONDS:
             self._seen_saved_at = now
             self._spawn(self._save_seen_logged(), f"frame seen save {self.entry.entry_id}")
-        if self._due(now) and (self._advance_task is None or self._advance_task.done()):
+        if (
+            pl.current(self._playlist) is not None
+            and self._due(now)
+            and (self._advance_task is None or self._advance_task.done())
+        ):
             self._advance_task = self.hass.async_create_task(
                 self._advance_seen(), f"frame seen advance {self.entry.entry_id}"
             )
@@ -831,26 +853,43 @@ class FrameRuntime:
                     self._advance_quiet = True
                 _LOGGER.debug("Frame %s: rotation due, nothing shown (%s)", self.entry.title, result)
 
-    async def _displayed(self, name: str) -> None:
-        """The frame just showed ``name``: time it from 0 s and save at once."""
-        self._advance_quiet = False
-        content_id = self._shown_cid or (await self._uploaded()).get(name)
-        self._shown_cid = None
+    @callback
+    def _shown_now(self, content_id: str | None) -> None:
+        """A display just succeeded: time ``content_id`` from 0 s at once.
+
+        Called by ``display`` before any DB write (cursor, history), so a poll
+        that lands meanwhile and shows the new picture is not a manual pick.
+        """
+        self._shown_cid = content_id
+        self._display_count += 1
+        self._last_display_cid = content_id
         if content_id:
             self._account.expect(content_id, _monotonic())
-        else:
-            # Unknown: the next poll's picture is adopted (see _manual_pick).
-            self._account.reset(None)
+
+    async def _displayed(self, name: str) -> None:
+        """The frame showed ``name`` (and wrote its DB state): save the account at once."""
+        self._advance_quiet = False
+        content_id = self._shown_cid
+        self._shown_cid = None
+        if not content_id:
+            content_id = (await self._uploaded()).get(name)
+            if content_id:
+                self._account.expect(content_id, _monotonic())
+            else:
+                # Unknown: the next poll's picture is adopted (see _manual_pick).
+                self._account.reset(None)
         await self._save_seen_logged()
         self._notify_poll()
 
-    async def _manual_pick(self, content_id: str, *, adopt: bool) -> None:
+    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int) -> None:
         """The TV shows ``content_id``, which the frame did not put there.
 
         A playlist item moves the cursor to it, is recorded as shown and gets
-        the fill. Anything else leaves the cursor. With ``adopt`` (the account
-        timed nothing yet, e.g. a first start), the playlist's current item is
-        taken as is: no cursor move, nothing recorded.
+        the fill (``_land_on``). Anything else leaves the cursor. With
+        ``adopt`` (the account timed nothing yet, e.g. a first start), the
+        playlist's current item is taken as is: no cursor move, nothing
+        recorded. ``displays`` is ``_display_count`` when the poll arrived: a
+        display of this same picture since then means the frame put it there.
         """
         if self._closed:
             return
@@ -859,13 +898,15 @@ class FrameRuntime:
         async with self._display_lock:
             if self._closed or self._account.content_id != content_id:
                 return  # superseded meanwhile
+            if self._display_count != displays and self._last_display_cid == content_id:
+                return  # the TV was still switching to our own display
             if adopt and name is not None and name == pl.current(self._playlist):
                 _LOGGER.debug("Frame %s: timing the current item %s", self.entry.title, name)
             elif name is not None and name in self._playlist.names:
                 _LOGGER.info("Frame %s: %s was picked on the TV", self.entry.title, name)
+                # Saving the cursor also requests the fill.
                 await self._land_on(name)
                 await self._record_shown(name)
-                self.request_fill()
             else:
                 _LOGGER.info(
                     "Frame %s: the TV shows %s, which is not in the playlist",
@@ -900,6 +941,10 @@ class FrameRuntime:
                 return
             await self._db(frame_store.save_seen, *value)
             self._seen_saved = value
+
+    async def async_save_seen(self) -> None:
+        """Save the seen time now (Home Assistant is stopping); never raises."""
+        await self._save_seen_logged()
 
     async def _save_seen_logged(self) -> None:
         try:

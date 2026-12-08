@@ -10,7 +10,7 @@ import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -1293,6 +1293,12 @@ async def _async_setup_frame_runtime(
         from .media_player import ensure_art_coordinator
 
         frame.attach_poll(ensure_art_coordinator(hass, entry))
+
+        # HA may stop without unloading the entry: save the seen time then too.
+        async def _save_seen_on_stop(_event) -> None:
+            await frame.async_save_seen()
+
+        entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         library.unregister_frame(entry.entry_id)

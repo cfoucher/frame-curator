@@ -21,8 +21,11 @@ can see it.
   left up for nearly two hours after live TV.
 - **At least 5 minutes per Art Mode session.** Each time Art Mode comes on,
   the picture on screen stays at least 5 minutes, even when its seen time is
-  used up. Seen time left when the TV goes off carries over, for example
-  overnight, and survives a Home Assistant restart.
+  used up. A single failed or stale check doesn't restart it; only the TV
+  going off, leaving Art Mode or becoming unreachable starts a new session.
+  Seen time left when the TV goes off carries over, for example overnight,
+  and survives a Home Assistant restart (it is also saved when Home Assistant
+  stops).
 - **A picture picked on the TV gets one full turn.** Its seen time starts at
   0; then the playlist continues, from after it if it is a playlist item,
   otherwise from where the playlist was. Next, Previous and Show now start a
@@ -38,7 +41,8 @@ can see it.
 
 - **Playlist sensor attributes** `seen_minutes` (the current picture's seen
   time) and `rotates_in_minutes` (estimated minutes until the next rotation;
-  empty while Rotation is off or the interval is 0).
+  empty while Rotation is off, the interval is 0 or the playlist is empty).
+  Both change at every check, so they are not recorded in the history.
 
 ## 3.2.0 (2026-12-07)
 

@@ -343,6 +343,7 @@ With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the n
 
 - **What counts.** Frame Curator checks the TV every 30 seconds. Time counts only between two checks in a row where the TV answered, Art Mode was on, and the TV showed the expected picture. A check that failed, or that only repeated old data because the TV did not answer, counts nothing, and neither does the time around it. Time while the TV is off, asleep or on live TV never counts.
 - **At least 5 minutes per Art Mode session.** Each time Art Mode comes on (after the TV was off, on live TV or unreachable, and after Home Assistant starts), the picture on screen stays at least 5 minutes, even when its seen time is already used up. Turning Rotation on also starts this 5-minute minimum.
+- **A single missed check doesn't restart the minimum.** A check that failed once, or only repeated old data, counts nothing toward seen time, but it doesn't start a new session either. Only the TV going off, leaving Art Mode, or becoming unreachable (two failed checks in a row) starts a new session.
 - **Pictures carry over.** A picture with seen time left when the TV goes off continues when Art Mode comes back, for example overnight, until its time is used up (and at least 5 minutes). The seen time survives a Home Assistant restart.
 - **A picture picked on the TV** (any picture the frame did not put there, including a Samsung artwork or your own photo) gets one full turn: its seen time starts at 0, and after one interval the playlist continues. If the picture is a playlist item, the playlist moves to it and continues with the item after it; otherwise the playlist continues from where it was. Rotation stays on and there is nothing to reset.
 - **Next, Previous and Show now** (the buttons, the card or the actions) show a new picture, which starts a fresh seen-time count.
@@ -350,7 +351,7 @@ With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the n
 - **The entities are optional.** Rotation keeps working with the frame's media player or Art Mode switch disabled.
 - **Never wakes the TV.** Rotation only acts while the TV is in Art Mode, and never interrupts live TV. If a rotation cannot show the next picture, it logs one warning and retries quietly at each later check.
 
-The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off or the interval is 0).
+The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off, the interval is 0 or the playlist is empty). Both change at every check, so they are kept out of the recorder history.
 
 ---
 

@@ -4,6 +4,16 @@ A picture rotates after it has been *seen* for the Rotation interval. Seen
 time is credited only between two consecutive fresh, successful polls that
 both report Art Mode on with the same content, and that content is the timed
 picture. Every time value is monotonic seconds supplied by the caller.
+
+The Art Mode session (for the 5-minute minimum):
+
+* A *live* poll (fresh, Art Mode on) starts a session when none is running.
+* A fresh poll with Art Mode explicitly off, or an *unreachable* poll (the
+  update itself failed), ends the session.
+* Any other poll is neutral for the session: a stale poll (the previous data
+  kept over one tolerated failure) or one whose Art Mode status is unknown.
+  It earns no credit and breaks the segment, so the next live poll earns no
+  credit for the gap, but the session keeps running.
 """
 from __future__ import annotations
 
@@ -16,12 +26,18 @@ EXPECT_GRACE_SECONDS = 90
 
 @dataclass
 class Poll:
-    """One Art Mode coordinator poll result."""
+    """One Art Mode coordinator poll result.
+
+    ``fresh`` is False for data kept over a tolerated failure (stale).
+    ``unreachable`` is True when the update itself failed: the TV did not
+    answer, which ends the Art Mode session.
+    """
 
     at: float
     fresh: bool
     art_on: bool | None
     content_id: str | None
+    unreachable: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,11 +102,14 @@ class SeenTimeAccount:
         self._prev = poll
 
         if not _is_live(poll):
-            # Off, unknown or stale: no credit, and the session ends.
-            self.session_start = None
+            # No credit, and the segment breaks (``_prev`` is not live).
+            if poll.unreachable or (poll.fresh and poll.art_on is False):
+                # The TV did not answer, or Art Mode is off: the session ends.
+                self.session_start = None
+            # Otherwise stale or unknown: neutral, the session keeps running.
             return Observation()
 
-        session_started = not _is_live(prev)
+        session_started = self.session_start is None
         if session_started:
             self.session_start = poll.at
 

@@ -158,8 +158,8 @@ show_now:
   description: >-
     Show one library artwork now; it starts a fresh seen-time count. A
     playlist item becomes the current item, so the next rotation shows the
-    item after it; any other artwork leaves the playlist where it is, and the next
-    fill trims it from the TV once it is no longer shown.
+    item after it; any other artwork leaves the playlist where it is, and the
+    next fill trims it from the TV once it is no longer shown.
   target:
     entity:
       domain: media_player

@@ -196,7 +196,7 @@ async def rig(hass, tmp_path):
     with stack:
         yield _make
         for made in rigs:
-            if made.entry.state.recoverable and made.entry.runtime_data is not None:
+            if made.entry.state.recoverable and getattr(made.entry, "runtime_data", None) is not None:
                 await hass.config_entries.async_unload(made.entry.entry_id)
         await hass.async_block_till_done()
 
@@ -597,3 +597,147 @@ async def test_shutdown_with_pending_manual_pick_does_no_db_work_after(hass, rig
     assert _load_seen(r.db) == ("MY_C", 0.0)
     assert frame.playlist().cursor == 0
     assert _shown(r.db) == []
+
+
+# -- final-review fix wave ------------------------------------------------------
+
+
+async def test_tolerated_failures_every_5_minutes_do_not_hold_a_due_picture(hass, rig):
+    """A stale poll is neutral for the session: it never restarts the minimum."""
+    r = await rig(seen=("MY_A", 1800.0))  # due, once the session is 5 min old
+    advanced_at = None
+    for _ in range(3):
+        for _ in range(8):
+            await r.poll(r.frame.account.content_id)
+        await r.poll(fail=True)  # one dropped socket per 5 minutes, tolerated
+        assert r.coordinator.last_update_success is True
+        await r.poll(r.frame.account.content_id)
+        if advanced_at is None and r.selected():
+            advanced_at = r.clock.now - 10_000.0
+    # Session from the setup poll: stale at +270 s, the live poll at +300 s is due.
+    assert advanced_at == 300
+    assert r.selected() == ["MY_B"]
+
+
+async def test_real_update_failure_ends_the_session(hass, rig):
+    r = await rig(seen=("MY_A", 1800.0))
+    await r.polls(7)  # +210 s
+    await r.poll(fail=True)  # +240 s, tolerated: neutral
+    await r.poll(fail=True)  # +270 s, the update fails: unreachable
+    assert r.coordinator.last_update_success is False
+    await r.poll()  # +300 s: a new session starts here
+    assert r.frame.account.session_start == r.clock.now
+    await r.polls(9)  # +570 s
+    assert r.selected() == []
+    await r.poll()  # +600 s: 5 minutes into the new session
+    assert r.selected() == ["MY_B"]
+
+
+async def test_art_mode_off_ends_the_session_and_the_minimum_reapplies(hass, rig):
+    r = await rig(seen=("MY_A", 1800.0))
+    await r.polls(5)
+    await r.poll(None, "off")
+    await r.poll()  # Art Mode back: a new session
+    start = r.clock.now
+    await r.polls(9)
+    assert r.selected() == []
+    await r.poll()
+    assert r.clock.now - start == 300
+    assert r.selected() == ["MY_B"]
+
+
+def test_playlist_sensor_seen_attributes_are_not_recorded():
+    from custom_components.frame_curator.sensor import FramePlaylistSensor
+
+    assert {"seen_minutes", "rotates_in_minutes"} <= FramePlaylistSensor._unrecorded_attributes
+
+
+async def test_empty_playlist_never_spawns_an_advance(hass, rig):
+    r = await rig(names=(), uploads={}, seen=("MY_A", 7200.0))
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{r.entry.entry_id}_playlist"
+    )
+    with patch.object(type(r.frame), "_advance_seen", autospec=True) as advance:
+        await r.polls(20)
+    advance.assert_not_called()
+    assert r.frame._advance_task is None
+    assert hass.states.get(entity_id).attributes["rotates_in_minutes"] is None
+
+
+def _poll_inside_save_playlist(hass, r, content):
+    """Patch save_playlist so its first call runs one poll showing ``content``."""
+    real = frame_store.save_playlist
+    fired = []
+
+    def _save(conn, playlist):
+        if not fired:
+            fired.append(True)
+            asyncio.run_coroutine_threadsafe(r.poll(content, settle=False), hass.loop).result(5)
+        return real(conn, playlist)
+
+    return patch.object(frame_store, "save_playlist", _save), fired
+
+
+async def test_poll_during_next_db_writes_is_not_a_manual_pick(hass, rig):
+    r = await rig()
+    await r.polls(3)
+    patcher, fired = _poll_inside_save_playlist(hass, r, "MY_B")
+    with patcher:
+        await r.frame.next()
+        await hass.async_block_till_done()
+    assert fired
+    assert r.selected() == ["MY_B"]
+    assert r.frame.playlist().cursor == 1
+    assert _shown(r.db) == ["b.jpg"], "recorded once, not again as a manual pick"
+    assert (r.frame.account.content_id, r.frame.account.seen_seconds) == ("MY_B", 0)
+
+
+async def test_poll_during_previous_db_writes_is_not_a_manual_pick(hass, rig):
+    r = await rig(cursor=1, first="MY_B")
+    await r.polls(3, "MY_B")
+    patcher, fired = _poll_inside_save_playlist(hass, r, "MY_A")
+    with patcher:
+        await r.frame.previous()
+        await hass.async_block_till_done()
+    assert fired
+    assert r.selected() == ["MY_A"]
+    assert r.frame.playlist().cursor == 0
+    assert _shown(r.db) == [], "Previous never records as shown"
+    assert (r.frame.account.content_id, r.frame.account.seen_seconds) == ("MY_A", 0)
+
+
+async def test_seen_time_saved_on_home_assistant_stop(hass, rig):
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    ours: list[dict] = []
+    bus_type = type(hass.bus)  # slotted: patch the class
+    real_listen = bus_type.async_listen
+
+    def _listen(bus, event_type, listener, *args, **kwargs):
+        remove = real_listen(bus, event_type, listener, *args, **kwargs)
+        if event_type != EVENT_HOMEASSISTANT_STOP or not getattr(
+            listener, "__module__", ""
+        ).startswith(PKG):
+            return remove
+        record = {"removed": False}
+        ours.append(record)
+
+        def _remove():
+            record["removed"] = True
+            remove()
+
+        return _remove
+
+    with patch.object(bus_type, "async_listen", _listen):
+        r = await rig()
+    assert len(ours) == 1, "the frame listens for the stop event"
+    await r.polls(3)  # 90 s seen; the debounced save wrote 60 s
+    assert _load_seen(r.db) == ("MY_A", 60.0)
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    assert _load_seen(r.db) == ("MY_A", 90.0)
+
+    await hass.config_entries.async_unload(r.entry.entry_id)
+    await hass.async_block_till_done()
+    assert ours[0]["removed"] is True

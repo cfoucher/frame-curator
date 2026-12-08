@@ -62,12 +62,66 @@ def test_off_starts_new_session():
     assert acct.session_start == 60
 
 
-def test_stale_poll_starts_new_session_on_next_fresh():
+def test_stale_poll_keeps_session_on_next_fresh():
+    """Final review: a stale poll is neutral for the session (no restart)."""
     acct = SeenTimeAccount("X")
     acct.observe(_on(0))
     acct.observe(_on(30, fresh=False))
-    assert acct.observe(_on(60)).session_started is True
-    assert acct.session_start == 60
+    assert acct.observe(_on(60)).session_started is False
+    assert acct.session_start == 0
+
+
+def _unreachable(at: float) -> Poll:
+    return Poll(at=at, fresh=False, art_on=None, content_id=None, unreachable=True)
+
+
+def test_stale_poll_keeps_session_so_due_picture_advances_on_next_live_poll():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(0))
+    acct.observe(_on(270, fresh=False))
+    assert acct.session_start == 0
+    assert acct.due(270, 1800, True) is False  # the session is 270 s old
+    acct.observe(_on(300))
+    assert acct.due(300, 1800, True) is True
+
+
+def test_repeated_stale_polls_do_not_hold_a_due_picture():
+    """A socket drop every 5 minutes must not keep restarting the minimum."""
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    at = 0.0
+    due_at = None
+    for _ in range(4):
+        for _ in range(9):
+            acct.observe(_on(at))
+            if due_at is None and acct.due(at, 1800, True):
+                due_at = at
+            at += 30
+        acct.observe(_on(at, fresh=False))  # one tolerated failure per 5 min
+        at += 30
+    # Stale polls at 270 s, 570 s, ...: the live poll at 300 s is due.
+    assert due_at == MIN_SESSION_SECONDS
+
+
+def test_art_off_ends_session_and_minimum_reapplies():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(0))
+    assert acct.due(300, 1800, True) is True
+    acct.observe(_off(330))
+    assert acct.session_start is None
+    assert acct.observe(_on(360)).session_started is True
+    assert acct.due(360 + 299, 1800, True) is False
+    assert acct.due(360 + 300, 1800, True) is True
+
+
+def test_unreachable_poll_ends_session():
+    acct = SeenTimeAccount("X", seen_seconds=1800.0)
+    acct.observe(_on(0))
+    acct.observe(_unreachable(330))
+    assert acct.session_start is None
+    assert acct.due(330, 1800, True) is False
+    assert acct.observe(_on(360)).session_started is True
+    assert acct.seen_seconds == 1800.0  # no credit across the failure
+    assert acct.due(360 + 300, 1800, True) is True
 
 
 def test_manual_pick_switches_account():
@@ -182,23 +236,27 @@ def test_off_poll_ends_session_so_not_due():
     assert acct.due(400, 1800, True) is False
 
 
-def test_stale_poll_ends_session_so_not_due():
+def test_stale_poll_keeps_session_so_still_due():
     acct = SeenTimeAccount("X", seen_seconds=1800.0)
     acct.observe(_on(0))
     assert acct.due(400, 1800, True) is True
     acct.observe(_on(400, fresh=False))
-    assert acct.session_start is None
-    assert acct.due(400, 1800, True) is False
+    assert acct.session_start == 0
+    assert acct.due(400, 1800, True) is True
 
 
-def test_art_on_none_breaks_segment():
+def test_art_on_none_breaks_segment_but_keeps_session():
     acct = SeenTimeAccount("X")
     acct.observe(_on(0))
     acct.observe(Poll(at=30, fresh=True, art_on=None, content_id="X"))
     assert acct.seen_seconds == 0
+    assert acct.session_start == 0
     obs = acct.observe(_on(60))
-    assert obs.session_started is True
-    assert acct.seen_seconds == 0
+    assert obs.session_started is False
+    assert acct.session_start == 0
+    assert acct.seen_seconds == 0  # no credit for the gap
+    acct.observe(_on(90))
+    assert acct.seen_seconds == 30
 
 
 def test_clock_backwards_gives_no_credit():
