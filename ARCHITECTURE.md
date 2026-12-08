@@ -107,7 +107,7 @@ Three external boundaries dominate the design:
 
 ```
 custom_components/frame_curator/
-├── __init__.py        # Setup, teardown, service & WS-API registration, slideshow timer
+├── __init__.py        # Setup, teardown, service & WS-API registration
 ├── roles.py           # Which entry is the library (kind/role) and which are frames
 ├── library_runtime.py # Library entry runtime: replica, cache, sync, primary duties
 ├── library_db.py      # Authoritative local_art revisions (triggers, tombstones, change sets)
@@ -122,7 +122,8 @@ custom_components/frame_curator/
 ├── frame_store.py     # Per-frame DB tables: playlist, frame_state, frame_favorite, shown
 ├── playlist.py        # Pure playlist operations (recompute, shuffle, move, advance)
 ├── windows.py         # Pure TV / cache window planning around the cursor
-├── frame_runtime.py   # FrameRuntime: tick, Next/Previous, fill, trim, rule
+├── frame_runtime.py   # FrameRuntime: seen-time rotation, Next/Previous, fill, trim, rule
+├── seen_time.py       # Pure seen-time account: credit, manual picks, 5-minute session minimum
 ├── art_mode_on.py     # Art Mode on: wake, wait, verified retries (one sequence per frame)
 ├── crop.py            # Image fit: placement, 3840x2160 render, upload fingerprint
 ├── focus_backfill.py  # Primary: Gemini subject boxes for images tagged before 2.0.4
@@ -597,10 +598,24 @@ unless called with `confirm_bulk_delete: true`.
 
 ### Rotation / Slideshow
 
-- Timer: `_reload_slideshow_timer()` registers `async_track_time_interval`
-  when slideshow is enabled and interval > 0.
-- `_run_slideshow_job()` runs one `FrameRuntime.tick()` (`frame_runtime.py`).
-  A tick advances the frame's playlist and shows that item: select by content
+- Seen time (3.3.0; no fixed timer): at setup the frame runtime creates the
+  Art Mode coordinator (`media_player.ensure_art_coordinator`, a 30 s poll)
+  and listens to it (`FrameRuntime.attach_poll`), so rotation does not depend
+  on the media player or Art Mode switch entities. Each poll's data carries
+  `fresh`; the coordinator's tolerated-failure path returns the old data with
+  `fresh: False`.
+- `seen_time.SeenTimeAccount` (pure, clock injected) credits the time between
+  two consecutive fresh polls that both show Art Mode on with the timed
+  picture (at most 90 s per gap), detects manual picks on the TV, and tracks
+  the Art Mode session start for the 5-minute minimum (`MIN_SESSION_SECONDS`).
+  A display the frame just made is expected for up to 90 s, so the old picture
+  still reported by the TV is not taken for a manual pick.
+- When Rotation is on, the seen time reaches the interval (read from the
+  options at every poll; ≤ 0 never advances) and the session has lasted 5
+  minutes, the listener schedules `_advance_seen`, which runs one tick under
+  the display lock. The account (`seen_content_id`, `seen_seconds` in
+  `frame_state`) is saved at most once a minute, on every reset and on unload.
+- A tick advances the frame's playlist and shows that item: select by content
   ID when uploaded, else upload from the frame cache (fetching the file first),
   else skip forward to the next item on the TV or cached. When the TV answers
   that Art Mode is off the cursor holds; an unanswered read is retried.

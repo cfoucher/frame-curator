@@ -337,6 +337,23 @@ Check from outside your network: a request without a key, or with a revoked key,
 
 ---
 
+## How rotation works
+
+With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the next playlist item after it has been **seen** for the **Rotation interval** (`number.<frame>_rotation_interval`, in minutes). The interval is read at every check, so a change takes effect within about 30 seconds. Since 3.3.0 this is seen time, not a fixed clock.
+
+- **What counts.** Frame Curator checks the TV every 30 seconds. Time counts only between two checks in a row where the TV answered, Art Mode was on, and the TV showed the expected picture. A check that failed, or that only repeated old data because the TV did not answer, counts nothing, and neither does the time around it. Time while the TV is off, asleep or on live TV never counts.
+- **At least 5 minutes per Art Mode session.** Each time Art Mode comes on (after the TV was off, on live TV or unreachable, and after Home Assistant starts), the picture on screen stays at least 5 minutes, even when its seen time is already used up. Turning Rotation on also starts this 5-minute minimum.
+- **Pictures carry over.** A picture with seen time left when the TV goes off continues when Art Mode comes back, for example overnight, until its time is used up (and at least 5 minutes). The seen time survives a Home Assistant restart.
+- **A picture picked on the TV** (any picture the frame did not put there, including a Samsung artwork or your own photo) gets one full turn: its seen time starts at 0, and after one interval the playlist continues. If the picture is a playlist item, the playlist moves to it and continues with the item after it; otherwise the playlist continues from where it was. Rotation stays on and there is nothing to reset.
+- **Next, Previous and Show now** (the buttons, the card or the actions) show a new picture, which starts a fresh seen-time count.
+- **An interval of 0 (or less) never advances.** Rotation off never advances either; the seen time keeps counting in the meantime. If you lower the interval below the time already seen, the picture moves on once its 5-minute minimum is met.
+- **The entities are optional.** Rotation keeps working with the frame's media player or Art Mode switch disabled.
+- **Never wakes the TV.** Rotation only acts while the TV is in Art Mode, and never interrupts live TV. If a rotation cannot show the next picture, it logs one warning and retries quietly at each later check.
+
+The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off or the interval is 0).
+
+---
+
 ## One dashboard per frame
 
 The integration serves its card from `/frame_curator/frame-curator-card.js` and adds it as a Lovelace resource at startup. If it cannot (dashboards in YAML mode), a repair issue gives the one line to add by hand.
@@ -370,7 +387,7 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 **The photo popup.** Select a photo to open it:
 
 - **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the popup was opened from, in its order. A counter such as *12 / 45* shows by the title, and **Escape** closes the popup.
-- **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it and restarts the timer. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
+- **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind any popup does not scroll, and opening one leaves the dashboard where it was.
 
@@ -569,9 +586,9 @@ cannot suppress a required upload. If the image was removed from that TV, it is
 uploaded again automatically.
 
 ### Playlist actions
-Each Frame plays an ordered playlist built from its rotation rule. The
-slideshow timer advances it; when the Frame is off or not in Art Mode the
-playlist holds and nothing is skipped. Artworks are named by their library
+Each Frame plays an ordered playlist built from its rotation rule. Rotation
+advances it by seen time (see [How rotation works](#how-rotation-works)); when
+the Frame is off or not in Art Mode the playlist holds and nothing is skipped. Artworks are named by their library
 file name.
 
 ```yaml
@@ -589,13 +606,13 @@ the end.
 
 | Action | Data | Effect |
 |---|---|---|
-| `playlist_next` | | show the next artwork now; recorded as shown; restarts the timer |
-| `playlist_previous` | | show the previous artwork now; restarts the timer |
+| `playlist_next` | | show the next artwork now; recorded as shown; it starts a fresh seen-time count |
+| `playlist_previous` | | show the previous artwork now; it starts a fresh seen-time count |
 | `playlist_shuffle` | | shuffle once, current artwork first |
 | `playlist_move` | `name`, `index` | move an artwork to a position (0 = top) |
 | `playlist_play_next` | `name` | place an artwork right after the current one |
 | `playlist_move_to_end` | `name` | move an artwork to the end |
-| `show_now` | `name` | show one artwork now and restart the interval; a playlist item becomes the current item (the next tick shows the one after it), any other artwork leaves the playlist where it is |
+| `show_now` | `name` | show one artwork now; it starts a fresh seen-time count; a playlist item becomes the current item (the next rotation shows the one after it), any other artwork leaves the playlist where it is |
 | `trim_tv` | | fill the TV window and trim old uploads now |
 
 An empty rule, or one that matches nothing, leaves the playlist unchanged and
@@ -771,7 +788,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Number entities
 | Entity | Description |
 |---|---|
-| `number.samsung_frame_rotation_interval` | **Rotation interval.** Minutes between playlist advances (0–1440). |
+| `number.samsung_frame_rotation_interval` | **Rotation interval.** Minutes each picture is seen before the playlist advances (0–1440; 0 never advances). See [How rotation works](#how-rotation-works). |
 | `number.samsung_frame_cache_on_tv` | **Cache on TV.** Items uploaded to the TV ahead of the cursor (default 15). |
 | `number.samsung_frame_cache_in_ha` | **Cache in HA.** Further items cached on this Home Assistant (default 15). |
 | `number.samsung_frame_art_mode_brightness` | **Art mode brightness** (0–10). |
@@ -781,7 +798,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Sensors
 | Entity | Description |
 |---|---|
-| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`. |
+| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `seen_minutes` (the current picture's seen time), `rotates_in_minutes` (estimated minutes until the next rotation; empty while Rotation is off or the interval is 0). |
 
 The library entry has one device, *Frame Curator library*:
 
@@ -904,7 +921,7 @@ trigger:
 | The integration stays unavailable and never asks for anything | The TV is most likely showing **"Allow this device?"** and waiting. Home Assistant starts reauthentication for this, so answer the repair under **Settings → Devices & services**; approve the prompt on the panel while the integration is connecting. If no prompt appears, remove Home Assistant from the TV's **Device Connection Manager → Device List** and reload the entry to force a fresh one. |
 | A frame cannot be added | Add the library first (**Add integration → Frame Curator → Add the library**). |
 | Library sync shows `error` | Read its `last_error` attribute. On a client, check the primary URL, the key (it may have been revoked) and the reverse proxy; on the primary, use **Recreate the internal key** if the error is an authentication failure. |
-| The playlist does not advance | The playlist holds while the TV is off or not in Art Mode. Check `switch.<frame>_rotation` and `number.<frame>_rotation_interval`. |
+| The playlist does not advance | Rotation counts seen time: only time in Art Mode counts, and each Art Mode session shows the picture at least 5 minutes. Check `switch.<frame>_rotation`, `number.<frame>_rotation_interval`, and the `seen_minutes` and `rotates_in_minutes` attributes of `sensor.<frame>_playlist`. |
 | TV entities are unavailable after the TV was off | Normal: the frame entry runs without the TV and reconnects within about 90 seconds of the TV waking. Press **Reset TV connection** to retry at once. |
 | A TV call seems stuck, or every TV action times out | Press `button.<frame>_reset_tv_connection`. It aborts the stuck operation, closes the TV connections and frees the TV lock without reloading the integration. |
 | The Art Mode switch is unavailable while the TV sleeps | Set a **TV MAC address** with **Send Wake-on-LAN before turning Art Mode on**, or the power-key fallback, under **Configure → Connection & Power**. Without either, nothing can wake the TV. |

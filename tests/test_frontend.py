@@ -137,7 +137,7 @@ async def test_2x_resource_is_replaced_by_the_new_one(hass):
 
     await async_ensure_card_resource(hass, url)
 
-    assert url == "/frame_curator/frame-curator-card.js?v=3.2.0"
+    assert url == "/frame_curator/frame-curator-card.js?v=3.3.0"
     assert [item["url"] for item in resources.async_items()] == [url]
     assert resources.async_items()[0]["type"] == "module"
 

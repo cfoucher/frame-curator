@@ -5,6 +5,41 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.3.0 (2026-12-07)
+
+Each picture now stays on screen for the time you set, counted only while you
+can see it.
+
+### Changed
+
+- **Rotation now counts how long each picture has actually been on screen.**
+  A picture moves on after it has been seen for the **Rotation interval**,
+  instead of on a fixed clock that started when the integration was set up.
+  Only time while the TV answered, Art Mode was on and the expected picture
+  was shown counts; a failed or stale check counts nothing. You no longer
+  wake to last night's picture for a few minutes, and a picture is no longer
+  left up for nearly two hours after live TV.
+- **At least 5 minutes per Art Mode session.** Each time Art Mode comes on,
+  the picture on screen stays at least 5 minutes, even when its seen time is
+  used up. Seen time left when the TV goes off carries over, for example
+  overnight, and survives a Home Assistant restart.
+- **A picture picked on the TV gets one full turn.** Its seen time starts at
+  0; then the playlist continues, from after it if it is a playlist item,
+  otherwise from where the playlist was. Next, Previous and Show now start a
+  fresh count for the picture they show.
+- The Rotation switch still turns rotation on and off, and the Rotation
+  interval keeps its value; there is nothing to reconfigure. An interval of 0
+  never advances. Rotation also works with the media player or Art Mode
+  switch disabled.
+- A rotation that can't display a picture warns once, then retries quietly at
+  each check.
+
+### Added
+
+- **Playlist sensor attributes** `seen_minutes` (the current picture's seen
+  time) and `rotates_in_minutes` (estimated minutes until the next rotation;
+  empty while Rotation is off or the interval is 0).
+
 ## 3.2.0 (2026-12-07)
 
 ### Added

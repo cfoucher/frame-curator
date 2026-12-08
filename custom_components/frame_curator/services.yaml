@@ -73,8 +73,8 @@ reboot:
 playlist_next:
   name: Next Artwork
   description: >-
-    Move the playlist one step forward and show that artwork now. Counts as a
-    slideshow tick: it is recorded as shown and the interval timer restarts.
+    Move the playlist one step forward and show that artwork now. It is
+    recorded as shown, and the new artwork starts a fresh seen-time count.
     Does nothing while the Frame is not in Art Mode.
   target:
     entity:
@@ -83,8 +83,9 @@ playlist_next:
 playlist_previous:
   name: Previous Artwork
   description: >-
-    Move the playlist one step back and show that artwork now. Restarts the
-    interval timer. Does nothing while the Frame is not in Art Mode.
+    Move the playlist one step back and show that artwork now. The new
+    artwork starts a fresh seen-time count. Does nothing while the Frame is
+    not in Art Mode.
   target:
     entity:
       domain: media_player
@@ -155,9 +156,9 @@ playlist_move_to_end:
 show_now:
   name: Show Now
   description: >-
-    Show one library artwork now and restart the slideshow interval. A
-    playlist item becomes the current item, so the next tick shows the item
-    after it; any other artwork leaves the playlist where it is, and the next
+    Show one library artwork now; it starts a fresh seen-time count. A
+    playlist item becomes the current item, so the next rotation shows the
+    item after it; any other artwork leaves the playlist where it is, and the next
     fill trims it from the TV once it is no longer shown.
   target:
     entity:
