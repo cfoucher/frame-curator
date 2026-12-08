@@ -460,7 +460,13 @@ async def test_no_fixed_timer_registered(hass, rig):
         await r.set_options(slideshow_interval=45)
         await r.set_options(slideshow_enabled=False)
         await r.set_options(slideshow_enabled=True)
-    track.assert_not_called()
+    # HA's own image component registers one on first load; none may be ours.
+    ours = [
+        call
+        for call in track.call_args_list
+        if getattr(call.args[1], "__module__", "").startswith(PKG)
+    ]
+    assert ours == []
     for gone in (
         "_reload_slideshow_timer",
         "_run_slideshow_job",
