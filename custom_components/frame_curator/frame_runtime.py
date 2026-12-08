@@ -5,11 +5,19 @@ DB, keeps the next items uploaded on the TV (``windows.plan_tv``), trims the
 uploads it no longer needs, and reads image files from the local frame cache
 (``cache.FrameCache``), never from the library mount.
 
+* Rotation by seen time (3.3.0): the frame listens to the Art Mode poll and
+  times the picture on screen with a ``seen_time.SeenTimeAccount``. Only
+  fresh polls that show Art Mode on with that picture count. When Rotation
+  is on and the picture has been seen for the Rotation interval (read from
+  the options at every poll), and the Art Mode session is at least
+  ``MIN_SESSION_SECONDS`` old, it advances once (a tick). A picture picked on
+  the TV itself becomes the timed picture; a playlist item also moves the
+  cursor to it. The account is saved in ``frame_state``.
 * A tick, Next and Previous display one item. When Art Mode is not on the
   cursor holds and nothing is recorded as shown.
 * Show now on a playlist item moves the cursor to it (the next tick shows
   the item after it); an item outside the playlist leaves the cursor alone.
-  Next, Previous and Show now restart the slideshow timer.
+  Next, Previous and Show now time the picture they showed from 0 s.
 * Auto Shuffle (a per-frame switch, stored in ``frame_state``): a forward
   step (tick or Next) from the last item reshuffles the whole playlist and
   starts at its first item, which is never the item just shown. Previous
@@ -32,7 +40,9 @@ import asyncio
 import logging
 import random
 import sqlite3
-from collections.abc import Awaitable, Callable, Mapping
+import time
+from collections.abc import Callable, Mapping
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -46,8 +56,11 @@ from . import playlist as pl
 from .api import TvAsleepError
 from .const import (
     CONF_HA_WINDOW,
+    CONF_SLIDESHOW_ENABLED,
+    CONF_SLIDESHOW_INTERVAL,
     CONF_TV_WINDOW,
     DEFAULT_HA_WINDOW,
+    DEFAULT_SLIDESHOW_INTERVAL,
     DEFAULT_TV_WINDOW,
     DOMAIN,
     resolve_matte,
@@ -61,6 +74,7 @@ from .rules import (
     row_matches,
     validate_groups,
 )
+from .seen_time import MIN_SESSION_SECONDS, Poll, SeenTimeAccount
 from .share_client import SourceError
 from .windows import WindowConfig, plan_tv
 
@@ -84,6 +98,14 @@ ERROR_NO_MATCH = "No art matches {rule!r}. Rotation left unchanged."
 # lazily: websocket-client's timeouts and closed connections, and
 # samsungtvws's channel failures.
 _TV_GONE_TYPE_NAMES = frozenset({"WebSocketException", "ConnectionFailure"})
+# The seen-time account is saved at most this often while it counts (and at
+# once on every reset, and on unload).
+SEEN_SAVE_SECONDS = 60
+
+
+def _monotonic() -> float:
+    """The seen-time clock (a seam: tests replace it, not ``time.monotonic``)."""
+    return time.monotonic()
 
 
 class _TvUnreachable(Exception):
@@ -152,10 +174,31 @@ class FrameRuntime:
         self._fill_task: asyncio.Task | None = None
         self._fill_again = False
         self._closed = False
-        # Re-arms the slideshow interval timer; set by the frame entry setup.
-        self.restart_timer: Callable[[], Awaitable[None]] | None = None
         # Entities that follow the playlist, the rule and the TV uploads.
         self._listeners: list[Callable[[], None]] = []
+        # 3.3.0: rotation by seen time (see ``attach_poll``).
+        self._account = SeenTimeAccount()
+        self._poll_listeners: list[Callable[[], None]] = []
+        self._poll_unsub: CALLBACK_TYPE | None = None
+        self._advance_task: asyncio.Task | None = None
+        # Manual picks and debounced saves in flight; shutdown cancels them.
+        self._tasks: set[asyncio.Task] = set()
+        # A due advance failed and warned: retries log at debug until a
+        # display succeeds or the account resets.
+        self._advance_quiet = False
+        self._display_log_level = logging.WARNING
+        self._seen_lock = asyncio.Lock()
+        self._seen_saved_at: float | None = None
+        # The (content ID, seconds) last written; unchanged values are not rewritten.
+        self._seen_saved: tuple[str | None, float] | None = None
+        self._rotation_on = self._rotation()[0]
+        # The content ID of the last successful ``display`` (until _displayed).
+        self._shown_cid: str | None = None
+        # Successful displays so far, and the last one's content ID: a manual
+        # pick of the picture we were just putting up is not one (see
+        # _manual_pick).
+        self._display_count = 0
+        self._last_display_cid: str | None = None
 
     # -- listeners ------------------------------------------------------------
 
@@ -241,15 +284,19 @@ class FrameRuntime:
     async def async_load(self) -> None:
         """Create the frame tables and read the playlist and rule."""
 
-        def _load(conn: sqlite3.Connection) -> tuple[Playlist, str, bool]:
+        def _load(conn: sqlite3.Connection):
             frame_store.ensure_frame_schema(conn)
             return (
                 frame_store.load_playlist(conn),
                 frame_store.get_rule(conn),
                 frame_store.get_auto_shuffle(conn),
+                frame_store.load_seen(conn),
             )
 
-        self._playlist, self._rule, self._auto_shuffle = await self._db(_load)
+        self._playlist, self._rule, self._auto_shuffle, seen = await self._db(_load)
+        # The saved seen time resumes; the first poll starts a new session.
+        self._account = SeenTimeAccount(*seen)
+        self._seen_saved = seen
 
         def _replica_schema() -> None:
             # Once here, not on every crop lookup (the library creates it too).
@@ -290,12 +337,19 @@ class FrameRuntime:
         self._notify()
 
     async def async_shutdown(self) -> None:
-        """Stop background fills; afterwards nothing new starts."""
+        """Stop the poll listener and background work, and save the seen time."""
         self._closed = True
-        task = self._fill_task
-        if task is not None and not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if self._poll_unsub is not None:
+            self._poll_unsub()
+        for task in (self._fill_task, self._advance_task, *self._tasks):
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        # The final save, after every pending pick or save is gone.
+        try:
+            await self._save_seen()
+        except Exception as err:  # noqa: BLE001 - an unload must go on
+            _LOGGER.warning("Frame %s: cannot save the seen time: %s", self.entry.title, err)
 
     # -- the TV ---------------------------------------------------------------
 
@@ -438,6 +492,7 @@ class FrameRuntime:
         if content_id:
             try:
                 if await self.client.async_select_content(content_id, matte):
+                    self._shown_now(content_id)
                     return True
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
@@ -450,17 +505,22 @@ class FrameRuntime:
         if data is None:
             return False
         try:
-            return bool(
-                await self.client.async_upload_image(
-                    data, matte=matte, source_file=str(path), **await self._upload_kwargs(name)
-                )
+            uploaded = await self.client.async_upload_image(
+                data, matte=matte, source_file=str(path), **await self._upload_kwargs(name)
             )
         except Exception as err:  # noqa: BLE001
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
             if _tv_gone(err):
                 raise _TvUnreachable(repr(err)) from err
-            _LOGGER.warning("Frame %s: cannot show %s: %r", self.entry.title, name, err)
+            _LOGGER.log(
+                self._display_log_level, "Frame %s: cannot show %s: %r", self.entry.title, name, err
+            )
             return False
+        if not uploaded:
+            return False
+        # The client returns the new content ID; anything else is unknown.
+        self._shown_now(uploaded if isinstance(uploaded, str) else None)
+        return True
 
     async def _display_from(self, start: Playlist) -> str | None:
         """Show the item at ``start``'s cursor, else the next available one.
@@ -483,6 +543,7 @@ class FrameRuntime:
                     name in uploaded or await self._cached_path(name, fetch=False) is not None
                 )
                 if available and await self.display(name, fetch=False):
+                    # A success: it ends any quiet episode, so it always warns.
                     _LOGGER.warning(
                         "Frame %s: %s is not available; showing %s instead",
                         self.entry.title,
@@ -491,11 +552,17 @@ class FrameRuntime:
                     )
                     return name
         except _TvUnreachable as err:
-            _LOGGER.warning(
-                "Frame %s: the TV stopped answering while showing art: %s", self.entry.title, err
+            # Automatic seen-time retries log this at debug after the first
+            # warning of their episode (see _advance_seen).
+            _LOGGER.log(
+                self._display_log_level,
+                "Frame %s: the TV stopped answering while showing art: %s",
+                self.entry.title,
+                err,
             )
             return None
-        _LOGGER.warning(
+        _LOGGER.log(
+            self._display_log_level,
             "Frame %s: %s is not available and none of the next %d items is on the TV or cached",
             self.entry.title,
             first,
@@ -527,24 +594,37 @@ class FrameRuntime:
     # -- display operations ---------------------------------------------------
 
     async def tick(self) -> str:
-        """Advance and show the next item; see the module docstring for gating."""
-        async with self._display_lock:
-            if pl.current(self._playlist) is None:
-                return TICK_DONE
-            if not self._tv_ready():
-                # Asleep since startup: hold like Art Mode off. A missed tick
-                # does not advance the cursor; the playlist resumes where it was.
-                return TICK_GATED
-            status = await self._art_status()
-            if status is None:
-                return TICK_UNKNOWN
-            if status != "on":
-                _LOGGER.debug("Frame %s: tick held, Art Mode is %s", self.entry.title, status)
-                return TICK_GATED
-            await self._step_forward()
-            return TICK_DONE
+        """Advance and show the next item; see the module docstring for gating.
 
-    async def _step_forward(self) -> None:
+        Like every display, the item shown is timed from 0 s. (The seen-time
+        rotation calls ``_tick_locked`` itself, under its own checks.)
+        """
+        async with self._display_lock:
+            result, shown = await self._tick_locked()
+            if shown is not None:
+                await self._displayed(shown)
+            return result
+
+    async def _tick_locked(self) -> tuple[str, str | None]:
+        """``tick`` under ``_display_lock``: (outcome, the name shown or None)."""
+        if pl.current(self._playlist) is None:
+            return TICK_DONE, None
+        if not self._tv_ready():
+            # Asleep since startup: hold like Art Mode off. A missed tick
+            # does not advance the cursor; the playlist resumes where it was.
+            return TICK_GATED, None
+        # Read again here, not taken from the poll: the poll may be 30 s old
+        # and a tick must never interrupt live TV.
+        status = await self._art_status()
+        if status is None:
+            return TICK_UNKNOWN, None
+        if status != "on":
+            _LOGGER.debug("Frame %s: tick held, Art Mode is %s", self.entry.title, status)
+            return TICK_GATED, None
+        return TICK_DONE, await self._step_forward()
+
+    async def _step_forward(self) -> str | None:
+        """Show the next available item; returns its name, or None when none was shown."""
         before = self._playlist
         start = pl.advance(before)
         # Auto Shuffle: a step that wraps to the start plays a new order. The
@@ -560,6 +640,7 @@ class FrameRuntime:
             # Saving the cursor also requests the fill.
             await self._land_on(shown)
             await self._record_shown(shown)
+        return shown
 
     async def _gate(self, action: str) -> bool:
         """True when Art Mode is on; False (skipped) when it is off.
@@ -578,27 +659,24 @@ class FrameRuntime:
             return False
         return True
 
-    async def _restart_timer(self) -> None:
-        if self.restart_timer is not None:
-            await self.restart_timer()
-
     async def next(self) -> None:
-        """Show the next item now; counts as a tick and restarts the timer."""
+        """Show the next item now; counts as a tick and times it from 0 s."""
         async with self._display_lock:
             if pl.current(self._playlist) is None or not await self._gate("Next"):
                 return
-            await self._step_forward()
-        await self._restart_timer()
+            shown = await self._step_forward()
+            if shown is not None:
+                await self._displayed(shown)
 
     async def previous(self) -> None:
-        """Show the previous item now; not recorded as shown; restarts the timer."""
+        """Show the previous item now; not recorded as shown; timed from 0 s."""
         async with self._display_lock:
             if pl.current(self._playlist) is None or not await self._gate("Previous"):
                 return
             target = pl.current(pl.back(self._playlist))
             if await self._display_one(target):
                 await self._land_on(target)
-        await self._restart_timer()
+                await self._displayed(target)
 
     async def show_now(self, name: str) -> bool:
         """Show one item now and give it a full interval.
@@ -606,7 +684,7 @@ class FrameRuntime:
         A playlist item recentres the rotation: the cursor moves to it, it is
         recorded as shown, and the next tick shows the item after it. An item
         outside the playlist leaves the cursor alone. Either way a successful
-        display restarts the timer.
+        display times it from 0 s.
         """
         async with self._display_lock:
             if not await self._gate("Show now"):
@@ -618,9 +696,261 @@ class FrameRuntime:
                 await self._record_shown(name)
             elif shown:
                 self.request_fill()
-        if shown:
-            await self._restart_timer()
+            if shown:
+                await self._displayed(name)
         return shown
+
+    # -- rotation by seen time (3.3.0) -----------------------------------------
+
+    @property
+    def account(self) -> SeenTimeAccount:
+        """The seen-time account of the picture on screen (read it, do not change it)."""
+        return self._account
+
+    def _rotation(self) -> tuple[bool, float]:
+        """(Rotation on, interval in seconds) from the options, read every time.
+
+        An interval of 0 or less, or one that is not a number, never advances.
+        """
+        options = self.entry.options
+        enabled = bool(options.get(CONF_SLIDESHOW_ENABLED, False))
+        try:
+            seconds = float(options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL)) * 60
+        except (TypeError, ValueError):
+            return False, 0.0
+        if not seconds > 0:
+            return False, seconds
+        return enabled, seconds
+
+    def _due(self, now: float) -> bool:
+        enabled, interval = self._rotation()
+        return self._account.due(now, interval, enabled)
+
+    def seen_status(self) -> tuple[float, float | None]:
+        """(seen minutes, estimated minutes until rotation or None when it never rotates)."""
+        account = self._account
+        seen = account.seen_seconds
+        enabled, interval = self._rotation()
+        if not enabled or pl.current(self._playlist) is None:
+            # Never rotates: Rotation off, interval <= 0, or nothing to show.
+            return round(seen / 60, 1), None
+        now = _monotonic()
+        start = account.session_start
+        session_left = (
+            MIN_SESSION_SECONDS if start is None else max(0.0, MIN_SESSION_SECONDS - (now - start))
+        )
+        left = max(interval - seen, session_left, 0.0)
+        return round(seen / 60, 1), round(left / 60, 1)
+
+    @callback
+    def async_add_poll_listener(self, update: Callable[[], None]) -> CALLBACK_TYPE:
+        """Call ``update`` after every Art Mode poll (the seen time changed)."""
+        self._poll_listeners.append(update)
+
+        @callback
+        def _remove() -> None:
+            if update in self._poll_listeners:
+                self._poll_listeners.remove(update)
+
+        return _remove
+
+    @callback
+    def attach_poll(self, coordinator) -> CALLBACK_TYPE:
+        """Time the picture on screen from the Art Mode coordinator's polls.
+
+        The listener never blocks the update: the advance, a manual pick and
+        the saves run as tasks. Returns an idempotent remove callback.
+        """
+        remove = coordinator.async_add_listener(partial(self._on_poll, coordinator))
+
+        @callback
+        def _detach() -> None:
+            nonlocal remove
+            if remove is not None:
+                remove()
+                remove = None
+            if self._poll_unsub is _detach:
+                self._poll_unsub = None
+
+        self._poll_unsub = _detach
+        return _detach
+
+    @callback
+    def _on_poll(self, coordinator) -> None:
+        if self._closed:
+            return
+        now = _monotonic()
+        data = coordinator.data if isinstance(coordinator.data, Mapping) else {}
+        status = data.get("status")
+        art_on = None if status is None else str(status).lower() in _ART_ON
+        content_id = data.get("content_id")
+        updated = coordinator.last_update_success
+        poll = Poll(
+            at=now,
+            # A failed update leaves the old data in place: never fresh. It
+            # means the TV did not answer, which ends the Art Mode session; a
+            # tolerated failure (``fresh: False``) is neutral for it.
+            fresh=bool(updated and data.get("fresh", False)),
+            art_on=art_on,
+            content_id=str(content_id) if content_id else None,
+            unreachable=not updated,
+        )
+        had = self._account.content_id
+        observation = self._account.observe(poll)
+        if observation.manual_pick is not None:
+            # The account reset: a failing advance for it warns afresh.
+            self._advance_quiet = False
+            self._spawn(
+                self._manual_pick(
+                    observation.manual_pick, adopt=had is None, displays=self._display_count
+                ),
+                f"frame manual pick {self.entry.entry_id}",
+            )
+        elif self._seen_saved_at is None or now - self._seen_saved_at >= SEEN_SAVE_SECONDS:
+            self._seen_saved_at = now
+            self._spawn(self._save_seen_logged(), f"frame seen save {self.entry.entry_id}")
+        if (
+            pl.current(self._playlist) is not None
+            and self._due(now)
+            and (self._advance_task is None or self._advance_task.done())
+        ):
+            self._advance_task = self.hass.async_create_task(
+                self._advance_seen(), f"frame seen advance {self.entry.entry_id}"
+            )
+        self._notify_poll()
+
+    @callback
+    def rotation_options_changed(self) -> None:
+        """Rotation switched on counts as an Art Mode session start."""
+        enabled = self._rotation()[0]
+        if enabled and not self._rotation_on:
+            self._account.start_session(_monotonic())
+        self._rotation_on = enabled
+
+    async def _advance_seen(self) -> None:
+        """The picture used its turn: show the next one (a tick).
+
+        A display that fails keeps the account, so the next poll retries. Each
+        due episode warns once: retries log the display failures at debug
+        until a display succeeds or the account resets (a pick, Next, ...).
+        """
+        async with self._display_lock:
+            # Checked again: Next, a manual pick or an options change may have
+            # come first while this waited.
+            if self._closed or not self._due(_monotonic()):
+                return
+            if self._advance_quiet:
+                self._display_log_level = logging.DEBUG
+            try:
+                result, shown = await self._tick_locked()
+            finally:
+                self._display_log_level = logging.WARNING
+            if shown is not None:
+                await self._displayed(shown)
+            else:
+                if result == TICK_DONE:
+                    # A display was tried and failed: quiet until the episode ends.
+                    self._advance_quiet = True
+                _LOGGER.debug("Frame %s: rotation due, nothing shown (%s)", self.entry.title, result)
+
+    @callback
+    def _shown_now(self, content_id: str | None) -> None:
+        """A display just succeeded: time ``content_id`` from 0 s at once.
+
+        Called by ``display`` before any DB write (cursor, history), so a poll
+        that lands meanwhile and shows the new picture is not a manual pick.
+        """
+        self._shown_cid = content_id
+        self._display_count += 1
+        self._last_display_cid = content_id
+        if content_id:
+            self._account.expect(content_id, _monotonic())
+
+    async def _displayed(self, name: str) -> None:
+        """The frame showed ``name`` (and wrote its DB state): save the account at once."""
+        self._advance_quiet = False
+        content_id = self._shown_cid
+        self._shown_cid = None
+        if not content_id:
+            content_id = (await self._uploaded()).get(name)
+            if content_id:
+                self._account.expect(content_id, _monotonic())
+            else:
+                # Unknown: the next poll's picture is adopted (see _manual_pick).
+                self._account.reset(None)
+        await self._save_seen_logged()
+        self._notify_poll()
+
+    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int) -> None:
+        """The TV shows ``content_id``, which the frame did not put there.
+
+        A playlist item moves the cursor to it, is recorded as shown and gets
+        the fill (``_land_on``). Anything else leaves the cursor. With
+        ``adopt`` (the account timed nothing yet, e.g. a first start), the
+        playlist's current item is taken as is: no cursor move, nothing
+        recorded. ``displays`` is ``_display_count`` when the poll arrived: a
+        display of this same picture since then means the frame put it there.
+        """
+        if self._closed:
+            return
+        uploaded = await self._uploaded()
+        name = next((n for n, cid in uploaded.items() if cid == content_id), None)
+        async with self._display_lock:
+            if self._closed or self._account.content_id != content_id:
+                return  # superseded meanwhile
+            if self._display_count != displays and self._last_display_cid == content_id:
+                return  # the TV was still switching to our own display
+            if adopt and name is not None and name == pl.current(self._playlist):
+                _LOGGER.debug("Frame %s: timing the current item %s", self.entry.title, name)
+            elif name is not None and name in self._playlist.names:
+                _LOGGER.info("Frame %s: %s was picked on the TV", self.entry.title, name)
+                # Saving the cursor also requests the fill.
+                await self._land_on(name)
+                await self._record_shown(name)
+            else:
+                _LOGGER.info(
+                    "Frame %s: the TV shows %s, which is not in the playlist",
+                    self.entry.title,
+                    content_id,
+                )
+        await self._save_seen_logged()
+
+    @callback
+    def _spawn(self, coro, name: str) -> None:
+        """Run ``coro`` as a task that ``async_shutdown`` cancels."""
+        task = self.hass.async_create_task(coro, name)
+        if task.done():
+            return
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    @callback
+    def _notify_poll(self) -> None:
+        for update in list(self._poll_listeners):
+            try:
+                update()
+            except Exception:  # noqa: BLE001 - one entity must not stop the rotation
+                _LOGGER.exception("Frame %s: poll listener failed", self.entry.title)
+
+    async def _save_seen(self) -> None:
+        """Write the account when it changed; saves run in order, the last one wins."""
+        async with self._seen_lock:
+            self._seen_saved_at = _monotonic()
+            value = (self._account.content_id, self._account.seen_seconds)
+            if value == self._seen_saved:
+                return
+            await self._db(frame_store.save_seen, *value)
+            self._seen_saved = value
+
+    async def async_save_seen(self) -> None:
+        """Save the seen time now (Home Assistant is stopping); never raises."""
+        await self._save_seen_logged()
+
+    async def _save_seen_logged(self) -> None:
+        try:
+            await self._save_seen()
+        except Exception as err:  # noqa: BLE001 - the count goes on; the next save retries
+            _LOGGER.warning("Frame %s: cannot save the seen time: %s", self.entry.title, err)
 
     # -- fill and trim --------------------------------------------------------
 

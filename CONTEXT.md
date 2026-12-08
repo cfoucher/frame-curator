@@ -18,7 +18,7 @@ project's domain); the product and display name is **Frame Curator**.
 | **Frame** | One Samsung Frame TV and its config entry, device and entities. |
 | **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`. |
 | **Playlist** | A frame's ordered list of artwork names, built from its rule; the **cursor** marks the current item. The card calls it *Current Rotation*. |
-| **Rotation** | The frame's timed advance through its playlist, every **rotation interval** minutes. Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |
+| **Rotation** | The frame's advance through its playlist: each picture moves on after it has been **seen** (Art Mode on, that picture on screen) for the **rotation interval** minutes, with at least 5 minutes per Art Mode session (3.3.0). Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |
 | **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. Since 3.1 their entities are named **Cache on TV** and **Cache in HA**. |
 | **Fill / Trim** | Uploading the TV window's missing items; deleting tracked uploads the frame no longer needs. |
 | **Artwork name** | The library file name (`<slug>.jpg`), an artwork's identity on every box. |

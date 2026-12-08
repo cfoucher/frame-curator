@@ -70,6 +70,7 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
     assert entry.runtime_data.coordinator.data == {
         "status": "on",
         "content_id": "MY-FRAME",
+        "fresh": True,
     }
     add_entities.assert_called_once()
     entity = add_entities.call_args.args[0][0]
@@ -81,6 +82,7 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
     assert entry.runtime_data.coordinator.data == {
         "status": "on",
         "content_id": "MY-FRAME",
+        "fresh": False,
     }
 
     await entry.runtime_data.coordinator.async_refresh()
@@ -88,6 +90,7 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
     assert entry.runtime_data.coordinator.data == {
         "status": "on",
         "content_id": "MY-RECOVERED",
+        "fresh": True,
     }
 
 
@@ -123,8 +126,8 @@ async def test_setup_migrates_legacy_database_into_entry_owned_database(
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
     ):
         assert await async_setup_entry(hass, entry)
@@ -169,8 +172,8 @@ async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass)
             AsyncMock(return_value=True),
         ),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
     ):
         assert await async_setup_entry(hass, first_entry)
@@ -192,8 +195,8 @@ async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass)
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
     ):
         assert await async_setup_entry(hass, first_entry)
@@ -251,8 +254,8 @@ async def test_targeted_actions_use_only_the_selected_frames_runtime_and_options
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
     ):

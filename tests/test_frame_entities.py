@@ -209,46 +209,37 @@ async def test_window_options_applied_without_reload(hass, frame, library):
     frame.request_fill.assert_called()
 
 
-async def test_window_change_keeps_timer(hass, frame):
-    """An options write that leaves interval and enabled alone keeps the timer."""
+async def test_only_rotation_turning_on_starts_a_session(hass, frame):
+    """3.3.0: an options write starts an Art Mode session only when Rotation turns on."""
     entry = frame.entry
     frame.request_fill = MagicMock()
     hass.config_entries.async_update_entry(
-        entry, options={"slideshow_enabled": True, "slideshow_interval": 15}
+        entry, options={"slideshow_enabled": False, "slideshow_interval": 15}
     )
-    with patch(
-        "homeassistant.helpers.event.async_track_time_interval",
-        side_effect=lambda *_args, **_kwargs: MagicMock(),
-    ) as start:
-        await api_init._reload_slideshow_timer(hass, entry)
-        assert start.call_count == 1
-        timer = entry.runtime_data.timer_unsub
-
+    with patch.object(frame.account, "start_session") as start:
+        await api_init.async_update_options(hass, entry)
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, "tv_window": 5, "ha_window": 7}
         )
         await api_init.async_update_options(hass, entry)
-        assert start.call_count == 1
-        assert entry.runtime_data.timer_unsub is timer
-        timer.assert_not_called()
-
-        # The interval itself changing restarts it.
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, "slideshow_interval": 30}
         )
         await api_init.async_update_options(hass, entry)
-        assert start.call_count == 2
-        timer.assert_called_once()
+        start.assert_not_called()
 
-        # So does disabling the slideshow.
-        new_timer = entry.runtime_data.timer_unsub
         hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "slideshow_enabled": False}
+            entry, options={**entry.options, "slideshow_enabled": True}
         )
         await api_init.async_update_options(hass, entry)
-        new_timer.assert_called_once()
-        assert entry.runtime_data.timer_unsub is None
-    entry.runtime_data.timer_unsub = None
+        start.assert_called_once()
+
+        # Further writes while it stays on start nothing new.
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "slideshow_interval": 45}
+        )
+        await api_init.async_update_options(hass, entry)
+        start.assert_called_once()
 
 
 async def test_removed_entities_absent(hass, frame):
@@ -290,10 +281,6 @@ async def test_frame_setup_removes_superseded_registry_entries(
             return_value=client,
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
-        ),
     ):
         assert await api_init.async_setup_entry(hass, entry)
         # Idempotent: a second pass finds nothing to remove.

@@ -1142,8 +1142,8 @@ async def test_setup_stops_before_tv_connection_when_database_init_fails(hass):
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
         pytest.raises(ConfigEntryNotReady, match="database is read-only"),
@@ -1212,8 +1212,8 @@ async def test_config_entry_owns_and_cleans_up_its_runtime(hass):
             AsyncMock(return_value=True),
         ),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
     ):
@@ -1248,8 +1248,8 @@ async def test_action_rejects_an_unknown_target(hass):
         ),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
         patch(
-            "custom_components.frame_curator._reload_slideshow_timer",
-            AsyncMock(),
+            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
+            MagicMock(),
         ),
         patch("homeassistant.components.websocket_api.async_register_command"),
     ):

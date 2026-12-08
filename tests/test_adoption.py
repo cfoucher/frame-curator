@@ -478,7 +478,6 @@ async def _setup_frame(hass, tmp_path, entry, prepare_seen):
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=_frame_client()),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
         patch("custom_components.frame_curator.async_prepare_entry_database", side_effect=_prepare),
     ):
         return await api_init.async_setup_entry(hass, entry)

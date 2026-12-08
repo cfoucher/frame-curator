@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -102,7 +102,8 @@ def _setup_patches(hass, tmp_path, client):
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=client),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
+        # 3.3.0: was the slideshow timer patch; the timer is gone.
+        nullcontext(),
         patch.object(api_init, "TV_PROBE_SECONDS", 0.05),
         patch.object(api_init, "TV_RECONNECT_DELAYS", (0.01,)),
     )
@@ -425,7 +426,6 @@ async def sleepy(hass, tmp_path, replica):
     entry.add_to_hass(hass)
     frame = FrameRuntime(hass, entry, tv, library, db, rng=random.Random(0))
     await frame.async_load()
-    frame.restart_timer = AsyncMock()
     entry.runtime_data = SamsungFrameRuntimeData(client=tv, frame=frame)
     yield frame
     await frame.async_shutdown()

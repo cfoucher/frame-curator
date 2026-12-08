@@ -187,7 +187,6 @@ async def test_frame_setup_migrates_before_forwarding(hass, tmp_path, library_lo
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=_frame_client()),
         patch.object(hass.config_entries, "async_forward_entry_setups", side_effect=_forward),
-        patch("custom_components.frame_curator._reload_slideshow_timer", AsyncMock()),
     ):
         assert await api_init.async_setup_entry(hass, entry)
 

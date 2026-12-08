@@ -46,9 +46,13 @@ async def async_setup_entry(
 
 
 def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> DataUpdateCoordinator:
-    """The frame's Art Mode poll, shared by the media player and the Art Mode
-    switch (2.1.0). Created by whichever platform sets up first; synchronous,
-    so it is created once."""
+    """The frame's Art Mode poll, shared by the frame runtime (3.3.0: seen-time
+    rotation), the media player and the Art Mode switch (2.1.0). Created at
+    frame setup; synchronous, so it is created once.
+
+    Its data carries ``fresh``: True for an answer from this poll, False for
+    the previous data kept over one tolerated failure (never counted as seen).
+    """
     runtime = entry.runtime_data
     if runtime.coordinator is not None:
         return runtime.coordinator
@@ -61,7 +65,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         if not tv_ready(client):
             # 2.1.0: asleep since startup; the entity is unavailable and the
             # poll makes no TV call until the handshake finishes.
-            return {"status": None, "content_id": None}
+            return {"status": None, "content_id": None, "fresh": True}
         try:
             data = await client.async_get_state()
         except Exception as err:
@@ -73,9 +77,9 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             _LOGGER.debug(
                 "Tolerated poll failure host=%s: %r", client.host, err
             )
-            return coordinator.data
+            return {**coordinator.data, "fresh": False}
         failures = 0
-        return data
+        return {**(data or {}), "fresh": True}
 
     coordinator = create_entry_coordinator(
         hass,

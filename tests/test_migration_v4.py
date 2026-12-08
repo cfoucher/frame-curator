@@ -411,7 +411,6 @@ async def live_box(hass, tmp_path, aioclient_mock):
         patch(f"{PKG}.library_runtime.CACHE_DIR", cache),
         patch(f"{PKG}.CACHE_DIR", cache),
         patch(f"{PKG}.library_runtime.async_backfill", AsyncMock()),
-        patch(f"{PKG}._reload_slideshow_timer", AsyncMock()),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
     ):
         yield entry, library_db, frame_db

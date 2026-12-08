@@ -10,7 +10,7 @@ import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_ENTITY_ID
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -20,7 +20,6 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_call_later
 
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
@@ -31,11 +30,8 @@ from .const import (
     CONF_LIBRARY_DIR,
     CONF_RESIZE_MODE,
     CONF_ROLE,
-    CONF_SLIDESHOW_ENABLED,
-    CONF_SLIDESHOW_INTERVAL,
     DEFAULT_LIBRARY_DIR,
     DEFAULT_RESIZE_MODE,
-    DEFAULT_SLIDESHOW_INTERVAL,
     DOMAIN,
     KIND_LIBRARY,
     ROLE_CLIENT,
@@ -51,7 +47,7 @@ from .file_access import (
     is_local_media_identifier,
     resolve_upload_source,
 )
-from .frame_runtime import TICK_DONE, TICK_UNKNOWN, FrameRuntime, windows_from_options
+from .frame_runtime import FrameRuntime, windows_from_options
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
@@ -113,36 +109,6 @@ MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_REMOTE_REDIRECTS = 5
 MIN_KEY_HOLD_SECONDS = 0.1
 MAX_KEY_HOLD_SECONDS = 30.0
-
-# When a slideshow tick cannot read Art Mode (the TV did not answer), retry
-# the tick later instead of skipping the whole interval. A drop can otherwise
-# leave one piece of art on the Frame for hours.
-SLIDESHOW_RETRY_SECONDS = 300
-SLIDESHOW_MAX_RETRIES = 3
-
-
-def _schedule_slideshow_retry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
-    """Schedule one deferred slideshow tick after an unknown Art Mode read."""
-    runtime = entry.runtime_data
-    if runtime is None:
-        _LOGGER.debug("Slideshow retry skipped: entry already unloaded")
-        return
-    if runtime.slideshow_retries >= SLIDESHOW_MAX_RETRIES:
-        _LOGGER.warning(
-            "Slideshow: giving up after %s retries without an Art Mode answer",
-            SLIDESHOW_MAX_RETRIES,
-        )
-        return
-    runtime.slideshow_retries += 1
-
-    def _retry_tick(_now) -> None:
-        runtime.retry_unsub = None
-        if entry.runtime_data is None:
-            _LOGGER.debug("Slideshow retry skipped: entry unloaded since it was scheduled")
-            return
-        hass.async_create_task(_run_slideshow_job(hass, entry))
-
-    runtime.retry_unsub = async_call_later(hass, SLIDESHOW_RETRY_SECONDS, _retry_tick)
 
 
 def _send_magic_packet(mac: str, broadcast_ips: list[str] | None = None) -> None:
@@ -1291,7 +1257,7 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
 async def _async_setup_frame_runtime(
     hass, entry, client, library, entry_db_path, local_db_path, name_dirs
 ) -> bool:
-    """The TV-independent part of frame setup: runtime, platforms, timer."""
+    """The TV-independent part of frame setup: runtime, Art Mode poll, platforms."""
     if entry.data.get(migration.CONF_MIGRATE_FRAME_DATA):
         # Once, before the playlist loads: the v3 selection becomes the playlist.
         # The on-screen item is only a cursor hint; it is not asked while asleep.
@@ -1314,7 +1280,6 @@ async def _async_setup_frame_runtime(
     except Exception as err:  # noqa: BLE001
         await client.async_disconnect()
         raise ConfigEntryNotReady(f"Frame playlist could not be loaded: {err}") from err
-    frame.restart_timer = partial(_reload_slideshow_timer, hass, entry)
     entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame)
     library.register_frame(entry.entry_id, frame)
     try:
@@ -1322,8 +1287,19 @@ async def _async_setup_frame_runtime(
         # 3.1, once: entity IDs follow the new names before the platforms add
         # them. Inside the try: a failure must not leave the frame registered.
         await async_migrate_entity_ids(hass, entry)
+        # 3.3.0: rotation counts seen time from the Art Mode poll. The frame
+        # owns the poll and listens before the platforms start, so the first
+        # refresh is counted and the rotation works with the entities disabled.
+        from .media_player import ensure_art_coordinator
+
+        frame.attach_poll(ensure_art_coordinator(hass, entry))
+
+        # HA may stop without unloading the entry: save the seen time then too.
+        async def _save_seen_on_stop(_event) -> None:
+            await frame.async_save_seen()
+
+        entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        await _reload_slideshow_timer(hass, entry)
     except Exception:
         library.unregister_frame(entry.entry_id)
         try:
@@ -1363,83 +1339,13 @@ async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEnt
     if runtime.frame is not None:
         runtime.frame.apply_windows(windows_from_options(entry.options))
 
-    # Restart the slideshow timer only when its settings changed: any other
-    # option write (windows, matte, ...) must not push the next tick back.
-    if _timer_settings(entry) != runtime.timer_settings:
-        await _reload_slideshow_timer(hass, entry)
+    # 3.3.0: rotation reads the interval and Rotation on/off at every poll;
+    # only switching Rotation on needs telling (it starts a session).
+    if runtime.frame is not None:
+        runtime.frame.rotation_options_changed()
 
     # We do NOT request a config entry reload, which prevents the "unavailable" blip.
     # Note: If you add options that require restart (like mac address), handle them here.
-
-
-def _timer_settings(entry: SamsungFrameConfigEntry) -> tuple:
-    """The options the slideshow timer depends on: (interval, enabled)."""
-    return (
-        entry.options.get(CONF_SLIDESHOW_INTERVAL, DEFAULT_SLIDESHOW_INTERVAL),
-        entry.options.get(CONF_SLIDESHOW_ENABLED, False),
-    )
-
-
-async def _reload_slideshow_timer(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
-    """Start or stop the slideshow timer based on options."""
-    runtime = entry.runtime_data
-    if runtime is None:
-        return
-
-    # Cancel existing timer if any
-    if runtime.timer_unsub:
-        runtime.timer_unsub()
-        runtime.timer_unsub = None
-
-    interval, enabled = runtime.timer_settings = _timer_settings(entry)
-
-    if interval > 0 and enabled:
-        _LOGGER.info("Starting slideshow timer for %s every %s minutes", entry.title, interval)
-        from datetime import timedelta
-
-        from homeassistant.helpers.event import async_track_time_interval
-
-        async def _tick(now):
-            await _run_slideshow_job(hass, entry)
-
-        runtime.timer_unsub = async_track_time_interval(hass, _tick, timedelta(minutes=interval))
-
-
-async def _run_slideshow_job(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
-    """Advance this frame's playlist once, unless a tick is still running."""
-    runtime = entry.runtime_data
-    client = runtime.client
-
-    # Skip this tick if the previous slideshow upload is still running. Uploading
-    # over a slow Frame connection can take longer than an aggressive interval,
-    # and without this guard ticks would pile up and overwhelm the TV.
-    if runtime.slideshow_running:
-        _LOGGER.debug("Slideshow skipped: previous rotation still in progress")
-        return
-    runtime.slideshow_running = True
-    try:
-        await _do_slideshow_rotation(hass, entry, client)
-    finally:
-        runtime.slideshow_running = False
-
-
-async def _do_slideshow_rotation(hass: HomeAssistant, entry: ConfigEntry, client) -> None:
-    """Perform a single playlist tick (guarded by ``_run_slideshow_job``)."""
-    # Capture runtime once, before any await: an unload during the Art Mode
-    # read must not bring the runtime back from the dead to reset the counter.
-    runtime = entry.runtime_data
-    if runtime is None or runtime.frame is None:
-        return
-    # A tick never interrupts live TV or wakes a powered-off TV: when Art Mode
-    # is not on the cursor holds. An unknown status (None) means the TV did
-    # not answer: retry, so one unanswered read does not skip the interval.
-    result = await runtime.frame.tick()
-    if result == TICK_UNKNOWN:
-        _LOGGER.debug("Slideshow tick deferred: Art Mode status unknown")
-        _schedule_slideshow_retry(hass, entry)
-        return
-    if result == TICK_DONE:
-        runtime.slideshow_retries = 0
 
 
 async def _async_reset_tv(client, *, close: bool) -> None:
@@ -1464,12 +1370,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     _set_verbose_logging(entry.entry_id, False)
 
     runtime = entry.runtime_data
-    if runtime.timer_unsub:
-        runtime.timer_unsub()
-        runtime.timer_unsub = None
-    if runtime.retry_unsub:
-        runtime.retry_unsub()
-        runtime.retry_unsub = None
     if runtime.stop_tv_connect:
         runtime.stop_tv_connect()
     # A stuck TV worker must not hang the unload (or a reload): abort every

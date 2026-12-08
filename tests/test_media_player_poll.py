@@ -63,12 +63,15 @@ async def test_first_failed_poll_keeps_previous_data(hass):
 
     await async_setup_media_player(hass, entry, add_entities)
     coordinator = entry.runtime_data.coordinator
-    assert coordinator.data == {"status": "on", "content_id": "MY_F0012"}
+    # 3.3.0: an answer is marked fresh; kept data is marked stale.
+    fresh = {"status": "on", "content_id": "MY_F0012", "fresh": True}
+    stale = {**fresh, "fresh": False}
+    assert coordinator.data == fresh
 
-    # First consecutive failure: tolerated, previous data kept.
+    # First consecutive failure: tolerated, previous data kept (stale).
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
-    assert coordinator.data == {"status": "on", "content_id": "MY_F0012"}
+    assert coordinator.data == stale
 
     # Second consecutive failure: the entity becomes unavailable.
     await coordinator.async_refresh()
@@ -78,11 +81,11 @@ async def test_first_failed_poll_keeps_previous_data(hass):
     # tolerated again instead of immediately dropping the entity.
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
-    assert coordinator.data == {"status": "on", "content_id": "MY_F0012"}
+    assert coordinator.data == fresh
 
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
-    assert coordinator.data == {"status": "on", "content_id": "MY_F0012"}
+    assert coordinator.data == stale
 
 
 async def test_state_uses_coordinator_data_when_client_disconnected(hass):
