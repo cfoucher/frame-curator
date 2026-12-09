@@ -117,7 +117,7 @@ test("an index refresh (a tick moved the cursor) patches badges in place", async
   assert.equal(dom.count.textContent, `${N} artworks`);
   assert.equal(dom.scroll.scrollTop, 4321);
   // Closing the view renders the (stale) card once.
-  c._onClick({ target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: "close-panel" } } : null), classList: { contains: () => false }, dataset: {} } });
+  c._onClick({ target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: "close" } } : null), classList: { contains: () => false }, dataset: {} } });
   assert.equal(spies.render, 1);
 });
 

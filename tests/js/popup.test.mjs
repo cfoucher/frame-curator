@@ -46,7 +46,7 @@ test("open locks the page; close restores the previous values", async () => {
 
   c._onClick({
     target: {
-      closest: (s) => (s === "button[data-act]" ? { dataset: { act: "close-light" } } : null),
+      closest: (s) => (s === "button[data-act]" ? { dataset: { act: "close" } } : null),
       classList: { contains: () => false },
       dataset: {},
     },
@@ -56,18 +56,26 @@ test("open locks the page; close restores the previous values", async () => {
   assert.equal(body.style.overflow, "");
 });
 
-test("closing by the backdrop and by the panel backdrop restores", async () => {
+test("closing by the backdrop restores; over a grid it goes back to the grid first", async () => {
   const { card: c, html, body } = await card();
   tileClick(c, "b.jpg");
-  overlayClick(c, "lightbox");
+  overlayClick(c, "window");
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 
+  // 3.4.0: the backdrop acts as Back. A picture opened from a grid goes back
+  // to the grid (still locked); the next click closes.
+  c._onClick({
+    target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: "all" } } : null), classList: { contains: () => false }, dataset: {} },
+  });
   tileClick(c, "b.jpg");
   assert.equal(body.style.overflow, "", "2.1.0: body is never locked");
-  // A click on another overlay closes everything through a render.
-  overlayClick(c, "viewer");
+  overlayClick(c, "window");
   assert.equal(c._lightbox, null);
+  assert.equal(c._view, "all");
+  assert.equal(html.style.overflow, "hidden");
+  overlayClick(c, "window");
+  assert.equal(c._view, null);
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 });
@@ -83,7 +91,7 @@ test("disconnect while open restores; reconnect locks again", async () => {
 
   c.connectedCallback();
   assert.equal(html.style.overflow, "hidden");
-  c._closeLightbox();
+  c._close();
   assert.equal(html.style.overflow, "auto");
 });
 
@@ -110,11 +118,11 @@ test("two cards share one scroll lock: closing A keeps B locked", async () => {
   tileClick(cardB, "b.jpg");
   assert.equal(html.style.overflow, "hidden");
 
-  cardA._closeLightbox();
+  cardA._close();
   assert.equal(html.style.overflow, "hidden", "B's popup is still open");
   assert.equal(body.style.overflow, "", "2.1.0: body is never locked");
 
-  cardB._closeLightbox();
+  cardB._close();
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 
@@ -125,6 +133,6 @@ test("two cards share one scroll lock: closing A keeps B locked", async () => {
   assert.equal(html.style.overflow, "auto");
   tileClick(cardB, "b.jpg");
   assert.equal(html.style.overflow, "hidden");
-  cardB._closeLightbox();
+  cardB._close();
   assert.equal(html.style.overflow, "auto");
 });

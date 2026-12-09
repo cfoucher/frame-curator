@@ -1,0 +1,563 @@
+// 3.4.0 saved rotations in the card: the Saved section of the rotation
+// builder lists this Home Assistant's saved rules, saves the current one
+// under a name (asking before it overwrites), switches the frame to a saved
+// rule through set_rule, renames and deletes (after a confirmation). Names
+// are entered in an in-card dialog; Escape there cancels the dialog.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { DOMAIN, FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard, serviceCalls } from "./helpers.mjs";
+
+const ITEMS = [
+  { id: "a.jpg", title: "a", pid: "aaaaaaaa", tags: ["sea"] },
+  { id: "b.jpg", title: "b", pid: "bbbbbbbb", tags: ["sea", "winter"] },
+  { id: "c.jpg", title: "c", pid: "cccccccc", tags: ["winter"] },
+];
+
+// A long rule (> 255 characters) with 30 picture exceptions.
+const LONG_RULE = ["winter", "sea-snow", ...Array.from({ length: 15 }, (_, i) => `+#${(0xa0000000 + i).toString(16)}`),
+  ...Array.from({ length: 15 }, (_, i) => `-#${(0xb0000000 + i).toString(16)}`)].join(", ");
+
+// A fake of the backend's store (saved_rotations.py): sorted case-insensitively,
+// names unique ignoring case, 1-40 characters after trimming.
+function fakeStore(initial = []) {
+  let items = initial.map((x) => ({ ...x }));
+  const sorted = () => [...items].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  const find = (name) => items.find((x) => x.name.toLowerCase() === String(name).trim().toLowerCase());
+  const clean = (name) => {
+    const t = String(name).trim();
+    if (t.length < 1 || t.length > 40) throw { code: "name_invalid", message: "A name must be 1 to 40 characters long" };
+    return t;
+  };
+  return {
+    get items() { return sorted(); },
+    failNext: null,
+    handle(msg) {
+      if (this.failNext) {
+        const err = this.failNext;
+        this.failNext = null;
+        throw err;
+      }
+      const op = msg.type.split("/").pop();
+      if (op === "list") return sorted();
+      if (op === "save") {
+        const name = clean(msg.name);
+        const old = find(name);
+        if (old && !msg.overwrite) throw { code: "name_exists", message: "exists" };
+        items = items.filter((x) => x !== old);
+        items.push({ name, rule: msg.rule });
+        return sorted();
+      }
+      if (op === "rename") {
+        const old = find(msg.name);
+        if (!old) throw { code: "not_found", message: "No saved rotation" };
+        const name = clean(msg.new_name);
+        const clash = find(name);
+        if (clash && clash !== old) throw { code: "name_exists", message: "exists" };
+        old.name = name;
+        return sorted();
+      }
+      if (op === "delete") {
+        const old = find(msg.name);
+        if (!old) throw { code: "not_found", message: "No saved rotation" };
+        items = items.filter((x) => x !== old);
+        return sorted();
+      }
+      throw { code: "unknown_command", message: msg.type };
+    },
+  };
+}
+
+async function card({ rule = "winter", saved = [], service } = {}) {
+  const store = fakeStore(saved);
+  const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const hass = makeHass({
+    display: a.display,
+    full: a.full,
+    service: service || (() => ({ context: {}, response: { count: 2 } })),
+    indexes: { entryA: makeIndex("entryA", { items: ITEMS, frame: { rule, playlist: ["b.jpg", "c.jpg"], favorites: [] } }) },
+  });
+  const callWS = hass.callWS.bind(hass);
+  hass.callWS = async (msg) => {
+    if (msg.type.startsWith(`${DOMAIN}/saved_rotations/`)) {
+      hass.calls.ws.push(msg);
+      return JSON.parse(JSON.stringify(store.handle(msg)));
+    }
+    return callWS(msg);
+  };
+  const mounted = await mountCard(hass);
+  return { ...mounted, hass, store };
+}
+
+function act(c, name, dataset = {}) {
+  c._onClick({
+    target: {
+      closest: (s) => (s === "button[data-act]" ? { dataset: { act: name, ...dataset } } : null),
+      classList: { contains: () => false },
+      dataset: {},
+    },
+  });
+}
+
+// Typing in the dialog's name field.
+function type(c, value) {
+  c._onSavedInput({ target: { value, classList: { contains: (cls) => cls === "saved-name" } } });
+}
+
+const nameField = { tagName: "INPUT", classList: { contains: (cls) => cls === "saved-name" } };
+
+function keyEvent(name, path = [nameField]) {
+  return {
+    key: name,
+    target: path[0],
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {},
+    composedPath: () => path,
+  };
+}
+
+const savedWs = (hass, op) => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/saved_rotations/${op}`);
+const html = (c) => c.shadowRoot.innerHTML;
+const section = (c) => (html(c).match(/<div class="saved">[\s\S]*?<!-- \/saved -->/) || [""])[0];
+
+async function openBuilder(options) {
+  const mounted = await card(options);
+  act(mounted.card, "builder");
+  await flush();
+  return mounted;
+}
+
+test("the builder lists the saved rotations, each with Switch to, Rename and Delete", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Winter only", rule: "winter" }, { name: "beach", rule: "sea" }] });
+  assert.equal(savedWs(hass, "list").length, 1);
+  const s = section(c);
+  assert.match(s, /Saved rotations/);
+  assert.match(s, /data-act="saved-save"[^>]*>Save current as…</);
+  // Sorted as the backend sends them: beach, then Winter only.
+  assert.ok(s.indexOf("beach") < s.indexOf("Winter only"));
+  for (const name of ["beach", "Winter only"]) {
+    for (const op of ["switch", "rename", "delete"]) {
+      assert.match(s, new RegExp(`data-act="saved-${op}" data-name="${name}"`), `${op} ${name}`);
+    }
+  }
+});
+
+test("an empty list says so", async () => {
+  const { card: c } = await openBuilder();
+  assert.match(section(c), /No saved rotations yet/);
+});
+
+test("names are escaped", async () => {
+  const { card: c } = await openBuilder({ saved: [{ name: `<b>"x"`, rule: "winter" }] });
+  const s = section(c);
+  assert.doesNotMatch(s, /<b>"x"/);
+  assert.match(s, /&lt;b&gt;&quot;x&quot;/);
+});
+
+test("the list is fetched again each time the builder opens (two frames share it)", async () => {
+  const { card: c, hass } = await openBuilder();
+  act(c, "close");
+  act(c, "builder");
+  await flush();
+  assert.equal(savedWs(hass, "list").length, 2);
+});
+
+test("Save current as… asks for a name in the card and saves the current rule", async () => {
+  const { card: c, hass, store } = await openBuilder({ rule: "winter, +#aaaaaaaa" });
+  act(c, "saved-save");
+  assert.match(section(c), /<input[^>]*class="saved-name"/);
+  type(c, "  Cosy  ");
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(savedWs(hass, "save").map(({ name, rule, overwrite }) => ({ name, rule, overwrite })),
+    [{ name: "Cosy", rule: "winter, +#aaaaaaaa", overwrite: false }]);
+  assert.deepEqual(store.items, [{ name: "Cosy", rule: "winter, +#aaaaaaaa" }]);
+  assert.equal(c._savedDialog, null);
+  assert.match(section(c), /data-act="saved-switch" data-name="Cosy"/);
+  assert.doesNotMatch(section(c), /class="saved-name"/);
+});
+
+test("Enter in the name field saves", async () => {
+  const { card: c, hass } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "Quick");
+  const event = keyEvent("Enter");
+  c._onSavedKey(event);
+  await flush();
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(savedWs(hass, "save").length, 1);
+});
+
+test("an existing name asks before it overwrites; Replace overwrites", async () => {
+  const { card: c, hass, store } = await openBuilder({ rule: "sea", saved: [{ name: "Mine", rule: "winter" }] });
+  act(c, "saved-save");
+  type(c, "mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(store.items[0].rule, "winter", "not overwritten without asking");
+  assert.equal(c._savedDialog.kind, "overwrite");
+  assert.match(section(c), /already/);
+  assert.match(section(c), /data-act="saved-ok"[^>]*>Replace</);
+  act(c, "saved-ok");
+  await flush();
+  const saves = savedWs(hass, "save");
+  assert.equal(saves.length, 2);
+  assert.equal(saves[1].overwrite, true);
+  assert.equal(saves[1].rule, "sea");
+  assert.deepEqual(store.items, [{ name: "mine", rule: "sea" }]);
+  assert.equal(c._savedDialog, null);
+});
+
+test("Cancel on the overwrite question keeps the old rule", async () => {
+  const { card: c, hass, store } = await openBuilder({ rule: "sea", saved: [{ name: "Mine", rule: "winter" }] });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  act(c, "saved-cancel");
+  assert.equal(c._savedDialog, null);
+  assert.equal(savedWs(hass, "save").length, 1);
+  assert.equal(store.items[0].rule, "winter");
+});
+
+test("a name that is empty or too long is refused in the card, in words", async () => {
+  const { card: c, hass } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "   ");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(savedWs(hass, "save").length, 0);
+  assert.match(section(c), /A name needs 1 to 40 characters/);
+  type(c, "x".repeat(41));
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(savedWs(hass, "save").length, 0);
+  assert.match(section(c), /A name needs 1 to 40 characters/);
+});
+
+test("an empty draft cannot be saved", async () => {
+  const { card: c, hass } = await openBuilder();
+  act(c, "clear");
+  act(c, "saved-save");
+  assert.equal(c._savedDialog, null);
+  assert.match(section(c), /Nothing to save/);
+  assert.equal(savedWs(hass, "save").length, 0);
+});
+
+test("Escape in the name field cancels the dialog and does not navigate", async () => {
+  const { card: c, hass } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "half");
+  const fromField = keyEvent("Escape");
+  c._onSavedKey(fromField);
+  assert.equal(fromField.defaultPrevented, true);
+  assert.equal(c._savedDialog, null);
+  assert.equal(c._nav.cur.kind, "builder");
+  // The document handler then sees a handled key and leaves the window.
+  c._onWindowKey(fromField);
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(savedWs(hass, "save").length, 0);
+});
+
+test("Escape outside a field while a dialog is open cancels it instead of going Back", async () => {
+  const { card: c } = await openBuilder({ saved: [{ name: "x", rule: "sea" }] });
+  act(c, "saved-delete", { name: "x" });
+  const event = keyEvent("Escape", [{ tagName: "BUTTON", classList: { contains: () => false } }]);
+  c._onWindowKey(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(c._savedDialog, null);
+  assert.equal(c._nav.cur.kind, "builder");
+  // With no dialog, Escape is Back again (the builder was the first view).
+  c._onWindowKey(keyEvent("Escape", []));
+  assert.equal(c._nav.cur, null);
+});
+
+test("the typed name survives a re-render", async () => {
+  const { card: c } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "keep me");
+  c._render();
+  assert.match(section(c), /class="saved-name"[^>]*value="keep me"/);
+});
+
+test("Switch to calls set_rule with the exact saved rule, then refreshes and loads it into the builder", async () => {
+  const { card: c, hass } = await openBuilder({ rule: "winter", saved: [{ name: "Beach", rule: "sea-winter, +#cccccccc" }] });
+  const indexCalls = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
+  const before = indexCalls();
+  act(c, "saved-switch", { name: "Beach" });
+  await flush();
+  const calls = serviceCalls(hass, DOMAIN, "set_rule");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc" });
+  assert.deepEqual(calls[0].target, { entity_id: FRAME_A.media_player });
+  assert.equal(calls[0].returnResponse, true);
+  assert.ok(indexCalls() > before, "the index is refreshed");
+  assert.equal(c._nav.cur.kind, "builder", "the builder stays open");
+  assert.equal(c._ruleText(), "sea-winter, +#cccccccc");
+  assert.match(html(c), /Switched to Beach/);
+});
+
+test("Switch to sends a long rule (> 255 characters, 30 exceptions) byte-for-byte", async () => {
+  assert.ok(LONG_RULE.length > 255);
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Long", rule: LONG_RULE }] });
+  act(c, "saved-switch", { name: "Long" });
+  await flush();
+  const calls = serviceCalls(hass, DOMAIN, "set_rule");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].data.rule, LONG_RULE);
+});
+
+test("Save current as… saves a long draft rule whole", async () => {
+  const { card: c, hass } = await openBuilder({ rule: LONG_RULE });
+  act(c, "saved-save");
+  type(c, "Long");
+  act(c, "saved-ok");
+  await flush();
+  const saved = savedWs(hass, "save")[0].rule;
+  assert.ok(saved.length > 255);
+  assert.equal(saved, c._ruleText());
+  assert.equal((saved.match(/#/g) || []).length, 30);
+});
+
+test("a refused switch shows set_rule's error and leaves the draft alone", async () => {
+  const { card: c, hass } = await openBuilder({
+    rule: "winter",
+    saved: [{ name: "Bad", rule: "nothing-matches" }],
+    service: () => ({ context: {}, response: { error: "No artwork matches that rule" } }),
+  });
+  act(c, "saved-switch", { name: "Bad" });
+  await flush();
+  assert.equal(serviceCalls(hass, DOMAIN, "set_rule").length, 1);
+  assert.match(section(c), /No artwork matches that rule/);
+  assert.equal(c._ruleText(), "winter");
+});
+
+test("Rename asks for the new name, prefilled, and renames", async () => {
+  const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Old", rule: "sea" }] });
+  act(c, "saved-rename", { name: "Old" });
+  assert.match(section(c), /class="saved-name"[^>]*value="Old"/);
+  type(c, "New");
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(savedWs(hass, "rename").map(({ name, new_name }) => ({ name, new_name })), [{ name: "Old", new_name: "New" }]);
+  assert.deepEqual(store.items, [{ name: "New", rule: "sea" }]);
+  assert.equal(c._savedDialog, null);
+});
+
+test("Rename onto another saved name says so in words and keeps the dialog", async () => {
+  const { card: c } = await openBuilder({ saved: [{ name: "A", rule: "sea" }, { name: "B", rule: "winter" }] });
+  act(c, "saved-rename", { name: "A" });
+  type(c, "b");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(c._savedDialog.kind, "rename");
+  assert.match(section(c), /Another saved rotation is already called that/);
+});
+
+test("Delete asks first; Delete in the question deletes", async () => {
+  const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Gone", rule: "sea" }, { name: "Stay", rule: "winter" }] });
+  act(c, "saved-delete", { name: "Gone" });
+  assert.equal(savedWs(hass, "delete").length, 0, "not before the confirmation");
+  assert.match(section(c), /Delete the saved rotation “Gone”\?/);
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(savedWs(hass, "delete").map((m) => m.name), ["Gone"]);
+  assert.deepEqual(store.items.map((x) => x.name), ["Stay"]);
+  assert.doesNotMatch(section(c), /data-name="Gone"/);
+});
+
+test("Cancel on the delete question deletes nothing", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Gone", rule: "sea" }] });
+  act(c, "saved-delete", { name: "Gone" });
+  act(c, "saved-cancel");
+  assert.equal(savedWs(hass, "delete").length, 0);
+  assert.equal(c._savedDialog, null);
+});
+
+test("error codes are worded for people", async () => {
+  const { card: c, store } = await openBuilder({ saved: [{ name: "X", rule: "sea" }] });
+  const cases = [
+    [{ code: "not_loaded", message: "The library is not loaded" }, /The Art Library is not ready yet/],
+    [{ code: "not_found", message: "No saved rotation" }, /That saved rotation no longer exists/],
+    [{ code: "unknown_command", message: "frame_curator/saved_rotations/delete" }, /update Frame Curator/i],
+  ];
+  for (const [err, text] of cases) {
+    act(c, "saved-delete", { name: "X" });
+    store.failNext = err;
+    act(c, "saved-ok");
+    await flush();
+    assert.match(section(c), text, err.code);
+  }
+});
+
+test("a list that cannot be loaded says why", async () => {
+  const store = fakeStore();
+  store.failNext = { code: "not_loaded", message: "The library is not loaded" };
+  const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const hass = makeHass({ display: a.display, full: a.full, indexes: { entryA: makeIndex("entryA") } });
+  const callWS = hass.callWS.bind(hass);
+  hass.callWS = async (msg) => (msg.type.startsWith(`${DOMAIN}/saved_rotations/`) ? store.handle(msg) : callWS(msg));
+  const { card: c } = await mountCard(hass);
+  act(c, "builder");
+  await flush();
+  assert.match(section(c), /The Art Library is not ready yet/);
+});
+
+// A shadow root whose dialog OK button can take the focus.
+function focusableOk(c) {
+  const focused = [];
+  const ok = { tagName: "BUTTON", dataset: { act: "saved-ok" }, classList: { contains: () => false },
+    focus(options) { focused.push(options); c.shadowRoot.activeElement = ok; } };
+  c.shadowRoot.querySelector = (sel) => (/saved-ok/.test(sel) ? ok : null);
+  return { ok, focused };
+}
+
+test("the delete confirmation takes the focus on Delete; Escape from there cancels", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Gone", rule: "sea" }] });
+  const { ok, focused } = focusableOk(c);
+  act(c, "saved-delete", { name: "Gone" });
+  assert.equal(focused.length, 1, "the primary button has the focus, so Enter presses it");
+  assert.equal(c.shadowRoot.activeElement, ok);
+  // A re-render keeps it there.
+  c._render();
+  assert.equal(focused.length, 2);
+  const event = keyEvent("Escape", [ok]);
+  c.shadowRoot.dispatch("keydown", event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(c._savedDialog, null);
+  assert.equal(c._nav.cur.kind, "builder", "Escape cancelled the dialog, not the view");
+  assert.equal(savedWs(hass, "delete").length, 0);
+});
+
+test("the overwrite question takes the focus on Replace", async () => {
+  const { card: c } = await openBuilder({ rule: "sea", saved: [{ name: "Mine", rule: "winter" }] });
+  const { focused } = focusableOk(c);
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(c._savedDialog.kind, "overwrite");
+  assert.ok(focused.length >= 1, "Replace has the focus");
+});
+
+test("a list request that started before a newer save reply does not overwrite it", async () => {
+  const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Old", rule: "sea" }] });
+  // Hold the next list reply: it carries the list from before the save.
+  const inner = hass.callWS;
+  let release;
+  hass.callWS = async (msg) => {
+    if (msg.type.endsWith("/saved_rotations/list")) {
+      const stale = JSON.parse(JSON.stringify(store.items));
+      await new Promise((resolve) => { release = resolve; });
+      return stale;
+    }
+    return inner(msg);
+  };
+  const listing = c._loadSaved();
+  await flush();
+  act(c, "saved-save");
+  type(c, "New");
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(c._saved.map((x) => x.name), ["New", "Old"]);
+  release();
+  await listing;
+  await flush();
+  assert.deepEqual(c._saved.map((x) => x.name), ["New", "Old"], "the stale list was dropped");
+  assert.match(section(c), /data-name="New"/);
+});
+
+test("a list reply still lands when nothing newer arrived", async () => {
+  const { card: c, store } = await openBuilder({ saved: [{ name: "Old", rule: "sea" }] });
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Elsewhere", rule: "winter" });
+  await c._loadSaved();
+  assert.deepEqual(c._saved.map((x) => x.name), ["Elsewhere", "Old"]);
+});
+
+test("Rename and Delete are disabled while a Switch to runs", async () => {
+  let finish;
+  const { card: c, hass } = await openBuilder({
+    saved: [{ name: "Beach", rule: "sea" }],
+    service: () => new Promise((resolve) => { finish = () => resolve({ context: {}, response: { count: 2 } }); }),
+  });
+  act(c, "saved-switch", { name: "Beach" });
+  await flush();
+  const s = section(c);
+  for (const op of ["switch", "rename", "delete"]) {
+    assert.match(s, new RegExp(`data-act="saved-${op}" data-name="Beach" disabled`), op);
+  }
+  act(c, "saved-rename", { name: "Beach" });
+  act(c, "saved-delete", { name: "Beach" });
+  assert.equal(c._savedDialog, null, "no dialog opens while switching");
+  finish();
+  await flush();
+  assert.equal(serviceCalls(hass, DOMAIN, "set_rule").length, 1);
+  assert.doesNotMatch(section(c), /data-act="saved-rename" data-name="Beach" disabled/);
+  act(c, "saved-delete", { name: "Beach" });
+  assert.equal(c._savedDialog.kind, "delete");
+});
+
+test("after a long-rule Switch to, the exception rows and the count are right", async () => {
+  const stale = (prefix, base) => Array.from({ length: 14 }, (_, i) => `${prefix}#${(base + i).toString(16)}`);
+  // In the builder's own order (includes, then excludes, each sorted), so the
+  // draft reads back unchanged.
+  const rule = ["winter", ...stale("+", 0xa0000000), "+#aaaaaaaa", ...stale("-", 0xb0000000), "-#cccccccc"].join(", ");
+  assert.ok(rule.length > 255);
+  const { card: c } = await openBuilder({ rule: "sea", saved: [{ name: "Long", rule }] });
+  act(c, "saved-switch", { name: "Long" });
+  await flush();
+  const out = html(c);
+  const included = (out.match(/<div class="exrow inc">[\s\S]*?<\/div>/) || [""])[0];
+  const excluded = (out.match(/<div class="exrow exc">[\s\S]*?<\/div>/) || [""])[0];
+  assert.equal((included.match(/class="pidchip/g) || []).length, 15);
+  assert.equal((excluded.match(/class="pidchip/g) || []).length, 15);
+  assert.match(included, /data-pid="aaaaaaaa"/);
+  assert.match(excluded, /data-pid="cccccccc"/);
+  assert.equal((included.match(/pidchip missing/g) || []).length, 14);
+  assert.equal((excluded.match(/pidchip missing/g) || []).length, 14);
+  // winter (b, c) + a - c = a, b.
+  assert.match(out, /class="ruleline"[\s\S]*?<span class="c">2 photos<\/span>/);
+  assert.equal(c._previewCount(), 2);
+  assert.equal(c._ruleText(), rule);
+});
+
+test("the rule in a row's title and the name in the dialogs are escaped", async () => {
+  const name = `<b>"x"`;
+  const rule = `sea, x"><img src=y onerror=alert(1)>`;
+  const { card: c } = await openBuilder({ saved: [{ name, rule }] });
+  let s = section(c);
+  assert.doesNotMatch(s, /<img src=y/);
+  assert.match(s, /title="sea, x&quot;&gt;&lt;img src=y onerror=alert\(1\)&gt;"/);
+  act(c, "saved-delete", { name });
+  s = section(c);
+  assert.match(s, /Delete the saved rotation “&lt;b&gt;&quot;x&quot;”\?/);
+  assert.doesNotMatch(s, /<b>"x"/);
+  act(c, "saved-cancel");
+  act(c, "saved-rename", { name });
+  s = section(c);
+  assert.match(s, /Rename “&lt;b&gt;&quot;x&quot;” to/);
+  assert.match(s, /class="saved-name"[^>]*value="&lt;b&gt;&quot;x&quot;"/);
+  assert.doesNotMatch(s, /<b>"x"/);
+});
+
+test("a long rule's tooltip is cut to 200 characters plus …", async () => {
+  const { card: c } = await openBuilder({ saved: [{ name: "Long", rule: LONG_RULE }, { name: "Short", rule: "sea" }] });
+  const titles = [...section(c).matchAll(/<span class="sname" title="([^"]*)">/g)].map((m) => m[1]);
+  assert.equal(titles.length, 2);
+  assert.equal(titles[0], `${LONG_RULE.slice(0, 200)}…`);
+  assert.equal(titles[1], "sea");
+});
+
+test("leaving the builder closes an open dialog", async () => {
+  const { card: c } = await openBuilder({ saved: [{ name: "x", rule: "sea" }] });
+  act(c, "saved-save");
+  act(c, "close");
+  act(c, "builder");
+  await flush();
+  assert.equal(c._savedDialog, null);
+  assert.doesNotMatch(section(c), /class="saved-name"/);
+});

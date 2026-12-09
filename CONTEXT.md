@@ -16,7 +16,11 @@ project's domain); the product and display name is **Frame Curator**.
 | **Frame cache** | `/media/frameart_cache`: the image files a box's frames need soon. |
 | **Sync** | One run that applies the library's change set to the replica and fills the frame cache. |
 | **Frame** | One Samsung Frame TV and its config entry, device and entities. |
-| **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`. |
+| **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`, plus **picture exceptions** `+#id` / `-#id` (3.4.0). No length limit; stored in the frame's `frame_state`. |
+| **Picture ID** | `#` and the first 8 hex characters of the SHA-1 of an artwork name (`pid` in the card's index), the same on every box. |
+| **Exception** | A rotation-level `+#id` (always include) or `-#id` (always exclude) term. An exclusion wins; a stale ID matches nothing. |
+| **Saved rotation** | A named rule in the box's saved-rotations store, shared by its frames, never synced between boxes. **Switch to** sets it as the frame's rule. |
+| **Window** | The card's single overlay (3.4.0): a view stack of grids, a picture and the builder, with Back and Forward. Replaces the separate viewer and photo popup (*lightbox* in code). |
 | **Playlist** | A frame's ordered list of artwork names, built from its rule; the **cursor** marks the current item. The card calls it *Current Rotation*. |
 | **Rotation** | The frame's advance through its playlist: each picture moves on after it has been **seen** (Art Mode on, that picture on screen) for the **rotation interval** minutes, with at least 5 minutes per Art Mode session (3.3.0). Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |
 | **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. Since 3.1 their entities are named **Cache on TV** and **Cache in HA**. |

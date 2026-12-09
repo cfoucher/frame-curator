@@ -31,7 +31,7 @@
       "st": "urn:schemas-upnp-org:device:MediaRenderer:1"
     }
   ],
-  "version": "3.3.1",
+  "version": "3.4.0",
   "zeroconf": [
     "_samsungmsf._tcp.local."
   ]

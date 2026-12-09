@@ -415,5 +415,10 @@
         "name": "Smart-Crop-Nachtrag"
       }
     }
+  },
+  "exceptions": {
+    "rule_too_long_to_edit": {
+      "message": "Diese Rotationsregel ist länger als 255 Zeichen; bearbeite sie in der Frame-Curator-Karte oder verwende die Aktion `frame_curator.set_rule`."
+    }
   }
 }

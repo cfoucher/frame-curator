@@ -289,6 +289,29 @@ test("cache key includes the frame entry id", async () => {
   assert.ok([...storage.data.keys()].every((key) => !key.includes("entryA")));
 });
 
+test("a cached index from before 3.4.0 (no pid, or the v2 key) is not painted", async () => {
+  const storage = makeStorage();
+  const { hass } = oneFrameHass();
+  const { card } = await mountCard(hass, {}, { storage });
+  const key = card._cacheKey();
+  assert.match(key, /^frame_curator\.index\.v3:/);
+  const index = JSON.parse(storage.getItem(key));
+  const withPid = { ...index, items: index.items.map((item, i) => ({ ...item, pid: `0000000${i}` })) };
+  const noPid = { ...index, items: index.items.map(({ pid, ...item }) => item) };
+
+  storage.setItem(key, JSON.stringify(withPid));
+  assert.ok(card._readCache(), "control: an index with pids is used");
+  storage.setItem(key, JSON.stringify(noPid));
+  assert.equal(card._readCache(), null, "an index without pid is not used");
+  // One item without a pid is enough to refuse it.
+  storage.setItem(key, JSON.stringify({ ...withPid, items: [...withPid.items, noPid.items[0]] }));
+  assert.equal(card._readCache(), null);
+  // The 3.3.x key is never read.
+  storage.removeItem(key);
+  storage.setItem(key.replace(".v3:", ".v2:"), JSON.stringify(withPid));
+  assert.equal(card._readCache(), null);
+});
+
 test("old config keys are ignored", async () => {
   const { hass } = oneFrameHass();
   const { card } = await mountCard(hass, {

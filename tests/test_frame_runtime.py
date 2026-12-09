@@ -34,7 +34,7 @@ from custom_components.frame_curator.replica import (
     ApplyResult,
     ensure_replica_schema,
 )
-from custom_components.frame_curator.rules import ERROR_EMPTY
+from custom_components.frame_curator.rules import ERROR_EMPTY, picture_id
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from custom_components.frame_curator.share_client import SourceError
 from custom_components.frame_curator.windows import WindowConfig
@@ -415,6 +415,39 @@ async def test_rule_sets_membership_in_processed_order(hass, frame):
     # Persisted: a fresh load sees the same state.
     await frame.async_load()
     assert frame.playlist() == Playlist(["a.jpg", "b.jpg"], 0)
+
+
+async def test_rule_picture_exceptions_build_the_playlist(hass, frame):
+    """3.4.0: +#id brings a picture in, -#id keeps one out, a stale ID is ignored."""
+    rule = f"nature-city-#{picture_id('a.jpg')}, +#{picture_id('c.jpg').upper()}, -#ffffffff, +#eeeeeeee"
+    assert await frame.set_rule(rule) is None
+
+    assert frame.playlist().names == ["b.jpg", "c.jpg"]
+    assert frame.rule() == rule
+
+
+async def test_rule_only_picture_includes(hass, frame):
+    assert await frame.set_rule(f"+#{picture_id('d.jpg')}, +#{picture_id('a.jpg')}") is None
+    assert frame.playlist().names == ["a.jpg", "d.jpg"]
+
+
+async def test_rule_excluding_every_match_is_no_match(hass, frame):
+    rule = f"city, -#{picture_id('c.jpg')}, -#{picture_id('d.jpg')}"
+    assert await frame.set_rule(rule) == f"No art matches '{rule}'. Rotation left unchanged."
+
+
+async def test_no_match_error_shortens_a_long_rule(hass, frame):
+    """A several-kB rule must not reach the flash, warning box and notification whole."""
+    rule = "volcano, " + ", ".join(f"-#{i:08x}" for i in range(200))
+    assert len(rule) > 2000
+    error = await frame.set_rule(rule)
+    assert error is not None
+    assert error.startswith("No art matches '" + rule[:100])
+    assert error.endswith("…'. Rotation left unchanged.")
+    shown = error[len("No art matches '") : -len("'. Rotation left unchanged.")]
+    assert len(shown) == 120
+    assert len(error) < 200
+    assert frame.rule() != rule  # refused, as before
 
 
 async def test_rule_favorites_uses_this_frames_favourites(hass, frame):

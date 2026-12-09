@@ -72,10 +72,10 @@ function act(c, name, dataset = {}) {
 }
 
 for (const [label, open, close] of [
-  ["a tag view", (c) => act(c, "tag", { tag: "winter" }), (c) => act(c, "close-panel")],
-  ["All", (c) => act(c, "all"), (c) => act(c, "close-panel")],
-  ["the photo popup", (c) => c._openLightbox(c._index.items[0], []), (c) => act(c, "close-light")],
-  ["the builder", (c) => act(c, "builder"), (c) => act(c, "close-builder")],
+  ["a tag view", (c) => act(c, "tag", { tag: "winter" }), (c) => act(c, "close")],
+  ["All", (c) => act(c, "all"), (c) => act(c, "close")],
+  ["the photo popup", (c) => c._openLightbox(c._index.items[0], []), (c) => act(c, "close")],
+  ["the builder", (c) => act(c, "builder"), (c) => act(c, "close")],
 ]) {
   test(`opening ${label} at scrollY 1200 keeps the dashboard at 1200, open and after close`, async () => {
     const model = browser();
@@ -97,7 +97,7 @@ test("a browser that resets the scroll on the html lock is put back", async () =
   model.win.scrollY = 1200;
   act(c, "all");
   assert.equal(model.win.scrollY, 1200, "re-asserted after locking");
-  act(c, "close-panel");
+  act(c, "close");
   assert.equal(model.win.scrollY, 1200);
 });
 
@@ -107,7 +107,7 @@ test("the lock reserves the scrollbar gutter, so nothing shifts, and puts it bac
   const [c] = await cards(model);
   act(c, "all");
   assert.equal(model.html.style.scrollbarGutter, "stable");
-  act(c, "close-panel");
+  act(c, "close");
   assert.equal(model.html.style.scrollbarGutter, "auto");
 });
 
@@ -119,10 +119,10 @@ test("two cards share one lock: saved once, restored once", async () => {
   model.win.scrollCalls = [];
   act(b, "builder");
   assert.deepEqual(model.win.scrollCalls, [], "the second lock does not move the page");
-  act(a, "close-panel");
+  act(a, "close");
   assert.equal(model.html.style.overflow, "hidden", "still open in the other card");
   assert.equal(model.win.scrollY, 1200);
-  act(b, "close-builder");
+  act(b, "close");
   assert.equal(model.html.style.overflow, "");
   assert.equal(model.win.scrollY, 1200);
   assert.ok(model.win.scrollCalls.length <= 1, `restored once (${model.win.scrollCalls})`);

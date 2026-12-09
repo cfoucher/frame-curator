@@ -54,7 +54,7 @@ test("closing and switching views keep the filter", async () => {
   const { card } = await mounted();
   type(card, "w");
   click(card, "tag", { tag: "winter" });
-  click(card, "close-panel");
+  click(card, "close");
   assert.equal(card._view, null);
   assert.match(searchInput(card.shadowRoot.innerHTML), /value="w"/);
   assert.deepEqual(shownTags(card.shadowRoot.innerHTML), ["black-and-white", "snow", "winter"]);

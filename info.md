@@ -26,7 +26,8 @@ You need Home Assistant 2026.11.0 or newer, the Home Assistant Marketplace (call
 ## What you can do
 
 - Give each frame its own rule, playlist, favourites and settings
-- Shuffle, reorder, play next or show now from the bundled dashboard card, with sorting, continuous scroll, a tag filter and a photo popup with previous/next
+- Shuffle, reorder, play next or show now from the bundled dashboard card, with sorting, continuous scroll, a tag filter, and one window with Back and Forward for grids, pictures (previous/next) and the rotation builder
+- Tune a rotation picture by picture with `+#id` and `-#id`, and save rotations under a name
 - Turn Art Mode on with the **Art Mode** switch, waking a sleeping TV with Wake-on-LAN first
 - Choose the image fit per frame: **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred**, and adjust single crops in the card
 - Prefetch the next images to the TV so each slideshow step is instant

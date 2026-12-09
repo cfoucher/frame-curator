@@ -71,8 +71,10 @@ from .rules import (
     known_tags,
     normalize_tag,
     parse_rule,
-    row_matches,
-    validate_groups,
+    picture_id,
+    rule_matches,
+    shorten,
+    validate_rule,
 )
 from .seen_time import MIN_SESSION_SECONDS, Poll, SeenTimeAccount
 from .share_client import SourceError
@@ -93,6 +95,9 @@ _ART_ON = ("on", "true", "1")
 # Content IDs per TV delete call when trimming.
 TRIM_BATCH = 20
 ERROR_NO_MATCH = "No art matches {rule!r}. Rotation left unchanged."
+# 3.4.0: rules can be several kB; the no-match message (card flash, warning
+# box, persistent notification) quotes at most this many characters of it.
+ERROR_RULE_CHARS = 120
 # Exceptions from the TV's websocket libraries that are not OSErrors, matched
 # by class name (anywhere in the MRO) because ``samsungtvws`` is imported
 # lazily: websocket-client's timeouts and closed connections, and
@@ -127,6 +132,17 @@ def _tv_gone(err: BaseException) -> bool:
 
 def _tags(raw: str | None) -> set[str]:
     return {name for part in (raw or "").split(",") if (name := normalize_tag(part))}
+
+
+def _log_pid_collisions(title: str, pids: dict[str, str], used: frozenset[str]) -> None:
+    """Debug-log a rule's picture IDs that name more than one picture (they match all)."""
+    by_pid: dict[str, list[str]] = {}
+    for name, pid in pids.items():
+        if pid in used:
+            by_pid.setdefault(pid, []).append(name)
+    for pid, names in by_pid.items():
+        if len(names) > 1:
+            _LOGGER.debug("Frame %s: picture ID #%s matches %d pictures: %s", title, pid, len(names), names)
 
 
 def windows_from_options(options: Mapping[str, Any]) -> WindowConfig:
@@ -1069,17 +1085,22 @@ class FrameRuntime:
 
         rows, order = await self.hass.async_add_executor_job(_read)
         favourites = await self._db(frame_store.favorites)
-        groups = parse_rule(rule, known_tags(item["tags"] for item in rows))
-        error = validate_groups(groups)
+        parsed = parse_rule(rule, known_tags(item["tags"] for item in rows))
+        error = validate_rule(parsed)
         if error:
             return [], error
+        pids = {item["name"]: picture_id(item["name"]) for item in rows}
+        if parsed.include_ids or parsed.exclude_ids:
+            _log_pid_collisions(self.entry.title, pids, parsed.include_ids | parsed.exclude_ids)
         matching = {
             item["name"]
             for item in rows
-            if row_matches(groups, _tags(item["tags"]), item["name"] in favourites)
+            if rule_matches(
+                parsed, _tags(item["tags"]), item["name"] in favourites, pids[item["name"]]
+            )
         }
         if not matching:
-            return [], ERROR_NO_MATCH.format(rule=rule)
+            return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
         return [name for name in order if name in matching], None
 
     async def _apply_rule(self, rule: str, *, store: bool) -> str | None:

@@ -552,6 +552,11 @@ async def test_playlist_sensor_writes_at_once_when_the_picture_changes(hass, rig
 
 async def test_playlist_sensor_writes_at_once_when_rotation_turns_off(hass, rig):
     r = await rig()
+    # Setup starts a fill and a sync run as background tasks, which
+    # async_block_till_done() does not wait for. Their refresh write restarts
+    # the 60 s throttle, so if it landed mid-count, poll 20 fell inside the
+    # minute and the state stayed at 9.5. Settle them before counting.
+    await hass.async_block_till_done(wait_background_tasks=True)
     entity_id, writes = _playlist_writes(hass, r)
     await r.polls(20)
     attrs = hass.states.get(entity_id).attributes
