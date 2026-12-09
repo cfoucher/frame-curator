@@ -48,6 +48,7 @@ from .file_access import (
     resolve_upload_source,
 )
 from .frame_runtime import FrameRuntime, windows_from_options
+from .frame_store import StaleGeneration
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
@@ -895,7 +896,10 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             name = call.data.get("name") or playlist_current(frame.playlist())
             if not name:
                 raise ServiceValidationError("No artwork named and the playlist is empty")
-            new_state = await frame.toggle_favorite(name)
+            try:
+                new_state = await frame.toggle_favorite(name)
+            except (sqlite3.Error, StaleGeneration) as err:
+                raise HomeAssistantError(f"Could not save the favourite change: {err}") from err
             persistent_notification.async_create(
                 hass,
                 f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
@@ -934,6 +938,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     await frame.trim_tv()
             except ValueError as err:
                 raise ServiceValidationError(str(err)) from err
+            except (sqlite3.Error, StaleGeneration) as err:
+                raise HomeAssistantError(f"Could not save the frame change for {call.service}: {err}") from err
 
     target_only = vol.Schema({vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list)})
     with_name = target_only.extend({vol.Required("name"): cv.string})

@@ -724,12 +724,12 @@ class SamsungFrameClient:
         await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off")
 
     @contextmanager
-    def _get_db(self, *, write=False):
+    def _get_db(self, *, write=False, frame_only=False):
         """Yield a library DB connection and always close it on exit."""
         import sqlite3
 
         with sqlite_connection(self._db_path) as conn:
-            if self._local_db_path and self._local_db_path != self._db_path:
+            if not frame_only and self._local_db_path and self._local_db_path != self._db_path:
                 conn.execute(
                     "ATTACH DATABASE ? AS shared_local",
                     (self._local_db_path,),
@@ -739,7 +739,7 @@ class SamsungFrameClient:
                 frame_store.begin_owned_write(conn, self._frame_generation)
             yield conn
 
-    async def _ensure_db(self) -> None:
+    async def _ensure_db(self, *, frame_only=False) -> None:
         """Ensure the art_library table exists and has necessary columns."""
         if not self._db_path:
             return
@@ -752,12 +752,12 @@ class SamsungFrameClient:
             try:
                 os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
                 local_db_path = self._local_db_path or self._db_path
-                os.makedirs(os.path.dirname(local_db_path), exist_ok=True)
-                if local_db_path != self._db_path:
+                if not frame_only and local_db_path != self._db_path:
+                    os.makedirs(os.path.dirname(local_db_path), exist_ok=True)
                     with sqlite_connection(local_db_path) as local_conn:
                         _ensure_local_art_schema(local_conn)
 
-                with self._get_db(write=True) as conn:
+                with self._get_db(write=True, frame_only=True) as conn:
                     # Create table if not exists (current schema).
                     # NOTE: keep this column set in sync with every column the
                     # rest of api.py reads/writes (track, rotate, cleanup,
@@ -780,7 +780,7 @@ class SamsungFrameClient:
             )
         """)
 
-                    if local_db_path == self._db_path:
+                    if not frame_only and local_db_path == self._db_path:
                         _ensure_local_art_schema(conn)
 
                     # Migration: bring older art_library tables up to the full
@@ -901,13 +901,13 @@ class SamsungFrameClient:
                 source_file,
             )
         
-        await self._ensure_db()
+        await self._ensure_db(frame_only=True)
         keep = crop_fp is _KEEP
 
         def _track():
             from datetime import datetime
             try:
-                with self._get_db(write=True) as conn:
+                with self._get_db(write=True, frame_only=True) as conn:
                     now_ts = datetime.now().isoformat()
                     # The library name matches uploads to playlist items;
                     # URLs and other one-offs get a name no item can have.
@@ -930,7 +930,8 @@ class SamsungFrameClient:
                     )
                     conn.commit()
             except Exception as e:
-                _LOGGER.error("Failed to track art %s: %s", content_id, e)
+                _LOGGER.warning("Failed to track art %s: %s", content_id, e)
+                raise
 
         await self._db_write_job(_track)
 
@@ -1207,11 +1208,12 @@ class SamsungFrameClient:
             return str(selected_content_id)
         return None
 
-    async def async_select_content(self, content_id: str, matte: str = "none") -> bool:
+    async def async_select_content(self, content_id: str, matte: str = "none", *, on_selected=None) -> bool:
         """Show an image that is already on the TV; False when it is not there.
 
         Raises ``OSError`` (timeouts, refused connections) when the TV cannot
         be reached, so callers can stop instead of trying further items.
+        ``on_selected`` receives the acknowledged ID before upload tracking.
         """
         try:
             async with self._art_lock:
@@ -1225,6 +1227,8 @@ class SamsungFrameClient:
             return False
         if not selected:
             return False
+        if on_selected is not None:
+            await on_selected(selected)
         await self.async_track_art(selected)
         return True
 
@@ -1263,7 +1267,7 @@ class SamsungFrameClient:
         from datetime import datetime
 
         try:
-            with self._get_db(write=True) as conn:
+            with self._get_db(write=True, frame_only=True) as conn:
                 now_iso = datetime.now().isoformat()
                 conn.executemany(
                     "UPDATE art_library SET on_tv=0, deleted_at=? WHERE content_id=?",
@@ -1279,7 +1283,8 @@ class SamsungFrameClient:
                     )
                 conn.commit()
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("TV contents: DB update failed: %r", err)
+            _LOGGER.warning("TV contents: DB update failed: %s", err)
+            raise
 
     async def async_reconcile_on_tv(self) -> None:
         """Clear ``on_tv`` for tracked uploads that are no longer on the TV."""
@@ -2056,11 +2061,13 @@ class SamsungFrameClient:
         placement: crop_mod.Placement | None = None,
         crop_fp: str | None = None,
         accept_legacy: bool = False,
+        on_selected=None,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
         With ``select=False`` (prefetch) the image is uploaded or reused but
-        the TV keeps showing what it shows now.
+        the TV keeps showing what it shows now. ``on_selected`` runs only for
+        an acknowledged selection, before tracking that upload.
         """
         if source_file:
             source_file = await asyncio.to_thread(
@@ -2073,12 +2080,12 @@ class SamsungFrameClient:
             if not source_file or not self._db_path:
                 return None
 
-            await self._ensure_db()
+            await self._ensure_db(frame_only=True)
 
             def _find_existing_content_ids() -> list[str]:
 
                 try:
-                    with self._get_db() as conn:
+                    with self._get_db(frame_only=True) as conn:
                         rows = conn.execute(
                             """
                             SELECT content_id
@@ -2111,6 +2118,8 @@ class SamsungFrameClient:
                 select=select,
             )
             if selected_content_id:
+                if select and on_selected is not None:
+                    await on_selected(selected_content_id)
                 await self.async_track_art(
                     selected_content_id,
                     tags=tags,
@@ -2251,12 +2260,6 @@ class SamsungFrameClient:
                         )
                         return str(res)
                     if res:
-                        await self.async_track_art(
-                            res,
-                            tags=tags,
-                            source_file=source_file,
-                            crop_fp=crop_fp,
-                        )
                         try:
                             uploaded_content_id = str(res)
                             await self._async_run_blocking_contained(
@@ -2279,6 +2282,13 @@ class SamsungFrameClient:
                                 self._host,
                                 res,
                                 err,
+                            )
+                        else:
+                            if on_selected is not None:
+                                await on_selected(uploaded_content_id)
+                        finally:
+                            await self.async_track_art(
+                                res, tags=tags, source_file=source_file, crop_fp=crop_fp
                             )
                         self._fire_art_changed(res)
                     try:

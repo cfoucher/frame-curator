@@ -1353,6 +1353,146 @@ async def test_fill_upload_tracking_shares_playlist_writer(hass, tmp_path, frame
         await runtime.async_shutdown()
 
 
+@pytest.mark.parametrize("pause_at", ["tracking", "landing"])
+async def test_ack_survives_tracking_paused_across_replacement(hass, tmp_path, frame, library, monkeypatch, pause_at):
+    from custom_components.frame_curator import frame_runtime
+
+    client = await _client(hass, tmp_path)
+    old = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await _set_playlist(old, ["a.jpg", "b.jpg"], 1)
+    for letter in ("a", "b"):
+        _mark_uploaded(old, f"{letter}.jpg", letter.upper())
+    client._tv_ready = True
+    old.request_fill = MagicMock()
+    first, second = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2))
+    clock = MagicMock()
+    clock.utcnow.return_value = first
+    monkeypatch.setattr(frame_runtime, "dt_util", clock)
+    entered, release = asyncio.Event(), asyncio.Event()
+    owner, method = (client, "async_track_art") if pause_at == "tracking" else (old, "_land_on")
+    original = getattr(owner, method)
+
+    async def delayed(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, method, delayed)
+    state = _state(available=["A", "B"])
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+        a = asyncio.create_task(old.show_now("a.jpg"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert state["selected"] == ["A"]
+            clock.utcnow.return_value = second
+            await old.async_shutdown()
+            new_client = await _client(hass, tmp_path)
+            new_client._tv_ready = True
+            new = FrameRuntime(hass, frame.entry, new_client, library, old.db_path)
+            await new.async_load()
+            new.request_fill = MagicMock()
+            try:
+                assert await new.show_now("b.jpg")
+                release.set()
+                assert await a
+                assert state["selected"] == ["A", "B"]
+                with closing(sqlite3.connect(old.db_path)) as conn:
+                    assert conn.execute("SELECT name, shown_at FROM shown ORDER BY shown_at").fetchall() == [
+                        ("a.jpg", first.isoformat()), ("b.jpg", second.isoformat())
+                    ]
+                    assert frame_store.load_playlist(conn) == new.playlist() == Playlist(["a.jpg", "b.jpg"], 1)
+            finally:
+                await new.async_shutdown()
+        finally:
+            release.set()
+            await asyncio.gather(a, return_exceptions=True)
+
+
+async def test_library_write_lock_does_not_block_frame_tracking(hass, tmp_path, frame, library):
+    client = await _client(hass, tmp_path)
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await runtime.async_load()
+    await client.async_track_art("MY_A")
+    try:
+        with closing(sqlite3.connect(client._local_db_path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            with patch.dict(sys.modules, {"samsungtvws": _fake_tv(_state(available=["MY_B"]))}):
+                async with asyncio.timeout(2):
+                    await client.async_reconcile_on_tv()
+                    assert _rows(client)["MY_A"][0] == 0
+                    await client.async_track_art("MY_A")
+                    assert _rows(client)["MY_A"][0] == 1
+    finally:
+        await runtime.async_shutdown()
+
+
+@pytest.mark.parametrize("operation", ["on", "off"])
+async def test_tracking_failure_reaches_caller(hass, tmp_path, caplog, operation):
+    client = await _client(hass, tmp_path)
+    await client.async_track_art("MY_A")
+    with closing(sqlite3.connect(client._db_path)) as conn, conn:
+        conn.execute("CREATE TRIGGER reject_tracking BEFORE UPDATE ON art_library "
+                     "BEGIN SELECT RAISE(ABORT, 'tracking refused'); END")
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(_state(available=["MY_B"]))}):
+        with pytest.raises(sqlite3.Error, match="tracking refused"):
+            if operation == "on":
+                await client.async_track_art("MY_A")
+            else:
+                await client.async_reconcile_on_tv()
+    assert any(record.levelname == "WARNING" and "tracking refused" in record.message for record in caplog.records)
+
+
+async def test_failed_landing_saves_seen(frame):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(frame, "b.jpg", "MY_B")
+    with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+        conn.execute("CREATE TRIGGER reject_cursor BEFORE INSERT ON playlist "
+                     "BEGIN SELECT RAISE(ABORT, 'cursor refused'); END")
+    with pytest.raises(sqlite3.Error, match="cursor refused"):
+        await frame.tick()
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        assert frame_store.load_seen(conn) == ("MY_B", 0)
+        assert frame_store.load_playlist(conn).cursor == 0
+
+
+async def test_fresh_and_reused_upload_ack_before_tracking(hass, tmp_path, monkeypatch):
+    client = await _client(hass, tmp_path)
+    state = _state()
+    order = []
+    track = client.async_track_art
+
+    async def tracking(cid, **kwargs):
+        order.append(("track", cid))
+        await track(cid, **kwargs)
+
+    async def selected(cid):
+        assert state["selected"][-1] == cid
+        order.append(("ack", cid))
+
+    monkeypatch.setattr(client, "async_track_art", tracking)
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+        for _ in range(2):
+            assert await client.async_upload_image(
+                _jpeg(), source_file="/media/frameart_cache/sun.jpg", on_selected=selected
+            ) == "MY_NEW"
+    assert state["uploads"] == 1
+    assert order == [("ack", "MY_NEW"), ("track", "MY_NEW")] * 2
+
+
+@pytest.mark.parametrize("service,method,data", [
+    ("playlist_shuffle", "shuffle", {}), ("playlist_move", "move", {"name": "a", "index": 0}),
+    ("playlist_play_next", "play_next", {"name": "a"}), ("playlist_move_to_end", "move_to_end", {"name": "a"}),
+    ("toggle_favorite", "toggle_favorite", {"name": "a"}),
+])
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, frame_store.StaleGeneration])
+async def test_services_explain_write_errors(hass, services, service, method, data, error):
+    from homeassistant.exceptions import HomeAssistantError
+
+    with patch.object(services, method, AsyncMock(side_effect=error("write refused"))):
+        with pytest.raises(HomeAssistantError, match="write refused"):
+            await hass.services.async_call(DOMAIN, service, data, blocking=True)
+
+
 async def test_database_has_frame_tables_and_track_sets_name(hass, tmp_path):
     client = await _client(hass, tmp_path)
     await client.async_track_art("MY_1", source_file="/media/frameart_cache/sun.jpg")

@@ -480,7 +480,10 @@ upload tracking and trim). The writer derives playlist changes from the last
 committed state, commits, then publishes to listeners before releasing its
 lock. Cancelling a queued caller removes it; cancelling an admitted caller
 leaves its write task holding the lock until publication or failure. Display
-history is timestamped at acknowledgement and stored with the cursor. A
+history is timestamped at the TV acknowledgement, before upload tracking, and
+stored with the cursor. A retired writer can append that historical fact but
+cannot change the cursor. Tracking frame uploads does not attach or lock the
+shared library database. A
 favourite and any resulting membership change also commit together.
 
 ---
