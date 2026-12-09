@@ -61,21 +61,58 @@ function key(c, name) {
   return event;
 }
 
-// The current view in short: "grid:all", "picture:b.jpg", "builder", or null.
+// The current view in short: "grid:all", "grid:fav", "grid:rotation" (the
+// built-in views), "grid:<tag>", "picture:b.jpg", "builder", or null.
+const builtIn = (c, view) => ({
+  [c.constructor.ALL_VIEW]: "all",
+  [c.constructor.FAV_VIEW]: "fav",
+  [c.constructor.ROTATION_VIEW]: "rotation",
+})[view];
 const where = (c) => {
   const cur = c._nav.cur;
   if (!cur) return null;
-  if (cur.kind === "grid") return `grid:${cur.view}`;
+  if (cur.kind === "grid") return `grid:${builtIn(c, cur.view) || cur.view}`;
   if (cur.kind === "picture") return `picture:${cur.id}`;
   return cur.kind;
 };
 
 const navButton = (html, name) => (html.match(new RegExp(`<button[^>]*data-act="${name}"[^>]*>`)) || [""])[0];
 
+test("tags literally named all and fav open their own grids, not All or Favorites", async () => {
+  const items = [
+    { id: "a.jpg", title: "a", tags: ["all"] },
+    { id: "b.jpg", title: "b", tags: ["fav"] },
+    { id: "c.jpg", title: "c", tags: ["sea"] },
+  ];
+  const { card: c } = await mountCard(hassWith(items, { favorites: ["c.jpg"] }));
+  const ids = () => c._viewItems().map((i) => i.id).sort();
+  act(c, "tag", { tag: "all" });
+  assert.equal(c._view, "all");
+  assert.deepEqual(ids(), ["a.jpg"], "the tag all: only its pictures");
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /class="chip active" data-act="all"/, "the All chip is not lit");
+  act(c, "open-tag", { tag: "fav" });
+  assert.equal(c._view, "fav");
+  assert.deepEqual(ids(), ["b.jpg"], "the tag fav: only its pictures, not the favourites");
+  // The built-in views are still themselves.
+  act(c, "all");
+  assert.notEqual(c._view, "all");
+  assert.deepEqual(ids(), ["a.jpg", "b.jpg", "c.jpg"]);
+  assert.match(c.shadowRoot.innerHTML, /class="chip active" data-act="all"/);
+  act(c, "favs");
+  assert.notEqual(c._view, "fav");
+  assert.deepEqual(ids(), ["c.jpg"]);
+  // Back returns to the tag grid, still the tag.
+  act(c, "close");
+  act(c, "tag", { tag: "fav" });
+  tileClick(c, "b.jpg");
+  act(c, "nav-back");
+  assert.deepEqual(ids(), ["b.jpg"]);
+});
+
 test("Back and Forward walk the history in order; the buttons are disabled at the ends", async () => {
   const { card: c } = await card();
   act(c, "all");
-  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "grid", view: "all", visible: 60, scrollTop: 0 } });
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "grid", view: c.constructor.ALL_VIEW, visible: 60, scrollTop: 0 } });
   let html = c.shadowRoot.innerHTML;
   assert.match(navButton(html, "nav-back"), /disabled/);
   assert.match(navButton(html, "nav-fwd"), /disabled/);
@@ -98,7 +135,7 @@ test("Back and Forward walk the history in order; the buttons are disabled at th
   act(c, "nav-back");
   assert.equal(where(c), "grid:all");
   assert.equal(c._lightbox, null);
-  assert.equal(c._view, "all");
+  assert.equal(c._view, c.constructor.ALL_VIEW);
   assert.match(navButton(c.shadowRoot.innerHTML, "nav-back"), /disabled/);
   act(c, "nav-back"); // nowhere to go: stays
   assert.equal(where(c), "grid:all");
@@ -157,7 +194,7 @@ test("Back restores a grid's scroll position and loaded count", async () => {
   assert.equal(c._visible, 180);
   dom.scroll.scrollTop = 2400; // the user scrolled deep
   tileClick(c, "img0150.jpg");
-  assert.deepEqual(c._nav.back, [{ kind: "grid", view: "all", visible: 180, scrollTop: 2400 }]);
+  assert.deepEqual(c._nav.back, [{ kind: "grid", view: c.constructor.ALL_VIEW, visible: 180, scrollTop: 2400 }]);
   dom.scroll.scrollTop = 0; // the picture view replaced the grid
   act(c, "nav-back");
   assert.equal(where(c), "grid:all");
@@ -255,9 +292,18 @@ function historyWindow() {
       win.pendingPop = true;
     },
   };
+  win.history.forward = () => {
+    if (win.index >= win.stack.length - 1) return;
+    win.index += 1;
+    win.pendingPop = true;
+  };
   // The browser's back button: one entry back, then popstate.
   win.pressBack = () => {
     win.history.back();
+    win.deliver();
+  };
+  win.pressForward = () => {
+    win.history.forward();
     win.deliver();
   };
   win.deliver = () => {
@@ -372,6 +418,25 @@ test("reattached by the browser's Back onto our own entry: no second entry, so t
   // The next Back acts as Back (closes from the first view).
   win.pressBack();
   assert.equal(c._nav.cur, null, "the next Back is not swallowed");
+  assert.equal(win.index, 0);
+});
+
+test("open, ×, the browser's Forward, open: our entry is reused, so one Back closes", async () => {
+  const win = historyWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  act(c, "all");
+  act(c, "close");
+  win.deliver(); // the close's back() lands
+  assert.equal(win.index, 0);
+  win.pressForward(); // onto our old entry, with the window closed
+  assert.equal(win.index, 1);
+  assert.equal(c._nav.cur, null, "Forward alone does not open the window");
+  act(c, "favs");
+  assert.equal(win.stack.length, 2, `no second entry: ${JSON.stringify(win.stack)}`);
+  assert.equal(win.index, 1);
+  assert.equal(c._histGuard, true);
+  win.pressBack();
+  assert.equal(c._nav.cur, null, "one Back closes from the first view");
   assert.equal(win.index, 0);
 });
 

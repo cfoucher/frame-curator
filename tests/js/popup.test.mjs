@@ -72,7 +72,7 @@ test("closing by the backdrop restores; over a grid it goes back to the grid fir
   assert.equal(body.style.overflow, "", "2.1.0: body is never locked");
   overlayClick(c, "window");
   assert.equal(c._lightbox, null);
-  assert.equal(c._view, "all");
+  assert.equal(c._view, c.constructor.ALL_VIEW);
   assert.equal(html.style.overflow, "hidden");
   overlayClick(c, "window");
   assert.equal(c._view, null);

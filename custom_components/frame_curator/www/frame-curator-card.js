@@ -92,17 +92,32 @@ const ERROR_EMPTY = "The rotation rule is empty.";
 const ERROR_ONLY_EXCLUDES =
   "The rotation rule only excludes pictures; add a + tag, favorites or an included picture.";
 const errorGroup = (n) => `Group ${n} needs at least one + tag or favorites.`;
+const errorUnwritable = (n) =>
+  `Group ${n} can't be written without changing its meaning: whichever order its tags are in, `
+  + "some of them join into a longer hyphenated tag. Change the group.";
 // A picture exception term: "#" + exactly 8 hex digits (rules.py _PICTURE_ID).
 const PICTURE_ID = /^#([0-9a-fA-F]{8})$/;
+// 3.4.0 whitespace policy, the same as rules.py: around items and terms,
+// strip Unicode whitespace (Python's str.isspace set) and the zero-width
+// characters U+200B, U+200C, U+200D, U+2060 and U+FEFF; inside a tag name,
+// a run of whitespace is one space.
+const RULE_WS = "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const RULE_ZW = "\\u200b\\u200c\\u200d\\u2060\\ufeff";
+const RULE_EDGE = new RegExp(`^[${RULE_WS}${RULE_ZW}]+|[${RULE_WS}${RULE_ZW}]+$`, "g");
+const RULE_WS_RUN = new RegExp(`[${RULE_WS}]+`, "g");
+const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
+// rules.py normalize_tag.
+const ruleTag = (text) => ruleTrim(text).replace(RULE_WS_RUN, " ").toLowerCase();
 const exceptionId = (term) => {
-  const match = PICTURE_ID.exec(String(term).trim());
+  const match = PICTURE_ID.exec(ruleTrim(term));
   return match ? match[1].toLowerCase() : null;
 };
 
 class FrameCuratorCard extends HTMLElement {
-  static ALL_VIEW = "all";
-  static FAV_VIEW = "fav";
-  // Not a possible tag name (tags never contain a NUL).
+  // The built-in views' keys are not possible tag names (tags never contain
+  // a NUL), so tags literally named "all" or "fav" open their own grids.
+  static ALL_VIEW = "\u0000all";
+  static FAV_VIEW = "\u0000fav";
   static ROTATION_VIEW = "\u0000rotation";
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
@@ -149,7 +164,7 @@ class FrameCuratorCard extends HTMLElement {
     this._histGuard = false;  // a browser history entry catches its back button
     this._backPending = false; // our own history.back() has not run yet
     this._shownEntry = null;  // the entry the window's DOM shows
-    this._view = null;        // null | "all" | "fav" | ROTATION_VIEW | tag name
+    this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
     this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
@@ -968,14 +983,14 @@ class FrameCuratorCard extends HTMLElement {
     let word = "";
     for (const char of String(text || "")) {
       if (char === "+" || char === "-") {
-        if (word.trim()) pieces.push([op, word.trim()]);
+        if (ruleTrim(word)) pieces.push([op, ruleTrim(word)]);
         op = char;
         word = "";
       } else {
         word += char;
       }
     }
-    if (word.trim()) pieces.push([op, word.trim()]);
+    if (ruleTrim(word)) pieces.push([op, ruleTrim(word)]);
     const merged = [];
     let index = 0;
     while (index < pieces.length) {
@@ -1009,7 +1024,7 @@ class FrameCuratorCard extends HTMLElement {
     const include = new Set();
     const exclude = new Set();
     for (const raw of String(value || "").split(",")) {
-      const text = raw.trim();
+      const text = ruleTrim(raw);
       if (!text) continue;
       const group = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
       let hasTerms = false;
@@ -1020,7 +1035,7 @@ class FrameCuratorCard extends HTMLElement {
           continue;
         }
         hasTerms = true;
-        const name = term.trim().toLowerCase().replace(/\s+/g, " ");
+        const name = ruleTag(term);
         if (FAV_WORDS.includes(name)) {
           if (op === "-") group.favExc = true; else group.fav = true;
         } else if (op === "-") {
@@ -1056,12 +1071,6 @@ class FrameCuratorCard extends HTMLElement {
     return this._ruleMatches(parsed, item.tags.map((t) => t.toLowerCase()), !!item.fav, item.pid);
   }
 
-  // The pids of the index items a parsed rule puts in the rotation.
-  _matchingPids(parsed) {
-    if (!this._index) return [];
-    return this._index.items.filter((item) => this._itemMatches(parsed, item)).map((item) => item.pid);
-  }
-
   // The builder's draft as a parsed rule. A draft whose groups are all empty
   // has none (a rule of only pictures); otherwise every group counts.
   _draft() {
@@ -1071,7 +1080,10 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _draftError() {
-    return this._validateRule(this._draft());
+    const error = this._validateRule(this._draft());
+    if (error) return error;
+    const bad = this._groups.findIndex((group) => this._groupPieces(group).length && this._groupText(group) === null);
+    return bad === -1 ? null : errorUnwritable(bad + 1);
   }
 
   // pid -> index item.
@@ -1091,8 +1103,11 @@ class FrameCuratorCard extends HTMLElement {
     const id = this._entities.rotation_rule;
     const state = id && this._hass ? this._hass.states[id] : null;
     const rule = state ? this._entityRule(state) : "";
-    // A shortened state without full_rule is never used: the index has the rule.
-    const cut = rule.length >= 255 && rule.endsWith("…");
+    // full_rule is the stored rule itself: trusted as it is, even when the
+    // rule happens to end in "…". Only a bare state (an entity from before
+    // 3.4.0) that looks shortened is skipped: the index has the rule then.
+    const hasFull = !!state && typeof (state.attributes || {}).full_rule === "string";
+    const cut = !hasFull && rule.length >= 255 && rule.endsWith("…");
     if (state && !EMPTY_STATES.includes(rule) && !cut) {
       value = rule;
     } else if (this._index && this._index.frame) {
@@ -1118,20 +1133,69 @@ class FrameCuratorCard extends HTMLElement {
     this._go({ kind: "builder" });
   }
 
+  // A group's terms as [op, text], in the canonical order: + tags,
+  // favorites, - tags, -favorites.
+  _groupPieces(group) {
+    return [
+      ...[...group.inc].map((t) => ["+", t]),
+      ...(group.fav ? [["+", "favorites"]] : []),
+      ...[...group.exc].map((t) => ["-", t]),
+      ...(group.favExc ? [["-", "favorites"]] : []),
+    ];
+  }
+
+  static _piecesText(pieces) {
+    return pieces.map(([op, text], i) => (i === 0 && op === "+" ? text : `${op}${text}`)).join("");
+  }
+
+  // True when `text` splits back into exactly `pieces` (no two terms join
+  // into a known hyphenated tag).
+  _splitsInto(text, pieces) {
+    const key = (list) => list.map(([op, t]) => `${op}${ruleTag(t)}`).sort().join("\u0000");
+    return key(this._splitGroup(text)) === key(pieces);
+  }
+
+  // The group's text, written so it reads back as the same terms (3.4.0):
+  // the canonical order when it does, else the first order whose terms don't
+  // join into a known hyphenated tag ("art" and "-deco" must not become
+  // "art-deco"). null when no order keeps them apart.
   _groupText(group) {
-    const parts = [...group.inc];
-    if (group.fav) parts.push("favorites");
-    let text = parts.join("+");
-    text += [...group.exc].map((t) => `-${t}`).join("");
-    if (group.favExc) text += "-favorites";
-    return text;
+    const pieces = this._groupPieces(group);
+    if (!pieces.length) return "";
+    const canonical = FrameCuratorCard._piecesText(pieces);
+    if (this._splitsInto(canonical, pieces)) return canonical;
+    // Depth-first over orders, pruning a prefix that already joins (a join
+    // only ever grows as terms are added after it).
+    const used = new Array(pieces.length).fill(false);
+    const order = [];
+    let budget = 20000;
+    const search = () => {
+      if (budget-- <= 0) return null;
+      if (order.length === pieces.length) return FrameCuratorCard._piecesText(order);
+      for (let i = 0; i < pieces.length; i += 1) {
+        if (used[i]) continue;
+        used[i] = true;
+        order.push(pieces[i]);
+        const prefix = FrameCuratorCard._piecesText(order);
+        const found = this._splitsInto(prefix, order) ? search() : null;
+        order.pop();
+        used[i] = false;
+        if (found !== null) return found;
+      }
+      return null;
+    };
+    return search();
   }
 
   // The groups, then the picture exceptions as separate items in a stable
   // order: includes, then excludes, each sorted (3.4.0). Exceptions written
-  // inside a group come out here, normalised.
+  // inside a group come out here, normalised; the group's own terms are kept
+  // apart (see _groupText). A group that can't be written keeps its
+  // canonical text here, and _draftError refuses Apply and Save.
   _ruleText() {
-    const parts = this._groups.map((g) => this._groupText(g)).filter(Boolean);
+    const parts = this._groups
+      .map((g) => this._groupText(g) ?? FrameCuratorCard._piecesText(this._groupPieces(g)))
+      .filter(Boolean);
     for (const pid of [...this._pidInc].sort()) parts.push(`+#${pid}`);
     for (const pid of [...this._pidExc].sort()) parts.push(`-#${pid}`);
     return parts.length ? parts.join(", ") : "none yet";
@@ -1270,6 +1334,10 @@ class FrameCuratorCard extends HTMLElement {
     if (code === "not_found") return "That saved rotation no longer exists; the list has been reloaded.";
     if (code === "not_loaded") return "The Art Library is not ready yet. Try again in a moment.";
     if (code === "unknown_command") return "This Home Assistant has no saved rotations yet: update Frame Curator.";
+    if (code === "write_failed") {
+      return "Couldn't save the change to Home Assistant's storage, so nothing was changed. "
+        + "Try again; if it keeps failing, check the Home Assistant log.";
+    }
     return this._errorText(err);
   }
 
@@ -2652,6 +2720,14 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._histToken) this._histToken = `fc-${Math.random().toString(36).slice(2)}`;
     const open = !!this._nav.cur;
     if (open && !this._histGuard) {
+      // Our own entry already on top (the browser's Forward after a close)
+      // is reused, unless our back() is still queued to pop it; a second
+      // entry would swallow the next Back.
+      const state = history.state;
+      if (!this._backPending && state && state.frameCurator === this._histToken) {
+        this._histGuard = true;
+        return;
+      }
       history.pushState({ frameCurator: this._histToken }, "");
       this._histGuard = true;
     } else if (!open && this._histGuard) {
@@ -2659,10 +2735,10 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
-  // On reattach only: our entry already on top becomes the guard again.
-  // (Not in _syncHistory: after a close, its late back() has yet to pop it.)
-  // Never while our own back() is queued: it would pop the adopted entry
-  // (a same-tick detach and reattach); _syncHistory pushes a new one.
+  // On reattach: our entry already on top becomes the guard again (an open
+  // does the same in _syncHistory). Never while our own back() is queued: it
+  // would pop the adopted entry (a same-tick detach and reattach, or a close
+  // then reopen); _syncHistory pushes a new one then.
   _adoptHistory() {
     if (this._histGuard || this._backPending || !this._nav.cur || !this._histToken) return;
     const history = this._browserHistory();

@@ -384,6 +384,7 @@ test("error codes are worded for people", async () => {
     [{ code: "not_loaded", message: "The library is not loaded" }, /The Art Library is not ready yet/],
     [{ code: "not_found", message: "No saved rotation" }, /That saved rotation no longer exists/],
     [{ code: "unknown_command", message: "frame_curator/saved_rotations/delete" }, /update Frame Curator/i],
+    [{ code: "write_failed", message: "The saved rotations could not be written" }, /couldn&#39;t save the change[^<]*nothing was changed[^<]*log/i],
   ];
   for (const [err, text] of cases) {
     act(c, "saved-delete", { name: "X" });
@@ -392,6 +393,18 @@ test("error codes are worded for people", async () => {
     await flush();
     assert.match(section(c), text, err.code);
   }
+});
+
+test("a save that could not be written keeps the dialog's list as it was and says so", async () => {
+  const { card: c, store } = await openBuilder({ saved: [{ name: "Kept", rule: "sea" }] });
+  act(c, "saved-save");
+  type(c, "New");
+  store.failNext = { code: "write_failed", message: "The saved rotations could not be written" };
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(c._saved.map((x) => x.name), ["Kept"]);
+  assert.match(section(c), /Couldn&#39;t save the change/);
+  assert.doesNotMatch(section(c), /Saved as New/);
 });
 
 test("a list that cannot be loaded says why", async () => {

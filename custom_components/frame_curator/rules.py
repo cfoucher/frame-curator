@@ -37,6 +37,17 @@ ERROR_ONLY_EXCLUDES = (
 
 _PICTURE_ID = re.compile(r"#([0-9a-fA-F]{8})")
 
+# 3.4.0 whitespace policy, the same as the card's: around items and terms,
+# strip Unicode whitespace (str.isspace) and the zero-width characters U+200B,
+# U+200C, U+200D, U+2060 and U+FEFF; inside a tag name, a run of whitespace is
+# one space. (str.strip() alone keeps U+FEFF, which JS's trim() drops.)
+_ZERO_WIDTH = "​‌‍⁠﻿"
+_EDGE = "".join(chr(c) for c in range(0x3001) if chr(c).isspace()) + _ZERO_WIDTH
+
+
+def _trim(text: str) -> str:
+    return text.strip(_EDGE)
+
 
 def shorten(rule: str, limit: int) -> str:
     """The rule whole up to ``limit`` characters, else cut to ``limit`` ending in '…'."""
@@ -71,7 +82,7 @@ class ParsedRule:
 
 def normalize_tag(value: str) -> str:
     """Collapse whitespace and lower-case a tag name."""
-    return " ".join(value.split()).lower()
+    return " ".join(_trim(value).split()).lower()
 
 
 def known_tags(tag_strings: Iterable[str]) -> set[str]:
@@ -87,7 +98,7 @@ def known_tags(tag_strings: Iterable[str]) -> set[str]:
 
 def _exception_id(term: str) -> str | None:
     """The lower-cased ID when ``term`` is exactly ``#`` + 8 hex digits."""
-    match = _PICTURE_ID.fullmatch(term.strip())
+    match = _PICTURE_ID.fullmatch(_trim(term))
     return match.group(1).lower() if match else None
 
 
@@ -98,14 +109,14 @@ def _split_group(text: str, known: set[str]) -> list[tuple[str, str]]:
     word: list[str] = []
     for char in text:
         if char in "+-":
-            value = "".join(word).strip()
+            value = _trim("".join(word))
             if value:
                 pieces.append([op, value])
             op = char
             word = []
         else:
             word.append(char)
-    value = "".join(word).strip()
+    value = _trim("".join(word))
     if value:
         pieces.append([op, value])
 
@@ -141,7 +152,7 @@ def parse_rule(rule: str, known_tags: set[str]) -> ParsedRule:
     include_ids: set[str] = set()
     exclude_ids: set[str] = set()
     for raw in (rule or "").split(","):
-        text = raw.strip()
+        text = _trim(raw)
         if not text:
             continue
         include: list[str] = []

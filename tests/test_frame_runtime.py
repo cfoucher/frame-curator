@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import random
@@ -434,6 +435,62 @@ async def test_rule_only_picture_includes(hass, frame):
 async def test_rule_excluding_every_match_is_no_match(hass, frame):
     rule = f"city, -#{picture_id('c.jpg')}, -#{picture_id('d.jpg')}"
     assert await frame.set_rule(rule) == f"No art matches '{rule}'. Rotation left unchanged."
+
+
+async def test_a_refresh_in_flight_never_overwrites_a_newer_rule(hass, frame):
+    """Astra review: a library refresh paused in its membership lookup for the
+    old rule must not commit the old rule's playlist after set_rule finished."""
+    assert await frame.set_rule("sky") is None
+    assert frame.playlist().names == ["a.jpg"]
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def members(rule):
+        if rule == "sky" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original(rule)
+
+    frame._members = members
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["a.jpg"])))
+    await asyncio.wait_for(paused.wait(), 5)
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    # Without serialisation the switch completes here, before the refresh resumes.
+    await asyncio.wait({switch}, timeout=0.5)
+    release.set()
+    assert await asyncio.wait_for(switch, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert frame.rule() == "city"
+    assert sorted(frame.playlist().names) == ["c.jpg", "d.jpg"]
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        stored = frame_store.load_playlist(conn)
+    assert sorted(stored.names) == ["c.jpg", "d.jpg"]
+
+
+async def test_a_refresh_waiting_behind_set_rule_uses_the_new_rule(hass, frame):
+    """The refresh reads the rule when it runs, not when it was asked for."""
+    assert await frame.set_rule("sky") is None
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+    seen: list[str] = []
+
+    async def members(rule):
+        seen.append(rule)
+        if rule == "city" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original(rule)
+
+    frame._members = members
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(paused.wait(), 5)
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["c.jpg"])))
+    await asyncio.wait({refresh}, timeout=0.2)
+    release.set()
+    assert await asyncio.wait_for(switch, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert seen == ["city", "city"]
+    assert sorted(frame.playlist().names) == ["c.jpg", "d.jpg"]
 
 
 async def test_no_match_error_shortens_a_long_rule(hass, frame):

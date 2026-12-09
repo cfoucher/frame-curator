@@ -383,7 +383,7 @@ This is the union of the three groups, without picture `#3fa9c21b`, plus picture
 
 - **An exclusion wins.** A picture that is both included and excluded stays out; the card warns about it.
 - Exceptions apply to the whole rotation wherever they are written, even inside a group (`festive-#3fa9c21b` excludes that picture from the rotation, not only from `festive`). An item made only of exceptions is not a group, so a rule of only includes (`+#81d0e4aa, +#5e17c0de`) is valid: the rotation is exactly those pictures. A rule of only exclusions is refused.
-- **Stale IDs are harmless.** An ID whose picture was deleted or renamed matches nothing; the rule still applies, and the card shows that chip as missing.
+- **Stale IDs are ignored.** An ID whose picture was deleted or renamed matches nothing, and the card shows that chip as missing. The rule still applies as long as something else in it matches. A rule that matches nothing at all (for example, only stale includes) is refused, and the previous rotation stays.
 - **Finding a picture's ID.** Open the picture in the card: its ID shows by the title, and **Include** and **Exclude** write the term for you. The ID is the first 8 hex characters of the SHA-1 of the picture's library file name, so it is the same on the primary and on clients, and changes only if the file is renamed.
 
 ### Long rules
@@ -452,6 +452,8 @@ The builder's **Saved rotations** section keeps rules under a name:
 - **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs.
 
 The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time the builder opens, so a change made from another frame's dashboard shows up there.
+
+A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`.
 
 ### Rotation interval row
 

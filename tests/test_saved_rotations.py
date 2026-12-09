@@ -318,5 +318,173 @@ async def test_the_list_survives_removing_and_re_adding_the_library(
         await _unload(hass, new)
 
 
+# -- Astra review: failed writes, concurrent changes, damaged files -----------
+
+
+def _failing_writer(fail):
+    """Replace HA's Store writer; ``fail()`` decides per call. HA's own
+    _async_handle_write_data catches the WriteError and only logs it."""
+    from homeassistant.helpers.storage import Store
+    from homeassistant.util.file import WriteError
+
+    real = Store._async_write_data
+
+    async def _write(self, *args, **kwargs):
+        if fail():
+            raise WriteError("disk full")
+        return await real(self, *args, **kwargs)
+
+    return patch.object(Store, "_async_write_data", _write)
+
+
+async def test_a_failed_write_is_an_error_and_keeps_the_saved_list(hass, client, ws, hass_storage, caplog):
+    before = await ws.ok("save", name="Kept", rule="sea")
+    with _failing_writer(lambda: True):
+        assert await ws.error("save", name="New", rule="hill") == "write_failed"
+        assert await ws.error("save", name="Kept", rule="hill", overwrite=True) == "write_failed"
+        assert await ws.error("rename", name="Kept", new_name="Other") == "write_failed"
+        assert await ws.error("delete", name="Kept") == "write_failed"
+        # HA swallowed it: the proof is its own log line.
+        assert "Error writing config" in caplog.text
+        assert await ws.ok("list") == before
+    assert hass_storage[STORE_KEY]["data"] == {"rotations": before}
+    # The next write that works carries only confirmed changes.
+    assert await ws.ok("save", name="New", rule="hill") == [
+        {"name": "Kept", "rule": "sea"},
+        {"name": "New", "rule": "hill"},
+    ]
+    assert hass_storage[STORE_KEY]["data"]["rotations"] == await ws.ok("list")
+
+
+async def test_an_exception_from_the_writer_is_write_failed_too(hass, client, ws, hass_storage):
+    from homeassistant.helpers.storage import Store
+
+    with patch.object(Store, "_async_write_data", side_effect=OSError("read-only file system")):
+        assert await ws.error("save", name="New", rule="hill") == "write_failed"
+    assert await ws.ok("list") == []
+
+
+async def test_changes_run_one_at_a_time_and_a_failed_one_leaves_no_trace(hass, client, hass_storage):
+    import asyncio
+
+    saved = client.runtime_data.saved_rotations
+    gate = asyncio.Event()
+    calls: list[int] = []
+    from homeassistant.helpers.storage import Store
+    from homeassistant.util.file import WriteError
+
+    real = Store._async_write_data
+
+    async def _write(self, *args, **kwargs):
+        calls.append(len(calls))
+        if len(calls) == 1:
+            await gate.wait()
+            raise WriteError("disk full")
+        return await real(self, *args, **kwargs)
+
+    with patch.object(Store, "_async_write_data", _write):
+        first = asyncio.ensure_future(saved.async_save("A", "sea"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(saved.async_save("B", "hill"))
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1, "the second change waits for the first write"
+        gate.set()
+        with pytest.raises(saved_rotations.SavedRotationError) as err:
+            await first
+        assert err.value.code == "write_failed"
+        assert await second == [{"name": "B", "rule": "hill"}]
+    assert saved.list() == [{"name": "B", "rule": "hill"}]
+    assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "B", "rule": "hill"}]}
+
+
+DAMAGED = [
+    pytest.param({"rotations": 2}, id="rotations-int"),
+    pytest.param({"rotations": "sea"}, id="rotations-str"),
+    pytest.param({"rotations": {"name": "x", "rule": "y"}}, id="rotations-dict"),
+    pytest.param({"rotations": None}, id="rotations-null"),
+    pytest.param([{"name": "x", "rule": "y"}], id="data-list"),
+    pytest.param("junk", id="data-str"),
+    pytest.param(7, id="data-int"),
+]
+
+
+@pytest.mark.parametrize("data", DAMAGED)
+async def test_damaged_data_never_blocks_the_library(hass, http, hass_storage, hass_ws_client, caplog, data):
+    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": data}
+    entry = await _setup(hass, _client_entry())  # LOADED, asserted
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        assert await ws.ok("list") == []
+        assert "Saved rotations" in caplog.text
+        # Not overwritten while nobody saves.
+        await hass.async_block_till_done()
+        assert hass_storage[STORE_KEY]["data"] == data
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_the_first_save_backs_a_damaged_file_up_first(hass, http, hass_storage, hass_ws_client):
+    import json
+    from pathlib import Path
+
+    damaged = {"rotations": 2, "note": "keep me"}
+    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": damaged}
+    entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        assert await ws.ok("save", name="Fresh", rule="sea") == [{"name": "Fresh", "rule": "sea"}]
+        storage_dir = Path(hass.config.path(".storage"))
+        backups = sorted(storage_dir.glob(f"{STORE_KEY}.corrupt-*"))
+        assert len(backups) == 1, list(storage_dir.iterdir())
+        assert json.loads(backups[0].read_text("utf-8"))["data"] == damaged
+        assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "Fresh", "rule": "sea"}]}
+        # Only the first save backs up.
+        await ws.ok("save", name="Second", rule="hill")
+        assert len(sorted(storage_dir.glob(f"{STORE_KEY}.corrupt-*"))) == 1
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_partly_unreadable_entries_are_backed_up_before_they_are_dropped(
+    hass, http, hass_storage, hass_ws_client
+):
+    from pathlib import Path
+
+    hass_storage[STORE_KEY] = {
+        "version": 1,
+        "key": STORE_KEY,
+        "data": {"rotations": [{"name": "ok", "rule": "sea"}, {"name": 3}]},
+    }
+    entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        await ws.ok("save", name="New", rule="hill")
+        assert len(list(Path(hass.config.path(".storage")).glob(f"{STORE_KEY}.corrupt-*"))) == 1
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_a_load_error_never_blocks_the_library(hass, http, hass_storage, hass_ws_client, caplog):
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
+
+    real = Store.async_load
+
+    async def _load(self):
+        if self.key == STORE_KEY:
+            raise HomeAssistantError("unreadable")
+        return await real(self)
+
+    with patch.object(Store, "async_load", _load):
+        entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        assert await ws.ok("list") == []
+        assert "Saved rotations" in caplog.text
+    finally:
+        await _unload(hass, entry)
+
+
 def test_store_key_has_no_entry_id():
     assert saved_rotations.STORAGE_KEY == f"{DOMAIN}.saved_rotations"

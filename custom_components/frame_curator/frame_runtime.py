@@ -68,6 +68,7 @@ from .const import (
 from .database import sqlite_connection
 from .playlist import Playlist
 from .rules import (
+    ERROR_EMPTY,
     known_tags,
     normalize_tag,
     parse_rule,
@@ -187,6 +188,8 @@ class FrameRuntime:
         self._display_lock = asyncio.Lock()
         self._save_lock = asyncio.Lock()
         self._fill_lock = asyncio.Lock()
+        # 3.4.0: set_rule and membership refreshes, one at a time (_apply_rule).
+        self._rule_lock = asyncio.Lock()
         self._fill_task: asyncio.Task | None = None
         self._fill_again = False
         self._closed = False
@@ -284,7 +287,7 @@ class FrameRuntime:
         """Recompute membership with the stored rule after a replica change."""
         if not self._rule.strip():
             return
-        error = await self._apply_rule(self._rule, store=False)
+        error = await self._apply_rule(None, store=False)
         if error:
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
 
@@ -1103,16 +1106,28 @@ class FrameRuntime:
             return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
         return [name for name in order if name in matching], None
 
-    async def _apply_rule(self, rule: str, *, store: bool) -> str | None:
-        members, error = await self._members(rule)
-        if error:
-            return error
-        self._playlist = pl.recompute(self._playlist, members)
-        if store:
-            self._rule = rule
-            await self._db(frame_store.set_rule, rule)
-        await self._changed()
-        return None
+    async def _apply_rule(self, rule: str | None, *, store: bool) -> str | None:
+        """Recompute the playlist from ``rule`` (``None``: the stored rule).
+
+        3.4.0: rule changes and refreshes run one at a time, from the
+        membership read to the commit, so a refresh that started for the old
+        rule can never commit its playlist after a newer rule was applied. A
+        refresh reads the stored rule once it holds the lock.
+        """
+        async with self._rule_lock:
+            if rule is None:
+                rule = self._rule
+                if not rule.strip():
+                    return ERROR_EMPTY
+            members, error = await self._members(rule)
+            if error:
+                return error
+            self._playlist = pl.recompute(self._playlist, members)
+            if store:
+                self._rule = rule
+                await self._db(frame_store.set_rule, rule)
+            await self._changed()
+            return None
 
     async def set_rule(self, rule: str) -> str | None:
         """Set the rotation rule; return the error text, or None when applied.
@@ -1133,7 +1148,7 @@ class FrameRuntime:
         state = await self._db(frame_store.toggle_favorite, name)
         applied = False
         if self._rule.strip():
-            applied = await self._apply_rule(self._rule, store=False) is None
+            applied = await self._apply_rule(None, store=False) is None
         if not applied:
             # No playlist change announced it; the card index still follows.
             self._notify()

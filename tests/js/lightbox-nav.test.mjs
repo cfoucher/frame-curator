@@ -143,7 +143,7 @@ test("arrow keys step, Escape closes, keys in the crop editor or a field do not 
   const esc = key(c, "Escape");
   assert.ok(esc.defaultPrevented);
   assert.equal(c._lightbox, null);
-  assert.equal(c._view, "all", "back on the grid");
+  assert.equal(c._view, c.constructor.ALL_VIEW, "back on the grid");
   key(c, "ArrowRight"); // a grid: the arrows do not open a picture
   assert.equal(c._lightbox, null);
   key(c, "Escape");

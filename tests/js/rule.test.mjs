@@ -96,8 +96,13 @@ function vectorCard(vector) {
 }
 
 test("the shared rule vectors are all there", () => {
-  assert.ok(VECTORS.length >= 26, `${VECTORS.length} vectors`);
+  assert.ok(VECTORS.length >= 30, `${VECTORS.length} vectors`);
 });
+
+// The pids of the index items a parsed rule puts in the rotation, through the
+// card's own matcher (_itemMatches).
+const matchingPids = (card, parsed) =>
+  card._index.items.filter((item) => card._itemMatches(parsed, item)).map((item) => item.pid).sort();
 
 test("rule vectors: the parser, validation and matching agree with rules.py", () => {
   for (const vector of VECTORS) {
@@ -106,9 +111,82 @@ test("rule vectors: the parser, validation and matching agree with rules.py", ()
     assert.ok(parsed.include instanceof Set && parsed.exclude instanceof Set, vector.name);
     assert.equal(card._validateRule(parsed), vector.error, `${vector.name}: error`);
     if (vector.error === null) {
-      assert.deepEqual(card._matchingPids(parsed).sort(), [...vector.expected_pids].sort(), `${vector.name}: pictures`);
+      assert.deepEqual(matchingPids(card, parsed), [...vector.expected_pids].sort(), `${vector.name}: pictures`);
     }
   }
+});
+
+test("the matcher helper is test-only: the card has no _matchingPids", () => {
+  const { Card } = loadCard();
+  assert.equal(typeof Card.prototype._matchingPids, "undefined");
+});
+
+// Loading a rule into the builder and writing it back must not change which
+// pictures it selects: parse -> serialize -> parse gives the same picture IDs.
+function roundTrip(vector) {
+  const card = vectorCard(vector);
+  card._loadDraft(vector.rule);
+  const text = card._ruleText();
+  const before = matchingPids(card, card._parseRule(vector.rule));
+  const after = matchingPids(card, card._parseRule(text));
+  return { card, text, before, after };
+}
+
+test("rule vectors: parse, serialize and parse again select the same pictures", () => {
+  for (const vector of VECTORS) {
+    if (vector.error !== null) continue;
+    const { text, before, after } = roundTrip(vector);
+    assert.deepEqual(after, before, `${vector.name}: ${JSON.stringify(vector.rule)} -> ${JSON.stringify(text)}`);
+  }
+});
+
+const ART_DECO = {
+  rule: "art+#ffffffff-deco",
+  known_tags: ["art", "deco", "art-deco"],
+  rows: [
+    { pid: "aaaa1111", tags: ["art"], favorite: false },
+    { pid: "bbbb2222", tags: ["art-deco"], favorite: false },
+    { pid: "cccc3333", tags: ["art", "deco"], favorite: false },
+    { pid: "ffffffff", tags: [], favorite: false },
+  ],
+};
+
+test("moving an exception out of a group never joins its neighbours into a known tag", () => {
+  const { text, before, after } = roundTrip(ART_DECO);
+  assert.deepEqual(before, ["aaaa1111", "ffffffff"]);
+  assert.deepEqual(after, before, text);
+  assert.doesNotMatch(text, /art-deco/);
+});
+
+test("a group built in the builder whose terms would join is written so they don't", () => {
+  const card = vectorCard({ ...ART_DECO, rule: "summer" });
+  card._loadDraft("");
+  card._groups = [{ inc: new Set(["art"]), exc: new Set(["deco"]), fav: false, favExc: false }];
+  const text = card._ruleText();
+  assert.deepEqual(matchingPids(card, card._parseRule(text)), ["aaaa1111"], text);
+});
+
+test("excludes that would join each other are kept apart too", () => {
+  const card = vectorCard({
+    ...ART_DECO,
+    known_tags: ["art", "deco", "nouveau", "deco-nouveau", "art-deco"],
+    rows: [...ART_DECO.rows, { pid: "dddd4444", tags: ["art", "deco-nouveau"], favorite: false }],
+  });
+  card._loadDraft("");
+  card._groups = [{ inc: new Set(["art"]), exc: new Set(["deco", "nouveau"]), fav: false, favExc: false }];
+  const text = card._ruleText();
+  const parsed = card._parseRule(text);
+  assert.deepEqual([...parsed.groups[0].exc].sort(), ["deco", "nouveau"], text);
+  assert.deepEqual([...parsed.groups[0].inc], ["art"], text);
+});
+
+test("a group that cannot be written without changing its meaning is refused in words", () => {
+  // a, -b, -c: whichever order, some neighbours join into a known tag.
+  const card = vectorCard({ rule: "x", known_tags: ["a", "b", "c", "a-b", "a-c", "b-c", "c-b"], rows: [] });
+  card._loadDraft("");
+  card._groups = [{ inc: new Set(["a"]), exc: new Set(["b", "c"]), fav: false, favExc: false }];
+  const error = card._draftError();
+  assert.match(String(error), /can't be written|cannot be written/i);
 });
 
 test("rule vectors: the builder loaded from each rule counts and validates the same", () => {
@@ -224,6 +302,16 @@ test("builder loads the full_rule attribute, not the shortened state", () => {
   card._ensureSelection();
   assert.deepEqual(includes(card), TAGS);
   assert.equal(card._ruleText(), LONG_RULE);
+});
+
+test("full_rule is trusted even when the rule itself ends in a literal …", () => {
+  const tail = "and so on…";
+  const rule = `${LONG_RULE}, ${tail}`;
+  assert.ok(rule.length > 255 && rule.endsWith("…"));
+  const card = longCard({ attributes: { full_rule: rule, full_length: rule.length }, indexRule: "stale" });
+  card._index.tags.push({ tag: tail, count: 1 });
+  card._ensureSelection();
+  assert.deepEqual(includes(card), [...TAGS, tail]);
 });
 
 test("a shortened state without full_rule falls back to the index rule", () => {

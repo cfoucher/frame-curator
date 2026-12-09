@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -169,3 +170,34 @@ def test_rule_vectors(case):
         if rule_matches(parsed, set(row["tags"]), row["favorite"], row["pid"])
     )
     assert matched == case["expected_pids"]
+
+
+CARD = Path(__file__).parent.parent / "custom_components" / "frame_curator" / "www" / "frame-curator-card.js"
+
+
+def _card_class(name: str) -> set[str]:
+    """Expand one of the card's regex character-class strings (RULE_WS, RULE_ZW)."""
+    found = re.search(rf'^const {name} = "([^"]*)";', CARD.read_text("utf-8"), re.M)
+    assert found, name
+    # Twice: the JS string literal ("\\x85"), then the regex escape (\x85).
+    text = found.group(1).encode().decode("unicode_escape").encode().decode("unicode_escape")
+    chars: set[str] = set()
+    index = 0
+    while index < len(text):
+        if index + 2 < len(text) and text[index + 1] == "-":
+            chars.update(chr(c) for c in range(ord(text[index]), ord(text[index + 2]) + 1))
+            index += 3
+        else:
+            chars.add(text[index])
+            index += 1
+    return chars
+
+
+def test_whitespace_policy_matches_the_card():
+    """rules.py and the card strip exactly the same characters around terms."""
+    from custom_components.frame_curator import rules
+
+    python_ws = {chr(c) for c in range(0x110000) if chr(c).isspace()}
+    assert _card_class("RULE_WS") == python_ws
+    assert _card_class("RULE_ZW") == set(rules._ZERO_WIDTH)
+    assert set(rules._EDGE) == python_ws | set(rules._ZERO_WIDTH)
