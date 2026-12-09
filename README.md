@@ -437,7 +437,7 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 
 - **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the picture was opened from, in its order. They don't add to the Back history. A counter such as *12 / 45* shows by the title.
 - **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
-- The picture's ID (for example `#3fa9c21b`) shows by its title. **Include** and **Exclude** add that picture to the builder as `+#id` or `-#id` (see [Picture exceptions](#picture-exceptions)); they read **Included** and **Excluded** while on, and **Apply to rotation** sets them.
+- The picture's ID (for example `#3fa9c21b`) shows by its title. **Include** and **Exclude** add that picture to the builder as `+#id` or `-#id` (see [Picture exceptions](#picture-exceptions)); they read **Included** and **Excluded** while on, and **Apply to rotation** sets them. Each button adds or removes only its own term: turning Include off removes `+#id` and leaves a `-#id` in place, and turning one on doesn't remove the other. A picture both included and excluded stays out (the exclusion wins), and the card warns about it.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
 

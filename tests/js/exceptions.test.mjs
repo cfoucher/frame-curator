@@ -80,18 +80,21 @@ test("Include toggles the picture's pid in the draft; it reads Included while on
   assert.equal(c._ruleText(), "winter");
 });
 
-test("Exclude toggles the pid's -#id; it moves the pid out of the includes, like the tag buttons", async () => {
+test("Exclude toggles only the pid's -#id; an include stays, and the exclusion wins", async () => {
   const { card: c } = await card();
   act(c, "all");
   tileClick(c, "b.jpg");
   act(c, "pic-include");
   act(c, "pic-exclude");
-  assert.deepEqual([...c._pidInc], []);
+  assert.deepEqual([...c._pidInc], ["bbbbbbbb"]);
   assert.deepEqual([...c._pidExc], ["bbbbbbbb"]);
   assert.match(button(windowHtml(c), "pic-exclude"), /class="pill on"[^>]*>[^<]*Excluded/);
-  assert.equal(c._ruleText(), "winter, -#bbbbbbbb");
+  assert.equal(c._ruleText(), "winter, +#bbbbbbbb, -#bbbbbbbb");
+  assert.match(windowHtml(c), /#bbbbbbbb is both included and excluded; the exclusion wins/);
   act(c, "pic-exclude");
   assert.deepEqual([...c._pidExc], []);
+  assert.deepEqual([...c._pidInc], ["bbbbbbbb"]);
+  assert.equal(c._ruleText(), "winter, +#bbbbbbbb");
 });
 
 test("the buttons start from the frame's rule: an excluded picture reads Excluded", async () => {

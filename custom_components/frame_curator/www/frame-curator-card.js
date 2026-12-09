@@ -92,6 +92,11 @@ const ERROR_EMPTY = "The rotation rule is empty.";
 const ERROR_ONLY_EXCLUDES =
   "The rotation rule only excludes pictures; add a + tag, favorites or an included picture.";
 const errorGroup = (n) => `Group ${n} needs at least one + tag or favorites.`;
+// A tag name with a picture ID in it ("tag#deadbeef") cannot be one term.
+const TAG_WITH_ID = /#[0-9a-fA-F]{8}/;
+const ERROR_TAG_HAS_ID =
+  "This tag's name contains a picture ID (# and 8 hex characters), so the builder can't write it as a tag. "
+  + "Set the rule with the frame_curator.set_rule action instead.";
 // An edit that would make neighbouring terms read differently (3.4.0).
 const ERROR_EDIT_JOINS =
   "Can't make that change here: the terms around it would join into another hyphenated tag. "
@@ -576,6 +581,7 @@ class FrameCuratorCard extends HTMLElement {
         const cached = this._readCache();
         if (cached) {
           this._index = cached;
+          this._draftFollowsIndex();
           this._render();
         }
       }
@@ -727,6 +733,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _setIndex(data) {
     this._index = this._prepare(data);
+    this._draftFollowsIndex();
     this._writeCache(data);
     this._loadedAt = Date.now();
     this._error = null;
@@ -734,6 +741,12 @@ class FrameCuratorCard extends HTMLElement {
       const id = this._lightbox.id;
       this._lightbox = data.items.find((i) => i.id === id) || this._lightbox;
     }
+  }
+
+  // A new index can know new hyphenated tags: the draft's text is read again,
+  // so the preview counts what rules.py will select from the same text.
+  _draftFollowsIndex() {
+    if (this._items) this._syncDraft();
   }
 
   _playlist() {
@@ -1203,7 +1216,10 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._items) this._items = [];
     let model = this._modelOf(this._items);
     if (!model.groups.length) {
-      this._items.push({ text: "", slot: true });
+      // A blank item (an empty rule) becomes the group, so the first edit
+      // writes "sea", not ",sea".
+      const blank = this._items.find((item) => !ruleTrim(item.text));
+      if (blank) blank.slot = true; else this._items.push({ text: "", slot: true });
       model = this._modelOf(this._items);
     }
     this._groups = model.groups;
@@ -1312,6 +1328,12 @@ class FrameCuratorCard extends HTMLElement {
   // term, dropping its opposite (as before 3.4.0's text draft).
   _editTerm(kind, name, mode) {
     this._ensureSelection();
+    // A tag whose name holds a picture ID cannot be written as one term: the
+    // ID would read as an exception. Refused before any edit.
+    if (kind === "tag" && TAG_WITH_ID.test(String(name))) {
+      this._applyError = ERROR_TAG_HAS_ID;
+      return false;
+    }
     this._cur();
     const at = this._groupAt[this._group];
     const item = this._items[at];
@@ -1339,7 +1361,13 @@ class FrameCuratorCard extends HTMLElement {
     const edited = items[at];
     edited.slot = true; // still a group while it has no terms left
     const fits = () => FrameCuratorCard._modelKey(this._modelOf(items)) === FrameCuratorCard._modelKey(expected);
-    const removing = terms.filter((t) => matches(t, has ? want : (want === "+" ? "-" : "+")));
+    // Removing a tag takes the tag out of the group (both signs, as the
+    // pre-3.4 builder did); removing favorites takes only its own sign.
+    // Adding drops the opposite sign first.
+    const opposite = want === "+" ? "-" : "+";
+    const removing = terms.filter((t) => (has
+      ? matches(t, want) || (kind === "tag" && matches(t, opposite))
+      : matches(t, opposite)));
     const first = !ruleTrim(this._draftText(items.slice(0, at)));
     for (const kept of this._cutCandidates(item.text, removing)) {
       const tries = has
@@ -1362,12 +1390,12 @@ class FrameCuratorCard extends HTMLElement {
     const want = mode === "inc" ? "+" : "-";
     const has = (mode === "inc" ? this._pidInc : this._pidExc).has(id);
     const expected = FrameCuratorCard._cloneModel(this._currentModel());
-    const [mine, other] = mode === "inc" ? [expected.include, expected.exclude] : [expected.exclude, expected.include];
-    other.delete(id);
+    const mine = mode === "inc" ? expected.include : expected.exclude;
     if (has) mine.delete(id); else mine.add(id);
-    // The opposite term always goes; this one too when it is being removed.
-    const opposite = want === "+" ? "-" : "+";
-    const drop = (op) => op === opposite || (has && op === want);
+    // Each button touches only its own sign (Astra round 3 ruling): Include
+    // off removes +#id only, so an exclusion written next to it stays and
+    // still wins; Include on keeps an existing -#id (the card warns).
+    const drop = (op) => has && op === want;
     let items = this._items.map((item) => {
       const spans = this._termSpans(item.text).filter((t) => drop(t.op) && exceptionId(t.text) === id);
       if (!spans.length) return { ...item };

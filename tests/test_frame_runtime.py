@@ -558,6 +558,42 @@ async def test_rule_work_queued_at_unload_never_writes_after_it(hass, frame):
     assert frame.rule() == "sky"
 
 
+async def test_a_write_still_running_after_a_timed_out_unload_is_the_last_one(hass, frame):
+    """Astra round 3: the unload's drain times out while set_rule's own DB
+    write is held. Once released, nothing else writes: not the playlist, not
+    the pending-rule clean-up."""
+    import threading
+
+    from custom_components.frame_curator import frame_runtime, migration
+
+    assert await frame.set_rule("sky") is None
+    original_db = frame._db
+    held, release = asyncio.Event(), threading.Event()
+    writes = (frame_store.set_rule, frame_store.save_playlist, migration.clear_pending_rule)
+    after_unload: list[str] = []
+    unloaded = False
+
+    async def db(func, *args):
+        if unloaded and func in writes:
+            after_unload.append(func.__name__)
+        if func is frame_store.set_rule and not release.is_set():
+            held.set()
+            await hass.async_add_executor_job(release.wait, 5)
+        return await original_db(func, *args)
+
+    frame._db = db
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(held.wait(), 5)
+    with patch.object(frame_runtime, "RULE_DRAIN_SECONDS", 0.2):
+        await asyncio.wait_for(frame.async_shutdown(), 5)
+    unloaded = True
+    assert not switch.done(), "the held write is still running"
+    release.set()
+    await asyncio.wait_for(switch, 5)
+    await hass.async_block_till_done()
+    assert after_unload == []
+
+
 async def test_no_match_error_shortens_a_long_rule(hass, frame):
     """A several-kB rule must not reach the flash, warning box and notification whole."""
     rule = "volcano, " + ", ".join(f"-#{i:08x}" for i in range(200))

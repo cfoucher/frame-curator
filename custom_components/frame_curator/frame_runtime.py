@@ -345,6 +345,9 @@ class FrameRuntime:
     async def _persist(self) -> None:
         """Write the current playlist; saves run in order, the last one wins."""
         async with self._save_lock:
+            # Never after an unload: a late caller must not write the playlist.
+            if self._closed:
+                return
             snapshot = self.playlist()
             await self._db(frame_store.save_playlist, snapshot)
 
@@ -1143,25 +1146,28 @@ class FrameRuntime:
             if self._closed:
                 return ERROR_CLOSED
             self._playlist = pl.recompute(self._playlist, members)
+            # Every write below is preceded by a closed check (Astra round 3):
+            # an unload whose drain timed out while one write was in flight
+            # sees no further write from this call once that one returns.
             if store:
                 self._rule = rule
                 await self._db(frame_store.set_rule, rule)
+                if self._closed:
+                    return ERROR_CLOSED
+                # An applied rule supersedes a rule the v3 migration left
+                # waiting, so that rule and its repair are dropped.
+                await self._db(migration.clear_pending_rule)
+                if self._closed:
+                    return ERROR_CLOSED
+                ir.async_delete_issue(
+                    self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
+                )
             await self._changed()
             return None
 
     async def set_rule(self, rule: str) -> str | None:
-        """Set the rotation rule; return the error text, or None when applied.
-
-        An applied rule supersedes a rule the v3 migration left waiting, so
-        that rule and its "apply the rule now" repair are dropped.
-        """
-        error = await self._apply_rule(rule, store=True)
-        if error is None:
-            await self._db(migration.clear_pending_rule)
-            ir.async_delete_issue(
-                self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
-            )
-        return error
+        """Set the rotation rule; return the error text, or None when applied."""
+        return await self._apply_rule(rule, store=True)
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""

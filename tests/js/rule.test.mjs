@@ -151,9 +151,10 @@ const EXPECT = {
     group[key] = !group[key];
     if (group[key]) group[otherKey] = false;
   },
+  // Astra round 3 ruling: Include and Exclude each touch only their own sign;
+  // the other term stays (an exclusion wins, and the card warns).
   pid(model, _g, pid, mode) {
-    const [mine, other] = mode === "inc" ? [model.include, model.exclude] : [model.exclude, model.include];
-    other.delete(pid);
+    const mine = mode === "inc" ? model.include : model.exclude;
     if (mine.has(pid)) mine.delete(pid); else mine.add(pid);
   },
   clear(model, g) {
@@ -222,7 +223,8 @@ test("rule vectors: every single edit selects what the structural builder would,
         refused += 1;
         console.log(`# refused: ${label}`);
         assert.equal(card._ruleText(), before, `${label}: a refused edit leaves the text`);
-        assert.match(card._applyError, /join into another hyphenated tag/, label);
+        assert.match(card._applyError, /join into another hyphenated tag|contains a picture ID/, label);
+        assert.match(card._applyError, /set_rule/, label);
         continue;
       }
       const text = card._draftText();
@@ -277,15 +279,110 @@ test("art+#ffffffff-deco: kept as is; removing the id moves -deco to the group's
   assert.equal(card._ruleText(), "-deco+art");
   assert.equal(card._applyError ?? "", "");
   assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaa1111"]);
-  // Excluding it instead: the include goes, -deco moves, the exclusion is appended.
+  // Excluding it instead (round 3 ruling): the include stays, the exclusion
+  // is appended and wins.
   card._loadDraft(vector.rule);
   assert.equal(card._editPid("ffffffff", "exc"), true);
-  assert.equal(card._ruleText(), "-deco+art, -#ffffffff");
+  assert.equal(card._ruleText(), "art+#ffffffff-deco, -#ffffffff");
   assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaa1111"]);
   // The tag buttons still work there.
   card._loadDraft(vector.rule);
   assert.equal(card._editTerm("tag", "deco", "exc"), true); // remove -deco
   assert.equal(card._ruleText(), "art+#ffffffff");
+});
+
+// -- Astra round 3 ---------------------------------------------------------
+
+const SEA = {
+  rule: "x",
+  known_tags: ["sea", "art", "winter"],
+  rows: [{ pid: "ffffffff", tags: ["sea"], favorite: false }, { pid: "aaaaaaaa", tags: ["winter"], favorite: false }],
+};
+
+test("Include off removes only +#id: the exclusion stays and the count stays 0", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("sea, +#FFFFFFFF , -#ffffffff");
+  assert.equal(card._previewCount(), 0);
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "sea, -#ffffffff");
+  assert.equal(card._previewCount(), 0);
+  assert.deepEqual([...card._pidExc], ["ffffffff"]);
+});
+
+test("Exclude off removes only -#id: the include stays", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("winter, +#ffffffff, -#FFFFFFFF");
+  assert.equal(card._editPid("ffffffff", "exc"), true);
+  assert.equal(card._ruleText(), "winter, +#ffffffff");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaaaaaa", "ffffffff"]);
+});
+
+test("Include on keeps an existing exclusion (it wins, with the warning); Exclude on keeps an include", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("winter, -#ffffffff");
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "winter, -#ffffffff, +#ffffffff");
+  assert.equal(card._previewCount(), 1, "the exclusion wins");
+  assert.match(card._exceptionRowsHtml(), /#ffffffff is both included and excluded; the exclusion wins/);
+  card._loadDraft("winter, +#ffffffff");
+  assert.equal(card._editPid("ffffffff", "exc"), true);
+  assert.equal(card._ruleText(), "winter, +#ffffffff, -#ffffffff");
+  assert.equal(card._previewCount(), 1);
+});
+
+test("removing +art from sea+art-art is not a join: it is applied", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["sea", "art", "winter"], rows: [
+    { pid: "11111111", tags: ["sea"], favorite: false },
+    { pid: "22222222", tags: ["sea", "art"], favorite: false },
+    { pid: "33333333", tags: ["winter"], favorite: false },
+  ] });
+  card._loadDraft("sea+art-art, winter");
+  assert.equal(card._editTerm("tag", "art", "inc"), true, card._applyError);
+  assert.equal(card._applyError ?? "", "");
+  // The tag is gone from the group, as the pre-3.4 builder did.
+  assert.equal(card._ruleText(), "sea, winter");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["11111111", "22222222", "33333333"]);
+});
+
+test("a tag whose name holds a picture ID is refused before any edit, with the set_rule hint", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["art", "tag#deadbeef", "#12345678x"], rows: [] });
+  for (const name of ["tag#deadbeef", "#12345678x"]) {
+    for (const mode of ["inc", "exc"]) {
+      card._loadDraft("art");
+      card._applyError = "";
+      assert.equal(card._editTerm("tag", name, mode), false, `${name} ${mode}`);
+      assert.equal(card._ruleText(), "art");
+      assert.match(card._applyError, /set_rule/);
+    }
+  }
+});
+
+test("the first edit of an empty draft writes no leading comma", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["sea"], rows: [] });
+  card._loadDraft("");
+  card._editTerm("tag", "sea", "inc");
+  assert.equal(card._ruleText(), "sea");
+  card._loadDraft("");
+  card._editPid("ffffffff", "inc");
+  assert.equal(card._ruleText(), "+#ffffffff");
+});
+
+test("an index refresh re-reads the draft text with the new known tags", () => {
+  const rows = [
+    { id: "1.jpg", pid: "11111111", tags: ["art"], fav: false },
+    { id: "2.jpg", pid: "22222222", tags: ["art", "deco"], fav: false },
+    { id: "3.jpg", pid: "33333333", tags: ["art-deco"], fav: false },
+  ];
+  const card = vectorCard({ rule: "x", known_tags: ["art", "deco"], rows: [] });
+  card._writeCache = () => {};
+  card._setIndex({ items: rows, tags: [{ tag: "art", count: 2 }, { tag: "deco", count: 1 }], frame: { rule: "art-deco", playlist: [], favorites: [] } });
+  card._loadDraft("art-deco");
+  assert.equal(card._previewCount(), 1, "art minus deco: 1.jpg");
+  card._setIndex({ items: rows, tags: [{ tag: "art", count: 2 }, { tag: "deco", count: 1 }, { tag: "art-deco", count: 1 }], frame: { rule: "art-deco", playlist: [], favorites: [] } });
+  // rules.py on "art-deco" with art-deco known: the tag art-deco, so 3.jpg only.
+  assert.deepEqual(card._index.items.filter((i) => card._itemMatches(card._draft(), i)).map((i) => i.pid), ["33333333"]);
+  assert.equal(card._previewCount(), 1);
+  assert.equal(card._ruleText(), "art-deco", "the text is untouched");
 });
 
 test("removing a tag between art and -deco moves -deco to the group's start too", () => {
