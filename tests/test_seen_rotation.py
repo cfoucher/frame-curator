@@ -641,8 +641,10 @@ async def test_shutdown_with_pending_manual_pick_does_no_db_work_after(hass, rig
         # frame is shut down directly), and the Playlist sensor reads the DB.
         task = asyncio.current_task()
         name = task.get_name() if task is not None else ""
-        if "manual pick" in name or "shutdown" in name or func is frame_store.save_seen:
-            calls.append(getattr(func, "__name__", repr(func)))
+        # 3.4.0: writes go through the generation guard; name the real one.
+        real = args[1] if func is frame_store.guarded_write else func
+        if "manual pick" in name or "shutdown" in name or real is frame_store.save_seen:
+            calls.append(getattr(real, "__name__", repr(real)))
         return await real_db(func, *args)
 
     frame._db = _spy

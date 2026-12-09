@@ -73,7 +73,7 @@ MARKER_TAG = "current rotation"
 # ``frame_state`` keys.
 STATE_MIGRATED = "migrated_v4"  # everything, including the rule step
 STATE_SELECTION_MIGRATED = "selection_migrated"  # playlist, strip, favourites
-STATE_PENDING_RULE = "pending_rule"
+STATE_PENDING_RULE = frame_store.STATE_PENDING_RULE
 STATE_RULE_COPY_ATTEMPTS = "rule_copy_attempts"
 # Starts with the rule helper unavailable before the rule copy is given up.
 MAX_RULE_COPY_ATTEMPTS = 5

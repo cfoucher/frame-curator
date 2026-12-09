@@ -305,19 +305,46 @@ class FrameRuntime:
 
         return await self.hass.async_add_executor_job(_run)
 
+    async def _write(self, func, *args):
+        """A write that commits only while this runtime owns the frame DB.
+
+        3.4.0: ``frame_store.guarded_write`` checks the generation this runtime
+        claimed at load inside the write's own BEGIN IMMEDIATE transaction.
+        Raises ``frame_store.StaleGeneration`` when a newer runtime took over.
+        """
+        return await self._db(frame_store.guarded_write, self._generation, func, *args)
+
+    async def _try_write(self, func, *args) -> bool:
+        """``_write`` for writes nobody waits on: False (logged) when retired."""
+        try:
+            await self._write(func, *args)
+        except frame_store.StaleGeneration:
+            _LOGGER.debug("Frame %s: a newer runtime owns the frame DB; %s skipped",
+                          self.entry.title, getattr(func, "__name__", func))
+            return False
+        return True
+
     async def async_load(self) -> None:
-        """Create the frame tables and read the playlist and rule."""
+        """Create the frame tables, claim the DB's next generation, read the state."""
 
         def _load(conn: sqlite3.Connection):
             frame_store.ensure_frame_schema(conn)
+            generation = frame_store.claim_generation(conn)
             return (
+                generation,
                 frame_store.load_playlist(conn),
                 frame_store.get_rule(conn),
                 frame_store.get_auto_shuffle(conn),
                 frame_store.load_seen(conn),
             )
 
-        self._playlist, self._rule, self._auto_shuffle, seen = await self._db(_load)
+        (
+            self._generation,
+            self._playlist,
+            self._rule,
+            self._auto_shuffle,
+            seen,
+        ) = await self._db(_load)
         # The saved seen time resumes; the first poll starts a new session.
         self._account = SeenTimeAccount(*seen)
         self._seen_saved = seen
@@ -338,7 +365,7 @@ class FrameRuntime:
 
     async def set_auto_shuffle(self, on: bool) -> None:
         """Store Auto Shuffle; the next wrap follows it."""
-        await self._db(frame_store.set_auto_shuffle, bool(on))
+        await self._write(frame_store.set_auto_shuffle, bool(on))
         self._auto_shuffle = bool(on)
         self._notify()
 
@@ -349,7 +376,7 @@ class FrameRuntime:
             if self._closed:
                 return
             snapshot = self.playlist()
-            await self._db(frame_store.save_playlist, snapshot)
+            await self._try_write(frame_store.save_playlist, snapshot)
 
     def request_sync(self) -> None:
         """Ask the library sync for a run, so the cache window follows."""
@@ -359,6 +386,10 @@ class FrameRuntime:
     async def _changed(self) -> None:
         """After any playlist change: save, and let the cache and TV windows follow."""
         await self._persist()
+        self._announce()
+
+    def _announce(self) -> None:
+        """The cache and TV windows follow a stored playlist; listeners hear of it."""
         self.request_sync()
         self.request_fill()
         self._notify()
@@ -975,8 +1006,8 @@ class FrameRuntime:
             value = (self._account.content_id, self._account.seen_seconds)
             if value == self._seen_saved:
                 return
-            await self._db(frame_store.save_seen, *value)
-            self._seen_saved = value
+            if await self._try_write(frame_store.save_seen, *value):
+                self._seen_saved = value
 
     async def async_save_seen(self) -> None:
         """Save the seen time now (Home Assistant is stopping); never raises."""
@@ -1145,24 +1176,37 @@ class FrameRuntime:
             # Nor does work whose unload began while it read the library.
             if self._closed:
                 return ERROR_CLOSED
-            self._playlist = pl.recompute(self._playlist, members)
-            # Every write below is preceded by a closed check (Astra round 3):
-            # an unload whose drain timed out while one write was in flight
-            # sees no further write from this call once that one returns.
+            # The rule, its playlist and (for set_rule) the pending-rule
+            # clean-up commit in one generation-checked transaction (Astra
+            # round 4): all stored and None returned, or nothing stored and
+            # an error. In playlist-save order, behind any save in progress.
+            previous = self._playlist
+            async with self._save_lock:
+                if self._closed:
+                    return ERROR_CLOSED
+                playlist = pl.recompute(self._playlist, members)
+                self._playlist = playlist
+                try:
+                    await self._db(
+                        frame_store.commit_rule,
+                        self._generation,
+                        rule if store else None,
+                        playlist,
+                        store,
+                    )
+                except frame_store.StaleGeneration:
+                    if self._playlist is playlist:
+                        self._playlist = previous
+                    _LOGGER.debug("Frame %s: a newer runtime owns the frame DB", self.entry.title)
+                    return ERROR_CLOSED
             if store:
                 self._rule = rule
-                await self._db(frame_store.set_rule, rule)
-                if self._closed:
-                    return ERROR_CLOSED
                 # An applied rule supersedes a rule the v3 migration left
-                # waiting, so that rule and its repair are dropped.
-                await self._db(migration.clear_pending_rule)
-                if self._closed:
-                    return ERROR_CLOSED
+                # waiting: its repair goes too.
                 ir.async_delete_issue(
                     self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
                 )
-            await self._changed()
+            self._announce()
             return None
 
     async def set_rule(self, rule: str) -> str | None:
@@ -1171,7 +1215,7 @@ class FrameRuntime:
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""
-        state = await self._db(frame_store.toggle_favorite, name)
+        state = await self._write(frame_store.toggle_favorite, name)
         # The rule is read under the rule lock (see on_library_changed).
         applied = await self._apply_rule(None, store=False) is None
         if not applied:

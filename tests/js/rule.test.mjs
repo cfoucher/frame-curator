@@ -357,6 +357,22 @@ test("a tag whose name holds a picture ID is refused before any edit, with the s
   }
 });
 
+test("an untouched draft keeps its blank comma items byte-for-byte (Astra round 4)", async () => {
+  for (const rule of ["+#ffffffff,  , +#11111111", "winter, , sea", "  ", ",", "+#ffffffff,"]) {
+    const card = vectorCard({ rule, known_tags: ["winter", "sea"], rows: [] });
+    card._loadDraft(rule);
+    assert.equal(card._draftText(), rule, JSON.stringify(rule));
+    if (card._draftError()) continue;
+    const calls = [];
+    card._frame = { entry_id: "entryA", media_player: "media_player.living_room_frame" };
+    card._load = async () => {};
+    card._flasher = () => {};
+    card._hass = { states: {}, entities: {}, callService: async (d, s, data) => { calls.push(data); return { response: { error: null, count: 1 } }; } };
+    await card._applyBuilder();
+    assert.deepEqual(calls, [{ rule }], JSON.stringify(rule));
+  }
+});
+
 test("the first edit of an empty draft writes no leading comma", () => {
   const card = vectorCard({ rule: "x", known_tags: ["sea"], rows: [] });
   card._loadDraft("");

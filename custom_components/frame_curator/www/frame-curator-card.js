@@ -1216,10 +1216,11 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._items) this._items = [];
     let model = this._modelOf(this._items);
     if (!model.groups.length) {
-      // A blank item (an empty rule) becomes the group, so the first edit
-      // writes "sea", not ",sea".
-      const blank = this._items.find((item) => !ruleTrim(item.text));
-      if (blank) blank.slot = true; else this._items.push({ text: "", slot: true });
+      // Only a genuinely empty draft ("") lends its one item to the group, so
+      // the first edit writes "sea", not ",sea". Any other text, blank comma
+      // items included, stays byte-for-byte; the group is a new item.
+      const only = this._items.length === 1 ? this._items[0] : null;
+      if (only && only.text === "") only.slot = true; else this._items.push({ text: "", slot: true });
       model = this._modelOf(this._items);
     }
     this._groups = model.groups;

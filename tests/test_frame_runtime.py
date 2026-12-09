@@ -37,6 +37,7 @@ from custom_components.frame_curator.replica import (
 )
 from custom_components.frame_curator.rules import ERROR_EMPTY, picture_id
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.seen_time import SeenTimeAccount
 from custom_components.frame_curator.share_client import SourceError
 from custom_components.frame_curator.windows import WindowConfig
 
@@ -520,6 +521,15 @@ async def test_a_library_change_during_the_first_set_rule_is_not_lost(hass, fram
     assert sorted(frame.playlist().names) == ["a.jpg", "sky2.jpg"]
 
 
+RULE_PATH_WRITES = {"save_playlist", "set_rule", "clear_pending_rule", "commit_rule", "save_seen"}
+
+
+def _write_name(func, args) -> str:
+    """The frame-DB write a _db call makes (3.4.0: through the generation guard)."""
+    real = args[1] if func is frame_store.guarded_write else func
+    return getattr(real, "__name__", repr(real))
+
+
 async def test_rule_work_queued_at_unload_never_writes_after_it(hass, frame):
     """Astra round 2: a refresh holds the lock, a Switch waits behind it, and
     the frame unloads. Unload waits for the active work, and nothing writes
@@ -536,8 +546,9 @@ async def test_rule_work_queued_at_unload_never_writes_after_it(hass, frame):
         return await original_members(rule)
 
     async def db(func, *args):
-        if frame._closed and func in (frame_store.save_playlist, frame_store.set_rule):
-            late.append(func.__name__)
+        name = _write_name(func, args)
+        if frame._closed and name in RULE_PATH_WRITES - {"save_seen"}:
+            late.append(name)
         return await original_db(func, *args)
 
     frame._members, frame._db = members, db
@@ -564,19 +575,20 @@ async def test_a_write_still_running_after_a_timed_out_unload_is_the_last_one(ha
     the pending-rule clean-up."""
     import threading
 
-    from custom_components.frame_curator import frame_runtime, migration
+    from custom_components.frame_curator import frame_runtime
 
     assert await frame.set_rule("sky") is None
     original_db = frame._db
     held, release = asyncio.Event(), threading.Event()
-    writes = (frame_store.set_rule, frame_store.save_playlist, migration.clear_pending_rule)
     after_unload: list[str] = []
     unloaded = False
 
     async def db(func, *args):
-        if unloaded and func in writes:
-            after_unload.append(func.__name__)
-        if func is frame_store.set_rule and not release.is_set():
+        name = _write_name(func, args)
+        if unloaded and name in RULE_PATH_WRITES:
+            after_unload.append(name)
+        # 3.4.0 round 4: the rule, playlist and clean-up are one commit.
+        if func is frame_store.commit_rule and not release.is_set():
             held.set()
             await hass.async_add_executor_job(release.wait, 5)
         return await original_db(func, *args)
@@ -592,6 +604,132 @@ async def test_a_write_still_running_after_a_timed_out_unload_is_the_last_one(ha
     await asyncio.wait_for(switch, 5)
     await hass.async_block_till_done()
     assert after_unload == []
+
+
+def _stored(db_path) -> tuple[str, list[str]]:
+    """(rule, playlist names) as SQLite holds them, through a fresh connection."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        return frame_store.get_rule(conn), list(frame_store.load_playlist(conn).names)
+
+
+async def test_a_retired_runtimes_late_write_never_overwrites_its_replacement(
+    hass, frame, tv, library
+):
+    """Astra round 4: the old runtime's set_rule job is already in the
+    executor when its unload times out. The replacement applies its own rule;
+    the old job, released afterwards, must write nothing."""
+    import threading
+
+    from custom_components.frame_curator import frame_runtime
+
+    assert await frame.set_rule("nature") is None
+    real_db = frame._db
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def held_db(func, *args):
+        # The old runtime's rule commit: held inside the executor job, after
+        # every check on the event loop has passed.
+        if getattr(func, "__name__", "") in {"commit_rule", "set_rule"}:
+            def _job(conn_func=func):
+                loop.call_soon_threadsafe(entered.set)
+                release.wait(10)
+                return conn_func
+
+            await hass.async_add_executor_job(_job)
+        return await real_db(func, *args)
+
+    frame._db = held_db
+    old_switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(entered.wait(), 5)
+    with patch.object(frame_runtime, "RULE_DRAIN_SECONDS", 0.2):
+        await asyncio.wait_for(frame.async_shutdown(), 5)
+
+    replacement = FrameRuntime(hass, frame.entry, tv, library, frame.db_path, rng=random.Random(1))
+    await replacement.async_load()
+    try:
+        assert await replacement.set_rule("sky") is None
+        assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+        release.set()
+        result = await asyncio.wait_for(old_switch, 5)
+        await hass.async_block_till_done()
+        assert result == frame_runtime.ERROR_CLOSED, "the retired runtime's Switch reports that it was not applied"
+        assert _stored(frame.db_path) == ("sky", ["a.jpg"]), "the replacement's rule and playlist intact"
+    finally:
+        release.set()
+        await replacement.async_shutdown()
+
+
+async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame):
+    """Astra round 4: the save lock is held, set_rule starts, unload begins,
+    the lock is released and unload drains. The rule and its playlist are
+    either both stored (and None returned) or neither (and an error)."""
+    assert await frame.set_rule("sky") is None
+    assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+    await frame._save_lock.acquire()
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.sleep(0.1)  # set_rule is past its membership read
+    shutdown = asyncio.ensure_future(frame.async_shutdown())
+    await asyncio.sleep(0)
+    frame._save_lock.release()
+    await asyncio.wait_for(shutdown, 15)
+    result = await asyncio.wait_for(switch, 5)
+    # The unload began before the commit: nothing is stored, and Switch says so.
+    from custom_components.frame_curator.frame_runtime import ERROR_CLOSED
+
+    assert result == ERROR_CLOSED
+    assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+
+
+async def test_a_retired_runtimes_other_writes_are_dropped_too(hass, frame, tv, library):
+    """Playlist saves (shuffle, Next, ticks and fills all go through _persist),
+    the seen-time save, Auto Shuffle and favourites: nothing from a runtime a
+    newer one replaced reaches the frame DB."""
+    assert await frame.set_rule("nature") is None
+    replacement = FrameRuntime(hass, frame.entry, tv, library, frame.db_path, rng=random.Random(1))
+    await replacement.async_load()
+    try:
+        assert await replacement.set_rule("city") is None
+        stored = _stored(frame.db_path)
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            seen_before = frame_store.load_seen(conn)
+            shuffle_before = frame_store.get_auto_shuffle(conn)
+            favourites_before = frame_store.favorites(conn)
+        await frame.shuffle()
+        await frame.move_to_end(frame.playlist().names[0])
+        frame._account = SeenTimeAccount("MY_RETIRED", 123.0)
+        await frame._save_seen()
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.set_auto_shuffle(not shuffle_before)
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.toggle_favorite("a.jpg")
+        assert _stored(frame.db_path) == stored
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            assert frame_store.load_seen(conn) == seen_before
+            assert frame_store.get_auto_shuffle(conn) == shuffle_before
+            assert frame_store.favorites(conn) == favourites_before
+    finally:
+        await replacement.async_shutdown()
+
+
+def test_guarded_write_commits_only_for_the_current_generation(tmp_path):
+    path = str(tmp_path / "frame.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        frame_store.ensure_frame_schema(conn)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        first = frame_store.claim_generation(conn)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        second = frame_store.claim_generation(conn)
+    assert second == first + 1
+    with closing(sqlite3.connect(path)) as conn, conn:
+        frame_store.commit_rule(conn, second, "sky", Playlist(["a.jpg"], 0), clear_pending=True)
+    with closing(sqlite3.connect(path)) as conn, conn, pytest.raises(frame_store.StaleGeneration):
+        frame_store.commit_rule(conn, first, "city", Playlist(["c.jpg"], 0), clear_pending=True)
+    with closing(sqlite3.connect(path)) as conn, conn, pytest.raises(frame_store.StaleGeneration):
+        frame_store.guarded_write(conn, first, frame_store.save_seen, "MY_X", 5.0)
+    assert _stored(path) == ("sky", ["a.jpg"])
+    with closing(sqlite3.connect(path)) as conn:
+        assert frame_store.load_seen(conn) == (None, 0.0)
 
 
 async def test_no_match_error_shortens_a_long_rule(hass, frame):

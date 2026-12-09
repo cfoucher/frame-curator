@@ -460,8 +460,23 @@ The columns the code reads/writes are: `content_id` (PK), `name`, `tags`,
 
 `playlist(position, name)` with dense positions, `frame_state` (`cursor`,
 `rule` — the full rule, of any length, and the single source of truth —
-migration flags, `pending_rule`), `frame_favorite(name)` and
+migration flags, `pending_rule`, `generation`), `frame_favorite(name)` and
 `shown(name, shown_at)`. See `frame_store.py`.
+
+**Generation-checked writes (3.4.0).** Each `FrameRuntime.async_load` claims
+the frame DB's next `generation` (`frame_store.claim_generation`, one
+`BEGIN IMMEDIATE` transaction). Its writes go through
+`frame_store.guarded_write` or `commit_rule`, which check the generation inside
+the same `BEGIN IMMEDIATE` transaction as the writes and raise
+`StaleGeneration` (writing nothing) when a newer runtime took over. So a
+retired runtime's executor job that was already submitted when its unload
+timed out cannot overwrite its replacement. `commit_rule` stores the rule, its
+playlist and the pending-rule clean-up together: `set_rule` either stores all
+three and returns `None`, or none and returns an error. Guarded: the rule
+commit, every playlist save (`_persist`: Next, Previous, ticks, fills,
+reorders), the seen-time save, Auto Shuffle and favourites. Not guarded:
+`record_shown` (an append-only history row for a picture that really was
+shown) and `stamp_crop_fp` (fills only NULL fingerprints on upload rows).
 
 ---
 
