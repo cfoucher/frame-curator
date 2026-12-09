@@ -493,6 +493,71 @@ async def test_a_refresh_waiting_behind_set_rule_uses_the_new_rule(hass, frame):
     assert sorted(frame.playlist().names) == ["c.jpg", "d.jpg"]
 
 
+async def test_a_library_change_during_the_first_set_rule_is_not_lost(hass, frame, library):
+    """Astra round 2: with no rule yet, a refresh used to return before taking
+    the lock, so a picture added while the first set_rule held its membership
+    snapshot was missed."""
+    assert frame.rule() == ""
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def members(rule):
+        result = await original(rule)  # the snapshot, before the new picture
+        if not release.is_set():
+            paused.set()
+            await release.wait()
+        return result
+
+    frame._members = members
+    first = asyncio.ensure_future(frame.set_rule("sky"))
+    await asyncio.wait_for(paused.wait(), 5)
+    _add_replica_row(library.replica_path, "sky2.jpg", "sky", "2026-01-05")
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(added=["sky2.jpg"])))
+    await asyncio.wait({refresh}, timeout=0.2)
+    release.set()
+    assert await asyncio.wait_for(first, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert sorted(frame.playlist().names) == ["a.jpg", "sky2.jpg"]
+
+
+async def test_rule_work_queued_at_unload_never_writes_after_it(hass, frame):
+    """Astra round 2: a refresh holds the lock, a Switch waits behind it, and
+    the frame unloads. Unload waits for the active work, and nothing writes
+    the playlist or the rule once the runtime is closed."""
+    assert await frame.set_rule("sky") is None
+    original_members, original_db = frame._members, frame._db
+    paused, release = asyncio.Event(), asyncio.Event()
+    late: list[str] = []
+
+    async def members(rule):
+        if rule == "sky" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original_members(rule)
+
+    async def db(func, *args):
+        if frame._closed and func in (frame_store.save_playlist, frame_store.set_rule):
+            late.append(func.__name__)
+        return await original_db(func, *args)
+
+    frame._members, frame._db = members, db
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["a.jpg"])))
+    await asyncio.wait_for(paused.wait(), 5)
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.sleep(0)
+    shutdown = asyncio.ensure_future(frame.async_shutdown())
+    done, _ = await asyncio.wait({shutdown}, timeout=0.2)
+    assert not done, "unload waits for the rule work in progress"
+    release.set()
+    await asyncio.wait_for(shutdown, 5)
+    assert switch.done(), "the queued Switch was settled before unload returned"
+    assert await switch is not None, "the queued Switch is refused, not applied"
+    await asyncio.wait_for(refresh, 5)
+    await hass.async_block_till_done()
+    assert late == []
+    assert frame.rule() == "sky"
+
+
 async def test_no_match_error_shortens_a_long_rule(hass, frame):
     """A several-kB rule must not reach the flash, warning box and notification whole."""
     rule = "volcano, " + ", ".join(f"-#{i:08x}" for i in range(200))

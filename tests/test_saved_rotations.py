@@ -398,6 +398,45 @@ async def test_changes_run_one_at_a_time_and_a_failed_one_leaves_no_trace(hass, 
     assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "B", "rule": "hill"}]}
 
 
+@pytest.mark.parametrize("op", ["save", "rename", "delete"])
+async def test_a_change_refused_while_home_assistant_stops_is_never_written(hass, client, hass_storage, op):
+    """Astra round 2: HA's Store defers a save made while stopping to its
+    final-write callback. A refused change must not reach the writer then."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+    from homeassistant.core import CoreState
+    from homeassistant.helpers.storage import Store
+
+    saved = client.runtime_data.saved_rotations
+    await saved.async_save("Kept", "sea")
+    written: list = []
+    real = Store._async_write_data
+
+    async def _record(self, *args, **kwargs):
+        if self.key == STORE_KEY:
+            written.append(args[-1]["data"])
+        return await real(self, *args, **kwargs)
+
+    with patch.object(Store, "_async_write_data", _record):
+        hass.set_state(CoreState.stopping)
+        try:
+            change = {
+                "save": lambda: saved.async_save("New", "hill"),
+                "rename": lambda: saved.async_rename("Kept", "Other"),
+                "delete": lambda: saved.async_delete("Kept"),
+            }[op]
+            with pytest.raises(saved_rotations.SavedRotationError) as err:
+                await change()
+            assert err.value.code == "write_failed"
+            hass.set_state(CoreState.final_write)
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+            await hass.async_block_till_done()
+        finally:
+            hass.set_state(CoreState.running)
+    assert written == [], "nothing was handed to the writer"
+    assert saved.list() == [{"name": "Kept", "rule": "sea"}]
+    assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "Kept", "rule": "sea"}]}
+
+
 DAMAGED = [
     pytest.param({"rotations": 2}, id="rotations-int"),
     pytest.param({"rotations": "sea"}, id="rotations-str"),
@@ -406,7 +445,37 @@ DAMAGED = [
     pytest.param([{"name": "x", "rule": "y"}], id="data-list"),
     pytest.param("junk", id="data-str"),
     pytest.param(7, id="data-int"),
+    pytest.param({"saved_rotations": [{"name": "x", "rule": "y"}]}, id="wrong-key"),
+    pytest.param({}, id="empty-dict"),
+    pytest.param({"rotations": [], "extra": 1}, id="unexpected-key"),
 ]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param({"saved_rotations": [{"name": "x", "rule": "y"}]}, id="wrong-key"),
+        pytest.param({}, id="empty-dict"),
+        pytest.param({"rotations": [], "extra": 1}, id="unexpected-key"),
+        pytest.param({"rotations": 2}, id="rotations-int"),
+    ],
+)
+async def test_every_damaged_shape_is_backed_up_before_the_first_save(
+    hass, http, hass_storage, hass_ws_client, data
+):
+    import json
+    from pathlib import Path
+
+    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": data}
+    entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        await ws.ok("save", name="Fresh", rule="sea")
+        backups = list(Path(hass.config.path(".storage")).glob(f"{STORE_KEY}.corrupt-*"))
+        assert len(backups) == 1
+        assert json.loads(backups[0].read_text("utf-8"))["data"] == data
+    finally:
+        await _unload(hass, entry)
 
 
 @pytest.mark.parametrize("data", DAMAGED)

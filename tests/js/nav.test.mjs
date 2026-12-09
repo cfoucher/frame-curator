@@ -440,6 +440,11 @@ test("open, ×, the browser's Forward, open: our entry is reused, so one Back cl
   assert.equal(win.index, 0);
 });
 
+test("one place adopts our history entry: _syncHistory (no separate _adoptHistory)", () => {
+  const { Card } = loadCard();
+  assert.equal(typeof Card.prototype._adoptHistory, "undefined");
+});
+
 // A browser whose back() traverses later (a queued task), relative to the
 // entry current at that time, then fires popstate.
 function asyncHistoryWindow() {

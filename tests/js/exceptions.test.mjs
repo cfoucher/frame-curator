@@ -149,13 +149,13 @@ test("a pid both included and excluded shows a warning (the exclusion wins)", as
   assert.equal(c._previewCount(), 1, "only c.jpg: the exclusion wins");
 });
 
-test("Apply sends the rule with the exceptions appended, includes then excludes, each sorted", async () => {
+test("Apply sends the rule as written, with a new exception appended as its own item", async () => {
   const responses = [];
   const service = ({ service: name, data }) => {
     responses.push(data);
     return { response: { error: null, count: 3 } };
   };
-  // Written inside a group and out of order: normalised on Apply.
+  // Written inside a group and out of order: kept exactly as typed (3.4.0).
   const { card: c, hass } = await card("-#cccccccc, winter+#dddddddd", { service });
   act(c, "all");
   tileClick(c, "a.jpg");
@@ -164,7 +164,7 @@ test("Apply sends the rule with the exceptions appended, includes then excludes,
   await new Promise((resolve) => setTimeout(resolve, 0));
   const calls = serviceCalls(hass, "frame_curator", "set_rule");
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].data.rule, "winter, +#aaaaaaaa, +#dddddddd, -#cccccccc");
+  assert.equal(calls[0].data.rule, "-#cccccccc, winter+#dddddddd, +#aaaaaaaa");
   assert.equal(c._applyError, "");
 });
 
@@ -173,16 +173,17 @@ test("Apply: only included pictures is valid; only excluded ones gives rules.py'
   const { card: c, hass } = await card("winter", { service });
   act(c, "builder");
   act(c, "clear");
-  c._pidInc.add("aaaaaaaa");
+  c._editPid("aaaaaaaa", "inc");
   assert.equal(c._draftError(), null);
-  c._pidInc.clear();
-  c._pidExc.add("bbbbbbbb");
+  c._editPid("bbbbbbbb", "exc");
+  c._editPid("aaaaaaaa", "inc");
+  assert.equal(c._ruleText().trim(), "-#bbbbbbbb");
   await c._applyBuilder();
   assert.equal(
     c._applyError,
     "The rotation rule only excludes pictures; add a + tag, favorites or an included picture.",
   );
   assert.equal(serviceCalls(hass, "frame_curator", "set_rule").length, 0);
-  c._pidExc.clear();
+  c._editPid("bbbbbbbb", "exc");
   assert.equal(c._draftError(), "The rotation rule is empty.");
 });

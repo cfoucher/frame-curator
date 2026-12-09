@@ -92,9 +92,10 @@ const ERROR_EMPTY = "The rotation rule is empty.";
 const ERROR_ONLY_EXCLUDES =
   "The rotation rule only excludes pictures; add a + tag, favorites or an included picture.";
 const errorGroup = (n) => `Group ${n} needs at least one + tag or favorites.`;
-const errorUnwritable = (n) =>
-  `Group ${n} can't be written without changing its meaning: whichever order its tags are in, `
-  + "some of them join into a longer hyphenated tag. Change the group.";
+// An edit that would make neighbouring terms read differently (3.4.0).
+const ERROR_EDIT_JOINS =
+  "Can't make that change here: the terms around it would join into another hyphenated tag. "
+  + "Set the rule with the frame_curator.set_rule action instead.";
 // A picture exception term: "#" + exactly 8 hex digits (rules.py _PICTURE_ID).
 const PICTURE_ID = /^#([0-9a-fA-F]{8})$/;
 // 3.4.0 whitespace policy, the same as rules.py: around items and terms,
@@ -104,6 +105,8 @@ const PICTURE_ID = /^#([0-9a-fA-F]{8})$/;
 const RULE_WS = "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const RULE_ZW = "\\u200b\\u200c\\u200d\\u2060\\ufeff";
 const RULE_EDGE = new RegExp(`^[${RULE_WS}${RULE_ZW}]+|[${RULE_WS}${RULE_ZW}]+$`, "g");
+const RULE_EDGE_START = new RegExp(`^[${RULE_WS}${RULE_ZW}]+`);
+const RULE_EDGE_END = new RegExp(`[${RULE_WS}${RULE_ZW}]+$`);
 const RULE_WS_RUN = new RegExp(`[${RULE_WS}]+`, "g");
 const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
 // rules.py normalize_tag.
@@ -167,9 +170,12 @@ class FrameCuratorCard extends HTMLElement {
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
+    // 3.4.0: the builder's draft is the rule text (`_items`, see _loadDraft);
+    // the groups and the picture exceptions (pids, no "#") are views of it.
+    this._items = null;
     this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
+    this._groupAt = [0];
     this._group = 0;
-    // 3.4.0 picture exceptions in the builder's draft (pids, no "#").
     this._pidInc = new Set();
     this._pidExc = new Set();
     this._retryStep = 0;
@@ -271,8 +277,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     // Reattached with the window open: its history entry goes back up,
     // unless the browser's Back already brought ours back on top (a second
-    // one would swallow the next Back).
-    this._adoptHistory();
+    // one would swallow the next Back): _syncHistory adopts it then.
     this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
@@ -470,12 +475,14 @@ class FrameCuratorCard extends HTMLElement {
     return `${this._viewItems().length} artworks`;
   }
 
+  // The builder's current group (a read-only view of the draft text).
   _cur() {
-    if (!this._groups.length) {
-      this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
-      this._group = 0;
+    if (!this._items) {
+      this._items = [];
+      this._syncDraft();
     }
     if (this._group >= this._groups.length) this._group = this._groups.length - 1;
+    if (this._group < 0) this._group = 0;
     return this._groups[this._group];
   }
 
@@ -976,41 +983,71 @@ class FrameCuratorCard extends HTMLElement {
   // following "-" pieces when the joined name is a known tag, taking the
   // longest known join ("black-and-white" even though "black-and" is not).
   _splitGroup(text) {
-    const source = this._index ? (this._index.tags || []).map((t) => t.tag) : [];
-    const known = new Set(source.map((t) => String(t).toLowerCase()));
+    return this._termSpans(text).map((term) => [term.op, term.text]);
+  }
+
+  // The index's tag names, lower-cased; one Set per index.
+  _knownTags() {
+    const index = this._index;
+    if (!this._knownMemo || this._knownMemo.index !== index) {
+      const source = index ? (index.tags || []).map((t) => t.tag) : [];
+      this._knownMemo = { index, known: new Set(source.map((t) => String(t).toLowerCase())) };
+    }
+    return this._knownMemo.known;
+  }
+
+  // _splitGroup with positions (3.4.0): each term's operator, trimmed text
+  // and its token's [start, end) in `text`, from its operator character
+  // (none for a leading term) to its last character. The builder deletes
+  // exactly these spans.
+  _termSpans(text) {
+    const source = String(text ?? "");
+    const known = this._knownTags();
     const pieces = [];
     let op = "+";
-    let word = "";
-    for (const char of String(text || "")) {
+    let opAt = -1;
+    let wordStart = 0;
+    const flush = (end) => {
+      const word = source.slice(wordStart, end);
+      const value = ruleTrim(word);
+      if (!value) return;
+      const lead = word.length - word.replace(RULE_EDGE_START, "").length;
+      const trail = word.length - word.replace(RULE_EDGE_END, "").length;
+      pieces.push({ op, text: value, start: opAt >= 0 ? opAt : wordStart + lead, end: end - trail });
+    };
+    for (let i = 0; i < source.length; i += 1) {
+      const char = source[i];
       if (char === "+" || char === "-") {
-        if (ruleTrim(word)) pieces.push([op, ruleTrim(word)]);
+        flush(i);
         op = char;
-        word = "";
-      } else {
-        word += char;
+        opAt = i;
+        wordStart = i + 1;
       }
     }
-    if (ruleTrim(word)) pieces.push([op, ruleTrim(word)]);
+    flush(source.length);
     const merged = [];
     let index = 0;
     while (index < pieces.length) {
-      let [currentOp, currentText] = pieces[index];
+      const first = pieces[index];
+      let currentText = first.text;
+      let end = first.end;
       let candidate = currentText;
       let cursor = index + 1;
       let nextIndex = cursor;
       // Picture IDs never join, either way (3.4.0).
       if (exceptionId(currentText) === null) {
-        while (cursor < pieces.length && pieces[cursor][0] === "-"
-               && exceptionId(pieces[cursor][1]) === null) {
-          candidate = `${candidate}-${pieces[cursor][1]}`;
+        while (cursor < pieces.length && pieces[cursor].op === "-"
+               && exceptionId(pieces[cursor].text) === null) {
+          candidate = `${candidate}-${pieces[cursor].text}`;
           cursor += 1;
           if (known.has(candidate.toLowerCase())) {
             currentText = candidate;
+            end = pieces[cursor - 1].end;
             nextIndex = cursor;
           }
         }
       }
-      merged.push([currentOp, currentText]);
+      merged.push({ op: first.op, text: currentText, start: first.start, end });
       index = nextIndex;
     }
     return merged;
@@ -1080,10 +1117,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _draftError() {
-    const error = this._validateRule(this._draft());
-    if (error) return error;
-    const bad = this._groups.findIndex((group) => this._groupPieces(group).length && this._groupText(group) === null);
-    return bad === -1 ? null : errorUnwritable(bad + 1);
+    return this._validateRule(this._draft());
   }
 
   // pid -> index item.
@@ -1108,7 +1142,11 @@ class FrameCuratorCard extends HTMLElement {
     // 3.4.0) that looks shortened is skipped: the index has the rule then.
     const hasFull = !!state && typeof (state.attributes || {}).full_rule === "string";
     const cut = !hasFull && rule.length >= 255 && rule.endsWith("…");
-    if (state && !EMPTY_STATES.includes(rule) && !cut) {
+    if (hasFull) {
+      // The stored rule, even "none", "unknown", "unavailable" or empty:
+      // those words are only sentinels in a bare entity state.
+      value = rule;
+    } else if (state && !EMPTY_STATES.includes(rule) && !cut) {
       value = rule;
     } else if (this._index && this._index.frame) {
       value = this._index.frame.rule || "";
@@ -1116,16 +1154,278 @@ class FrameCuratorCard extends HTMLElement {
     this._loadDraft(value);
   }
 
+  // ---- the builder's draft (3.4.0) ----
+  // The draft is the rule text as typed: its comma-separated items, each
+  // kept verbatim in `_items` ({text, slot}). An untouched draft goes back
+  // byte-for-byte. The tag + / − buttons, favorites and Include / Exclude
+  // edit only their own term: adding appends it (a picture as a new item at
+  // the end), removing deletes exactly its token. No reordering, no case or
+  // spacing changes. Every edit is checked by reading the text back; one
+  // that would make neighbouring terms join into another known tag ("art"
+  // and "-deco" into "art-deco") is refused in words. `_groups`, `_pidInc`
+  // and `_pidExc` are read-only views of the text, rebuilt after each edit.
+  // A `slot` item is a builder group with no terms yet (+ Group, Clear); it
+  // is left out of the text while blank.
+
   // The builder's draft from a rule's text.
   _loadDraft(value) {
-    const parsed = this._parseRule(value);
-    this._groups = parsed.groups.length
-      ? parsed.groups
-      : [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
-    this._pidInc = parsed.include;
-    this._pidExc = parsed.exclude;
-    if (this._group >= this._groups.length) this._group = 0;
+    this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
+    this._group = 0;
+    this._syncDraft();
     this._builderLoaded = true;
+  }
+
+  _draftText(items = this._items) {
+    return (items || []).filter((item) => !(item.slot && !ruleTrim(item.text))).map((item) => item.text).join(",");
+  }
+
+  _isGroupItem(item) {
+    return item.slot || this._parseRule(item.text).groups.length > 0;
+  }
+
+  // {groups, include, exclude} of a list of items, groups in builder order
+  // (slots included, as empty groups).
+  _modelOf(items) {
+    const empty = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
+    const groups = [];
+    const at = [];
+    items.forEach((item, i) => {
+      if (!this._isGroupItem(item)) return;
+      groups.push(this._parseRule(item.text).groups[0] || empty());
+      at.push(i);
+    });
+    const all = this._parseRule(this._draftText(items));
+    return { groups, at, include: all.include, exclude: all.exclude };
+  }
+
+  // Rebuild the read-only views; there is always at least one group.
+  _syncDraft() {
+    if (!this._items) this._items = [];
+    let model = this._modelOf(this._items);
+    if (!model.groups.length) {
+      this._items.push({ text: "", slot: true });
+      model = this._modelOf(this._items);
+    }
+    this._groups = model.groups;
+    this._groupAt = model.at;
+    this._pidInc = model.include;
+    this._pidExc = model.exclude;
+    if (this._group >= this._groups.length) this._group = this._groups.length - 1;
+    if (this._group < 0) this._group = 0;
+  }
+
+  static _modelKey(model) {
+    const sorted = (set) => [...set].sort().join("\u0001");
+    return [
+      model.groups.map((g) => `${sorted(g.inc)}|${sorted(g.exc)}|${g.fav}|${g.favExc}`).join("\u0002"),
+      sorted(model.include),
+      sorted(model.exclude),
+    ].join("\u0003");
+  }
+
+  // Take `items` when they read back as `expected`; otherwise keep the draft
+  // and say why. True when taken.
+  _takeEdit(items, expected) {
+    if (FrameCuratorCard._modelKey(this._modelOf(items)) !== FrameCuratorCard._modelKey(expected)) {
+      this._applyError = ERROR_EDIT_JOINS;
+      return false;
+    }
+    this._items = items;
+    this._syncDraft();
+    return true;
+  }
+
+  // `text` without the given token spans.
+  static _cut(text, spans) {
+    let out = text;
+    for (const span of [...spans].sort((a, b) => b.start - a.start)) {
+      out = out.slice(0, span.start) + out.slice(span.end);
+    }
+    return out;
+  }
+
+  // `text` with one more term at its end (before trailing blanks). A blank
+  // item gets the bare term, after a space unless it is the first item.
+  static _append(text, op, word, first) {
+    const trail = (text.match(RULE_EDGE_END) || [""])[0];
+    const body = text.slice(0, text.length - trail.length);
+    if (!ruleTrim(body)) return `${body || (first ? "" : " ")}${op === "+" ? "" : "-"}${word}${trail}`;
+    return `${body}${op}${word}${trail}`;
+  }
+
+  // `text` with one more term at its start: the fallback when appending
+  // would join; the old first term gets an explicit "+" if it had none.
+  static _prepend(text, op, word) {
+    const lead = (text.match(RULE_EDGE_START) || [""])[0];
+    const rest = text.slice(lead.length);
+    const glue = rest.startsWith("+") || rest.startsWith("-") ? "" : "+";
+    return `${lead}${op === "+" ? "" : "-"}${word}${glue}${rest}`;
+  }
+
+  static _cloneModel(model) {
+    return {
+      groups: model.groups.map((g) => ({ inc: new Set(g.inc), exc: new Set(g.exc), fav: g.fav, favExc: g.favExc })),
+      include: new Set(model.include),
+      exclude: new Set(model.exclude),
+    };
+  }
+
+  _currentModel() {
+    return { groups: this._groups, include: this._pidInc, exclude: this._pidExc };
+  }
+
+  // `text` without `spans`, as candidates in order: the plain cut first.
+  // When the cut makes the terms around a removed token join into a known
+  // tag ("art+#ffffffff-deco" -> "art-deco"), the -term that followed it
+  // moves to the start of the group ("-deco+art"), then the whole run of
+  // -terms after it; the caller takes the first that reads back right.
+  // This, and the same move for an append, is the only reordering.
+  _cutCandidates(text, spans) {
+    const out = [FrameCuratorCard._cut(text, spans)];
+    const removed = new Set(spans.map((span) => span.start));
+    const terms = this._termSpans(text);
+    for (const span of spans) {
+      const after = terms.filter((t) => t.start >= span.end && !removed.has(t.start));
+      if (!after.length || after[0].op !== "-") continue;
+      const run = [];
+      for (const term of after) {
+        if (term.op !== "-") break;
+        run.push(term);
+      }
+      for (const moved of [run.slice(0, 1), run]) {
+        const rest = FrameCuratorCard._cut(text, [...spans, ...moved]);
+        const lead = (rest.match(RULE_EDGE_START) || [""])[0];
+        const body = rest.slice(lead.length);
+        const glue = ruleTrim(body) && !body.startsWith("+") && !body.startsWith("-") ? "+" : "";
+        out.push(`${lead}${moved.map((t) => text.slice(t.start, t.end)).join("")}${glue}${body}`);
+      }
+    }
+    return out;
+  }
+
+  // The group part of an item's text, as a key (pictures left out).
+  _groupKeyOf(text) {
+    return FrameCuratorCard._modelKey({ groups: this._parseRule(text).groups, include: new Set(), exclude: new Set() });
+  }
+
+  // The tag + / − and favorites + / − of the current group: toggle that
+  // term, dropping its opposite (as before 3.4.0's text draft).
+  _editTerm(kind, name, mode) {
+    this._ensureSelection();
+    this._cur();
+    const at = this._groupAt[this._group];
+    const item = this._items[at];
+    const group = this._groups[this._group];
+    const want = mode === "inc" ? "+" : "-";
+    const isFav = (term) => FAV_WORDS.includes(ruleTag(term.text));
+    const matches = (term, op) => exceptionId(term.text) === null && term.op === op
+      && (kind === "fav" ? isFav(term) : !isFav(term) && ruleTag(term.text) === name);
+    const has = kind === "fav"
+      ? (mode === "inc" ? group.fav : group.favExc)
+      : (mode === "inc" ? group.inc : group.exc).has(name);
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    const target = expected.groups[this._group];
+    if (kind === "fav") {
+      target[mode === "inc" ? "fav" : "favExc"] = !has;
+      if (!has) target[mode === "inc" ? "favExc" : "fav"] = false;
+    } else {
+      const [mine, other] = mode === "inc" ? [target.inc, target.exc] : [target.exc, target.inc];
+      other.delete(name);
+      if (has) mine.delete(name); else mine.add(name);
+    }
+    const terms = this._termSpans(item.text);
+    const word = kind === "fav" ? "favorites" : name;
+    const items = this._items.map((x) => ({ ...x }));
+    const edited = items[at];
+    edited.slot = true; // still a group while it has no terms left
+    const fits = () => FrameCuratorCard._modelKey(this._modelOf(items)) === FrameCuratorCard._modelKey(expected);
+    const removing = terms.filter((t) => matches(t, has ? want : (want === "+" ? "-" : "+")));
+    const first = !ruleTrim(this._draftText(items.slice(0, at)));
+    for (const kept of this._cutCandidates(item.text, removing)) {
+      const tries = has
+        ? [kept]
+        : [FrameCuratorCard._append(kept, want, word, first), FrameCuratorCard._prepend(kept, want, word)];
+      for (const text of tries) {
+        edited.text = text;
+        if (fits()) return this._takeEdit(items, expected);
+      }
+    }
+    edited.text = item.text;
+    return this._takeEdit(items, expected); // refused, in words
+  }
+
+  // Include / Exclude of a picture: a rotation-level term. Removing deletes
+  // its tokens wherever they are; adding appends a new item at the end.
+  _editPid(pid, mode) {
+    this._ensureSelection();
+    const id = String(pid).toLowerCase();
+    const want = mode === "inc" ? "+" : "-";
+    const has = (mode === "inc" ? this._pidInc : this._pidExc).has(id);
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    const [mine, other] = mode === "inc" ? [expected.include, expected.exclude] : [expected.exclude, expected.include];
+    other.delete(id);
+    if (has) mine.delete(id); else mine.add(id);
+    // The opposite term always goes; this one too when it is being removed.
+    const opposite = want === "+" ? "-" : "+";
+    const drop = (op) => op === opposite || (has && op === want);
+    let items = this._items.map((item) => {
+      const spans = this._termSpans(item.text).filter((t) => drop(t.op) && exceptionId(t.text) === id);
+      if (!spans.length) return { ...item };
+      // The group's own terms must read the same without the picture.
+      const key = this._groupKeyOf(item.text);
+      const candidates = this._cutCandidates(item.text, spans);
+      const text = candidates.find((c) => this._groupKeyOf(c) === key) ?? candidates[0];
+      return { text, slot: item.slot || this._isGroupItem(item) };
+    });
+    // An item left blank by the removal goes, with its comma.
+    items = items.filter((item, i) => item.slot || ruleTrim(item.text) || !ruleTrim(this._items[i].text));
+    if (!has) {
+      const first = !ruleTrim(this._draftText(items));
+      items.push({ text: `${first ? "" : " "}${want}#${id}`, slot: false });
+    }
+    return this._takeEdit(items, expected);
+  }
+
+  // Clear: the current group loses its terms (its pictures stay).
+  _clearGroup() {
+    this._ensureSelection();
+    this._cur();
+    const at = this._groupAt[this._group];
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    expected.groups[this._group] = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
+    const items = this._items.map((x) => ({ ...x }));
+    const text = items[at].text;
+    items[at] = {
+      text: FrameCuratorCard._cut(text, this._termSpans(text).filter((t) => exceptionId(t.text) === null)),
+      slot: true,
+    };
+    return this._takeEdit(items, expected);
+  }
+
+  _addGroup() {
+    this._ensureSelection();
+    this._items = [...this._items, { text: "", slot: true }];
+    this._syncDraft();
+    this._group = this._groups.length - 1;
+  }
+
+  // × Group: the group goes; pictures written inside it stay.
+  _delGroup() {
+    this._ensureSelection();
+    if (this._groups.length < 2) return false;
+    const at = this._groupAt[this._group];
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    expected.groups.splice(this._group, 1);
+    const text = this._items[at].text;
+    const pids = this._termSpans(text).filter((t) => exceptionId(t.text) !== null)
+      .map((t) => text.slice(t.start, t.end)).join("");
+    const items = this._items.map((x) => ({ ...x }));
+    if (ruleTrim(pids)) items[at] = { text: `${at > 0 ? " " : ""}${pids}`, slot: false };
+    else items.splice(at, 1);
+    const before = this._group;
+    const taken = this._takeEdit(items, expected);
+    if (taken) this._group = Math.max(0, before - 1);
+    return taken;
   }
 
   _openBuilder() {
@@ -1133,72 +1433,11 @@ class FrameCuratorCard extends HTMLElement {
     this._go({ kind: "builder" });
   }
 
-  // A group's terms as [op, text], in the canonical order: + tags,
-  // favorites, - tags, -favorites.
-  _groupPieces(group) {
-    return [
-      ...[...group.inc].map((t) => ["+", t]),
-      ...(group.fav ? [["+", "favorites"]] : []),
-      ...[...group.exc].map((t) => ["-", t]),
-      ...(group.favExc ? [["-", "favorites"]] : []),
-    ];
-  }
-
-  static _piecesText(pieces) {
-    return pieces.map(([op, text], i) => (i === 0 && op === "+" ? text : `${op}${text}`)).join("");
-  }
-
-  // True when `text` splits back into exactly `pieces` (no two terms join
-  // into a known hyphenated tag).
-  _splitsInto(text, pieces) {
-    const key = (list) => list.map(([op, t]) => `${op}${ruleTag(t)}`).sort().join("\u0000");
-    return key(this._splitGroup(text)) === key(pieces);
-  }
-
-  // The group's text, written so it reads back as the same terms (3.4.0):
-  // the canonical order when it does, else the first order whose terms don't
-  // join into a known hyphenated tag ("art" and "-deco" must not become
-  // "art-deco"). null when no order keeps them apart.
-  _groupText(group) {
-    const pieces = this._groupPieces(group);
-    if (!pieces.length) return "";
-    const canonical = FrameCuratorCard._piecesText(pieces);
-    if (this._splitsInto(canonical, pieces)) return canonical;
-    // Depth-first over orders, pruning a prefix that already joins (a join
-    // only ever grows as terms are added after it).
-    const used = new Array(pieces.length).fill(false);
-    const order = [];
-    let budget = 20000;
-    const search = () => {
-      if (budget-- <= 0) return null;
-      if (order.length === pieces.length) return FrameCuratorCard._piecesText(order);
-      for (let i = 0; i < pieces.length; i += 1) {
-        if (used[i]) continue;
-        used[i] = true;
-        order.push(pieces[i]);
-        const prefix = FrameCuratorCard._piecesText(order);
-        const found = this._splitsInto(prefix, order) ? search() : null;
-        order.pop();
-        used[i] = false;
-        if (found !== null) return found;
-      }
-      return null;
-    };
-    return search();
-  }
-
-  // The groups, then the picture exceptions as separate items in a stable
-  // order: includes, then excludes, each sorted (3.4.0). Exceptions written
-  // inside a group come out here, normalised; the group's own terms are kept
-  // apart (see _groupText). A group that can't be written keeps its
-  // canonical text here, and _draftError refuses Apply and Save.
+  // The draft's text: exactly as loaded, plus the edits made since.
   _ruleText() {
-    const parts = this._groups
-      .map((g) => this._groupText(g) ?? FrameCuratorCard._piecesText(this._groupPieces(g)))
-      .filter(Boolean);
-    for (const pid of [...this._pidInc].sort()) parts.push(`+#${pid}`);
-    for (const pid of [...this._pidExc].sort()) parts.push(`-#${pid}`);
-    return parts.length ? parts.join(", ") : "none yet";
+    if (!this._items) return "none yet";
+    const text = this._draftText();
+    return ruleTrim(text) ? text : "none yet";
   }
 
   _groupMatches(group, tags, fav) {
@@ -2720,9 +2959,10 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._histToken) this._histToken = `fc-${Math.random().toString(36).slice(2)}`;
     const open = !!this._nav.cur;
     if (open && !this._histGuard) {
-      // Our own entry already on top (the browser's Forward after a close)
-      // is reused, unless our back() is still queued to pop it; a second
-      // entry would swallow the next Back.
+      // Our own entry already on top (the browser's Forward after a close,
+      // or a reattach after the browser's Back) is reused, unless our back()
+      // is still queued to pop it (a same-tick detach and reattach, or a
+      // close then reopen); a second entry would swallow the next Back.
       const state = history.state;
       if (!this._backPending && state && state.frameCurator === this._histToken) {
         this._histGuard = true;
@@ -2733,17 +2973,6 @@ class FrameCuratorCard extends HTMLElement {
     } else if (!open && this._histGuard) {
       this._releaseHistory();
     }
-  }
-
-  // On reattach: our entry already on top becomes the guard again (an open
-  // does the same in _syncHistory). Never while our own back() is queued: it
-  // would pop the adopted entry (a same-tick detach and reattach, or a close
-  // then reopen); _syncHistory pushes a new one then.
-  _adoptHistory() {
-    if (this._histGuard || this._backPending || !this._nav.cur || !this._histToken) return;
-    const history = this._browserHistory();
-    const state = history ? history.state : null;
-    if (state && state.frameCurator === this._histToken) this._histGuard = true;
   }
 
   // Take our entry off: only when it is still on top (after an HA
@@ -3465,11 +3694,7 @@ class FrameCuratorCard extends HTMLElement {
       }
       if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
         // The same draft as the tag buttons: toggled here, applied with Apply.
-        this._ensureSelection();
-        const pid = String(this._lightbox.pid).toLowerCase();
-        const [mine, other] = act === "pic-include" ? [this._pidInc, this._pidExc] : [this._pidExc, this._pidInc];
-        other.delete(pid);
-        if (mine.has(pid)) mine.delete(pid); else mine.add(pid);
+        this._editPid(this._lightbox.pid, act === "pic-include" ? "inc" : "exc");
         this._render();
         return;
       }
@@ -3505,37 +3730,14 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "retry") { this._load(); return; }
       if (act === "more") { this._loadNextPage(); return; }
       if (act === "builder") { this._openBuilder(); return; }
-      if (act === "b-inc") {
-        this._ensureSelection();
-        const tag = button.dataset.tag;
-        const group = this._cur();
-        group.exc.delete(tag);
-        if (group.inc.has(tag)) group.inc.delete(tag); else group.inc.add(tag);
+      // 3.4.0: each button edits only its own term of the draft text.
+      if (act === "b-inc" || act === "b-exc") {
+        this._editTerm("tag", ruleTag(button.dataset.tag), act === "b-inc" ? "inc" : "exc");
         this._render();
         return;
       }
-      if (act === "b-exc") {
-        this._ensureSelection();
-        const tag = button.dataset.tag;
-        const group = this._cur();
-        group.inc.delete(tag);
-        if (group.exc.has(tag)) group.exc.delete(tag); else group.exc.add(tag);
-        this._render();
-        return;
-      }
-      if (act === "fav-inc") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.fav = !group.fav;
-        if (group.fav) group.favExc = false;
-        this._render();
-        return;
-      }
-      if (act === "fav-exc") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.favExc = !group.favExc;
-        if (group.favExc) group.fav = false;
+      if (act === "fav-inc" || act === "fav-exc") {
+        this._editTerm("fav", "favorites", act === "fav-inc" ? "inc" : "exc");
         this._render();
         return;
       }
@@ -3546,18 +3748,12 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (act === "g-add") {
-        this._ensureSelection();
-        this._groups.push({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
-        this._group = this._groups.length - 1;
+        this._addGroup();
         this._render();
         return;
       }
       if (act === "g-del") {
-        this._ensureSelection();
-        if (this._groups.length > 1) {
-          this._groups.splice(this._group, 1);
-          this._group = Math.max(0, this._group - 1);
-        }
+        this._delGroup();
         this._render();
         return;
       }
@@ -3572,12 +3768,7 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "saved-delete") { this._openSavedDialog({ kind: "delete", name: button.dataset.name }); return; }
       if (act === "clear") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.inc.clear();
-        group.exc.clear();
-        group.fav = false;
-        group.favExc = false;
+        this._clearGroup();
         this._render();
         return;
       }

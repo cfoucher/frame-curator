@@ -99,6 +99,9 @@ ERROR_NO_MATCH = "No art matches {rule!r}. Rotation left unchanged."
 # 3.4.0: rules can be several kB; the no-match message (card flash, warning
 # box, persistent notification) quotes at most this many characters of it.
 ERROR_RULE_CHARS = 120
+ERROR_CLOSED = "The frame is unloading; the rule was not changed."
+# How long an unload waits for rule work in progress (3.4.0).
+RULE_DRAIN_SECONDS = 10
 # Exceptions from the TV's websocket libraries that are not OSErrors, matched
 # by class name (anywhere in the MRO) because ``samsungtvws`` is imported
 # lazily: websocket-client's timeouts and closed connections, and
@@ -284,11 +287,13 @@ class FrameRuntime:
         return sum(1 for name in names if name in uploaded), cached
 
     async def on_library_changed(self, result: ApplyResult) -> None:
-        """Recompute membership with the stored rule after a replica change."""
-        if not self._rule.strip():
-            return
+        """Recompute membership with the stored rule after a replica change.
+
+        The rule is read under the rule lock: a first set_rule in progress
+        (the stored rule still empty) is waited for, not skipped.
+        """
         error = await self._apply_rule(None, store=False)
-        if error:
+        if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
 
     # -- persistence ----------------------------------------------------------
@@ -360,6 +365,15 @@ class FrameRuntime:
         self._closed = True
         if self._poll_unsub is not None:
             self._poll_unsub()
+        # Rule work in progress finishes (it sees _closed before it writes);
+        # work queued behind it is refused once it gets the lock. Bounded, so
+        # a stuck library read cannot hold up the unload.
+        try:
+            await asyncio.wait_for(self._rule_lock.acquire(), RULE_DRAIN_SECONDS)
+        except TimeoutError:
+            _LOGGER.warning("Frame %s: rule work still running at unload", self.entry.title)
+        else:
+            self._rule_lock.release()
         for task in (self._fill_task, self._advance_task, *self._tasks):
             if task is not None and not task.done():
                 task.cancel()
@@ -1115,6 +1129,9 @@ class FrameRuntime:
         refresh reads the stored rule once it holds the lock.
         """
         async with self._rule_lock:
+            # Work that queued behind an unload never runs.
+            if self._closed:
+                return ERROR_CLOSED
             if rule is None:
                 rule = self._rule
                 if not rule.strip():
@@ -1122,6 +1139,9 @@ class FrameRuntime:
             members, error = await self._members(rule)
             if error:
                 return error
+            # Nor does work whose unload began while it read the library.
+            if self._closed:
+                return ERROR_CLOSED
             self._playlist = pl.recompute(self._playlist, members)
             if store:
                 self._rule = rule
@@ -1146,9 +1166,8 @@ class FrameRuntime:
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""
         state = await self._db(frame_store.toggle_favorite, name)
-        applied = False
-        if self._rule.strip():
-            applied = await self._apply_rule(None, store=False) is None
+        # The rule is read under the rule lock (see on_library_changed).
+        applied = await self._apply_rule(None, store=False) is None
         if not applied:
             # No playlist change announced it; the card index still follows.
             self._notify()

@@ -20,7 +20,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -82,15 +82,32 @@ class _CheckedStore(Store[dict[str, Any]]):
         self._written = True
 
     async def async_save_checked(self, data: dict[str, Any]) -> None:
-        """Write ``data``; raise SavedRotationError(write_failed) unless it is on disk."""
+        """Write ``data``; raise SavedRotationError(write_failed) unless it is on disk.
+
+        While Home Assistant stops, the change is refused before the Store
+        sees it: ``async_save`` would keep the data for its final-write
+        callback, which would write a change already reported as refused.
+        """
+        if self.hass.is_stopping or self.hass.state is CoreState.stopped:
+            raise _write_failed()
         self._written = False
         try:
             await self.async_save(data)
         except Exception as err:  # noqa: BLE001 - any writer failure is a failed write
             _LOGGER.error("Saved rotations: cannot write %s: %s", self.key, err)
+            self._drop_pending()
             raise _write_failed() from err
         if not self._written:
+            self._drop_pending()
             raise _write_failed()
+
+    def _drop_pending(self) -> None:
+        """Never leave an unconfirmed list queued for a later (final) write."""
+        self._data = None
+        for cleanup in ("_async_cleanup_final_write_listener", "_async_cleanup_delay_listener"):
+            method = getattr(self, cleanup, None)
+            if callable(method):
+                method()
 
 
 def _write_failed() -> SavedRotationError:
@@ -104,7 +121,16 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
     """The readable entries of stored data, and whether anything was unreadable."""
     if data is None:
         return {}, False  # nothing stored yet
-    rotations = data.get("rotations", []) if isinstance(data, dict) else None
+    # The one shape this module writes: {"rotations": [...]}. Anything else
+    # (another key, a missing key, extra keys, other types) is damage, so the
+    # first change backs the file up before replacing it.
+    if not isinstance(data, dict) or set(data) != {"rotations"}:
+        rotations = data.get("rotations") if isinstance(data, dict) else None
+        if not isinstance(rotations, list):
+            return {}, True
+        items, _damaged = _read_items({"rotations": rotations})
+        return items, True
+    rotations = data["rotations"]
     if not isinstance(rotations, list):
         return {}, True
     items: dict[str, dict[str, str]] = {}

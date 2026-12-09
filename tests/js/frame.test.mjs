@@ -191,11 +191,7 @@ test("apply calls set_rule and shows success", async () => {
   const { card } = await mountCard(hass);
 
   card._openLightbox(card._index.items[0]);
-  card._groups = [
-    { inc: new Set(["summer"]), exc: new Set(), fav: false, favExc: false },
-    { inc: new Set(), exc: new Set(), fav: true, favExc: false },
-  ];
-  card._builderLoaded = true;
+  card._loadDraft("summer, favorites");
 
   await card._applyBuilder();
   await flush();
@@ -224,8 +220,7 @@ test("apply error keeps popup with red notice", async () => {
   });
   const { card } = await mountCard(hass);
   card._openLightbox(card._index.items[0]);
-  card._groups = [{ inc: new Set(["nothing"]), exc: new Set(), fav: false, favExc: false }];
-  card._builderLoaded = true;
+  card._loadDraft("nothing");
 
   await card._applyBuilder();
   await flush();
@@ -247,8 +242,7 @@ test("apply shows a rejected set_rule call in red", async () => {
   });
   const { card } = await mountCard(hass);
   card._openLightbox(card._index.items[0]);
-  card._groups = [{ inc: new Set(["summer"]), exc: new Set(), fav: false, favExc: false }];
-  card._builderLoaded = true;
+  card._loadDraft("summer");
 
   await card._applyBuilder();
 
