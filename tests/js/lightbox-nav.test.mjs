@@ -79,7 +79,7 @@ test("tag, favourites and All views step in their rendered order", async () => {
   tileClick(c, "b.jpg");
   assert.deepEqual(c._lbList, ["a.jpg", "b.jpg", "d.jpg", "e.jpg"]);
   assert.match(c._lightboxHtml(), /class="lbpos">2 \/ 4</);
-  c._closeLightbox();
+  c._back();
   act(c, "favs");
   tileClick(c, "c.jpg");
   assert.deepEqual(c._lbList, ["a.jpg", "c.jpg"]);
@@ -88,7 +88,7 @@ test("tag, favourites and All views step in their rendered order", async () => {
   // The title is escaped on a stepped-to item too.
   act(c, "lb-next");
   assert.match(c._lightboxHtml(), /c &lt;x&gt;/);
-  c._closeLightbox();
+  c._back();
   act(c, "all");
   tileClick(c, "a.jpg");
   assert.deepEqual(c._lbList, ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]);
@@ -121,7 +121,7 @@ function key(c, name, path = []) {
     },
     composedPath: () => path,
   };
-  c._onLightboxKey(event);
+  c._onWindowKey(event);
   return event;
 }
 
@@ -139,10 +139,16 @@ test("arrow keys step, Escape closes, keys in the crop editor or a field do not 
   assert.equal(shown(c), "b.jpg", "the crop editor uses the arrows to nudge");
   key(c, "ArrowRight", [{ tagName: "INPUT", classList: { contains: () => false } }]);
   assert.equal(shown(c), "b.jpg");
+  // 3.4.0: Escape acts as Back: to the grid the picture came from, then closed.
   const esc = key(c, "Escape");
   assert.ok(esc.defaultPrevented);
   assert.equal(c._lightbox, null);
-  assert.equal(c._keysBound, false, "the listener goes with the popup");
+  assert.equal(c._view, c.constructor.ALL_VIEW, "back on the grid");
+  key(c, "ArrowRight"); // a grid: the arrows do not open a picture
+  assert.equal(c._lightbox, null);
+  key(c, "Escape");
+  assert.equal(c._view, null);
+  assert.equal(c._keysBound, false, "the listener goes with the window");
   key(c, "ArrowRight"); // closed: nothing happens
   assert.equal(c._lightbox, null);
 });
@@ -155,7 +161,7 @@ function touch(c, type, points, target) {
 
 function inPopup(cls = "big") {
   const el = { classList: { contains: (k) => k === cls } };
-  el.closest = (s) => (s === '[data-panel="lightbox"]' ? {} : s === ".cropwin" ? (cls === "cropwin" ? el : null) : null);
+  el.closest = (s) => (s === ".panel.light" ? {} : s === ".cropwin" ? (cls === "cropwin" ? el : null) : null);
   el.parentElement = null;
   return el;
 }

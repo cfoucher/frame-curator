@@ -164,7 +164,7 @@ test("the observer is disconnected when the view closes and when the card discon
   c._render();
   assert.equal(first.disconnected, true, "a full render replaces the observer");
   assert.equal(live().length, 1);
-  act(c, "close-panel");
+  act(c, "close");
   assert.equal(live().length, 0);
   act(c, "all");
   assert.equal(live().length, 1);
@@ -179,8 +179,13 @@ test("popup previous/next past the loaded pages loads more", async () => {
   assert.equal(c._lbList.length, 1881, "steps through the whole sorted list");
   act(c, "lb-next");
   assert.equal(c._lightbox.id, "img0060.jpg");
-  assert.equal(c._visible, 120, "the grid behind follows");
-  assert.equal(tileIds(dom.grid.added)[0], "img0060.jpg");
+  // 3.4.0: the picture replaced the grid in the window; the grid it came
+  // from follows in its history entry, and Back shows it with img0060 loaded.
+  assert.equal(c._nav.back[0].visible, 120, "the grid follows");
+  act(c, "nav-back");
+  assert.equal(c._visible, 120);
+  assert.equal(tileIds(c.shadowRoot.innerHTML)[60], "img0060.jpg");
+  assert.equal(live().length, 1, "observing for the next page again");
 });
 
 test("Current rotation is paged the same way", async () => {

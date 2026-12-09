@@ -188,7 +188,10 @@ set_rule:
   description: >-
     Set the Frame's rotation rule and recompute its playlist. The grammar is
     comma-separated OR groups of +tag and -tag terms, for example
-    "winter+snow-neon, favorites"; favorites means this Frame's favourites. An
+    "winter+snow-neon, favorites"; favorites means this Frame's favourites.
+    +#id and -#id always include or exclude one picture by its 8-character
+    picture ID (an exclusion wins; an unknown ID matches nothing). The rule
+    has no length limit, unlike the Rotation rule entity's 255 characters. An
     empty rule, or one that matches nothing, leaves the playlist unchanged.
     The response holds the error text (or null) and the playlist length.
   target:
@@ -197,8 +200,8 @@ set_rule:
   fields:
     rule:
       name: Rule
-      description: The rotation rule.
-      example: "nature+sky, favorites"
+      description: The rotation rule, of any length.
+      example: "nature+sky, favorites, -#3fa9c21b"
       required: true
       selector:
         text:

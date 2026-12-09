@@ -113,6 +113,10 @@ async def test_domain_setup_registers_websocket_interface(hass):
     assert commands == [
         f"{DOMAIN}/frames",
         f"{DOMAIN}/index",
+        f"{DOMAIN}/saved_rotations/delete",
+        f"{DOMAIN}/saved_rotations/list",
+        f"{DOMAIN}/saved_rotations/rename",
+        f"{DOMAIN}/saved_rotations/save",
     ]
 
 

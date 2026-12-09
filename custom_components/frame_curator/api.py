@@ -212,6 +212,8 @@ class SamsungFrameClient:
         # DB path (set on demand by caller)
         self._db_path: str | None = None
         self._local_db_path: str | None = None
+        self._db_write_job = asyncio.to_thread
+        self._frame_generation: int | None = None
         # Loop-safe callback to persist a refreshed token (set by the integration)
         self._token_persister = None
         # Image preprocessing preference: "crop" (center-crop) or "fit" (letterbox)
@@ -274,6 +276,11 @@ class SamsungFrameClient:
     def set_local_db_path(self, path: str) -> None:
         """Set the shared local-art metadata database path."""
         self._local_db_path = path
+
+    def set_frame_writer(self, submit, generation: int) -> None:
+        """Use the loaded frame's serialized executor for client-side DB writes."""
+        self._db_write_job = submit
+        self._frame_generation = generation
 
     def set_resize_mode(self, mode: str) -> None:
         """Set image fit: 'smart' (subject-aware), 'crop' (centre) or 'fit' (black bars)."""
@@ -717,20 +724,22 @@ class SamsungFrameClient:
         await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off")
 
     @contextmanager
-    def _get_db(self):
+    def _get_db(self, *, write=False, frame_only=False):
         """Yield a library DB connection and always close it on exit."""
         import sqlite3
 
         with sqlite_connection(self._db_path) as conn:
-            if self._local_db_path and self._local_db_path != self._db_path:
+            if not frame_only and self._local_db_path and self._local_db_path != self._db_path:
                 conn.execute(
                     "ATTACH DATABASE ? AS shared_local",
                     (self._local_db_path,),
                 )
             conn.row_factory = sqlite3.Row
+            if write and self._frame_generation is not None:
+                frame_store.begin_owned_write(conn, self._frame_generation)
             yield conn
 
-    async def _ensure_db(self) -> None:
+    async def _ensure_db(self, *, frame_only=False) -> None:
         """Ensure the art_library table exists and has necessary columns."""
         if not self._db_path:
             return
@@ -743,12 +752,12 @@ class SamsungFrameClient:
             try:
                 os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
                 local_db_path = self._local_db_path or self._db_path
-                os.makedirs(os.path.dirname(local_db_path), exist_ok=True)
-                if local_db_path != self._db_path:
+                if not frame_only and local_db_path != self._db_path:
+                    os.makedirs(os.path.dirname(local_db_path), exist_ok=True)
                     with sqlite_connection(local_db_path) as local_conn:
                         _ensure_local_art_schema(local_conn)
 
-                with self._get_db() as conn:
+                with self._get_db(write=True, frame_only=True) as conn:
                     # Create table if not exists (current schema).
                     # NOTE: keep this column set in sync with every column the
                     # rest of api.py reads/writes (track, rotate, cleanup,
@@ -771,7 +780,7 @@ class SamsungFrameClient:
             )
         """)
 
-                    if local_db_path == self._db_path:
+                    if not frame_only and local_db_path == self._db_path:
                         _ensure_local_art_schema(conn)
 
                     # Migration: bring older art_library tables up to the full
@@ -863,7 +872,7 @@ class SamsungFrameClient:
                 _LOGGER.error("DB Init failed: %s", e)
                 raise
 
-        await asyncio.to_thread(_init_db)
+        await self._db_write_job(_init_db)
 
     async def async_initialize_database(self) -> None:
         """Create or migrate the library database, raising on failure."""
@@ -892,13 +901,13 @@ class SamsungFrameClient:
                 source_file,
             )
         
-        await self._ensure_db()
+        await self._ensure_db(frame_only=True)
         keep = crop_fp is _KEEP
 
         def _track():
             from datetime import datetime
             try:
-                with self._get_db() as conn:
+                with self._get_db(write=True, frame_only=True) as conn:
                     now_ts = datetime.now().isoformat()
                     # The library name matches uploads to playlist items;
                     # URLs and other one-offs get a name no item can have.
@@ -921,9 +930,10 @@ class SamsungFrameClient:
                     )
                     conn.commit()
             except Exception as e:
-                _LOGGER.error("Failed to track art %s: %s", content_id, e)
+                _LOGGER.warning("Failed to track art %s: %s", content_id, e)
+                raise
 
-        await asyncio.to_thread(_track)
+        await self._db_write_job(_track)
 
     async def async_toggle_favorite(self, content_id: str) -> bool:
         """Toggle favorite status for an item by content_id or file_path."""
@@ -933,7 +943,7 @@ class SamsungFrameClient:
         await self._ensure_db()
 
         def _toggle():
-             with self._get_db() as conn:
+             with self._get_db(write=True) as conn:
                  # Check art_library first
                  curr = conn.execute("SELECT is_favorite FROM art_library WHERE content_id=?", (content_id,)).fetchone()
                  if curr:
@@ -969,7 +979,7 @@ class SamsungFrameClient:
                      
                  return False
 
-        return await asyncio.to_thread(_toggle)
+        return await self._db_write_job(_toggle)
 
     async def async_delete_art(self, media_id: str) -> bool:
         """Delete one tracked local item addressed by its opaque media ID."""
@@ -981,7 +991,7 @@ class SamsungFrameClient:
         def _delete():
 
             try:
-                with self._get_db() as conn:
+                with self._get_db(write=True) as conn:
                     rows = conn.execute("SELECT file_path FROM local_art").fetchall()
                     if is_local_media_identifier(media_id):
                         tracked_path = _local_art_path_for_media_id(conn, media_id)
@@ -1022,7 +1032,7 @@ class SamsungFrameClient:
                 _LOGGER.error("Delete failed for media_id=%s: %s", media_id, e)
                 return False
 
-        return await asyncio.to_thread(_delete)
+        return await self._db_write_job(_delete)
 
     async def async_read_local_art(self, media_id: str) -> dict | None:
         """Read one tracked local artwork by its opaque media identifier."""
@@ -1198,11 +1208,12 @@ class SamsungFrameClient:
             return str(selected_content_id)
         return None
 
-    async def async_select_content(self, content_id: str, matte: str = "none") -> bool:
+    async def async_select_content(self, content_id: str, matte: str = "none", *, on_selected=None) -> bool:
         """Show an image that is already on the TV; False when it is not there.
 
         Raises ``OSError`` (timeouts, refused connections) when the TV cannot
         be reached, so callers can stop instead of trying further items.
+        ``on_selected`` receives the acknowledged ID before upload tracking.
         """
         try:
             async with self._art_lock:
@@ -1216,6 +1227,8 @@ class SamsungFrameClient:
             return False
         if not selected:
             return False
+        if on_selected is not None:
+            await on_selected(selected)
         await self.async_track_art(selected)
         return True
 
@@ -1254,7 +1267,7 @@ class SamsungFrameClient:
         from datetime import datetime
 
         try:
-            with self._get_db() as conn:
+            with self._get_db(write=True, frame_only=True) as conn:
                 now_iso = datetime.now().isoformat()
                 conn.executemany(
                     "UPDATE art_library SET on_tv=0, deleted_at=? WHERE content_id=?",
@@ -1270,7 +1283,8 @@ class SamsungFrameClient:
                     )
                 conn.commit()
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("TV contents: DB update failed: %r", err)
+            _LOGGER.warning("TV contents: DB update failed: %s", err)
+            raise
 
     async def async_reconcile_on_tv(self) -> None:
         """Clear ``on_tv`` for tracked uploads that are no longer on the TV."""
@@ -1281,7 +1295,7 @@ class SamsungFrameClient:
                 self._read_tv_contents, ART_OPERATION_TIMEOUT_SECONDS
             )
         if available:
-            await asyncio.to_thread(self._mark_off_tv, [], available)
+            await self._db_write_job(self._mark_off_tv, [], available)
 
     async def async_delete_content(self, content_ids: list[str]) -> list[str]:
         """Delete uploads from the TV in one call; never the image shown now.
@@ -1330,7 +1344,7 @@ class SamsungFrameClient:
                 _delete, 2 * ART_OPERATION_TIMEOUT_SECONDS
             )
         if self._db_path:
-            await asyncio.to_thread(self._mark_off_tv, deleted, available)
+            await self._db_write_job(self._mark_off_tv, deleted, available)
         return deleted
 
     @property
@@ -2047,11 +2061,13 @@ class SamsungFrameClient:
         placement: crop_mod.Placement | None = None,
         crop_fp: str | None = None,
         accept_legacy: bool = False,
+        on_selected=None,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
         With ``select=False`` (prefetch) the image is uploaded or reused but
-        the TV keeps showing what it shows now.
+        the TV keeps showing what it shows now. ``on_selected`` runs only for
+        an acknowledged selection, before tracking that upload.
         """
         if source_file:
             source_file = await asyncio.to_thread(
@@ -2064,12 +2080,12 @@ class SamsungFrameClient:
             if not source_file or not self._db_path:
                 return None
 
-            await self._ensure_db()
+            await self._ensure_db(frame_only=True)
 
             def _find_existing_content_ids() -> list[str]:
 
                 try:
-                    with self._get_db() as conn:
+                    with self._get_db(frame_only=True) as conn:
                         rows = conn.execute(
                             """
                             SELECT content_id
@@ -2102,6 +2118,8 @@ class SamsungFrameClient:
                 select=select,
             )
             if selected_content_id:
+                if select and on_selected is not None:
+                    await on_selected(selected_content_id)
                 await self.async_track_art(
                     selected_content_id,
                     tags=tags,
@@ -2242,12 +2260,6 @@ class SamsungFrameClient:
                         )
                         return str(res)
                     if res:
-                        await self.async_track_art(
-                            res,
-                            tags=tags,
-                            source_file=source_file,
-                            crop_fp=crop_fp,
-                        )
                         try:
                             uploaded_content_id = str(res)
                             await self._async_run_blocking_contained(
@@ -2270,6 +2282,13 @@ class SamsungFrameClient:
                                 self._host,
                                 res,
                                 err,
+                            )
+                        else:
+                            if on_selected is not None:
+                                await on_selected(uploaded_content_id)
+                        finally:
+                            await self.async_track_art(
+                                res, tags=tags, source_file=source_file, crop_fp=crop_fp
                             )
                         self._fire_art_changed(res)
                     try:
@@ -2382,7 +2401,7 @@ class SamsungFrameClient:
         await self._ensure_db()
 
         def _add():
-            with self._get_db() as conn:
+            with self._get_db(write=True) as conn:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO local_art 
@@ -2400,7 +2419,7 @@ class SamsungFrameClient:
                         crop_mod.dump_focus(focus),
                     ),
                 )
-        await self.hass.async_add_executor_job(_add)
+        await self._db_write_job(_add)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
         """Return registered files that have no tags, including local imports."""
@@ -2424,7 +2443,7 @@ class SamsungFrameClient:
         await self._ensure_db()
 
         def _update():
-            with self._get_db() as conn:
+            with self._get_db(write=True) as conn:
                 cursor = conn.execute(
                     "UPDATE local_art SET tags=?, description=?, "
                     "focus=COALESCE(focus, ?) "
@@ -2432,7 +2451,7 @@ class SamsungFrameClient:
                     (tags, description, crop_mod.dump_focus(focus), path),
                 )
                 return cursor.rowcount > 0
-        return await self.hass.async_add_executor_job(_update)
+        return await self._db_write_job(_update)
 
     async def async_get_local_art_paths(self) -> list[str]:
         """Return a list of all file paths currently in the local_art database."""
@@ -2451,20 +2470,20 @@ class SamsungFrameClient:
         await self._ensure_db()
         def _remove():
             try:
-                with self._get_db() as conn:
+                with self._get_db(write=True) as conn:
                     conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
                     conn.commit()
                     return True
             except Exception:
                 return False
-        return await asyncio.to_thread(_remove)
+        return await self._db_write_job(_remove)
 
     async def async_remove_duplicate_local_art(self) -> int:
         """Remove duplicate local_art entries (keep newest per file_path). Returns count removed."""
         await self._ensure_db()
         def _dedup():
             try:
-                with self._get_db() as conn:
+                with self._get_db(write=True) as conn:
                     # Keep the row with the highest rowid for each file_path
                     cursor = conn.execute(
                         "DELETE FROM local_art WHERE rowid NOT IN "
@@ -2475,7 +2494,7 @@ class SamsungFrameClient:
                     return removed
             except Exception:
                 return 0
-        return await asyncio.to_thread(_dedup)
+        return await self._db_write_job(_dedup)
 
     async def async_purge_database(self) -> None:
         """Wipe all library and local metadata while keeping connection tokens."""
@@ -2484,13 +2503,13 @@ class SamsungFrameClient:
 
         def _purge():
             try:
-                with self._get_db() as conn:
+                with self._get_db(write=True) as conn:
                     conn.execute("DELETE FROM art_library")
                     conn.execute("DELETE FROM local_art")
                     conn.commit()
             except Exception as e:
                 _LOGGER.error("Failed to purge database: %s", e)
 
-        await asyncio.to_thread(_purge)
+        await self._db_write_job(_purge)
 
 

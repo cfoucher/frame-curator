@@ -1,6 +1,7 @@
 // The card parses rules exactly like rules.py, and follows the rule entity.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { loadCard } from "./helpers.mjs";
@@ -11,7 +12,7 @@ function parser(known) {
   card._config = {};
   card._index = { items: [], tags: [...known].map((tag) => ({ tag, count: 1 })) };
   return (rule) =>
-    card._parseRule(rule).map((g) => ({
+    card._parseRule(rule).groups.map((g) => ({
       include: [...g.inc],
       exclude: [...g.exc],
       favorite: g.fav,
@@ -53,7 +54,7 @@ test("rule matching parity", () => {
   card._config = {};
   card._index = { items: [], tags: [{ tag: "winter", count: 1 }, { tag: "neon", count: 1 }] };
   const matches = (rule, tags, fav) =>
-    card._parseRule(rule).some((g) => card._groupMatches(g, tags, fav));
+    card._parseRule(rule).groups.some((g) => card._groupMatches(g, tags, fav));
 
   assert.equal(matches("winter, favorites", ["summer"], true), true);
   assert.equal(matches("winter, favorites", ["summer"], false), false);
@@ -69,11 +70,401 @@ test("apply rejects an exclude-only group like validate_groups", async () => {
   card._config = {};
   card._render = () => {};
   card._index = { items: [], tags: [{ tag: "neon", count: 1 }] };
-  card._groups = card._parseRule("-neon");
+  card._loadDraft("-neon");
 
   await card._applyBuilder();
 
   assert.equal(card._applyError, "Group 1 needs at least one + tag or favorites.");
+});
+
+// -- 3.4.0: the shared vectors (tests/fixtures/rule_vectors.json) -------------
+// rules.py is checked against the same file; the card must agree on every one.
+
+const VECTORS = JSON.parse(readFileSync(new URL("../fixtures/rule_vectors.json", import.meta.url), "utf8"));
+
+function vectorCard(vector) {
+  const { Card } = loadCard();
+  const card = new Card();
+  card._config = {};
+  card._render = () => {};
+  card._index = {
+    items: vector.rows.map((row) => ({ id: `${row.pid}.jpg`, pid: row.pid, tags: row.tags, fav: row.favorite })),
+    tags: vector.known_tags.map((tag) => ({ tag, count: 1 })),
+    frame: { rule: vector.rule, playlist: [], favorites: [] },
+  };
+  return card;
+}
+
+test("the shared rule vectors are all there", () => {
+  assert.ok(VECTORS.length >= 30, `${VECTORS.length} vectors`);
+});
+
+// The pids of the index items a parsed rule puts in the rotation, through the
+// card's own matcher (_itemMatches).
+const matchingPids = (card, parsed) =>
+  card._index.items.filter((item) => card._itemMatches(parsed, item)).map((item) => item.pid).sort();
+
+test("rule vectors: the parser, validation and matching agree with rules.py", () => {
+  for (const vector of VECTORS) {
+    const card = vectorCard(vector);
+    const parsed = card._parseRule(vector.rule);
+    assert.ok(parsed.include instanceof Set && parsed.exclude instanceof Set, vector.name);
+    assert.equal(card._validateRule(parsed), vector.error, `${vector.name}: error`);
+    if (vector.error === null) {
+      assert.deepEqual(matchingPids(card, parsed), [...vector.expected_pids].sort(), `${vector.name}: pictures`);
+    }
+  }
+});
+
+test("the matcher helper is test-only: the card has no _matchingPids", () => {
+  const { Card } = loadCard();
+  assert.equal(typeof Card.prototype._matchingPids, "undefined");
+});
+
+// 3.4.0 (Astra round 2): the builder's draft is the rule text as typed. An
+// untouched draft goes back byte-for-byte; each button edits only its own
+// term. Every single edit must select exactly the pictures the old
+// structural builder would have (or be refused in words, text untouched).
+
+const emptyGroup = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
+const cloneGroups = (groups) => groups.map((g) => ({ inc: new Set(g.inc), exc: new Set(g.exc), fav: g.fav, favExc: g.favExc }));
+const groupKey = (g) => `${[...g.inc].sort()}|${[...g.exc].sort()}|${g.fav}|${g.favExc}`;
+const isEmpty = (g) => !g.inc.size && !g.exc.size && !g.fav && !g.favExc;
+
+// The builder's structure before an edit, straight from the parser.
+function structureOf(card, rule) {
+  const parsed = card._parseRule(rule);
+  return { groups: parsed.groups.length ? cloneGroups(parsed.groups) : [emptyGroup()], include: new Set(parsed.include), exclude: new Set(parsed.exclude) };
+}
+
+// The edits, as the pre-3.4 structural builder applied them.
+const EXPECT = {
+  tag(model, g, name, mode) {
+    const group = model.groups[g];
+    const [mine, other] = mode === "inc" ? [group.inc, group.exc] : [group.exc, group.inc];
+    other.delete(name);
+    if (mine.has(name)) mine.delete(name); else mine.add(name);
+  },
+  fav(model, g, _name, mode) {
+    const group = model.groups[g];
+    const [key, otherKey] = mode === "inc" ? ["fav", "favExc"] : ["favExc", "fav"];
+    group[key] = !group[key];
+    if (group[key]) group[otherKey] = false;
+  },
+  // Astra round 3 ruling: Include and Exclude each touch only their own sign;
+  // the other term stays (an exclusion wins, and the card warns).
+  pid(model, _g, pid, mode) {
+    const mine = mode === "inc" ? model.include : model.exclude;
+    if (mine.has(pid)) mine.delete(pid); else mine.add(pid);
+  },
+  clear(model, g) {
+    model.groups[g] = emptyGroup();
+  },
+  del(model, g) {
+    model.groups.splice(g, 1);
+  },
+  addThenTag(model, _g, name) {
+    model.groups.push(emptyGroup());
+    model.groups[model.groups.length - 1].inc.add(name);
+  },
+};
+
+function editsFor(vector, structure) {
+  const tags = vector.known_tags.map((t) => t.toLowerCase());
+  const edits = [];
+  structure.groups.forEach((_group, g) => {
+    for (const tag of tags) for (const mode of ["inc", "exc"]) edits.push(["tag", g, tag, mode]);
+    for (const mode of ["inc", "exc"]) edits.push(["fav", g, "favorites", mode]);
+    edits.push(["clear", g]);
+    if (structure.groups.length > 1) edits.push(["del", g]);
+  });
+  for (const pid of [...vector.rows.map((r) => r.pid), "eeeeeeee"]) {
+    for (const mode of ["inc", "exc"]) edits.push(["pid", 0, pid, mode]);
+  }
+  if (tags.length) edits.push(["addThenTag", 0, tags[0]]);
+  return edits;
+}
+
+function perform(card, [kind, g, name, mode]) {
+  card._group = g;
+  if (kind === "tag") return card._editTerm("tag", name, mode);
+  if (kind === "fav") return card._editTerm("fav", name, mode);
+  if (kind === "pid") return card._editPid(name, mode);
+  if (kind === "clear") return card._clearGroup();
+  if (kind === "del") return card._delGroup();
+  card._addGroup();
+  return card._editTerm("tag", name, "inc");
+}
+
+// What a rule text selects, with the vector's rows (picture IDs, sorted).
+function pidsOfText(card, text) {
+  return matchingPids(card, card._parseRule(text));
+}
+
+// What a structure selects: its non-empty groups (empty ones are not written).
+function pidsOfStructure(card, model) {
+  return matchingPids(card, { groups: model.groups.filter((g) => !isEmpty(g)), include: model.include, exclude: model.exclude });
+}
+
+test("rule vectors: every single edit selects what the structural builder would, or is refused untouched", () => {
+  let edits = 0;
+  let refused = 0;
+  for (const vector of VECTORS) {
+    const structure = structureOf(vectorCard(vector), vector.rule);
+    for (const edit of editsFor(vector, structure)) {
+      const card = vectorCard(vector);
+      card._loadDraft(vector.rule);
+      const before = card._ruleText();
+      const expected = { groups: cloneGroups(structure.groups), include: new Set(structure.include), exclude: new Set(structure.exclude) };
+      EXPECT[edit[0]](expected, edit[1], edit[2], edit[3]);
+      const label = `${vector.name}: ${JSON.stringify(vector.rule)} ${edit.join(" ")} -> ${JSON.stringify(card._ruleText())}`;
+      edits += 1;
+      if (perform(card, edit) === false) {
+        refused += 1;
+        console.log(`# refused: ${label}`);
+        assert.equal(card._ruleText(), before, `${label}: a refused edit leaves the text`);
+        assert.match(card._applyError, /join into another hyphenated tag|contains a picture ID/, label);
+        assert.match(card._applyError, /set_rule/, label);
+        continue;
+      }
+      const text = card._draftText();
+      assert.deepEqual(pidsOfText(card, text), pidsOfStructure(card, expected), label);
+      const written = card._parseRule(text);
+      assert.deepEqual(written.groups.map(groupKey), expected.groups.filter((g) => !isEmpty(g)).map(groupKey), label);
+      assert.deepEqual([...written.include].sort(), [...expected.include].sort(), label);
+      assert.deepEqual([...written.exclude].sort(), [...expected.exclude].sort(), label);
+    }
+  }
+  console.log(`# edit round trip: ${edits} edits, ${refused} refused`);
+  assert.ok(edits > 800, `${edits} edits`);
+  // Only toggles of "tags" whose names hold a picture ID (#xxxxxxxx) are
+  // refused: such a name cannot be written as one term.
+  assert.equal(refused, 4, `${refused} of ${edits} edits refused`);
+});
+
+test("an untouched draft goes back byte-for-byte, odd spacing and case included", async () => {
+  const rule = "  ART+#FFFFFFFF-deco , Faves  ";
+  const card = vectorCard({ rule, known_tags: ["art", "deco", "art-deco"], rows: [] });
+  card._ensureSelection();
+  assert.equal(card._ruleText(), rule);
+  const calls = [];
+  card._frame = { entry_id: "entryA", media_player: "media_player.living_room_frame" };
+  card._entities = {};
+  card._load = async () => {};
+  card._flasher = () => {};
+  card._hass = { states: {}, entities: {}, callService: async (d, s, data) => { calls.push(data); return { response: { error: null, count: 1 } }; } };
+  await card._applyBuilder();
+  assert.deepEqual(calls, [{ rule }]);
+});
+
+test("an edit touches only its own term: the rest of the text stays as typed", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["art", "deco", "art-deco", "sea", "winter"], rows: [] });
+  card._loadDraft("  ART+#FFFFFFFF-deco , Faves  ");
+  card._group = 1;
+  card._editTerm("tag", "sea", "inc");
+  assert.equal(card._ruleText(), "  ART+#FFFFFFFF-deco , Faves+sea  ");
+  card._editTerm("tag", "sea", "inc");
+  assert.equal(card._ruleText(), "  ART+#FFFFFFFF-deco , Faves  ");
+  card._group = 0;
+  card._editTerm("tag", "art", "inc"); // remove ART (its spelling does not matter)
+  assert.equal(card._ruleText(), "  +#FFFFFFFF-deco , Faves  ");
+});
+
+test("art+#ffffffff-deco: kept as is; removing the id moves -deco to the group's start, not art-deco", () => {
+  const vector = VECTORS.find((v) => v.rule === "art+#ffffffff-deco");
+  const card = vectorCard(vector);
+  card._loadDraft(vector.rule);
+  assert.equal(card._ruleText(), "art+#ffffffff-deco");
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "-deco+art");
+  assert.equal(card._applyError ?? "", "");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaa1111"]);
+  // Excluding it instead (round 3 ruling): the include stays, the exclusion
+  // is appended and wins.
+  card._loadDraft(vector.rule);
+  assert.equal(card._editPid("ffffffff", "exc"), true);
+  assert.equal(card._ruleText(), "art+#ffffffff-deco, -#ffffffff");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaa1111"]);
+  // The tag buttons still work there.
+  card._loadDraft(vector.rule);
+  assert.equal(card._editTerm("tag", "deco", "exc"), true); // remove -deco
+  assert.equal(card._ruleText(), "art+#ffffffff");
+});
+
+// -- Astra round 3 ---------------------------------------------------------
+
+const SEA = {
+  rule: "x",
+  known_tags: ["sea", "art", "winter"],
+  rows: [{ pid: "ffffffff", tags: ["sea"], favorite: false }, { pid: "aaaaaaaa", tags: ["winter"], favorite: false }],
+};
+
+test("Include off removes only +#id: the exclusion stays and the count stays 0", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("sea, +#FFFFFFFF , -#ffffffff");
+  assert.equal(card._previewCount(), 0);
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "sea, -#ffffffff");
+  assert.equal(card._previewCount(), 0);
+  assert.deepEqual([...card._pidExc], ["ffffffff"]);
+});
+
+test("Exclude off removes only -#id: the include stays", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("winter, +#ffffffff, -#FFFFFFFF");
+  assert.equal(card._editPid("ffffffff", "exc"), true);
+  assert.equal(card._ruleText(), "winter, +#ffffffff");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["aaaaaaaa", "ffffffff"]);
+});
+
+test("Include on keeps an existing exclusion (it wins, with the warning); Exclude on keeps an include", () => {
+  const card = vectorCard(SEA);
+  card._loadDraft("winter, -#ffffffff");
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "winter, -#ffffffff, +#ffffffff");
+  assert.equal(card._previewCount(), 1, "the exclusion wins");
+  assert.match(card._exceptionRowsHtml(), /#ffffffff is both included and excluded; the exclusion wins/);
+  card._loadDraft("winter, +#ffffffff");
+  assert.equal(card._editPid("ffffffff", "exc"), true);
+  assert.equal(card._ruleText(), "winter, +#ffffffff, -#ffffffff");
+  assert.equal(card._previewCount(), 1);
+});
+
+test("removing +art from sea+art-art is not a join: it is applied", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["sea", "art", "winter"], rows: [
+    { pid: "11111111", tags: ["sea"], favorite: false },
+    { pid: "22222222", tags: ["sea", "art"], favorite: false },
+    { pid: "33333333", tags: ["winter"], favorite: false },
+  ] });
+  card._loadDraft("sea+art-art, winter");
+  assert.equal(card._editTerm("tag", "art", "inc"), true, card._applyError);
+  assert.equal(card._applyError ?? "", "");
+  // The tag is gone from the group, as the pre-3.4 builder did.
+  assert.equal(card._ruleText(), "sea, winter");
+  assert.deepEqual(matchingPids(card, card._parseRule(card._ruleText())), ["11111111", "22222222", "33333333"]);
+});
+
+test("a tag whose name holds a picture ID is refused before any edit, with the set_rule hint", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["art", "tag#deadbeef", "#12345678x"], rows: [] });
+  for (const name of ["tag#deadbeef", "#12345678x"]) {
+    for (const mode of ["inc", "exc"]) {
+      card._loadDraft("art");
+      card._applyError = "";
+      assert.equal(card._editTerm("tag", name, mode), false, `${name} ${mode}`);
+      assert.equal(card._ruleText(), "art");
+      assert.match(card._applyError, /set_rule/);
+    }
+  }
+});
+
+test("an untouched draft keeps its blank comma items byte-for-byte (Astra round 4)", async () => {
+  for (const rule of ["+#ffffffff,  , +#11111111", "winter, , sea", "  ", ",", "+#ffffffff,"]) {
+    const card = vectorCard({ rule, known_tags: ["winter", "sea"], rows: [] });
+    card._loadDraft(rule);
+    assert.equal(card._draftText(), rule, JSON.stringify(rule));
+    if (card._draftError()) continue;
+    const calls = [];
+    card._frame = { entry_id: "entryA", media_player: "media_player.living_room_frame" };
+    card._load = async () => {};
+    card._flasher = () => {};
+    card._hass = { states: {}, entities: {}, callService: async (d, s, data) => { calls.push(data); return { response: { error: null, count: 1 } }; } };
+    await card._applyBuilder();
+    assert.deepEqual(calls, [{ rule }], JSON.stringify(rule));
+  }
+});
+
+test("the first edit of an empty draft writes no leading comma", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["sea"], rows: [] });
+  card._loadDraft("");
+  card._editTerm("tag", "sea", "inc");
+  assert.equal(card._ruleText(), "sea");
+  card._loadDraft("");
+  card._editPid("ffffffff", "inc");
+  assert.equal(card._ruleText(), "+#ffffffff");
+});
+
+test("an index refresh re-reads the draft text with the new known tags", () => {
+  const rows = [
+    { id: "1.jpg", pid: "11111111", tags: ["art"], fav: false },
+    { id: "2.jpg", pid: "22222222", tags: ["art", "deco"], fav: false },
+    { id: "3.jpg", pid: "33333333", tags: ["art-deco"], fav: false },
+  ];
+  const card = vectorCard({ rule: "x", known_tags: ["art", "deco"], rows: [] });
+  card._writeCache = () => {};
+  card._setIndex({ items: rows, tags: [{ tag: "art", count: 2 }, { tag: "deco", count: 1 }], frame: { rule: "art-deco", playlist: [], favorites: [] } });
+  card._loadDraft("art-deco");
+  assert.equal(card._previewCount(), 1, "art minus deco: 1.jpg");
+  card._setIndex({ items: rows, tags: [{ tag: "art", count: 2 }, { tag: "deco", count: 1 }, { tag: "art-deco", count: 1 }], frame: { rule: "art-deco", playlist: [], favorites: [] } });
+  // rules.py on "art-deco" with art-deco known: the tag art-deco, so 3.jpg only.
+  assert.deepEqual(card._index.items.filter((i) => card._itemMatches(card._draft(), i)).map((i) => i.pid), ["33333333"]);
+  assert.equal(card._previewCount(), 1);
+  assert.equal(card._ruleText(), "art-deco", "the text is untouched");
+});
+
+test("removing a tag between art and -deco moves -deco to the group's start too", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["art", "deco", "art-deco", "sea"], rows: [] });
+  card._loadDraft("art+sea-deco, winter");
+  assert.equal(card._editTerm("tag", "sea", "inc"), true);
+  assert.equal(card._ruleText(), "-deco+art, winter");
+  const parsed = card._parseRule(card._ruleText());
+  assert.deepEqual([...parsed.groups[0].inc], ["art"]);
+  assert.deepEqual([...parsed.groups[0].exc], ["deco"]);
+});
+
+test("excluding a tag that would join the group's last term goes first instead", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["art", "deco", "art-deco"], rows: [] });
+  card._loadDraft("art");
+  assert.equal(card._editTerm("tag", "deco", "exc"), true);
+  assert.equal(card._ruleText(), "-deco+art");
+  const parsed = card._parseRule(card._ruleText());
+  assert.deepEqual([...parsed.groups[0].inc], ["art"]);
+  assert.deepEqual([...parsed.groups[0].exc], ["deco"]);
+});
+
+test("-x+t0+…+t7 validates at once and is applied exactly", async () => {
+  const tags = ["x", ...Array.from({ length: 8 }, (_, i) => `t${i}`)];
+  const known = [...tags, ...tags.flatMap((a) => tags.map((b) => `${a}-${b}`))];
+  const rule = `-x+${tags.slice(1).join("+")}`;
+  const card = vectorCard({ rule, known_tags: known, rows: [] });
+  const started = performance.now();
+  card._ensureSelection();
+  assert.equal(card._draftError(), null);
+  assert.equal(card._ruleText(), rule);
+  assert.ok(performance.now() - started < 50, `${performance.now() - started} ms`);
+});
+
+test("a large rule validates, counts and edits in well under 50 ms", () => {
+  const tags = Array.from({ length: 400 }, (_, i) => `tag-${i}`);
+  const groups = Array.from({ length: 60 }, (_, g) =>
+    Array.from({ length: 8 }, (_, t) => `${t ? (t % 3 ? "+" : "-") : ""}${tags[(g * 8 + t) % tags.length]}`).join(""));
+  const pids = Array.from({ length: 40 }, (_, i) => `${i % 2 ? "-" : "+"}#${(0xa0000000 + i).toString(16)}`);
+  const rule = [...groups, ...pids].join(", ");
+  const rows = Array.from({ length: 2000 }, (_, i) => ({ pid: (0xb0000000 + i).toString(16), tags: [tags[i % 400], tags[(i * 7) % 400]], favorite: false }));
+  const card = vectorCard({ rule, known_tags: tags, rows });
+  let started = performance.now();
+  card._ensureSelection();
+  card._draftError();
+  card._ruleText();
+  card._previewCount();
+  const load = performance.now() - started;
+  started = performance.now();
+  card._group = 30;
+  card._editTerm("tag", "tag-399", "inc");
+  card._editPid("a0000001", "inc");
+  const edit = performance.now() - started;
+  assert.ok(load < 50, `load, validate, count: ${load.toFixed(1)} ms`);
+  assert.ok(edit < 50, `two edits: ${edit.toFixed(1)} ms`);
+});
+
+test("rule vectors: the builder loaded from each rule counts and validates the same", () => {
+  for (const vector of VECTORS) {
+    const card = vectorCard(vector);
+    card._ensureSelection();
+    assert.equal(card._draftError(), vector.error, `${vector.name}: Apply's error`);
+    if (vector.error === null) {
+      assert.equal(card._previewCount(), vector.expected_pids.length, `${vector.name}: count`);
+    }
+  }
 });
 
 // Ported from the v40 harness: the first sighting of the rule never triggers a
@@ -134,4 +525,118 @@ test("the card's own write does not refresh twice", () => {
   card._lastWrittenRule = "b";
   card.hass = ruleHass("b");
   assert.equal(counts.scheduled, 0);
+});
+
+// -- 3.4.0: rules longer than 255 characters ---------------------------------
+// The text entity shortens such a rule (254 characters + "…") and carries the
+// whole rule in its full_rule attribute; the card must never use the cut one.
+
+const TAGS = Array.from({ length: 30 }, (_, i) => `landscape-tag-${String(i).padStart(2, "0")}`);
+const LONG_RULE = TAGS.join(", ");
+const SHORTENED = `${LONG_RULE.slice(0, 254)}…`;
+const RULE_ID = "text.living_room_frame_rotation_rule";
+
+function longCard({ attributes, indexRule = LONG_RULE } = {}) {
+  const { Card } = loadCard();
+  const card = new Card();
+  card._config = {};
+  card._render = () => {};
+  card._entities = { rotation_rule: RULE_ID };
+  card._index = {
+    items: [],
+    tags: TAGS.map((tag) => ({ tag, count: 1 })),
+    frame: { rule: indexRule, playlist: [], favorites: [] },
+  };
+  card._hass = {
+    states: { [RULE_ID]: { state: SHORTENED, attributes: attributes || {} } },
+    entities: {},
+  };
+  return card;
+}
+
+const includes = (card) => card._groups.map((g) => [...g.inc].join("+"));
+
+test("the long rule is really long", () => {
+  assert.ok(LONG_RULE.length > 255);
+  assert.equal(SHORTENED.length, 255);
+});
+
+test("builder loads the full_rule attribute, not the shortened state", () => {
+  const card = longCard({
+    attributes: { full_rule: LONG_RULE, full_length: LONG_RULE.length },
+    indexRule: "stale",
+  });
+  card._ensureSelection();
+  assert.deepEqual(includes(card), TAGS);
+  assert.equal(card._ruleText(), LONG_RULE);
+});
+
+test("full_rule is trusted even when the rule itself ends in a literal …", () => {
+  const tail = "and so on…";
+  const rule = `${LONG_RULE}, ${tail}`;
+  assert.ok(rule.length > 255 && rule.endsWith("…"));
+  const card = longCard({ attributes: { full_rule: rule, full_length: rule.length }, indexRule: "stale" });
+  card._index.tags.push({ tag: tail, count: 1 });
+  card._ensureSelection();
+  assert.deepEqual(includes(card), [...TAGS, tail]);
+});
+
+test("a full_rule that reads like a state sentinel is still the rule", () => {
+  for (const full of ["none", "unknown", "unavailable", ""]) {
+    const card = longCard({ attributes: { full_rule: full, full_length: full.length }, indexRule: "stale" });
+    card._index.tags.push({ tag: "none", count: 1 }, { tag: "unknown", count: 1 }, { tag: "unavailable", count: 1 });
+    card._hass.states[RULE_ID].state = full;
+    card._ensureSelection();
+    const expected = full ? [full] : [];
+    assert.deepEqual(card._groups.flatMap((g) => [...g.inc]), expected, JSON.stringify(full));
+  }
+});
+
+test("a shortened state without full_rule falls back to the index rule", () => {
+  const card = longCard({ attributes: {} });
+  card._ensureSelection();
+  assert.deepEqual(includes(card), TAGS);
+});
+
+test("a short rule still comes from the entity state", () => {
+  const card = longCard({ indexRule: "stale" });
+  card._hass.states[RULE_ID] = { state: TAGS[0], attributes: { full_rule: TAGS[0], full_length: TAGS[0].length } };
+  card._ensureSelection();
+  assert.deepEqual(includes(card), [TAGS[0]]);
+});
+
+test("the card's own long write does not refresh: it compares the full rule", () => {
+  const { card, counts } = guardCard();
+  const long = (state, full) => ({
+    states: { [RULE_ID]: { state, attributes: { full_rule: full, full_length: full.length } } },
+    entities: {},
+    callWS: async () => [],
+    callService: async () => ({}),
+  });
+  card.hass = long("a", "a");
+  card._lastWrittenRule = LONG_RULE;
+  card.hass = long(SHORTENED, LONG_RULE);
+  assert.equal(counts.scheduled, 0);
+  assert.equal(card._lastRule, LONG_RULE);
+  // An outside edit that changes only the cut-off tail still counts.
+  card.hass = long(SHORTENED, `${LONG_RULE}, extra`);
+  assert.equal(counts.scheduled, 1);
+});
+
+test("apply sends a rule longer than 255 characters through set_rule", async () => {
+  const card = longCard({ attributes: { full_rule: LONG_RULE } });
+  card._ensureSelection();
+  const calls = [];
+  card._frame = { entry_id: "entryA", media_player: "media_player.living_room_frame" };
+  card._load = async () => {};
+  card._flasher = () => {};
+  card._hass.callService = async (domain, service, data, target) => {
+    calls.push({ domain, service, data, target });
+    return { response: { error: null, count: 30 } };
+  };
+  await card._applyBuilder();
+  assert.equal(card._applyError, "");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].service, "set_rule");
+  assert.equal(calls[0].data.rule, LONG_RULE);
 });

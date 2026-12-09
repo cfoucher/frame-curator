@@ -482,6 +482,9 @@ async def test_no_fixed_timer_registered(hass, rig):
 
 async def test_playlist_sensor_shows_seen_and_rotates_in(hass, rig):
     r = await rig()
+    # Settle setup's background fill and sync run before counting: their
+    # refresh write restarts the 60 s throttle (see ..._when_rotation_turns_off).
+    await hass.async_block_till_done(wait_background_tasks=True)
     entity_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{r.entry.entry_id}_playlist")
     await r.polls(20)  # 10 minutes seen; the session is 10 minutes old
     attrs = hass.states.get(entity_id).attributes
@@ -517,6 +520,8 @@ def _playlist_writes(hass, r) -> tuple[str, list]:
 
 async def test_playlist_sensor_writes_seen_time_at_most_once_a_minute(hass, rig):
     r = await rig()
+    # Settle setup's background work: its refresh write would land in the count.
+    await hass.async_block_till_done(wait_background_tasks=True)
     await r.polls(3)
     _, writes = _playlist_writes(hass, r)
     await r.polls(8)  # 4 minutes of Art Mode polls, every 30 s
@@ -534,6 +539,8 @@ async def test_playlist_sensor_writes_seen_time_at_most_once_a_minute(hass, rig)
 
 async def test_playlist_sensor_writes_at_once_when_the_picture_changes(hass, rig):
     r = await rig()
+    # Settle setup's background work: its refresh write would land in the count.
+    await hass.async_block_till_done(wait_background_tasks=True)
     await r.polls(2)
     entity_id, writes = _playlist_writes(hass, r)
     # Find a poll that wrote: the next one comes 30 s later, inside the minute.
@@ -552,6 +559,11 @@ async def test_playlist_sensor_writes_at_once_when_the_picture_changes(hass, rig
 
 async def test_playlist_sensor_writes_at_once_when_rotation_turns_off(hass, rig):
     r = await rig()
+    # Setup starts a fill and a sync run as background tasks, which
+    # async_block_till_done() does not wait for. Their refresh write restarts
+    # the 60 s throttle, so if it landed mid-count, poll 20 fell inside the
+    # minute and the state stayed at 9.5. Settle them before counting.
+    await hass.async_block_till_done(wait_background_tasks=True)
     entity_id, writes = _playlist_writes(hass, r)
     await r.polls(20)
     attrs = hass.states.get(entity_id).attributes
@@ -636,8 +648,10 @@ async def test_shutdown_with_pending_manual_pick_does_no_db_work_after(hass, rig
         # frame is shut down directly), and the Playlist sensor reads the DB.
         task = asyncio.current_task()
         name = task.get_name() if task is not None else ""
-        if "manual pick" in name or "shutdown" in name or func is frame_store.save_seen:
-            calls.append(getattr(func, "__name__", repr(func)))
+        # 3.4.0: writes go through the generation guard; name the real one.
+        real = args[1] if func is frame_store.guarded_write else func
+        if "manual pick" in name or "shutdown" in name or real is frame_store.save_seen:
+            calls.append(getattr(real, "__name__", repr(real)))
         return await real_db(func, *args)
 
     frame._db = _spy

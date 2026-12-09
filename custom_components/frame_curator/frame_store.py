@@ -1,7 +1,7 @@
 """Per-frame playlist state stored in the frame DB (``art_library_<entry>.db``).
 
 Tables: ``playlist`` (dense positions), ``frame_state`` (``cursor``, ``rule``,
-``auto_shuffle``, ``seen_content_id``, ``seen_seconds``),
+``auto_shuffle``, ``seen_content_id``, ``seen_seconds``, ``generation``),
 ``frame_favorite`` and ``shown``. ``art_library`` gains a ``name`` column so
 uploads can be matched to library names (see ``upload_name``).
 Callers own the connection and commit; ``save_playlist`` uses a savepoint so
@@ -139,6 +139,71 @@ def save_playlist(conn: sqlite3.Connection, p: Playlist) -> None:
         conn.execute(f"RELEASE {_SAVEPOINT}")
         raise
     conn.execute(f"RELEASE {_SAVEPOINT}")
+
+
+# -- generation-checked writes (3.4.0) ------------------------------------------
+# Each FrameRuntime start claims the next generation of its frame DB. Its
+# writes commit only while that generation is still the DB's, checked inside
+# the same BEGIN IMMEDIATE transaction as the writes, so a retired runtime's
+# job that was already in the executor when its unload timed out cannot
+# overwrite what its replacement stored.
+
+GENERATION_KEY = "generation"
+
+
+class StaleGeneration(Exception):
+    """A newer runtime owns this frame DB; the write was not made."""
+
+
+def _begin_immediate(conn: sqlite3.Connection) -> None:
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+
+
+def claim_generation(conn: sqlite3.Connection) -> int:
+    """Take the next generation, atomically; return it. The caller commits."""
+    _begin_immediate(conn)
+    row = conn.execute("SELECT value FROM frame_state WHERE key = ?", (GENERATION_KEY,)).fetchone()
+    current = int(row[0]) if row is not None else 0
+    if row is not None and (current < 1 or str(current) != row[0]):
+        raise ValueError("Invalid frame DB generation")
+    _set_state(conn, GENERATION_KEY, str(current + 1))
+    return current + 1
+
+
+def begin_owned_write(conn: sqlite3.Connection, generation: int) -> None:
+    """Open the write transaction; raise StaleGeneration (rolled back) when not ours."""
+    _begin_immediate(conn)
+    if _state(conn, GENERATION_KEY) != str(generation):
+        conn.rollback()
+        raise StaleGeneration(f"frame DB generation is not {generation}")
+
+
+def guarded_write(conn: sqlite3.Connection, generation: int, func, *args):
+    """``func(conn, *args)`` in one transaction, only while ``generation`` owns the DB."""
+    begin_owned_write(conn, generation)
+    return func(conn, *args)
+
+
+def commit_rule(
+    conn: sqlite3.Connection,
+    generation: int,
+    rule: str | None,
+    playlist: Playlist,
+    clear_pending: bool = False,
+) -> None:
+    """The rule (unless None), its playlist and the pending-rule clean-up, all or nothing."""
+    begin_owned_write(conn, generation)
+    if rule is not None:
+        set_rule(conn, rule)
+    save_playlist(conn, playlist)
+    if clear_pending:
+        conn.execute("DELETE FROM frame_state WHERE key = ?", (STATE_PENDING_RULE,))
+
+
+# migration.STATE_PENDING_RULE (migration imports this module).
+STATE_PENDING_RULE = "pending_rule"
 
 
 def get_rule(conn: sqlite3.Connection) -> str:

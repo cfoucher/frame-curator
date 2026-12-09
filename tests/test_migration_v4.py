@@ -42,6 +42,7 @@ from custom_components.frame_curator.migration import (
 )
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.roles import library_entry
+from custom_components.frame_curator.rules import picture_id
 from custom_components.frame_curator.share_auth import keys_from_options, verify
 
 PKG = "custom_components.frame_curator"
@@ -214,6 +215,14 @@ def test_matching_rule_is_stored_without_issue(tmp_path):
     _playlist, rule, _fav, state = _frame(frame_db)
     assert rule == "sel"
     assert "pending_rule" not in state
+
+
+def test_rule_selection_honours_picture_exceptions():
+    """3.4.0: the migration's matcher applies +#id / -#id like the playlist does."""
+    rows = [("a.jpg", "sea", 0), ("b.jpg", "sea", 0), ("c.jpg", "hill", 0)]
+    rule = f"sea-#{picture_id('a.jpg')}, +#{picture_id('c.jpg')}"
+    assert migration._rule_selection(rule, rows, set()) == ["b.jpg", "c.jpg"]
+    assert migration._rule_selection(f"-#{picture_id('a.jpg')}", rows, set()) is None
 
 
 def test_rerun_after_strip_keeps_playlist(tmp_path):

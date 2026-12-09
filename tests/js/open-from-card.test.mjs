@@ -104,12 +104,12 @@ test("two cards for the same frame: only one popup opens", async () => {
   await flush();
   assert.equal(made.filter((c) => c._lightbox).length, 1);
   // The same action config fired again (HA reuses the object) opens again.
-  made.forEach((c) => c._closeLightbox());
+  made.forEach((c) => c._close());
   win.fire(action({ open: "current", frame: FRAME_A.media_player }));
   await flush();
   assert.equal(made.filter((c) => c._lightbox).length, 1);
   // A missing frame with several cards is ambiguous: nothing opens.
-  made.forEach((c) => c._closeLightbox());
+  made.forEach((c) => c._close());
   win.fire(action({ open: "current" }));
   await flush();
   assert.equal(made.filter((c) => c._lightbox).length, 0);
@@ -144,11 +144,11 @@ test("open: <name> opens one item; an unknown name shows a toast", async () => {
   await flush();
   assert.equal(c._lightbox.id, "d.jpg");
   assert.deepEqual(c._lbList, ["d.jpg"], "outside the playlist: no stepping");
-  c._closeLightbox();
+  c._close();
   win.fire(action({ open: "b.jpg" }));
   await flush();
   assert.deepEqual(c._lbList, ["c.jpg", "a.jpg", "b.jpg"], "a playlist item steps through the play order");
-  c._closeLightbox();
+  c._close();
   win.fire(action({ open: "zzz <b>.jpg" }));
   await flush();
   assert.equal(c._lightbox, null);

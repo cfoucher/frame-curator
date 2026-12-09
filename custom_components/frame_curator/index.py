@@ -42,12 +42,12 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from . import crop as crop_mod
-from . import frame_store, replica, roles
+from . import frame_store, replica, roles, saved_rotations
 from .cache import check_name
 from .const import CONF_DUID, DOMAIN
 from .database import sqlite_connection
 from .file_access import image_content_type, is_library_image
-from .rules import normalize_tag
+from .rules import normalize_tag, picture_id
 from .share_client import CHUNK_SIZE, SourceError
 from .sync import SIGNAL_SYNC_STATUS
 from .targets import loaded_frame_target, loaded_frame_targets
@@ -225,6 +225,8 @@ def build_index_data(
         items.append(
             {
                 "id": name,
+                # 3.4.0: the picture ID (no '#') that +#id / -#id rule terms use.
+                "pid": picture_id(name),
                 "title": _title(name),
                 "tags": tags,
                 "processed_at": row["processed_at"],
@@ -458,6 +460,8 @@ def async_setup_index(hass: HomeAssistant) -> None:
     index = card_index(hass)
     websocket_api.async_register_command(hass, websocket_index)
     websocket_api.async_register_command(hass, websocket_frames)
+    # 3.4.0: the library's saved rotations.
+    saved_rotations.async_register_commands(hass)
     hass.http.register_view(LocalThumbView(hass))
     hass.http.register_view(LocalImageView(hass))
 

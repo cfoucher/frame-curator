@@ -44,7 +44,7 @@ test("the Current rotation view locks the page; closing it unlocks", async () =>
   // 2.1.0: <body> is never locked; with HA's body { height: 100% } that
   // collapsed the page and dropped the dashboard scroll to the top.
   assert.equal(body.style.overflow, "");
-  act(c, "close-panel");
+  act(c, "close");
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 });
@@ -54,9 +54,9 @@ test("viewer, then photo popup: closing the popup stays locked; closing the view
   act(c, "all");
   tileClick(c, "a.jpg");
   assert.equal(html.style.overflow, "hidden");
-  act(c, "close-light");
+  act(c, "nav-back");
   assert.equal(html.style.overflow, "hidden", "the viewer is still open");
-  act(c, "close-panel");
+  act(c, "close");
   assert.equal(html.style.overflow, "auto");
 });
 
@@ -64,7 +64,7 @@ test("the builder locks the page; disconnect with it open unlocks", async () => 
   const { c, html } = await card();
   act(c, "builder");
   assert.equal(html.style.overflow, "hidden");
-  act(c, "close-builder");
+  act(c, "close");
   assert.equal(html.style.overflow, "auto");
   act(c, "builder");
   c.disconnectedCallback();

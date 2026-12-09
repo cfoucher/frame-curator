@@ -132,8 +132,9 @@ custom_components/frame_curator/
 ├── preview_deadline.py # Bounded preview receive loops
 ├── log_safety.py      # Credential filters for integration and SDK loggers
 ├── compat.py          # Helpers across supported Home Assistant releases
-├── rules.py           # Rule grammar: "a+b-c, favorites"
+├── rules.py           # Rule grammar: "a+b-c, favorites, +#id, -#id"; picture IDs
 ├── index.py           # Card index WS commands + local thumbnail/image views
+├── saved_rotations.py # Saved rotations: one HA Store per box, list/save/rename/delete WS commands
 ├── frontend.py        # Serves the card and registers its Lovelace resource
 ├── www/               # The dashboard card (frame-curator-card.js)
 ├── migration.py       # Entry migration v2/v3 → v4 and the one-time frame data move
@@ -153,7 +154,7 @@ custom_components/frame_curator/
 ├── media_source.py    # Media Source provider (browse library in the Media panel)
 ├── sensor.py          # Playlist (frame); Images, Library sync, Smart crop back-fill (library)
 ├── button.py          # Next, Previous, Shuffle, Trim TV now, Reset TV connection
-├── text.py            # The frame's rotation rule
+├── text.py            # The frame's rotation rule (shortened past 255; full_rule attribute)
 ├── image.py           # Live "current artwork" preview entity
 ├── media_player.py    # Main control entity (power/art-mode status)
 ├── switch.py          # Art mode, Rotation, Rotation auto shuffle, Art mode auto brightness
@@ -229,7 +230,17 @@ ARCHITECTURE.md         # (this file)
   favourites and windows, and drives tick, Next/Previous, Show now, fill and
   trim through `SamsungFrameClient`. It reads files only from the frame cache.
 - **`rules.py`** — the rule grammar, ported from the former `frameart_media`
-  helper.
+  helper. 3.4.0 adds picture IDs (`picture_id(name)`: `#` + the first 8 hex
+  characters of `sha1(name)`, sent to the card as item field `pid`) and
+  rotation-level exceptions: rotation = (any group matches OR pid in
+  includes) AND pid not in excludes; an exclusion wins, unknown IDs match
+  nothing. The card's JS parser mirrors it; both run the shared
+  `tests/fixtures/rule_vectors.json`.
+- **`saved_rotations.py`** — named rules in one HA `Store`
+  (`frame_curator.saved_rotations`) per box, shared by its frames and never
+  synced; the `frame_curator/saved_rotations/{list,save,rename,delete}`
+  WebSocket commands. Names are unique ignoring case, 1–40 characters.
+  **Switch to** is the card calling `set_rule`.
 - **`index.py` / `frontend.py`** — the card's index over WebSocket, the local
   thumbnail and image views, and the card's static path and Lovelace resource.
 - **`migration.py` / `repairs.py`** — see [Config-entry migration](#config_flowpy).
@@ -375,6 +386,11 @@ platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
 - `media_player.py` — primary entity; exposes `art_mode_status` attribute.
 - `image.py` — serves `async_get_current_art()` bytes as a camera-style preview.
 - `text.py` — `..._rotation_rule`; a state change calls `FrameRuntime.set_rule`.
+  The stored rule has no length limit (3.4.0): past 255 characters the state
+  is `rule[:254] + "…"`, the attributes `full_rule` (unrecorded) and
+  `full_length` carry it whole, and setting the entity raises
+  `ServiceValidationError` (`rule_too_long_to_edit`) so a shortened rule
+  never replaces the real one. `set_rule` has no limit.
 - `button.py` — Next, Previous, Shuffle, Trim TV now, and Reset TV connection
   (aborts stuck TV I/O and frees the Art lock without a reload).
 - `switch.py` — Art Mode (follows the Art Mode poll; on runs
@@ -443,8 +459,32 @@ The columns the code reads/writes are: `content_id` (PK), `name`, `tags`,
 ### Per-frame playlist tables
 
 `playlist(position, name)` with dense positions, `frame_state` (`cursor`,
-`rule`, migration flags, `pending_rule`), `frame_favorite(name)` and
+`rule` — the full rule, of any length, and the single source of truth —
+migration flags, `pending_rule`, `generation`), `frame_favorite(name)` and
 `shown(name, shown_at)`. See `frame_store.py`.
+
+**Generation-checked writes (3.4.0).** Each `FrameRuntime.async_load` claims
+the frame DB's next `generation` (`frame_store.claim_generation`, one
+`BEGIN IMMEDIATE` transaction). Its writes go through
+`frame_store.guarded_write` or `commit_rule`, which check the generation inside
+the same `BEGIN IMMEDIATE` transaction as the writes and raise
+`StaleGeneration` (writing nothing) when a newer runtime took over. So a
+retired runtime's executor job that was already submitted when its unload
+timed out cannot overwrite its replacement. `commit_rule` stores the rule, its
+playlist and the pending-rule clean-up together: `set_rule` either stores all
+three and returns `None`, or none and returns an error. A missing generation
+starts a new counter; an unreadable generation prevents loading.
+
+Each loaded runtime shares one writer with its TV client's DB jobs (including
+upload tracking and trim). The writer derives playlist changes from the last
+committed state, commits, then publishes to listeners before releasing its
+lock. Cancelling a queued caller removes it; cancelling an admitted caller
+leaves its write task holding the lock until publication or failure. Display
+history is timestamped at the TV acknowledgement, before upload tracking, and
+stored with the cursor. A retired writer can append that historical fact but
+cannot change the cursor. Tracking frame uploads does not attach or lock the
+shared library database. A
+favourite and any resulting membership change also commit together.
 
 ---
 
@@ -769,7 +809,13 @@ the **WebSocket commands** `frame_curator/frames` and
 frame with `frame: media_player.<frame>`. It finds the frame's entities through
 the entity registry (`config/entity_registry/get_entries` gives their unique
 IDs, `<entry_id>_<suffix>`) and sets the rule with the `set_rule` action, whose
-response (`error`, `count`) drives its notices. The same file registers
+response (`error`, `count`) drives its notices. It reads the full rule from
+the index, never the (possibly shortened) text entity state. Saved rotations
+go over `frame_curator/saved_rotations/*`. Since 3.4.0 the card has one
+window: a view stack (grids, a picture, the builder) with browser-like Back
+and Forward, where each grid entry keeps its scroll position and loaded
+count; Escape and the browser's back button act as Back, and picture
+Previous/Next don't push entries. The same file registers
 `custom:frame-curator-interval-row`, an entities-card row that sets the
 Rotation interval number from a preset dropdown (`number.set_value`). Both
 `customElements.define` calls are guarded, so a second load does not throw.

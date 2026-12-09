@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator.index import build_index_data
 from custom_components.frame_curator.replica import apply_changes, ensure_replica_schema
+from custom_components.frame_curator.rules import picture_id
 
 
 def _replica(path):
@@ -45,6 +46,18 @@ def test_items_carry_processed_at_and_this_frames_last_shown(tmp_path):
     assert by["b.jpg"]["last_shown"] == "2026-04-01T08:00:00+00:00"
     assert by["c.jpg"]["last_shown"] is None, "never shown"
     assert by["c.jpg"]["processed_at"] is None
+
+
+def test_items_carry_the_picture_id(tmp_path):
+    """3.4.0: ``pid`` (no '#') is what +#id / -#id rule terms refer to."""
+    replica_path = tmp_path / "replica.db"
+    frame_db = tmp_path / "frame.db"
+    _replica(replica_path)
+    sqlite3.connect(frame_db).close()
+    items, *_ = build_index_data(str(replica_path), str(frame_db), set)
+    by = {item["id"]: item for item in items}
+    assert by["a.jpg"]["pid"] == "56ceeb90"
+    assert all(item["pid"] == picture_id(item["id"]) for item in items)
 
 
 def test_last_shown_is_none_without_a_history_table(tmp_path):

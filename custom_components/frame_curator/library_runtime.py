@@ -63,6 +63,7 @@ from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .library_db import prepare_library_database
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
+from .saved_rotations import SavedRotations
 from .share_api import SHARE_CONTEXT_KEY, ShareContext
 from .share_auth import ClientKey, LastSeen, keys_from_options
 from .share_client import ShareClient
@@ -114,6 +115,8 @@ class LibraryRuntime:
     unsubs: list[Callable[[], None]] = field(default_factory=list)
     # Settings that need a reload when they change (see _snapshot).
     snapshot: tuple = ()
+    # 3.4.0: this box's saved rotations, shared by its frames.
+    saved_rotations: SavedRotations | None = None
 
     def register_frame(self, entry_id: str, view: FrameSyncView) -> None:
         self.frames[entry_id] = view
@@ -263,6 +266,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         last_seen = LastSeen(hass)
         await last_seen.async_load()
 
+    # One list per Home Assistant: it outlives removing the library entry.
+    saved_rotations = SavedRotations(hass)
+    await saved_rotations.async_load()
+
     runtime = LibraryRuntime(
         role=role,
         replica_path=replica_path,
@@ -273,6 +280,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         frames=frames,
         last_seen=last_seen,
         snapshot=_snapshot(entry),
+        saved_rotations=saved_rotations,
     )
     if primary is not None:
         runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)

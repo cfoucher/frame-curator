@@ -1,0 +1,348 @@
+"""3.4.0: saved rotations, one store per Home Assistant, shared by its frames.
+
+There is one library per Home Assistant, so each Home Assistant keeps one
+list (primary or client), shared by every frame on that box and never synced
+between boxes. It is stored per Home Assistant, not per library entry:
+removing and re-adding the library entry keeps it.
+The card reads and edits it over the ``frame_curator/saved_rotations/*``
+websocket commands. **Switch to** is the card calling ``set_rule`` with the
+saved rule, so nothing here touches a frame.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from . import roles
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+NAME_MAX = 40
+
+ERR_NAME_INVALID = "name_invalid"
+ERR_NAME_EXISTS = "name_exists"
+ERR_NOT_FOUND = "not_found"
+ERR_NOT_LOADED = "not_loaded"
+ERR_WRITE_FAILED = "write_failed"
+
+
+# One store per Home Assistant, deliberately without the library entry id.
+STORAGE_KEY = f"{DOMAIN}.saved_rotations"
+
+
+class SavedRotationError(Exception):
+    """A refused change; ``code`` is the websocket error code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def clean_name(name: str) -> str:
+    """The trimmed name, or SavedRotationError when it is not 1-40 characters."""
+    trimmed = name.strip()
+    if not 1 <= len(trimmed) <= NAME_MAX:
+        raise SavedRotationError(
+            ERR_NAME_INVALID, f"A name must be 1 to {NAME_MAX} characters long"
+        )
+    return trimmed
+
+
+def _key(name: str) -> str:
+    return name.casefold()
+
+
+class _CheckedStore(Store[dict[str, Any]]):
+    """A Store whose ``async_save`` says whether the file was really written.
+
+    HA's ``Store.async_save`` catches a ``WriteError`` or ``SerializationError``
+    from its writer and only logs "Error writing config" (2024.7 and 2026.8
+    alike), and defers the write while Home Assistant stops. The writer,
+    ``_async_write_data`` (its arguments differ between those versions), is
+    wrapped to record success, so anything else counts as not written.
+    """
+
+    _written = False
+
+    async def _async_write_data(self, *args: Any, **kwargs: Any) -> None:
+        await super()._async_write_data(*args, **kwargs)
+        self._written = True
+
+    async def async_save_checked(self, data: dict[str, Any]) -> None:
+        """Write ``data``; raise SavedRotationError(write_failed) unless it is on disk.
+
+        While Home Assistant stops, the change is refused before the Store
+        sees it: ``async_save`` would keep the data for its final-write
+        callback, which would write a change already reported as refused.
+        """
+        if self.hass.is_stopping or self.hass.state is CoreState.stopped:
+            raise _write_failed()
+        self._written = False
+        try:
+            await self.async_save(data)
+        except Exception as err:  # noqa: BLE001 - any writer failure is a failed write
+            _LOGGER.error("Saved rotations: cannot write %s: %s", self.key, err)
+            self._drop_pending()
+            raise _write_failed() from err
+        if not self._written:
+            self._drop_pending()
+            raise _write_failed()
+
+    def _drop_pending(self) -> None:
+        """Never leave an unconfirmed list queued for a later (final) write."""
+        self._data = None
+        for cleanup in ("_async_cleanup_final_write_listener", "_async_cleanup_delay_listener"):
+            method = getattr(self, cleanup, None)
+            if callable(method):
+                method()
+
+
+def _write_failed() -> SavedRotationError:
+    return SavedRotationError(
+        ERR_WRITE_FAILED,
+        "The saved rotations could not be written to Home Assistant's storage; nothing was changed",
+    )
+
+
+def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
+    """The readable entries of stored data, and whether anything was unreadable."""
+    if data is None:
+        return {}, False  # nothing stored yet
+    # The one shape this module writes: {"rotations": [...]}. Anything else
+    # (another key, a missing key, extra keys, other types) is damage, so the
+    # first change backs the file up before replacing it.
+    if not isinstance(data, dict) or set(data) != {"rotations"}:
+        rotations = data.get("rotations") if isinstance(data, dict) else None
+        if not isinstance(rotations, list):
+            return {}, True
+        items, _damaged = _read_items({"rotations": rotations})
+        return items, True
+    rotations = data["rotations"]
+    if not isinstance(rotations, list):
+        return {}, True
+    items: dict[str, dict[str, str]] = {}
+    damaged = False
+    for item in rotations:
+        name = item.get("name") if isinstance(item, dict) else None
+        rule = item.get("rule") if isinstance(item, dict) else None
+        if not isinstance(name, str) or not isinstance(rule, str):
+            damaged = True
+            continue
+        try:
+            name = clean_name(name)
+        except SavedRotationError:
+            damaged = True
+            continue
+        if _key(name) in items:
+            damaged = True
+            continue
+        items[_key(name)] = {"name": name, "rule": rule}
+    return items, damaged
+
+
+class SavedRotations:
+    """This Home Assistant's saved rotations, kept in memory and in a Store.
+
+    Names are unique case-insensitively; the list is returned sorted that
+    way. Rules are stored byte-for-byte, without a length limit.
+
+    Changes run one at a time and are acknowledged only once the Store wrote
+    them; memory holds the last list that is on disk. A damaged file never
+    stops the library: it starts empty (or with what is readable), and the
+    file is left as it is until the first change, which copies it to
+    ``<key>.corrupt-<timestamp>`` first.
+    """
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._hass = hass
+        self._store = _CheckedStore(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._items: dict[str, dict[str, str]] = {}
+        self._lock = asyncio.Lock()
+        self._damaged = False
+        self._raw: Any = None
+
+    async def async_load(self) -> None:
+        try:
+            data = await self._store.async_load()
+        except Exception as err:  # noqa: BLE001 - never block the library
+            _LOGGER.warning(
+                "Saved rotations: cannot read %s (%s); starting with an empty list. "
+                "The file is kept until the next change, which backs it up first",
+                self._store.key,
+                err,
+            )
+            self._items, self._damaged, self._raw = {}, True, None
+            return
+        self._items, self._damaged = _read_items(data)
+        self._raw = data
+        if self._damaged:
+            _LOGGER.warning(
+                "Saved rotations: skipped unreadable entries in %s; they will be "
+                "dropped on the next change to the list, which first backs the "
+                "file up as %s.corrupt-<time>",
+                self._store.key,
+                self._store.key,
+            )
+
+    def list(self) -> list[dict[str, str]]:
+        return _sorted(self._items)
+
+    async def async_save(self, name: str, rule: str, overwrite: bool = False) -> list[dict[str, str]]:
+        name = clean_name(name)
+        async with self._lock:
+            key = _key(name)
+            if key in self._items and not overwrite:
+                raise SavedRotationError(ERR_NAME_EXISTS, f"A saved rotation is already called {name!r}")
+            items = dict(self._items)
+            items[key] = {"name": name, "rule": rule}
+            return await self._async_commit(items)
+
+    async def async_rename(self, name: str, new_name: str) -> list[dict[str, str]]:
+        async with self._lock:
+            old_key = _key(name.strip())
+            if old_key not in self._items:
+                raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation is called {name!r}")
+            new_name = clean_name(new_name)
+            new_key = _key(new_name)
+            if new_key != old_key and new_key in self._items:
+                raise SavedRotationError(
+                    ERR_NAME_EXISTS, f"A saved rotation is already called {new_name!r}"
+                )
+            items = dict(self._items)
+            item = items.pop(old_key)
+            items[new_key] = {"name": new_name, "rule": item["rule"]}
+            return await self._async_commit(items)
+
+    async def async_delete(self, name: str) -> list[dict[str, str]]:
+        async with self._lock:
+            items = dict(self._items)
+            if items.pop(_key(name.strip()), None) is None:
+                raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation is called {name!r}")
+            return await self._async_commit(items)
+
+    async def _async_commit(self, items: dict[str, dict[str, str]]) -> list[dict[str, str]]:
+        """Write ``items``; only a confirmed write replaces the list in memory."""
+        if self._damaged:
+            await self._async_backup()
+        result = _sorted(items)
+        await self._store.async_save_checked({"rotations": result})
+        self._items = items
+        self._damaged = False
+        self._raw = None
+        return result
+
+    async def _async_backup(self) -> None:
+        """Copy the damaged file (or, if it has gone, what was read) aside."""
+        path = self._store.path
+        backup = f"{path}.corrupt-{dt_util.utcnow().strftime('%Y%m%dT%H%M%S%f')}"
+        raw = self._raw
+
+        def _copy() -> None:
+            if os.path.exists(path):
+                shutil.copy2(path, backup)
+                return
+            os.makedirs(os.path.dirname(backup), exist_ok=True)
+            with open(backup, "w", encoding="utf-8") as handle:
+                json.dump({"version": STORAGE_VERSION, "key": STORAGE_KEY, "data": raw}, handle)
+
+        try:
+            await self._hass.async_add_executor_job(_copy)
+        except OSError as err:
+            _LOGGER.error("Saved rotations: cannot back up the damaged %s: %s", self._store.key, err)
+            raise _write_failed() from err
+        _LOGGER.warning("Saved rotations: backed up the damaged %s to %s", self._store.key, backup)
+
+
+def _sorted(items: dict[str, dict[str, str]]) -> list[dict[str, str]]:
+    return [dict(items[key]) for key in sorted(items)]
+
+
+# -- websocket ----------------------------------------------------------------
+
+
+async def _run(hass, connection, msg: dict, action) -> None:
+    runtime = roles.library_runtime(hass)
+    saved = None if runtime is None else runtime.saved_rotations
+    if saved is None:
+        connection.send_error(msg["id"], ERR_NOT_LOADED, "The library is not loaded")
+        return
+    try:
+        result = await action(saved)
+    except SavedRotationError as err:
+        connection.send_error(msg["id"], err.code, str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/saved_rotations/list"})
+@websocket_api.async_response
+async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """The saved rotations, ``[{name, rule}]`` sorted by name."""
+
+    async def _list(saved: SavedRotations):
+        return saved.list()
+
+    await _run(hass, connection, msg, _list)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/saved_rotations/save",
+        vol.Required("name"): str,
+        vol.Required("rule"): str,
+        vol.Optional("overwrite", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Save a rule under a name; an existing name needs ``overwrite``."""
+    await _run(
+        hass,
+        connection,
+        msg,
+        lambda saved: saved.async_save(msg["name"], msg["rule"], msg["overwrite"]),
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/saved_rotations/rename",
+        vol.Required("name"): str,
+        vol.Required("new_name"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_rename(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Rename a saved rotation."""
+    await _run(hass, connection, msg, lambda saved: saved.async_rename(msg["name"], msg["new_name"]))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/saved_rotations/delete",
+        vol.Required("name"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Delete a saved rotation."""
+    await _run(hass, connection, msg, lambda saved: saved.async_delete(msg["name"]))
+
+
+@callback
+def async_register_commands(hass: HomeAssistant) -> None:
+    for command in (websocket_list, websocket_save, websocket_rename, websocket_delete):
+        websocket_api.async_register_command(hass, command)

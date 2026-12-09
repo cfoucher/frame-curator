@@ -502,6 +502,10 @@ async def test_a5_frame_database_adopted_before_prepare(hass, tmp_path, library_
     assert seen == [True]  # the copy was in place when prepare ran
     dst = tmp_path / DB_DIR / f"art_library_{entry.entry_id}.db"
     after = _dump(dst)
+    # 3.4.0: the frame runtime that set-up starts claims the DB's first
+    # generation; every adopted row is unchanged.
+    assert ("generation", "1") in after["frame_state"]
+    after["frame_state"] = [row for row in after["frame_state"] if row[0] != "generation"]
     for table in ("playlist", "frame_state", "frame_favorite", "shown", "art_library"):
         assert after[table] == before[table], table
     assert ("SEEDED", "/x.jpg") not in after["art_library"]

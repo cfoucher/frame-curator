@@ -40,7 +40,8 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - **Image fit and smart crop:** every image is sent to the TV at 3840×2160. Choose **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred** per frame, and adjust single crops in the card. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - **Image uploads:** upload local images or fetch them from a trusted HTTP(S) URL. See [Supported image formats](#supported-image-formats).
 - **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process Inbox**. The selected provider analyses, tags, and catalogues them in the library.
-- **Dashboard card:** the integration ships and registers its own card, `custom:frame-curator-card`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and a photo popup with previous/next and a crop editor.
+- **Dashboard card:** the integration ships and registers its own card, `custom:frame-curator-card`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and one window with **Back** and **Forward** for grids, pictures (previous/next and a crop editor) and the rotation builder.
+- **Picture exceptions and saved rotations:** keep one picture out of a rotation, or bring one in, with `-#id` and `+#id` in the rule; save rules under a name and switch back to them later. See [Rotation rules](#rotation-rules).
 - **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
 - **Tag backups:** the primary writes a flat JSON export of the library next to the images and can restore from it.
 
@@ -173,7 +174,7 @@ Every image is sent to the TV as a 3840×2160 JPEG. An image that is already 16:
 
 **Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the centre unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs a Gemini key, and its progress is on the **Smart crop back-fill** sensor.
 
-**The crop editor.** In the card's photo popup the crop window is drawn over the image. On the primary, drag it (or focus it and use the arrow keys) and select **Save crop**, or choose **Show whole** or **Reset to AI**. The same choices are available as the [`set_crop`](#set_crop) action. A manual choice always wins over the AI and reaches every box with the next library sync. A saved crop or Show whole is used only by frames on **Smart**.
+**The crop editor.** In the card's picture view the crop window is drawn over the image. On the primary, drag it (or focus it and use the arrow keys) and select **Save crop**, or choose **Show whole** or **Reset to AI**. The same choices are available as the [`set_crop`](#set_crop) action. A manual choice always wins over the AI and reaches every box with the next library sync. A saved crop or Show whole is used only by frames on **Smart**.
 
 Frames upload a changed crop the next time they show or fill the image, and trim the old copy.
 
@@ -355,6 +356,47 @@ The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still
 
 ---
 
+## Rotation rules
+
+A frame's playlist is built from its **rotation rule**: comma-separated OR groups of `+tag` (must have) and `-tag` (must not have) terms. `favorites` (or `favourites`, `faves`) means this frame's favourites.
+
+```text
+nature+sky-neon, favorites
+```
+
+This plays everything tagged both `nature` and `sky` but not `neon`, plus the frame's favourites. A hyphenated tag such as `black-and-white` stays one tag when the library has that tag. Set the rule in the card's builder, with the `frame_curator.set_rule` action (see [Playlist actions](#playlist-actions)), or through the frame's **Rotation rule** text entity.
+
+### Picture exceptions
+
+Since 3.4.0 a rule can name single pictures by their **picture ID**, `#` and 8 hexadecimal characters:
+
+- `+#id` (or a bare `#id`) always includes that picture;
+- `-#id` always excludes it.
+
+```text
+christmas-neon-puppy-deer, festive, holiday decoration, -#3fa9c21b, +#81d0e4aa
+```
+
+This is the union of the three groups, without picture `#3fa9c21b`, plus picture `#81d0e4aa`. In full:
+
+> rotation = (any group matches **or** the picture is included) **and** the picture is not excluded
+
+- **An exclusion wins.** A picture that is both included and excluded stays out; the card warns about it.
+- Exceptions apply to the whole rotation wherever they are written, even inside a group (`festive-#3fa9c21b` excludes that picture from the rotation, not only from `festive`). An item made only of exceptions is not a group, so a rule of only includes (`+#81d0e4aa, +#5e17c0de`) is valid: the rotation is exactly those pictures. A rule of only exclusions is refused.
+- **Stale IDs are ignored.** An ID whose picture was deleted or renamed matches nothing, and the card shows that chip as missing. The rule still applies as long as something else in it matches. A rule that matches nothing at all (for example, only stale includes) is refused, and the previous rotation stays.
+- **Finding a picture's ID.** Open the picture in the card: its ID shows by the title, and **Include** and **Exclude** write the term for you. The ID is the first 8 hex characters of the SHA-1 of the picture's library file name, so it is the same on the primary and on clients, and changes only if the file is renamed.
+
+### Long rules
+
+A rule with many exceptions can pass 255 characters, the most a Home Assistant entity state can hold. Since 3.4.0 the rule itself has no length limit:
+
+- The frame stores the whole rule; the playlist, the card, saved rotations and `frame_curator.set_rule` all use it, at any length.
+- The **Rotation rule** entity (`text.<frame>_rotation_rule`) shows a rule of 255 characters or less as is. A longer rule shows shortened, ending in `…`; the attribute `full_rule` holds the whole rule (kept out of the recorder history), and `full_length` its length.
+- While the rule is longer than 255 characters, editing the entity (its edit box or `text.set_value`) is refused with: *This rotation rule is longer than 255 characters; edit it in the Frame Curator card, or use the `frame_curator.set_rule` action.* That keeps a shortened rule, with its exceptions cut off, from replacing the real one. Once the rule is 255 characters or less, the entity can be edited again.
+- Templates can read the whole rule: `{{ state_attr('text.living_room_frame_rotation_rule', 'full_rule') }}`.
+
+---
+
 ## One dashboard per frame
 
 The integration serves its card from `/frame_curator/frame-curator-card.js` and adds it as a Lovelace resource at startup. If it cannot (dashboards in YAML mode), a repair issue gives the one line to add by hand.
@@ -381,16 +423,37 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 - **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**.
 - Every view loads more photos as you scroll.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
-- The rule editor builds the rotation rule from tag chips and **Apply to rotation** sets it.
+- The rule editor (the rotation builder) builds the rotation rule from tag chips and picture exceptions, and **Apply to rotation** sets it. It also holds the [saved rotations](#saved-rotations). It keeps the rule text exactly as written: each **+**, **−**, **Include** or **Exclude** adds or removes only its own term (a new term goes at the end of its group, a picture at the end of the rule), and a rule you don't touch is applied unchanged. One exception: a tag written in one group as both `+tag` and `-tag` (for example `sea+art-art`) is taken out of the group whole, both terms together, when you remove it with either button. When adding or removing a term would make its neighbours join into another known hyphenated tag (removing `#ffffffff` from `art+#ffffffff-deco` while `art-deco` is a tag), the following `-term` moves to the start of that group instead (`-deco+art`), so the rule keeps its meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) can't be written as one term; the builder says so, and `frame_curator.set_rule` sets such a rule.
 - The ⚙ panel shows the frame's Rotation switch, Rotation interval (minutes), matte style and colour, brightness, and Cache on TV and Cache in HA.
 - The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favourites, the playlist and the rule follow the card's frame.
 
-**The photo popup.** Select a photo to open it:
+**The window (3.4.0).** Grids, single pictures and the rotation builder open in one window, which keeps its size and position as you move between them:
 
-- **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the popup was opened from, in its order. A counter such as *12 / 45* shows by the title, and **Escape** closes the popup.
+- **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
+- **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
+- Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
+
+**A picture.** Select a photo to open it:
+
+- **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the picture was opened from, in its order. They don't add to the Back history. A counter such as *12 / 45* shows by the title.
 - **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
+- The picture's ID (for example `#3fa9c21b`) shows by its title. **Include** and **Exclude** add that picture to the builder as `+#id` or `-#id` (see [Picture exceptions](#picture-exceptions)); they read **Included** and **Excluded** while on, and **Apply to rotation** sets them. Each button adds or removes only its own term: turning Include off removes `+#id` and leaves a `-#id` in place, and turning one on doesn't remove the other. A picture both included and excluded stays out (the exclusion wins), and the card warns about it.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
-- The page behind any popup does not scroll, and opening one leaves the dashboard where it was.
+- The page behind the window does not scroll, and opening it leaves the dashboard where it was.
+
+Under the rule, the builder and the picture view show **Included** and **Excluded** rows of `#id` chips with a small thumbnail. Clicking a chip opens that picture as the next view; a picture no longer in the library is shown as a faded, struck-through chip that does nothing ("No longer in the library").
+
+#### Saved rotations
+
+The builder's **Saved rotations** section keeps rules under a name:
+
+- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. A name already in use (ignoring case) asks before it replaces the old rule.
+- **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
+- **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs.
+
+The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time the builder opens, so a change made from another frame's dashboard shows up there.
+
+A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`.
 
 ### Rotation interval row
 
@@ -426,6 +489,7 @@ tap_action:
     frame: media_player.living_room_frame
 ```
 
+- The picture opens in the card's [window](#one-dashboard-per-frame) with a fresh Back and Forward history.
 - `open: current` (also the default when `open` is left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
 - `open: <file name>` opens that library item.
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
@@ -601,9 +665,12 @@ data:
 ```
 
 The rule is comma-separated OR groups of `+tag` (must have) and `-tag` (must not
-have) terms. Writing `text.<frame>_rotation_rule` does the same as `set_rule`.
-Images that still match keep their place; newly matching images are appended at
-the end.
+have) terms, plus picture exceptions `+#id` and `-#id`; see
+[Rotation rules](#rotation-rules). `set_rule` takes a rule of any length.
+Writing `text.<frame>_rotation_rule` does the same as `set_rule` for a rule of
+up to 255 characters, and is refused while the current rule is longer (see
+[Long rules](#long-rules)). Images that still match keep their place; newly
+matching images are appended at the end.
 
 | Action | Data | Effect |
 |---|---|---|
@@ -648,7 +715,7 @@ actions above; `set_crop`, `export_now` and `library_restore` take no target.
 
 #### set_crop
 Save how one library image fills the screen under **Smart** fit, the same as
-the crop editor in the card's photo popup (see
+the crop editor in the card's picture view (see
 [Image fit and smart crop](#image-fit-and-smart-crop)):
 ```yaml
 action: frame_curator.set_crop
@@ -769,7 +836,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Text
 | Entity | Description |
 |---|---|
-| `text.samsung_frame_rotation_rule` | **Rotation rule.** The frame's rotation rule, for example `winter+snow-neon, favorites`. Setting it recomputes the playlist. |
+| `text.samsung_frame_rotation_rule` | **Rotation rule.** The frame's rotation rule, for example `winter+snow-neon, favorites, -#3fa9c21b`. Setting it recomputes the playlist. Past 255 characters the state is shortened (ending in `…`), the attributes `full_rule` and `full_length` give the whole rule and its length, and setting the entity is refused until the rule is 255 characters or less again; use the card or `frame_curator.set_rule`. See [Long rules](#long-rules). |
 
 ### Switches
 | Entity | Description |
@@ -890,7 +957,7 @@ While a 2.x entry is still configured, adding Frame Curator stops and asks you t
 
 Update through the Marketplace and restart. From 2.0.0 onwards no release needs a manual step; these are the changes you may notice. The full list is in the [changelog](CHANGELOG.md).
 
-- **Image fit (2.0.4, 2.1.3).** 2.0.4 added **Smart** as the default and moved frames on the old Crop setting to it, once. In 2.1.3 the options became **Smart**, **Center Crop** (was Crop to fill), **Fit Black** (was Fit) and the new **Fit Blurred**; nothing is migrated, and frames stay on their setting. Smart no longer shows artworks whole with blurred sides on its own: TV copies the old Smart made that way are uploaded again once, as crops, the next time each comes round. Choose **Fit Blurred** to keep every image whole, or **Show whole** in the photo popup for single images.
+- **Image fit (2.0.4, 2.1.3).** 2.0.4 added **Smart** as the default and moved frames on the old Crop setting to it, once. In 2.1.3 the options became **Smart**, **Center Crop** (was Crop to fill), **Fit Black** (was Fit) and the new **Fit Blurred**; nothing is migrated, and frames stay on their setting. Smart no longer shows artworks whole with blurred sides on its own: TV copies the old Smart made that way are uploaded again once, as crops, the next time each comes round. Choose **Fit Blurred** to keep every image whole, or **Show whole** in the card's picture view for single images.
 - **Smart crop (2.0.4).** Client replicas resync fully once, to receive the subject boxes. The back-fill on the primary then sends existing non-16:9 images to Gemini, one every 2 seconds; turn **Smart crop back-fill** off in the library's AI tagging options to avoid those requests.
 - **New entities.** 2.0.2 added `switch.<frame>_auto_shuffle` (off) and `button.<frame>_reset_tv_connection`; 2.1.0 added `switch.<frame>_art_mode`.
 - **Art Mode errors (2.1.1).** `set_artmode` and the Art Mode switch now fail with a clear error when the TV does not wake or does not enter Art Mode, instead of succeeding silently. Add `continue_on_error: true` to automations that should carry on.
@@ -929,7 +996,7 @@ trigger:
 | "Sent Wake-on-LAN; the TV did not answer within 60 s" | Turn on **Power On with Mobile** on the TV, check the MAC address, and keep Home Assistant on the TV's network segment. See [Wake-on-LAN](#wake-on-lan). |
 | "The TV did not enter Art Mode within 45 s" | The TV answered but did not switch to Art Mode within the retries. Try the switch again, or use the TV remote. Automations that should not stop on this can call `set_artmode` with `continue_on_error: true`. |
 | An image is cropped where it should be whole, or the reverse | Check the frame's **Image fit**. A saved crop or Show whole applies only under **Smart**; use **Fit Blurred** or **Fit Black** to show every image whole. |
-| No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart crop back-fill** sensor (`backoff` or `last_error`), or save a crop in the photo popup. |
+| No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart crop back-fill** sensor (`backoff` or `last_error`), or save a crop in the card's picture view. |
 | The card shows a configuration error | Several frames are set up: add `frame: media_player.<frame>` to the card. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import random
 import sqlite3
 import sys
+import threading
 from contextlib import closing
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -34,8 +37,9 @@ from custom_components.frame_curator.replica import (
     ApplyResult,
     ensure_replica_schema,
 )
-from custom_components.frame_curator.rules import ERROR_EMPTY
+from custom_components.frame_curator.rules import ERROR_EMPTY, picture_id
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from custom_components.frame_curator.seen_time import SeenTimeAccount
 from custom_components.frame_curator.share_client import SourceError
 from custom_components.frame_curator.windows import WindowConfig
 
@@ -415,6 +419,492 @@ async def test_rule_sets_membership_in_processed_order(hass, frame):
     # Persisted: a fresh load sees the same state.
     await frame.async_load()
     assert frame.playlist() == Playlist(["a.jpg", "b.jpg"], 0)
+
+
+async def test_rule_picture_exceptions_build_the_playlist(hass, frame):
+    """3.4.0: +#id brings a picture in, -#id keeps one out, a stale ID is ignored."""
+    rule = f"nature-city-#{picture_id('a.jpg')}, +#{picture_id('c.jpg').upper()}, -#ffffffff, +#eeeeeeee"
+    assert await frame.set_rule(rule) is None
+
+    assert frame.playlist().names == ["b.jpg", "c.jpg"]
+    assert frame.rule() == rule
+
+
+async def test_rule_only_picture_includes(hass, frame):
+    assert await frame.set_rule(f"+#{picture_id('d.jpg')}, +#{picture_id('a.jpg')}") is None
+    assert frame.playlist().names == ["a.jpg", "d.jpg"]
+
+
+async def test_rule_excluding_every_match_is_no_match(hass, frame):
+    rule = f"city, -#{picture_id('c.jpg')}, -#{picture_id('d.jpg')}"
+    assert await frame.set_rule(rule) == f"No art matches '{rule}'. Rotation left unchanged."
+
+
+async def test_a_refresh_in_flight_never_overwrites_a_newer_rule(hass, frame):
+    """Astra review: a library refresh paused in its membership lookup for the
+    old rule must not commit the old rule's playlist after set_rule finished."""
+    assert await frame.set_rule("sky") is None
+    assert frame.playlist().names == ["a.jpg"]
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def members(rule):
+        if rule == "sky" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original(rule)
+
+    frame._members = members
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["a.jpg"])))
+    await asyncio.wait_for(paused.wait(), 5)
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    # Without serialisation the switch completes here, before the refresh resumes.
+    await asyncio.wait({switch}, timeout=0.5)
+    release.set()
+    assert await asyncio.wait_for(switch, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert frame.rule() == "city"
+    assert sorted(frame.playlist().names) == ["c.jpg", "d.jpg"]
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        stored = frame_store.load_playlist(conn)
+    assert sorted(stored.names) == ["c.jpg", "d.jpg"]
+
+
+async def test_a_refresh_waiting_behind_set_rule_uses_the_new_rule(hass, frame):
+    """The refresh reads the rule when it runs, not when it was asked for."""
+    assert await frame.set_rule("sky") is None
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+    seen: list[str] = []
+
+    async def members(rule):
+        seen.append(rule)
+        if rule == "city" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original(rule)
+
+    frame._members = members
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(paused.wait(), 5)
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["c.jpg"])))
+    await asyncio.wait({refresh}, timeout=0.2)
+    release.set()
+    assert await asyncio.wait_for(switch, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert seen == ["city", "city"]
+    assert sorted(frame.playlist().names) == ["c.jpg", "d.jpg"]
+
+
+async def test_a_library_change_during_the_first_set_rule_is_not_lost(hass, frame, library):
+    """Astra round 2: with no rule yet, a refresh used to return before taking
+    the lock, so a picture added while the first set_rule held its membership
+    snapshot was missed."""
+    assert frame.rule() == ""
+    original = frame._members
+    paused, release = asyncio.Event(), asyncio.Event()
+
+    async def members(rule):
+        result = await original(rule)  # the snapshot, before the new picture
+        if not release.is_set():
+            paused.set()
+            await release.wait()
+        return result
+
+    frame._members = members
+    first = asyncio.ensure_future(frame.set_rule("sky"))
+    await asyncio.wait_for(paused.wait(), 5)
+    _add_replica_row(library.replica_path, "sky2.jpg", "sky", "2026-01-05")
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(added=["sky2.jpg"])))
+    await asyncio.wait({refresh}, timeout=0.2)
+    release.set()
+    assert await asyncio.wait_for(first, 5) is None
+    await asyncio.wait_for(refresh, 5)
+    assert sorted(frame.playlist().names) == ["a.jpg", "sky2.jpg"]
+
+
+RULE_PATH_WRITES = {"save_playlist", "set_rule", "clear_pending_rule", "commit_rule", "save_seen"}
+
+
+def _write_name(func, args) -> str:
+    """The frame-DB write a _db call makes (3.4.0: through the generation guard)."""
+    real = args[1] if func is frame_store.guarded_write else func
+    return getattr(real, "__name__", repr(real))
+
+
+async def test_rule_work_queued_at_unload_never_writes_after_it(hass, frame):
+    """Astra round 2: a refresh holds the lock, a Switch waits behind it, and
+    the frame unloads. Unload waits for the active work, and nothing writes
+    the playlist or the rule once the runtime is closed."""
+    assert await frame.set_rule("sky") is None
+    original_members, original_db = frame._members, frame._db
+    paused, release = asyncio.Event(), asyncio.Event()
+    late: list[str] = []
+
+    async def members(rule):
+        if rule == "sky" and not release.is_set():
+            paused.set()
+            await release.wait()
+        return await original_members(rule)
+
+    async def db(func, *args):
+        name = _write_name(func, args)
+        if frame._closed and name in RULE_PATH_WRITES - {"save_seen"}:
+            late.append(name)
+        return await original_db(func, *args)
+
+    frame._members, frame._db = members, db
+    refresh = asyncio.ensure_future(frame.on_library_changed(ApplyResult(updated=["a.jpg"])))
+    await asyncio.wait_for(paused.wait(), 5)
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.sleep(0)
+    shutdown = asyncio.ensure_future(frame.async_shutdown())
+    done, _ = await asyncio.wait({shutdown}, timeout=0.2)
+    assert not done, "unload waits for the rule work in progress"
+    release.set()
+    await asyncio.wait_for(shutdown, 5)
+    assert switch.done(), "the queued Switch was settled before unload returned"
+    assert await switch is not None, "the queued Switch is refused, not applied"
+    await asyncio.wait_for(refresh, 5)
+    await hass.async_block_till_done()
+    assert late == []
+    assert frame.rule() == "sky"
+
+
+async def test_a_write_still_running_after_a_timed_out_unload_is_the_last_one(hass, frame):
+    """Astra round 3: the unload's drain times out while set_rule's own DB
+    write is held. Once released, nothing else writes: not the playlist, not
+    the pending-rule clean-up."""
+    import threading
+
+    from custom_components.frame_curator import frame_runtime
+
+    assert await frame.set_rule("sky") is None
+    original_db = frame._db
+    held, release = asyncio.Event(), threading.Event()
+    after_unload: list[str] = []
+    unloaded = False
+
+    async def db(func, *args):
+        name = _write_name(func, args)
+        if unloaded and name in RULE_PATH_WRITES:
+            after_unload.append(name)
+        # 3.4.0 round 4: the rule, playlist and clean-up are one commit.
+        if func is frame_store.commit_rule and not release.is_set():
+            held.set()
+            await hass.async_add_executor_job(release.wait, 5)
+        return await original_db(func, *args)
+
+    frame._db = db
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(held.wait(), 5)
+    with patch.object(frame_runtime, "RULE_DRAIN_SECONDS", 0.2):
+        await asyncio.wait_for(frame.async_shutdown(), 5)
+    unloaded = True
+    assert not switch.done(), "the held write is still running"
+    release.set()
+    await asyncio.wait_for(switch, 5)
+    await hass.async_block_till_done()
+    assert after_unload == []
+
+
+def _stored(db_path) -> tuple[str, list[str]]:
+    """(rule, playlist names) as SQLite holds them, through a fresh connection."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        return frame_store.get_rule(conn), list(frame_store.load_playlist(conn).names)
+
+
+async def test_cancelled_refresh_cannot_overwrite_switch(hass, frame, monkeypatch):
+    from custom_components.frame_curator.database import sqlite_connection
+
+    frame.request_fill = MagicMock()
+    assert await frame.set_rule("sky") is None
+    _add_replica_row(frame.library.replica_path, "sea.jpg", "sky", "2026-01-05")
+    original_db = frame._db
+    entered, finished, release = asyncio.Event(), asyncio.Event(), threading.Event()
+
+    async def delay_refresh(func, *args):
+        if func is not frame_store.commit_rule or args[1] is not None:
+            return await original_db(func, *args)
+
+        def job():
+            try:
+                hass.loop.call_soon_threadsafe(entered.set)
+                assert release.wait(10)
+                with sqlite_connection(frame.db_path) as conn:
+                    return func(conn, *args)
+            finally:
+                # Even if its asyncio Future was cancelled, wait for SQLite.
+                hass.loop.call_soon_threadsafe(finished.set)
+
+        return await hass.async_add_executor_job(job)
+
+    monkeypatch.setattr(frame, "_db", delay_refresh)
+    refresh = asyncio.create_task(frame.on_library_changed(ApplyResult()))
+    await asyncio.wait_for(entered.wait(), 5)
+    refresh.cancel()
+    switch = asyncio.create_task(frame.set_rule("city"))
+    try:
+        # Give the Switch the chance to commit ahead of the cancelled executor.
+        await asyncio.wait({switch}, timeout=0.3)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await refresh
+    await asyncio.wait_for(finished.wait(), 5)
+    assert await switch is None
+    await hass.async_block_till_done()
+    assert _stored(frame.db_path) == (frame.rule(), frame.playlist().names)
+    assert frame.rule() == "city"
+    assert set(frame.playlist().names) == {"c.jpg", "d.jpg"}
+
+
+async def test_cancelled_switch_publishes_before_queued_refresh(hass, frame, monkeypatch):
+    frame.request_fill = MagicMock()
+    assert await frame.set_rule("sky") is None
+    save = frame_store.save_playlist
+    entered, release = asyncio.Event(), threading.Event()
+
+    def delayed(conn, playlist):
+        save(conn, playlist)
+        hass.loop.call_soon_threadsafe(entered.set)
+        assert release.wait(10)
+
+    monkeypatch.setattr(frame_store, "save_playlist", delayed)
+    switch = asyncio.create_task(frame.set_rule("city"))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        switch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await switch
+        assert (frame.rule(), frame.playlist().names) == _stored(frame.db_path) == ("sky", ["a.jpg"])
+        refresh = asyncio.create_task(frame.on_library_changed(ApplyResult()))
+    finally:
+        release.set()
+    assert await refresh is None
+    assert (frame.rule(), frame.playlist().names) == _stored(frame.db_path) == ("city", ["c.jpg", "d.jpg"])
+
+
+async def test_busy_switch_keeps_committed_playlist_for_next_move(frame):
+    frame.request_fill = MagicMock()
+    assert await frame.set_rule("city") is None
+    with closing(sqlite3.connect(frame.db_path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        error = await frame.set_rule("nature")
+    assert error and "locked" in error
+    assert (frame.rule(), frame.playlist()) == ("city", Playlist(["c.jpg", "d.jpg"], 0))
+    await frame.move_to_end("c.jpg")
+    assert frame.playlist() == Playlist(["d.jpg", "c.jpg"], 1)
+    assert _stored(frame.db_path) == ("city", ["d.jpg", "c.jpg"])
+
+
+@pytest.mark.parametrize("action,args", [
+    ("next", ()), ("previous", ()), ("tick", ()), ("show_now", ("c.jpg",)),
+    ("move", ("c.jpg", 1)), ("move_to_end", ("c.jpg",)), ("play_next", ("d.jpg",)),
+    ("shuffle", ()), ("toggle_favorite", ("c.jpg",)),
+])
+async def test_failed_playlist_transaction_never_publishes(frame, action, args):
+    frame.request_fill = MagicMock()
+    assert await frame.set_rule("city") is None
+    for name in ("c", "d"):
+        _mark_uploaded(frame, f"{name}.jpg", name)
+    before = frame.playlist()
+    with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+        conn.execute("CREATE TRIGGER refuse BEFORE INSERT ON playlist "
+                     "BEGIN SELECT RAISE(ABORT, 'write refused'); END")
+    notified = []
+    frame.async_add_listener(lambda: notified.append(frame.playlist()))
+    with pytest.raises(sqlite3.IntegrityError, match="write refused"):
+        await getattr(frame, action)(*args)
+    assert frame.playlist() == before
+    assert not notified
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        assert frame_store.load_playlist(conn) == before
+        assert not frame_store.last_shown(conn)
+        assert not frame_store.favorites(conn)
+
+
+async def test_shown_time_is_display_acknowledgement_before_delayed_save(hass, frame, monkeypatch):
+    from custom_components.frame_curator import frame_runtime
+
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    for name in ("a", "b"):
+        _mark_uploaded(frame, f"{name}.jpg", name)
+    frame.request_fill = MagicMock()
+    first, second = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2))
+    clock = MagicMock()
+    clock.utcnow.return_value = first
+    monkeypatch.setattr(frame_runtime, "dt_util", clock)
+    save = frame_store.save_playlist
+    entered, release = asyncio.Event(), threading.Event()
+
+    def slow_save(conn, playlist):
+        hass.loop.call_soon_threadsafe(entered.set)
+        assert release.wait(10)
+        save(conn, playlist)
+
+    monkeypatch.setattr(frame_store, "save_playlist", slow_save)
+    a = asyncio.create_task(frame.show_now("a.jpg"))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        clock.utcnow.return_value = second
+        b = asyncio.create_task(frame.show_now("b.jpg"))
+    finally:
+        release.set()
+    assert await a and await b
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        assert conn.execute("SELECT name, shown_at FROM shown ORDER BY rowid").fetchall() == [
+            ("a.jpg", first.isoformat()), ("b.jpg", second.isoformat())
+        ]
+
+
+@pytest.mark.parametrize("bad", ["invalid", "", None])
+async def test_malformed_generation_refuses_claim_and_old_writer(frame, bad):
+    assert await frame.set_rule("sky") is None
+    with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+        conn.execute("UPDATE frame_state SET value = ? WHERE key = 'generation'", (bad,))
+    with pytest.raises((TypeError, ValueError)):
+        await frame.async_load()
+    assert await frame.set_rule("city") is not None
+    assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+
+
+async def test_a_retired_runtimes_late_write_never_overwrites_its_replacement(
+    hass, frame, tv, library
+):
+    """Astra round 4: the old runtime's set_rule job is already in the
+    executor when its unload times out. The replacement applies its own rule;
+    the old job, released afterwards, must write nothing."""
+    import threading
+
+    from custom_components.frame_curator import frame_runtime
+
+    assert await frame.set_rule("nature") is None
+    real_db = frame._db
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    async def held_db(func, *args):
+        # The old runtime's rule commit: held inside the executor job, after
+        # every check on the event loop has passed.
+        if getattr(func, "__name__", "") in {"commit_rule", "set_rule"}:
+            def _job(conn_func=func):
+                loop.call_soon_threadsafe(entered.set)
+                release.wait(10)
+                return conn_func
+
+            await hass.async_add_executor_job(_job)
+        return await real_db(func, *args)
+
+    frame._db = held_db
+    old_switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.wait_for(entered.wait(), 5)
+    with patch.object(frame_runtime, "RULE_DRAIN_SECONDS", 0.2):
+        await asyncio.wait_for(frame.async_shutdown(), 5)
+
+    replacement = FrameRuntime(hass, frame.entry, tv, library, frame.db_path, rng=random.Random(1))
+    await replacement.async_load()
+    try:
+        assert await replacement.set_rule("sky") is None
+        assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+        release.set()
+        result = await asyncio.wait_for(old_switch, 5)
+        await hass.async_block_till_done()
+        assert result == frame_runtime.ERROR_CLOSED, "the retired runtime's Switch reports that it was not applied"
+        assert _stored(frame.db_path) == ("sky", ["a.jpg"]), "the replacement's rule and playlist intact"
+    finally:
+        release.set()
+        await replacement.async_shutdown()
+
+
+async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame):
+    """Astra round 4: the save lock is held, set_rule starts, unload begins,
+    the lock is released and unload drains. The rule and its playlist are
+    either both stored (and None returned) or neither (and an error)."""
+    assert await frame.set_rule("sky") is None
+    assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+    await frame._save_lock.acquire()
+    switch = asyncio.ensure_future(frame.set_rule("city"))
+    await asyncio.sleep(0.1)  # set_rule is past its membership read
+    shutdown = asyncio.ensure_future(frame.async_shutdown())
+    await asyncio.sleep(0)
+    frame._save_lock.release()
+    await asyncio.wait_for(shutdown, 15)
+    result = await asyncio.wait_for(switch, 5)
+    # The unload began before the commit: nothing is stored, and Switch says so.
+    from custom_components.frame_curator.frame_runtime import ERROR_CLOSED
+
+    assert result == ERROR_CLOSED
+    assert _stored(frame.db_path) == ("sky", ["a.jpg"])
+
+
+async def test_a_retired_runtimes_other_writes_are_dropped_too(hass, frame, tv, library):
+    """Playlist saves (including shuffle and cursor changes),
+    the seen-time save, Auto Shuffle and favourites: nothing from a runtime a
+    newer one replaced reaches the frame DB."""
+    assert await frame.set_rule("nature") is None
+    replacement = FrameRuntime(hass, frame.entry, tv, library, frame.db_path, rng=random.Random(1))
+    await replacement.async_load()
+    try:
+        assert await replacement.set_rule("city") is None
+        stored = _stored(frame.db_path)
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            seen_before = frame_store.load_seen(conn)
+            shuffle_before = frame_store.get_auto_shuffle(conn)
+            favourites_before = frame_store.favorites(conn)
+        before = frame.playlist()
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.shuffle()
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.move_to_end(before.names[0])
+        assert frame.playlist() == before
+        frame._account = SeenTimeAccount("MY_RETIRED", 123.0)
+        await frame._save_seen()
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.set_auto_shuffle(not shuffle_before)
+        with pytest.raises(frame_store.StaleGeneration):
+            await frame.toggle_favorite("a.jpg")
+        assert _stored(frame.db_path) == stored
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            assert frame_store.load_seen(conn) == seen_before
+            assert frame_store.get_auto_shuffle(conn) == shuffle_before
+            assert frame_store.favorites(conn) == favourites_before
+    finally:
+        await replacement.async_shutdown()
+
+
+def test_guarded_write_commits_only_for_the_current_generation(tmp_path):
+    path = str(tmp_path / "frame.db")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        frame_store.ensure_frame_schema(conn)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        first = frame_store.claim_generation(conn)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        second = frame_store.claim_generation(conn)
+    assert second == first + 1
+    with closing(sqlite3.connect(path)) as conn, conn:
+        frame_store.commit_rule(conn, second, "sky", Playlist(["a.jpg"], 0), clear_pending=True)
+    with closing(sqlite3.connect(path)) as conn, conn, pytest.raises(frame_store.StaleGeneration):
+        frame_store.commit_rule(conn, first, "city", Playlist(["c.jpg"], 0), clear_pending=True)
+    with closing(sqlite3.connect(path)) as conn, conn, pytest.raises(frame_store.StaleGeneration):
+        frame_store.guarded_write(conn, first, frame_store.save_seen, "MY_X", 5.0)
+    assert _stored(path) == ("sky", ["a.jpg"])
+    with closing(sqlite3.connect(path)) as conn:
+        assert frame_store.load_seen(conn) == (None, 0.0)
+
+
+async def test_no_match_error_shortens_a_long_rule(hass, frame):
+    """A several-kB rule must not reach the flash, warning box and notification whole."""
+    rule = "volcano, " + ", ".join(f"-#{i:08x}" for i in range(200))
+    assert len(rule) > 2000
+    error = await frame.set_rule(rule)
+    assert error is not None
+    assert error.startswith("No art matches '" + rule[:100])
+    assert error.endswith("…'. Rotation left unchanged.")
+    shown = error[len("No art matches '") : -len("'. Rotation left unchanged.")]
+    assert len(shown) == 120
+    assert len(error) < 200
+    assert frame.rule() != rule  # refused, as before
 
 
 async def test_rule_favorites_uses_this_frames_favourites(hass, frame):
@@ -845,6 +1335,162 @@ def _rows(client):
             row[0]: (row[1], row[2])
             for row in conn.execute("SELECT content_id, on_tv, name FROM art_library")
         }
+
+
+async def test_fill_upload_tracking_shares_playlist_writer(hass, tmp_path, frame, library):
+    client = await _client(hass, tmp_path)
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await runtime.async_load()
+    try:
+        async with runtime._save_lock:
+            tracking = asyncio.create_task(client.async_track_art("MY_FILL"))
+            done, _ = await asyncio.wait({tracking}, timeout=0.2)
+            assert not done, "upload tracking must wait for the playlist writer"
+            assert "MY_FILL" not in _rows(client)
+        await tracking
+        assert _rows(client)["MY_FILL"][0] == 1
+    finally:
+        await runtime.async_shutdown()
+
+
+@pytest.mark.parametrize("pause_at", ["tracking", "landing"])
+async def test_ack_survives_tracking_paused_across_replacement(hass, tmp_path, frame, library, monkeypatch, pause_at):
+    from custom_components.frame_curator import frame_runtime
+
+    client = await _client(hass, tmp_path)
+    old = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await _set_playlist(old, ["a.jpg", "b.jpg"], 1)
+    for letter in ("a", "b"):
+        _mark_uploaded(old, f"{letter}.jpg", letter.upper())
+    client._tv_ready = True
+    old.request_fill = MagicMock()
+    first, second = (datetime(2026, 1, day, tzinfo=UTC) for day in (1, 2))
+    clock = MagicMock()
+    clock.utcnow.return_value = first
+    monkeypatch.setattr(frame_runtime, "dt_util", clock)
+    entered, release = asyncio.Event(), asyncio.Event()
+    owner, method = (client, "async_track_art") if pause_at == "tracking" else (old, "_land_on")
+    original = getattr(owner, method)
+
+    async def delayed(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, method, delayed)
+    state = _state(available=["A", "B"])
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+        a = asyncio.create_task(old.show_now("a.jpg"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert state["selected"] == ["A"]
+            clock.utcnow.return_value = second
+            await old.async_shutdown()
+            new_client = await _client(hass, tmp_path)
+            new_client._tv_ready = True
+            new = FrameRuntime(hass, frame.entry, new_client, library, old.db_path)
+            await new.async_load()
+            new.request_fill = MagicMock()
+            try:
+                assert await new.show_now("b.jpg")
+                release.set()
+                assert await a
+                assert state["selected"] == ["A", "B"]
+                with closing(sqlite3.connect(old.db_path)) as conn:
+                    assert conn.execute("SELECT name, shown_at FROM shown ORDER BY shown_at").fetchall() == [
+                        ("a.jpg", first.isoformat()), ("b.jpg", second.isoformat())
+                    ]
+                    assert frame_store.load_playlist(conn) == new.playlist() == Playlist(["a.jpg", "b.jpg"], 1)
+            finally:
+                await new.async_shutdown()
+        finally:
+            release.set()
+            await asyncio.gather(a, return_exceptions=True)
+
+
+async def test_library_write_lock_does_not_block_frame_tracking(hass, tmp_path, frame, library):
+    client = await _client(hass, tmp_path)
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await runtime.async_load()
+    await client.async_track_art("MY_A")
+    try:
+        with closing(sqlite3.connect(client._local_db_path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            with patch.dict(sys.modules, {"samsungtvws": _fake_tv(_state(available=["MY_B"]))}):
+                async with asyncio.timeout(2):
+                    await client.async_reconcile_on_tv()
+                    assert _rows(client)["MY_A"][0] == 0
+                    await client.async_track_art("MY_A")
+                    assert _rows(client)["MY_A"][0] == 1
+    finally:
+        await runtime.async_shutdown()
+
+
+@pytest.mark.parametrize("operation", ["on", "off"])
+async def test_tracking_failure_reaches_caller(hass, tmp_path, caplog, operation):
+    client = await _client(hass, tmp_path)
+    await client.async_track_art("MY_A")
+    with closing(sqlite3.connect(client._db_path)) as conn, conn:
+        conn.execute("CREATE TRIGGER reject_tracking BEFORE UPDATE ON art_library "
+                     "BEGIN SELECT RAISE(ABORT, 'tracking refused'); END")
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(_state(available=["MY_B"]))}):
+        with pytest.raises(sqlite3.Error, match="tracking refused"):
+            if operation == "on":
+                await client.async_track_art("MY_A")
+            else:
+                await client.async_reconcile_on_tv()
+    assert any(record.levelname == "WARNING" and "tracking refused" in record.message for record in caplog.records)
+
+
+async def test_failed_landing_saves_seen(frame):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(frame, "b.jpg", "MY_B")
+    with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+        conn.execute("CREATE TRIGGER reject_cursor BEFORE INSERT ON playlist "
+                     "BEGIN SELECT RAISE(ABORT, 'cursor refused'); END")
+    with pytest.raises(sqlite3.Error, match="cursor refused"):
+        await frame.tick()
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        assert frame_store.load_seen(conn) == ("MY_B", 0)
+        assert frame_store.load_playlist(conn).cursor == 0
+
+
+async def test_fresh_and_reused_upload_ack_before_tracking(hass, tmp_path, monkeypatch):
+    client = await _client(hass, tmp_path)
+    state = _state()
+    order = []
+    track = client.async_track_art
+
+    async def tracking(cid, **kwargs):
+        order.append(("track", cid))
+        await track(cid, **kwargs)
+
+    async def selected(cid):
+        assert state["selected"][-1] == cid
+        order.append(("ack", cid))
+
+    monkeypatch.setattr(client, "async_track_art", tracking)
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+        for _ in range(2):
+            assert await client.async_upload_image(
+                _jpeg(), source_file="/media/frameart_cache/sun.jpg", on_selected=selected
+            ) == "MY_NEW"
+    assert state["uploads"] == 1
+    assert order == [("ack", "MY_NEW"), ("track", "MY_NEW")] * 2
+
+
+@pytest.mark.parametrize("service,method,data", [
+    ("playlist_shuffle", "shuffle", {}), ("playlist_move", "move", {"name": "a", "index": 0}),
+    ("playlist_play_next", "play_next", {"name": "a"}), ("playlist_move_to_end", "move_to_end", {"name": "a"}),
+    ("toggle_favorite", "toggle_favorite", {"name": "a"}),
+])
+@pytest.mark.parametrize("error", [sqlite3.OperationalError, frame_store.StaleGeneration])
+async def test_services_explain_write_errors(hass, services, service, method, data, error):
+    from homeassistant.exceptions import HomeAssistantError
+
+    with patch.object(services, method, AsyncMock(side_effect=error("write refused"))):
+        with pytest.raises(HomeAssistantError, match="write refused"):
+            await hass.services.async_call(DOMAIN, service, data, blocking=True)
 
 
 async def test_database_has_frame_tables_and_track_sets_name(hass, tmp_path):

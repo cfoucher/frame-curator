@@ -53,7 +53,7 @@ from homeassistant.util import dt as dt_util
 from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
-from .api import TvAsleepError
+from .api import SamsungFrameClient, TvAsleepError
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -68,11 +68,14 @@ from .const import (
 from .database import sqlite_connection
 from .playlist import Playlist
 from .rules import (
+    ERROR_EMPTY,
     known_tags,
     normalize_tag,
     parse_rule,
-    row_matches,
-    validate_groups,
+    picture_id,
+    rule_matches,
+    shorten,
+    validate_rule,
 )
 from .seen_time import MIN_SESSION_SECONDS, Poll, SeenTimeAccount
 from .share_client import SourceError
@@ -93,6 +96,12 @@ _ART_ON = ("on", "true", "1")
 # Content IDs per TV delete call when trimming.
 TRIM_BATCH = 20
 ERROR_NO_MATCH = "No art matches {rule!r}. Rotation left unchanged."
+# 3.4.0: rules can be several kB; the no-match message (card flash, warning
+# box, persistent notification) quotes at most this many characters of it.
+ERROR_RULE_CHARS = 120
+ERROR_CLOSED = "The frame is unloading; the rule was not changed."
+# How long an unload waits for rule work in progress (3.4.0).
+RULE_DRAIN_SECONDS = 10
 # Exceptions from the TV's websocket libraries that are not OSErrors, matched
 # by class name (anywhere in the MRO) because ``samsungtvws`` is imported
 # lazily: websocket-client's timeouts and closed connections, and
@@ -127,6 +136,17 @@ def _tv_gone(err: BaseException) -> bool:
 
 def _tags(raw: str | None) -> set[str]:
     return {name for part in (raw or "").split(",") if (name := normalize_tag(part))}
+
+
+def _log_pid_collisions(title: str, pids: dict[str, str], used: frozenset[str]) -> None:
+    """Debug-log a rule's picture IDs that name more than one picture (they match all)."""
+    by_pid: dict[str, list[str]] = {}
+    for name, pid in pids.items():
+        if pid in used:
+            by_pid.setdefault(pid, []).append(name)
+    for pid, names in by_pid.items():
+        if len(names) > 1:
+            _LOGGER.debug("Frame %s: picture ID #%s matches %d pictures: %s", title, pid, len(names), names)
 
 
 def windows_from_options(options: Mapping[str, Any]) -> WindowConfig:
@@ -187,7 +207,6 @@ class FrameRuntime:
         # display succeeds or the account resets.
         self._advance_quiet = False
         self._display_log_level = logging.WARNING
-        self._seen_lock = asyncio.Lock()
         self._seen_saved_at: float | None = None
         # The (content ID, seconds) last written; unchanged values are not rewritten.
         self._seen_saved: tuple[str | None, float] | None = None
@@ -264,13 +283,16 @@ class FrameRuntime:
         cached = await self.hass.async_add_executor_job(_cached)
         return sum(1 for name in names if name in uploaded), cached
 
-    async def on_library_changed(self, result: ApplyResult) -> None:
-        """Recompute membership with the stored rule after a replica change."""
-        if not self._rule.strip():
-            return
-        error = await self._apply_rule(self._rule, store=False)
-        if error:
+    async def on_library_changed(self, result: ApplyResult) -> str | None:
+        """Recompute membership with the stored rule after a replica change.
+
+        The rule is read under the writer lock: a first set_rule in progress
+        (the stored rule still empty) is waited for, not skipped.
+        """
+        error = await self._apply_rule(None, store=False)
+        if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
+        return error
 
     # -- persistence ----------------------------------------------------------
 
@@ -279,24 +301,80 @@ class FrameRuntime:
             with sqlite_connection(self.db_path) as conn:
                 return func(conn, *args)
 
-        return await self.hass.async_add_executor_job(_run)
+        return await asyncio.to_thread(_run)
 
-    async def async_load(self) -> None:
-        """Create the frame tables and read the playlist and rule."""
+    async def _run_writer(self, operation, *args, allow_closed=False):
+        """Serialize preparation, the executor commit and event-loop publication.
+
+        A queued caller can cancel without starting. Once admitted, the task
+        owns the lock through publication even if its caller stops waiting.
+        """
+        if self._closed and not allow_closed:
+            raise frame_store.StaleGeneration(ERROR_CLOSED)
+        await self._save_lock.acquire()
+
+        async def run():
+            if self._closed and not allow_closed:
+                raise frame_store.StaleGeneration(ERROR_CLOSED)
+            return await operation(*args)
+
+        # Own the task and its SQL executor future: HA can independently
+        # cancel HA-tracked jobs at shutdown, even when the caller shields one.
+        task = asyncio.create_task(run(), name=f"frame write {self.entry.entry_id}")
+        task.add_done_callback(self._writer_finished)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The caller can no longer observe a failed write.
+            task.add_done_callback(self._log_abandoned_write)
+            raise
+
+    def _writer_finished(self, _task: asyncio.Task) -> None:
+        self._save_lock.release()
+
+    def _log_abandoned_write(self, task: asyncio.Task) -> None:
+        if not task.cancelled() and (err := task.exception()) is not None:
+            _LOGGER.warning("Frame %s: write for cancelled caller failed: %s", self.entry.title, err)
+
+    async def _guarded(self, func, *args):
+        """A write that commits only while this runtime owns the frame DB.
+
+        3.4.0: ``frame_store.guarded_write`` checks the generation this runtime
+        claimed at load inside the write's own BEGIN IMMEDIATE transaction.
+        Raises ``frame_store.StaleGeneration`` when a newer runtime took over.
+        """
+        return await self._db(frame_store.guarded_write, self._generation, func, *args)
+
+    async def _load_frame(self) -> None:
+        """Claim the next generation and publish its committed state under the writer."""
 
         def _load(conn: sqlite3.Connection):
             frame_store.ensure_frame_schema(conn)
+            generation = frame_store.claim_generation(conn)
             return (
+                generation,
                 frame_store.load_playlist(conn),
                 frame_store.get_rule(conn),
                 frame_store.get_auto_shuffle(conn),
                 frame_store.load_seen(conn),
             )
 
-        self._playlist, self._rule, self._auto_shuffle, seen = await self._db(_load)
+        (
+            self._generation,
+            self._playlist,
+            self._rule,
+            self._auto_shuffle,
+            seen,
+        ) = await self._db(_load)
+        if isinstance(self.client, SamsungFrameClient):
+            self.client.set_frame_writer(partial(self._run_writer, asyncio.to_thread), self._generation)
         # The saved seen time resumes; the first poll starts a new session.
         self._account = SeenTimeAccount(*seen)
         self._seen_saved = seen
+
+    async def async_load(self) -> None:
+        """Create the frame tables, claim the DB's next generation, read the state."""
+        await self._run_writer(self._load_frame)
 
         def _replica_schema() -> None:
             # Once here, not on every crop lookup (the library creates it too).
@@ -314,24 +392,33 @@ class FrameRuntime:
 
     async def set_auto_shuffle(self, on: bool) -> None:
         """Store Auto Shuffle; the next wrap follows it."""
-        await self._db(frame_store.set_auto_shuffle, bool(on))
-        self._auto_shuffle = bool(on)
-        self._notify()
+        async def save():
+            await self._guarded(frame_store.set_auto_shuffle, bool(on))
+            self._auto_shuffle = bool(on)
+            self._notify()
 
-    async def _persist(self) -> None:
-        """Write the current playlist; saves run in order, the last one wins."""
-        async with self._save_lock:
-            snapshot = self.playlist()
-            await self._db(frame_store.save_playlist, snapshot)
+        await self._run_writer(save)
 
     def request_sync(self) -> None:
         """Ask the library sync for a run, so the cache window follows."""
         if not self._closed:
             self.library.sync.request_run()
 
-    async def _changed(self) -> None:
-        """After any playlist change: save, and let the cache and TV windows follow."""
-        await self._persist()
+    async def _change_playlist(self, transform, *args, shown=None) -> None:
+        """Under the writer: derive from current state and publish only after commit."""
+        candidate = transform(self._playlist, *args)
+
+        def save(conn):
+            frame_store.save_playlist(conn, candidate)
+            if shown is not None:
+                frame_store.record_shown(conn, *shown)
+
+        await self._guarded(save)
+        self._playlist = candidate
+        self._announce()
+
+    def _announce(self) -> None:
+        """The cache and TV windows follow a stored playlist; listeners hear of it."""
         self.request_sync()
         self.request_fill()
         self._notify()
@@ -341,13 +428,24 @@ class FrameRuntime:
         self._closed = True
         if self._poll_unsub is not None:
             self._poll_unsub()
+        # Drain admitted writes; queued operations see _closed. A stuck
+        # writer must not hold up unload, even for the final seen-time save.
+        try:
+            await asyncio.wait_for(self._save_lock.acquire(), RULE_DRAIN_SECONDS)
+        except TimeoutError:
+            drained = False
+            _LOGGER.warning("Frame %s: writer still running at unload", self.entry.title)
+        else:
+            drained = True
+            self._save_lock.release()
         for task in (self._fill_task, self._advance_task, *self._tasks):
             if task is not None and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         # The final save, after every pending pick or save is gone.
         try:
-            await self._save_seen()
+            if drained:
+                await self._save_seen(final=True)
         except Exception as err:  # noqa: BLE001 - an unload must go on
             _LOGGER.warning("Frame %s: cannot save the seen time: %s", self.entry.title, err)
 
@@ -428,7 +526,7 @@ class FrameRuntime:
             else:
                 stale.append((name, content_id))
         if stamps:
-            await self._db(frame_store.stamp_crop_fp, stamps)
+            await self._run_writer(self._guarded, frame_store.stamp_crop_fp, stamps)
         return fresh, stale
 
     async def _uploaded(self) -> dict[str, str]:
@@ -479,7 +577,7 @@ class FrameRuntime:
             _LOGGER.debug("Frame %s: cannot read %s: %s", self.entry.title, path, err)
             return None
 
-    async def display(self, name: str, *, fetch: bool = True) -> bool:
+    async def display(self, name: str, *, fetch: bool = True, on_shown=None) -> bool:
         """Show ``name`` on the TV: select it when uploaded, else upload it.
 
         Returns False when this item cannot be shown (not cached, unreadable,
@@ -487,14 +585,37 @@ class FrameRuntime:
         because the TV cannot be reached, so callers stop instead of trying
         others.
         """
+        acknowledged = False
+
+        async def selected(cid):
+            nonlocal acknowledged
+            when = dt_util.utcnow()
+            acknowledged = True
+            self._shown_now(cid)
+            if on_shown is not None:
+                await on_shown(name, when)
+
+        # The TV client acknowledges before upload tracking. Older clients
+        # report a successful display only through their return value.
+        reports_selection = isinstance(self.client, SamsungFrameClient)
+        options = {"on_selected": selected} if reports_selection else {}
         matte = self._matte()
         content_id = (await self._uploaded()).get(name)
         if content_id:
             try:
-                if await self.client.async_select_content(content_id, matte):
-                    self._shown_now(content_id)
+                if await self.client.async_select_content(content_id, matte, **options):
+                    if not acknowledged:
+                        await selected(content_id)
                     return True
+            except frame_store.StaleGeneration:
+                if acknowledged:
+                    return True  # Only post-display upload tracking was refused.
+                raise
+            except sqlite3.Error:
+                raise
             except Exception as err:  # noqa: BLE001
+                if acknowledged:
+                    raise
                 if _tv_gone(err):
                     raise _TvUnreachable(repr(err)) from err
                 _LOGGER.debug("Frame %s: select %s failed: %s", self.entry.title, name, err)
@@ -506,10 +627,18 @@ class FrameRuntime:
             return False
         try:
             uploaded = await self.client.async_upload_image(
-                data, matte=matte, source_file=str(path), **await self._upload_kwargs(name)
+                data, matte=matte, source_file=str(path), **options, **await self._upload_kwargs(name)
             )
+        except frame_store.StaleGeneration:
+            if acknowledged:
+                return True
+            raise
+        except sqlite3.Error:
+            raise
         except Exception as err:  # noqa: BLE001
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
+            if acknowledged:
+                raise
             if _tv_gone(err):
                 raise _TvUnreachable(repr(err)) from err
             _LOGGER.log(
@@ -519,10 +648,11 @@ class FrameRuntime:
         if not uploaded:
             return False
         # The client returns the new content ID; anything else is unknown.
-        self._shown_now(uploaded if isinstance(uploaded, str) else None)
-        return True
+        if not reports_selection:
+            await selected(uploaded if isinstance(uploaded, str) else None)
+        return acknowledged
 
-    async def _display_from(self, start: Playlist) -> str | None:
+    async def _display_from(self, start: Playlist, before: Playlist) -> str | None:
         """Show the item at ``start``'s cursor, else the next available one.
 
         After the first item fails, only items already on the TV or cached
@@ -532,8 +662,9 @@ class FrameRuntime:
         first = pl.current(start)
         if first is None:
             return None
+        finish = partial(self._finish_display, before=before, start=start)
         try:
-            if await self.display(first):
+            if await self.display(first, on_shown=finish):
                 return first
             uploaded = await self._uploaded()
             total = len(start.names)
@@ -542,7 +673,7 @@ class FrameRuntime:
                 available = (
                     name in uploaded or await self._cached_path(name, fetch=False) is not None
                 )
-                if available and await self.display(name, fetch=False):
+                if available and await self.display(name, fetch=False, on_shown=finish):
                     # A success: it ends any quiet episode, so it always warns.
                     _LOGGER.warning(
                         "Frame %s: %s is not available; showing %s instead",
@@ -570,10 +701,10 @@ class FrameRuntime:
         )
         return None
 
-    async def _display_one(self, name: str) -> bool:
+    async def _display_one(self, name: str, *, record: bool) -> bool:
         """``display`` for Previous and Show now: no skipping, never raises for the TV."""
         try:
-            shown = await self.display(name)
+            shown = await self.display(name, on_shown=partial(self._finish_display, record=record))
         except _TvUnreachable as err:
             _LOGGER.warning("Frame %s: the TV stopped answering: %s", self.entry.title, err)
             return False
@@ -581,15 +712,41 @@ class FrameRuntime:
             _LOGGER.warning("Frame %s: cannot show %s", self.entry.title, name)
         return shown
 
-    async def _land_on(self, name: str) -> None:
-        """Move the cursor to ``name`` in the current playlist and save (fills too)."""
-        names = self._playlist.names
-        if name in names:
-            self._playlist = Playlist(list(names), names.index(name))
-        await self._changed()
+    async def _land_on(self, name: str, *, when=None, before=None, start=None) -> None:
+        """Commit the acknowledged display against the latest playlist."""
+        def land(current):
+            # Keep an auto-shuffled wrap only if nobody reordered during display.
+            if start is not None and current.names == before.names:
+                current = start
+            if name in current.names:
+                return Playlist(current.names, current.names.index(name))
+            return current
 
-    async def _record_shown(self, name: str) -> None:
-        await self._db(frame_store.record_shown, name, dt_util.utcnow())
+        shown = (name, when) if when is not None else None
+        async def save():
+            if not self._closed:
+                try:
+                    await self._change_playlist(land, shown=shown)
+                    return
+                except frame_store.StaleGeneration:
+                    if shown is None:
+                        raise
+            if shown is not None:
+                # An acknowledgement is a historical fact across reloads.
+                # A retired runtime may only append it, never move the cursor.
+                await self._db(frame_store.record_shown, *shown)
+
+        await self._run_writer(save, allow_closed=shown is not None)
+
+    async def _finish_display(self, name, when, *, record=True, before=None, start=None) -> None:
+        """Handle the TV acknowledgement before client-side tracking can block."""
+        try:
+            if start is not None or not record or name in self._playlist.names:
+                await self._land_on(name, when=when if record else None, before=before, start=start)
+            else:
+                self.request_fill()
+        finally:
+            await self._displayed(name)
 
     # -- display operations ---------------------------------------------------
 
@@ -600,9 +757,7 @@ class FrameRuntime:
         rotation calls ``_tick_locked`` itself, under its own checks.)
         """
         async with self._display_lock:
-            result, shown = await self._tick_locked()
-            if shown is not None:
-                await self._displayed(shown)
+            result, _shown = await self._tick_locked()
             return result
 
     async def _tick_locked(self) -> tuple[str, str | None]:
@@ -631,16 +786,7 @@ class FrameRuntime:
         # skip walk in _display_from never reshuffles; only this step does.
         if self._auto_shuffle and pl.wraps(before):
             start = pl.reshuffle_for_wrap(before, self._rng)
-        shown = await self._display_from(start)
-        if shown is not None:
-            # Keep the new order only when it was shown and nobody reordered
-            # the playlist meanwhile; a failed wrap keeps the old order.
-            if start.names != before.names and self._playlist.names == before.names:
-                self._playlist = Playlist(list(start.names), start.cursor)
-            # Saving the cursor also requests the fill.
-            await self._land_on(shown)
-            await self._record_shown(shown)
-        return shown
+        return await self._display_from(start, before)
 
     async def _gate(self, action: str) -> bool:
         """True when Art Mode is on; False (skipped) when it is off.
@@ -664,9 +810,7 @@ class FrameRuntime:
         async with self._display_lock:
             if pl.current(self._playlist) is None or not await self._gate("Next"):
                 return
-            shown = await self._step_forward()
-            if shown is not None:
-                await self._displayed(shown)
+            await self._step_forward()
 
     async def previous(self) -> None:
         """Show the previous item now; not recorded as shown; timed from 0 s."""
@@ -674,9 +818,7 @@ class FrameRuntime:
             if pl.current(self._playlist) is None or not await self._gate("Previous"):
                 return
             target = pl.current(pl.back(self._playlist))
-            if await self._display_one(target):
-                await self._land_on(target)
-                await self._displayed(target)
+            await self._display_one(target, record=False)
 
     async def show_now(self, name: str) -> bool:
         """Show one item now and give it a full interval.
@@ -689,16 +831,7 @@ class FrameRuntime:
         async with self._display_lock:
             if not await self._gate("Show now"):
                 return False
-            shown = await self._display_one(name)
-            if shown and name in self._playlist.names:
-                # Saving the cursor also requests the fill.
-                await self._land_on(name)
-                await self._record_shown(name)
-            elif shown:
-                self.request_fill()
-            if shown:
-                await self._displayed(name)
-        return shown
+            return await self._display_one(name, record=True)
 
     # -- rotation by seen time (3.3.0) -----------------------------------------
 
@@ -802,7 +935,8 @@ class FrameRuntime:
             self._advance_quiet = False
             self._spawn(
                 self._manual_pick(
-                    observation.manual_pick, adopt=had is None, displays=self._display_count
+                    observation.manual_pick, adopt=had is None, displays=self._display_count,
+                    when=dt_util.utcnow(),
                 ),
                 f"frame manual pick {self.entry.entry_id}",
             )
@@ -845,9 +979,7 @@ class FrameRuntime:
                 result, shown = await self._tick_locked()
             finally:
                 self._display_log_level = logging.WARNING
-            if shown is not None:
-                await self._displayed(shown)
-            else:
+            if shown is None:
                 if result == TICK_DONE:
                     # A display was tried and failed: quiet until the episode ends.
                     self._advance_quiet = True
@@ -881,7 +1013,7 @@ class FrameRuntime:
         await self._save_seen_logged()
         self._notify_poll()
 
-    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int) -> None:
+    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int, when) -> None:
         """The TV shows ``content_id``, which the frame did not put there.
 
         A playlist item moves the cursor to it, is recorded as shown and gets
@@ -905,8 +1037,7 @@ class FrameRuntime:
             elif name is not None and name in self._playlist.names:
                 _LOGGER.info("Frame %s: %s was picked on the TV", self.entry.title, name)
                 # Saving the cursor also requests the fill.
-                await self._land_on(name)
-                await self._record_shown(name)
+                await self._land_on(name, when=when)
             else:
                 _LOGGER.info(
                     "Frame %s: the TV shows %s, which is not in the playlist",
@@ -932,15 +1063,20 @@ class FrameRuntime:
             except Exception:  # noqa: BLE001 - one entity must not stop the rotation
                 _LOGGER.exception("Frame %s: poll listener failed", self.entry.title)
 
-    async def _save_seen(self) -> None:
+    async def _save_seen(self, *, final=False) -> None:
         """Write the account when it changed; saves run in order, the last one wins."""
-        async with self._seen_lock:
+        async def save():
             self._seen_saved_at = _monotonic()
             value = (self._account.content_id, self._account.seen_seconds)
             if value == self._seen_saved:
                 return
-            await self._db(frame_store.save_seen, *value)
+            await self._guarded(frame_store.save_seen, *value)
             self._seen_saved = value
+
+        try:
+            await self._run_writer(save, allow_closed=final)
+        except frame_store.StaleGeneration:
+            _LOGGER.debug("Frame %s: retired before saving seen time", self.entry.title)
 
     async def async_save_seen(self) -> None:
         """Save the seen time now (Home Assistant is stopping); never raises."""
@@ -984,6 +1120,8 @@ class FrameRuntime:
                 return
             try:
                 await self.client.async_reconcile_on_tv()
+            except (sqlite3.Error, frame_store.StaleGeneration):
+                raise
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("Frame %s: reconcile failed: %s", self.entry.title, err)
             try:
@@ -1021,6 +1159,8 @@ class FrameRuntime:
                     select=False,
                     **await self._upload_kwargs(name),
                 )
+            except (sqlite3.Error, frame_store.StaleGeneration):
+                raise
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
                     _LOGGER.info("Frame %s: fill stopped at %s: %r", self.entry.title, name, err)
@@ -1044,6 +1184,8 @@ class FrameRuntime:
             batch = targets[start : start + TRIM_BATCH]
             try:
                 deleted += len(await self.client.async_delete_content(batch) or ())
+            except (sqlite3.Error, frame_store.StaleGeneration):
+                raise
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
                     _LOGGER.info("Frame %s: trim stopped: %r", self.entry.title, err)
@@ -1059,7 +1201,7 @@ class FrameRuntime:
 
     # -- membership and order -------------------------------------------------
 
-    async def _members(self, rule: str) -> tuple[list[str], str | None]:
+    async def _members(self, rule: str, *, toggle: str | None = None) -> tuple[list[str], str | None]:
         """Names matching ``rule`` in processed order, or an error text."""
 
         def _read():
@@ -1069,67 +1211,99 @@ class FrameRuntime:
 
         rows, order = await self.hass.async_add_executor_job(_read)
         favourites = await self._db(frame_store.favorites)
-        groups = parse_rule(rule, known_tags(item["tags"] for item in rows))
-        error = validate_groups(groups)
+        if toggle is not None:
+            favourites.symmetric_difference_update({toggle})
+        parsed = parse_rule(rule, known_tags(item["tags"] for item in rows))
+        error = validate_rule(parsed)
         if error:
             return [], error
+        pids = {item["name"]: picture_id(item["name"]) for item in rows}
+        if parsed.include_ids or parsed.exclude_ids:
+            _log_pid_collisions(self.entry.title, pids, parsed.include_ids | parsed.exclude_ids)
         matching = {
             item["name"]
             for item in rows
-            if row_matches(groups, _tags(item["tags"]), item["name"] in favourites)
+            if rule_matches(
+                parsed, _tags(item["tags"]), item["name"] in favourites, pids[item["name"]]
+            )
         }
         if not matching:
-            return [], ERROR_NO_MATCH.format(rule=rule)
+            return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
         return [name for name in order if name in matching], None
 
-    async def _apply_rule(self, rule: str, *, store: bool) -> str | None:
+    async def _apply_rule(self, rule: str | None, *, store: bool) -> str | None:
+        """Recompute the playlist from ``rule`` (``None``: the stored rule).
+
+        The frame's shared writer reads the current rule and membership,
+        commits the new playlist and publishes it before admitting another write.
+        """
+        try:
+            return await self._run_writer(self._commit_rule, rule, store)
+        except frame_store.StaleGeneration:
+            return ERROR_CLOSED
+        except sqlite3.Error as err:
+            return f"Cannot save the rotation rule: {err}"
+
+    async def _commit_rule(self, rule: str | None, store: bool) -> str | None:
+        if rule is None:
+            rule = self._rule
+            if not rule.strip():
+                return ERROR_EMPTY
         members, error = await self._members(rule)
         if error:
             return error
-        self._playlist = pl.recompute(self._playlist, members)
+        if self._closed:
+            return ERROR_CLOSED
+        playlist = pl.recompute(self._playlist, members)
+        await self._db(frame_store.commit_rule, self._generation, rule if store else None, playlist, store)
+        self._playlist = playlist
         if store:
             self._rule = rule
-            await self._db(frame_store.set_rule, rule)
-        await self._changed()
-        return None
-
-    async def set_rule(self, rule: str) -> str | None:
-        """Set the rotation rule; return the error text, or None when applied.
-
-        An applied rule supersedes a rule the v3 migration left waiting, so
-        that rule and its "apply the rule now" repair are dropped.
-        """
-        error = await self._apply_rule(rule, store=True)
-        if error is None:
-            await self._db(migration.clear_pending_rule)
             ir.async_delete_issue(
                 self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
             )
-        return error
+        self._announce()
+        return None
+
+    async def set_rule(self, rule: str) -> str | None:
+        """Set the rotation rule; return the error text, or None when applied."""
+        return await self._apply_rule(rule, store=True)
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""
-        state = await self._db(frame_store.toggle_favorite, name)
-        applied = False
-        if self._rule.strip():
-            applied = await self._apply_rule(self._rule, store=False) is None
-        if not applied:
-            # No playlist change announced it; the card index still follows.
-            self._notify()
-        return state
+        async def apply():
+            playlist = None
+            if self._rule.strip():
+                members, error = await self._members(self._rule, toggle=name)
+                if not error:
+                    playlist = pl.recompute(self._playlist, members)
+            if self._closed:
+                raise frame_store.StaleGeneration(ERROR_CLOSED)
+
+            def save(conn):
+                state = frame_store.toggle_favorite(conn, name)
+                if playlist is not None:
+                    frame_store.save_playlist(conn, playlist)
+                return state
+
+            state = await self._guarded(save)
+            if playlist is not None:
+                self._playlist = playlist
+                self._announce()
+            else:
+                self._notify()
+            return state
+
+        return await self._run_writer(apply)
 
     async def shuffle(self) -> None:
-        self._playlist = pl.shuffle(self._playlist, self._rng)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.shuffle, self._rng)
 
     async def move(self, name: str, index: int) -> None:
-        self._playlist = pl.move(self._playlist, name, index)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.move, name, index)
 
     async def play_next(self, name: str) -> None:
-        self._playlist = pl.play_next(self._playlist, name)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.play_next, name)
 
     async def move_to_end(self, name: str) -> None:
-        self._playlist = pl.move_to_end(self._playlist, name)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.move_to_end, name)

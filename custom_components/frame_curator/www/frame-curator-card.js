@@ -58,6 +58,10 @@ const LEGACY_CONFIG_KEYS = [
 ];
 
 const EMPTY_STATES = ["", "unknown", "unavailable", "none"];
+// saved_rotations.py NAME_MAX: a saved rotation's name, after trimming.
+const SAVED_NAME_MAX = 40;
+// A saved row's tooltip shows at most this much of its rule, then "…".
+const SAVED_TITLE_MAX = 200;
 // A failed load (config error or index error) retries on later hass updates
 // after these delays; the last one repeats.
 const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
@@ -83,11 +87,45 @@ const INTERVAL_PRESETS = [
   [1440, "24 h"],
 ];
 const FAV_WORDS = ["favorites", "favourites", "favorite", "favourite", "faves"];
+// rules.py's validation texts, word for word (the shared vectors check them).
+const ERROR_EMPTY = "The rotation rule is empty.";
+const ERROR_ONLY_EXCLUDES =
+  "The rotation rule only excludes pictures; add a + tag, favorites or an included picture.";
+const errorGroup = (n) => `Group ${n} needs at least one + tag or favorites.`;
+// A tag name with a picture ID in it ("tag#deadbeef") cannot be one term.
+const TAG_WITH_ID = /#[0-9a-fA-F]{8}/;
+const ERROR_TAG_HAS_ID =
+  "This tag's name contains a picture ID (# and 8 hex characters), so the builder can't write it as a tag. "
+  + "Set the rule with the frame_curator.set_rule action instead.";
+// An edit that would make neighbouring terms read differently (3.4.0).
+const ERROR_EDIT_JOINS =
+  "Can't make that change here: the terms around it would join into another hyphenated tag. "
+  + "Set the rule with the frame_curator.set_rule action instead.";
+// A picture exception term: "#" + exactly 8 hex digits (rules.py _PICTURE_ID).
+const PICTURE_ID = /^#([0-9a-fA-F]{8})$/;
+// 3.4.0 whitespace policy, the same as rules.py: around items and terms,
+// strip Unicode whitespace (Python's str.isspace set) and the zero-width
+// characters U+200B, U+200C, U+200D, U+2060 and U+FEFF; inside a tag name,
+// a run of whitespace is one space.
+const RULE_WS = "\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const RULE_ZW = "\\u200b\\u200c\\u200d\\u2060\\ufeff";
+const RULE_EDGE = new RegExp(`^[${RULE_WS}${RULE_ZW}]+|[${RULE_WS}${RULE_ZW}]+$`, "g");
+const RULE_EDGE_START = new RegExp(`^[${RULE_WS}${RULE_ZW}]+`);
+const RULE_EDGE_END = new RegExp(`[${RULE_WS}${RULE_ZW}]+$`);
+const RULE_WS_RUN = new RegExp(`[${RULE_WS}]+`, "g");
+const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
+// rules.py normalize_tag.
+const ruleTag = (text) => ruleTrim(text).replace(RULE_WS_RUN, " ").toLowerCase();
+const exceptionId = (term) => {
+  const match = PICTURE_ID.exec(ruleTrim(term));
+  return match ? match[1].toLowerCase() : null;
+};
 
 class FrameCuratorCard extends HTMLElement {
-  static ALL_VIEW = "all";
-  static FAV_VIEW = "fav";
-  // Not a possible tag name (tags never contain a NUL).
+  // The built-in views' keys are not possible tag names (tags never contain
+  // a NUL), so tags literally named "all" or "fav" open their own grids.
+  static ALL_VIEW = "\u0000all";
+  static FAV_VIEW = "\u0000fav";
   static ROTATION_VIEW = "\u0000rotation";
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
@@ -110,6 +148,9 @@ class FrameCuratorCard extends HTMLElement {
   // Header icons as SVG (Material Design Icons: cog, refresh) so both render
   // at one size; text glyphs differ per font. Constants, no user data.
   static ICON_SETTINGS = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>';
+  // 3.4.0 window Back and Forward (MDI arrow-left, arrow-right).
+  static ICON_BACK = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z"/></svg>';
+  static ICON_FORWARD = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z"/></svg>';
   static ICON_REFRESH = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></svg>';
 
   constructor() {
@@ -124,11 +165,24 @@ class FrameCuratorCard extends HTMLElement {
     this._frame = null;       // { entry_id, title, media_player } this card is pinned to
     this._entities = {};      // unique-ID suffix -> entity_id, plus library_sync
     this._entitiesFor = null; // entry_id the entities were resolved for
-    this._view = null;        // null | "all" | "fav" | ROTATION_VIEW | tag name
+    // 3.4.0: one window, and its view history. An entry is one of
+    // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
+    // or {kind: "builder"}. _view, _lightbox and _builder follow `cur`.
+    this._nav = { back: [], fwd: [], cur: null };
+    this._histGuard = false;  // a browser history entry catches its back button
+    this._backPending = false; // our own history.back() has not run yet
+    this._shownEntry = null;  // the entry the window's DOM shows
+    this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
+    // 3.4.0: the builder's draft is the rule text (`_items`, see _loadDraft);
+    // the groups and the picture exceptions (pids, no "#") are views of it.
+    this._items = null;
     this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
+    this._groupAt = [0];
     this._group = 0;
+    this._pidInc = new Set();
+    this._pidExc = new Set();
     this._retryStep = 0;
     this._retryAt = 0;
     this._builderLoaded = false;
@@ -155,6 +209,17 @@ class FrameCuratorCard extends HTMLElement {
     this._drag = null;        // { name } while a playlist tile is dragged
     this._cropEdit = null;    // { id, window } unsaved crop in the photo popup
     this._cropDrag = null;    // the crop window being dragged
+    // 3.4.0 saved rotations (one list per Home Assistant), in the builder.
+    this._saved = null;       // [{name, rule}] once fetched
+    this._savedError = "";
+    this._savedOk = "";
+    this._savedBusy = false;
+    this._savedLoad = null;   // the list request in flight
+    this._savedSeq = 0;       // the last saved-rotations request started
+    this._savedShown = 0;     // the request whose list _saved shows
+    // The in-card dialog: {kind: "save"|"overwrite"|"rename"|"delete",
+    // name, value, rule, error, busy}, or null.
+    this._savedDialog = null;
   }
 
   static getStubConfig() {
@@ -182,10 +247,14 @@ class FrameCuratorCard extends HTMLElement {
     this._entities = {};
     this._entitiesFor = null;
     this._index = null;
+    // Our history entry comes off if it is still on top (_releaseHistory).
+    this._nav = { back: [], fwd: [], cur: null };
+    this._releaseHistory();
     this._view = null;
     this._lightbox = null;
     this._builder = false;
     this._syncScrollLock();
+    this._syncWindowKeys();
     this._builderLoaded = false;
     this._lastRule = null;
     this._lastWrittenRule = null;
@@ -210,7 +279,11 @@ class FrameCuratorCard extends HTMLElement {
   connectedCallback() {
     this._detached = false;
     this._syncScrollLock();
-    this._syncLightboxKeys();
+    this._syncWindowKeys();
+    // Reattached with the window open: its history entry goes back up,
+    // unless the browser's Back already brought ours back on top (a second
+    // one would swallow the next Back): _syncHistory adopts it then.
+    this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
     if (!this._index && !this._loading) this._load();
@@ -229,7 +302,10 @@ class FrameCuratorCard extends HTMLElement {
   disconnectedCallback() {
     this._detached = true;
     this._syncScrollLock();
-    this._syncLightboxKeys();
+    // Removed with the window open: take our history entry off, so the
+    // next browser Back is not swallowed (only if it is still on top).
+    this._releaseHistory();
+    this._syncWindowKeys();
     this._syncObserver();
     this._syncCustomAction();
     clearTimeout(this._refreshTimer);
@@ -239,17 +315,26 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
+  // The rule an entity state stands for. 3.4.0: past 255 characters the
+  // state is shortened ("…") and the full_rule attribute holds the whole rule.
+  _entityRule(stateObj) {
+    const full = stateObj && stateObj.attributes ? stateObj.attributes.full_rule : undefined;
+    return typeof full === "string" ? full : stateObj.state;
+  }
+
   // An outside edit of the rule entity reloads the builder's selection and
   // the index; the first sighting and the card's own write do not.
   _followRule(hass) {
     const id = this._entities.rotation_rule;
-    const rule = id && hass ? hass.states[id] : null;
-    if (!rule || rule.state === this._lastRule) return;
+    const stateObj = id && hass ? hass.states[id] : null;
+    if (!stateObj) return;
+    const rule = this._entityRule(stateObj);
+    if (rule === this._lastRule) return;
     const firstRule = this._lastRule === null;
-    this._lastRule = rule.state;
-    if (rule.state === this._lastWrittenRule) return;
+    this._lastRule = rule;
+    if (rule === this._lastWrittenRule) return;
     this._builderLoaded = false;
-    if (!firstRule && !EMPTY_STATES.includes(rule.state)) this._scheduleRefresh();
+    if (!firstRule && !EMPTY_STATES.includes(rule)) this._scheduleRefresh();
     if (this._builder || this._lightbox) {
       this._ensureSelection();
       this._render();
@@ -317,11 +402,16 @@ class FrameCuratorCard extends HTMLElement {
 
   // A data change (index refresh, favourite, playlist move): patch the open
   // view in place when its shown tiles are the same ones in the same order;
-  // otherwise a full render. The card behind the overlay is rendered when
-  // the overlay closes.
+  // a picture repaints the window's contents (3.4.0); otherwise a full
+  // render. The card behind the overlay is rendered when the overlay closes.
   _update() {
     if (this._holdRender()) return;
-    if (this._view && !this._builder && !this._configError && !this._error && this._patchView()) return;
+    const clean = !this._builder && !this._configError && !this._error;
+    if (this._view && clean && this._patchView()) return;
+    if (this._lightbox && clean && this._windowNode()) {
+      this._paintWindow(true);
+      return;
+    }
     this._render();
   }
 
@@ -362,7 +452,6 @@ class FrameCuratorCard extends HTMLElement {
     if (count) count.textContent = this._countText();
     const end = root.querySelector(".panel.viewer .pageend");
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
-    if (this._lightbox) this._rerenderLightbox();
     this._applyTagFilter(); // 2.1.3
     return true;
   }
@@ -391,12 +480,14 @@ class FrameCuratorCard extends HTMLElement {
     return `${this._viewItems().length} artworks`;
   }
 
+  // The builder's current group (a read-only view of the draft text).
   _cur() {
-    if (!this._groups.length) {
-      this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
-      this._group = 0;
+    if (!this._items) {
+      this._items = [];
+      this._syncDraft();
     }
     if (this._group >= this._groups.length) this._group = this._groups.length - 1;
+    if (this._group < 0) this._group = 0;
     return this._groups[this._group];
   }
 
@@ -418,7 +509,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _cacheKey() {
-    return `frame_curator.index.v2:${this._frame ? this._frame.entry_id : ""}`;
+    // v3 (3.4.0): items carry `pid`; a 3.3.x index (v2) is never painted.
+    return `frame_curator.index.v3:${this._frame ? this._frame.entry_id : ""}`;
   }
 
   _readCache() {
@@ -429,6 +521,8 @@ class FrameCuratorCard extends HTMLElement {
       const data = JSON.parse(raw);
       if (!data || !Array.isArray(data.items) || !data.items.length) return null;
       if (!data.frame || data.frame.entry_id !== this._frame.entry_id) return null;
+      // An index from before picture IDs would paint chips as missing.
+      if (!data.items.every((item) => item && typeof item.pid === "string" && item.pid)) return null;
       return this._prepare(data);
     } catch (err) {
       return null;
@@ -487,6 +581,7 @@ class FrameCuratorCard extends HTMLElement {
         const cached = this._readCache();
         if (cached) {
           this._index = cached;
+          this._draftFollowsIndex();
           this._render();
         }
       }
@@ -638,6 +733,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _setIndex(data) {
     this._index = this._prepare(data);
+    this._draftFollowsIndex();
     this._writeCache(data);
     this._loadedAt = Date.now();
     this._error = null;
@@ -647,33 +743,40 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
+  // A new index can know new hyphenated tags: the draft's text is read again,
+  // so the preview counts what rules.py will select from the same text.
+  _draftFollowsIndex() {
+    if (this._items) this._syncDraft();
+  }
+
   _playlist() {
     return this._index && this._index.frame ? this._index.frame.playlist : [];
   }
 
   // The open view's items in display order: play order for Current rotation,
   // otherwise filtered, then sorted (2.1.0). Paging slices this whole list.
-  _viewItems() {
-    if (!this._index || !this._view) return [];
+  // `view` defaults to the open one; 3.4.0 also asks for a grid in the history.
+  _viewItems(view = this._view) {
+    if (!this._index || !view) return [];
     const items = this._index.items;
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
+    if (view === FrameCuratorCard.ROTATION_VIEW) {
       const byId = new Map(items.map((i) => [i.id, i]));
       return this._playlist().map((name) => byId.get(name)).filter(Boolean);
     }
     // Memoised on (index, view, sort, favourites): paging, the popup and
     // patches call this often (2.1.0). The list is shared: callers copy.
-    const sort = this._sortFor();
+    const sort = this._sortFor(view);
     const memo = this._memo;
-    if (memo && memo.index === this._index && memo.view === this._view
+    if (memo && memo.index === this._index && memo.view === view
         && memo.sort === sort && memo.fav === this._favRev) {
       return memo.list;
     }
     let list;
-    if (this._view === FrameCuratorCard.ALL_VIEW) list = items;
-    else if (this._view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
-    else list = items.filter((i) => i.tags.includes(this._view));
+    if (view === FrameCuratorCard.ALL_VIEW) list = items;
+    else if (view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
+    else list = items.filter((i) => i.tags.includes(view));
     list = this._sorted(list, sort);
-    this._memo = { index: this._index, view: this._view, sort, fav: this._favRev, list };
+    this._memo = { index: this._index, view, sort, fav: this._favRev, list };
     return list;
   }
 
@@ -893,50 +996,96 @@ class FrameCuratorCard extends HTMLElement {
   // following "-" pieces when the joined name is a known tag, taking the
   // longest known join ("black-and-white" even though "black-and" is not).
   _splitGroup(text) {
-    const source = this._index ? (this._index.tags || []).map((t) => t.tag) : [];
-    const known = new Set(source.map((t) => String(t).toLowerCase()));
+    return this._termSpans(text).map((term) => [term.op, term.text]);
+  }
+
+  // The index's tag names, lower-cased; one Set per index.
+  _knownTags() {
+    const index = this._index;
+    if (!this._knownMemo || this._knownMemo.index !== index) {
+      const source = index ? (index.tags || []).map((t) => t.tag) : [];
+      this._knownMemo = { index, known: new Set(source.map((t) => String(t).toLowerCase())) };
+    }
+    return this._knownMemo.known;
+  }
+
+  // _splitGroup with positions (3.4.0): each term's operator, trimmed text
+  // and its token's [start, end) in `text`, from its operator character
+  // (none for a leading term) to its last character. The builder deletes
+  // exactly these spans.
+  _termSpans(text) {
+    const source = String(text ?? "");
+    const known = this._knownTags();
     const pieces = [];
     let op = "+";
-    let word = "";
-    for (const char of String(text || "")) {
+    let opAt = -1;
+    let wordStart = 0;
+    const flush = (end) => {
+      const word = source.slice(wordStart, end);
+      const value = ruleTrim(word);
+      if (!value) return;
+      const lead = word.length - word.replace(RULE_EDGE_START, "").length;
+      const trail = word.length - word.replace(RULE_EDGE_END, "").length;
+      pieces.push({ op, text: value, start: opAt >= 0 ? opAt : wordStart + lead, end: end - trail });
+    };
+    for (let i = 0; i < source.length; i += 1) {
+      const char = source[i];
       if (char === "+" || char === "-") {
-        if (word.trim()) pieces.push([op, word.trim()]);
+        flush(i);
         op = char;
-        word = "";
-      } else {
-        word += char;
+        opAt = i;
+        wordStart = i + 1;
       }
     }
-    if (word.trim()) pieces.push([op, word.trim()]);
+    flush(source.length);
     const merged = [];
     let index = 0;
     while (index < pieces.length) {
-      let [currentOp, currentText] = pieces[index];
+      const first = pieces[index];
+      let currentText = first.text;
+      let end = first.end;
       let candidate = currentText;
       let cursor = index + 1;
       let nextIndex = cursor;
-      while (cursor < pieces.length && pieces[cursor][0] === "-") {
-        candidate = `${candidate}-${pieces[cursor][1]}`;
-        cursor += 1;
-        if (known.has(candidate.toLowerCase())) {
-          currentText = candidate;
-          nextIndex = cursor;
+      // Picture IDs never join, either way (3.4.0).
+      if (exceptionId(currentText) === null) {
+        while (cursor < pieces.length && pieces[cursor].op === "-"
+               && exceptionId(pieces[cursor].text) === null) {
+          candidate = `${candidate}-${pieces[cursor].text}`;
+          cursor += 1;
+          if (known.has(candidate.toLowerCase())) {
+            currentText = candidate;
+            end = pieces[cursor - 1].end;
+            nextIndex = cursor;
+          }
         }
       }
-      merged.push([currentOp, currentText]);
+      merged.push({ op: first.op, text: currentText, start: first.start, end });
       index = nextIndex;
     }
     return merged;
   }
 
+  // rules.py parse_rule: {groups, include, exclude}. Picture exceptions are
+  // rotation-level wherever they are written; an item of only exceptions is
+  // not a group.
   _parseRule(value) {
     const groups = [];
+    const include = new Set();
+    const exclude = new Set();
     for (const raw of String(value || "").split(",")) {
-      const text = raw.trim();
+      const text = ruleTrim(raw);
       if (!text) continue;
       const group = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
+      let hasTerms = false;
       for (const [op, term] of this._splitGroup(text)) {
-        const name = term.trim().toLowerCase().replace(/\s+/g, " ");
+        const pid = exceptionId(term);
+        if (pid !== null) {
+          (op === "-" ? exclude : include).add(pid);
+          continue;
+        }
+        hasTerms = true;
+        const name = ruleTag(term);
         if (FAV_WORDS.includes(name)) {
           if (op === "-") group.favExc = true; else group.fav = true;
         } else if (op === "-") {
@@ -945,9 +1094,54 @@ class FrameCuratorCard extends HTMLElement {
           group.inc.add(name);
         }
       }
+      if (!hasTerms) continue; // only exceptions: not a group
       groups.push(group);
     }
-    return groups;
+    return { groups, include, exclude };
+  }
+
+  // rules.py validate_rule: the error text, or null when the rule is usable.
+  _validateRule(parsed) {
+    const bad = parsed.groups.findIndex((group) => !group.inc.size && !group.fav);
+    if (bad !== -1) return errorGroup(bad + 1);
+    if (parsed.groups.length || parsed.include.size) return null;
+    if (parsed.exclude.size) return ERROR_ONLY_EXCLUDES;
+    return ERROR_EMPTY;
+  }
+
+  // rules.py rule_matches; `pid` is the item's picture ID (older indexes: none).
+  _ruleMatches(parsed, tags, fav, pid) {
+    const id = typeof pid === "string" ? pid.toLowerCase() : null;
+    if (id !== null && parsed.exclude.has(id)) return false;
+    if (id !== null && parsed.include.has(id)) return true;
+    return parsed.groups.some((group) => this._groupMatches(group, tags, fav));
+  }
+
+  _itemMatches(parsed, item) {
+    return this._ruleMatches(parsed, item.tags.map((t) => t.toLowerCase()), !!item.fav, item.pid);
+  }
+
+  // The builder's draft as a parsed rule. A draft whose groups are all empty
+  // has none (a rule of only pictures); otherwise every group counts.
+  _draft() {
+    const empty = (g) => !g.inc.size && !g.exc.size && !g.fav && !g.favExc;
+    const groups = this._groups.every(empty) ? [] : this._groups;
+    return { groups, include: this._pidInc, exclude: this._pidExc };
+  }
+
+  _draftError() {
+    return this._validateRule(this._draft());
+  }
+
+  // pid -> index item.
+  _pidItem(pid) {
+    if (!this._index) return null;
+    if (!this._pidMap || this._pidMap.index !== this._index) {
+      const map = new Map();
+      for (const item of this._index.items) if (item.pid) map.set(String(item.pid).toLowerCase(), item);
+      this._pidMap = { index: this._index, map };
+    }
+    return this._pidMap.map.get(pid) || null;
   }
 
   _ensureSelection() {
@@ -955,39 +1149,324 @@ class FrameCuratorCard extends HTMLElement {
     let value = "";
     const id = this._entities.rotation_rule;
     const state = id && this._hass ? this._hass.states[id] : null;
-    if (state && !EMPTY_STATES.includes(state.state)) {
-      value = state.state;
+    const rule = state ? this._entityRule(state) : "";
+    // full_rule is the stored rule itself: trusted as it is, even when the
+    // rule happens to end in "…". Only a bare state (an entity from before
+    // 3.4.0) that looks shortened is skipped: the index has the rule then.
+    const hasFull = !!state && typeof (state.attributes || {}).full_rule === "string";
+    const cut = !hasFull && rule.length >= 255 && rule.endsWith("…");
+    if (hasFull) {
+      // The stored rule, even "none", "unknown", "unavailable" or empty:
+      // those words are only sentinels in a bare entity state.
+      value = rule;
+    } else if (state && !EMPTY_STATES.includes(rule) && !cut) {
+      value = rule;
     } else if (this._index && this._index.frame) {
       value = this._index.frame.rule || "";
     }
-    const parsed = this._parseRule(value);
-    this._groups = parsed.length
-      ? parsed
-      : [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
-    if (this._group >= this._groups.length) this._group = 0;
+    this._loadDraft(value);
+  }
+
+  // ---- the builder's draft (3.4.0) ----
+  // The draft is the rule text as typed: its comma-separated items, each
+  // kept verbatim in `_items` ({text, slot}). An untouched draft goes back
+  // byte-for-byte. The tag + / − buttons, favorites and Include / Exclude
+  // edit only their own term: adding appends it (a picture as a new item at
+  // the end), removing deletes exactly its token. No reordering, no case or
+  // spacing changes. Every edit is checked by reading the text back; one
+  // that would make neighbouring terms join into another known tag ("art"
+  // and "-deco" into "art-deco") is refused in words. `_groups`, `_pidInc`
+  // and `_pidExc` are read-only views of the text, rebuilt after each edit.
+  // A `slot` item is a builder group with no terms yet (+ Group, Clear); it
+  // is left out of the text while blank.
+
+  // The builder's draft from a rule's text.
+  _loadDraft(value) {
+    this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
+    this._group = 0;
+    this._syncDraft();
     this._builderLoaded = true;
   }
 
-  _openBuilder() {
-    this._applyOk = "";
-    this._applyError = "";
+  _draftText(items = this._items) {
+    return (items || []).filter((item) => !(item.slot && !ruleTrim(item.text))).map((item) => item.text).join(",");
+  }
+
+  _isGroupItem(item) {
+    return item.slot || this._parseRule(item.text).groups.length > 0;
+  }
+
+  // {groups, include, exclude} of a list of items, groups in builder order
+  // (slots included, as empty groups).
+  _modelOf(items) {
+    const empty = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
+    const groups = [];
+    const at = [];
+    items.forEach((item, i) => {
+      if (!this._isGroupItem(item)) return;
+      groups.push(this._parseRule(item.text).groups[0] || empty());
+      at.push(i);
+    });
+    const all = this._parseRule(this._draftText(items));
+    return { groups, at, include: all.include, exclude: all.exclude };
+  }
+
+  // Rebuild the read-only views; there is always at least one group.
+  _syncDraft() {
+    if (!this._items) this._items = [];
+    let model = this._modelOf(this._items);
+    if (!model.groups.length) {
+      // Only a genuinely empty draft ("") lends its one item to the group, so
+      // the first edit writes "sea", not ",sea". Any other text, blank comma
+      // items included, stays byte-for-byte; the group is a new item.
+      const only = this._items.length === 1 ? this._items[0] : null;
+      if (only && only.text === "") only.slot = true; else this._items.push({ text: "", slot: true });
+      model = this._modelOf(this._items);
+    }
+    this._groups = model.groups;
+    this._groupAt = model.at;
+    this._pidInc = model.include;
+    this._pidExc = model.exclude;
+    if (this._group >= this._groups.length) this._group = this._groups.length - 1;
+    if (this._group < 0) this._group = 0;
+  }
+
+  static _modelKey(model) {
+    const sorted = (set) => [...set].sort().join("\u0001");
+    return [
+      model.groups.map((g) => `${sorted(g.inc)}|${sorted(g.exc)}|${g.fav}|${g.favExc}`).join("\u0002"),
+      sorted(model.include),
+      sorted(model.exclude),
+    ].join("\u0003");
+  }
+
+  // Take `items` when they read back as `expected`; otherwise keep the draft
+  // and say why. True when taken.
+  _takeEdit(items, expected) {
+    if (FrameCuratorCard._modelKey(this._modelOf(items)) !== FrameCuratorCard._modelKey(expected)) {
+      this._applyError = ERROR_EDIT_JOINS;
+      return false;
+    }
+    this._items = items;
+    this._syncDraft();
+    return true;
+  }
+
+  // `text` without the given token spans.
+  static _cut(text, spans) {
+    let out = text;
+    for (const span of [...spans].sort((a, b) => b.start - a.start)) {
+      out = out.slice(0, span.start) + out.slice(span.end);
+    }
+    return out;
+  }
+
+  // `text` with one more term at its end (before trailing blanks). A blank
+  // item gets the bare term, after a space unless it is the first item.
+  static _append(text, op, word, first) {
+    const trail = (text.match(RULE_EDGE_END) || [""])[0];
+    const body = text.slice(0, text.length - trail.length);
+    if (!ruleTrim(body)) return `${body || (first ? "" : " ")}${op === "+" ? "" : "-"}${word}${trail}`;
+    return `${body}${op}${word}${trail}`;
+  }
+
+  // `text` with one more term at its start: the fallback when appending
+  // would join; the old first term gets an explicit "+" if it had none.
+  static _prepend(text, op, word) {
+    const lead = (text.match(RULE_EDGE_START) || [""])[0];
+    const rest = text.slice(lead.length);
+    const glue = rest.startsWith("+") || rest.startsWith("-") ? "" : "+";
+    return `${lead}${op === "+" ? "" : "-"}${word}${glue}${rest}`;
+  }
+
+  static _cloneModel(model) {
+    return {
+      groups: model.groups.map((g) => ({ inc: new Set(g.inc), exc: new Set(g.exc), fav: g.fav, favExc: g.favExc })),
+      include: new Set(model.include),
+      exclude: new Set(model.exclude),
+    };
+  }
+
+  _currentModel() {
+    return { groups: this._groups, include: this._pidInc, exclude: this._pidExc };
+  }
+
+  // `text` without `spans`, as candidates in order: the plain cut first.
+  // When the cut makes the terms around a removed token join into a known
+  // tag ("art+#ffffffff-deco" -> "art-deco"), the -term that followed it
+  // moves to the start of the group ("-deco+art"), then the whole run of
+  // -terms after it; the caller takes the first that reads back right.
+  // This, and the same move for an append, is the only reordering.
+  _cutCandidates(text, spans) {
+    const out = [FrameCuratorCard._cut(text, spans)];
+    const removed = new Set(spans.map((span) => span.start));
+    const terms = this._termSpans(text);
+    for (const span of spans) {
+      const after = terms.filter((t) => t.start >= span.end && !removed.has(t.start));
+      if (!after.length || after[0].op !== "-") continue;
+      const run = [];
+      for (const term of after) {
+        if (term.op !== "-") break;
+        run.push(term);
+      }
+      for (const moved of [run.slice(0, 1), run]) {
+        const rest = FrameCuratorCard._cut(text, [...spans, ...moved]);
+        const lead = (rest.match(RULE_EDGE_START) || [""])[0];
+        const body = rest.slice(lead.length);
+        const glue = ruleTrim(body) && !body.startsWith("+") && !body.startsWith("-") ? "+" : "";
+        out.push(`${lead}${moved.map((t) => text.slice(t.start, t.end)).join("")}${glue}${body}`);
+      }
+    }
+    return out;
+  }
+
+  // The group part of an item's text, as a key (pictures left out).
+  _groupKeyOf(text) {
+    return FrameCuratorCard._modelKey({ groups: this._parseRule(text).groups, include: new Set(), exclude: new Set() });
+  }
+
+  // The tag + / − and favorites + / − of the current group: toggle that
+  // term, dropping its opposite (as before 3.4.0's text draft).
+  _editTerm(kind, name, mode) {
     this._ensureSelection();
-    this._builder = true;
-    this._render();
+    // A tag whose name holds a picture ID cannot be written as one term: the
+    // ID would read as an exception. Refused before any edit.
+    if (kind === "tag" && TAG_WITH_ID.test(String(name))) {
+      this._applyError = ERROR_TAG_HAS_ID;
+      return false;
+    }
+    this._cur();
+    const at = this._groupAt[this._group];
+    const item = this._items[at];
+    const group = this._groups[this._group];
+    const want = mode === "inc" ? "+" : "-";
+    const isFav = (term) => FAV_WORDS.includes(ruleTag(term.text));
+    const matches = (term, op) => exceptionId(term.text) === null && term.op === op
+      && (kind === "fav" ? isFav(term) : !isFav(term) && ruleTag(term.text) === name);
+    const has = kind === "fav"
+      ? (mode === "inc" ? group.fav : group.favExc)
+      : (mode === "inc" ? group.inc : group.exc).has(name);
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    const target = expected.groups[this._group];
+    if (kind === "fav") {
+      target[mode === "inc" ? "fav" : "favExc"] = !has;
+      if (!has) target[mode === "inc" ? "favExc" : "fav"] = false;
+    } else {
+      const [mine, other] = mode === "inc" ? [target.inc, target.exc] : [target.exc, target.inc];
+      other.delete(name);
+      if (has) mine.delete(name); else mine.add(name);
+    }
+    const terms = this._termSpans(item.text);
+    const word = kind === "fav" ? "favorites" : name;
+    const items = this._items.map((x) => ({ ...x }));
+    const edited = items[at];
+    edited.slot = true; // still a group while it has no terms left
+    const fits = () => FrameCuratorCard._modelKey(this._modelOf(items)) === FrameCuratorCard._modelKey(expected);
+    // Removing a tag takes the tag out of the group (both signs, as the
+    // pre-3.4 builder did); removing favorites takes only its own sign.
+    // Adding drops the opposite sign first.
+    const opposite = want === "+" ? "-" : "+";
+    const removing = terms.filter((t) => (has
+      ? matches(t, want) || (kind === "tag" && matches(t, opposite))
+      : matches(t, opposite)));
+    const first = !ruleTrim(this._draftText(items.slice(0, at)));
+    for (const kept of this._cutCandidates(item.text, removing)) {
+      const tries = has
+        ? [kept]
+        : [FrameCuratorCard._append(kept, want, word, first), FrameCuratorCard._prepend(kept, want, word)];
+      for (const text of tries) {
+        edited.text = text;
+        if (fits()) return this._takeEdit(items, expected);
+      }
+    }
+    edited.text = item.text;
+    return this._takeEdit(items, expected); // refused, in words
   }
 
-  _groupText(group) {
-    const parts = [...group.inc];
-    if (group.fav) parts.push("favorites");
-    let text = parts.join("+");
-    text += [...group.exc].map((t) => `-${t}`).join("");
-    if (group.favExc) text += "-favorites";
-    return text;
+  // Include / Exclude of a picture: a rotation-level term. Removing deletes
+  // its tokens wherever they are; adding appends a new item at the end.
+  _editPid(pid, mode) {
+    this._ensureSelection();
+    const id = String(pid).toLowerCase();
+    const want = mode === "inc" ? "+" : "-";
+    const has = (mode === "inc" ? this._pidInc : this._pidExc).has(id);
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    const mine = mode === "inc" ? expected.include : expected.exclude;
+    if (has) mine.delete(id); else mine.add(id);
+    // Each button touches only its own sign (Astra round 3 ruling): Include
+    // off removes +#id only, so an exclusion written next to it stays and
+    // still wins; Include on keeps an existing -#id (the card warns).
+    const drop = (op) => has && op === want;
+    let items = this._items.map((item) => {
+      const spans = this._termSpans(item.text).filter((t) => drop(t.op) && exceptionId(t.text) === id);
+      if (!spans.length) return { ...item };
+      // The group's own terms must read the same without the picture.
+      const key = this._groupKeyOf(item.text);
+      const candidates = this._cutCandidates(item.text, spans);
+      const text = candidates.find((c) => this._groupKeyOf(c) === key) ?? candidates[0];
+      return { text, slot: item.slot || this._isGroupItem(item) };
+    });
+    // An item left blank by the removal goes, with its comma.
+    items = items.filter((item, i) => item.slot || ruleTrim(item.text) || !ruleTrim(this._items[i].text));
+    if (!has) {
+      const first = !ruleTrim(this._draftText(items));
+      items.push({ text: `${first ? "" : " "}${want}#${id}`, slot: false });
+    }
+    return this._takeEdit(items, expected);
   }
 
+  // Clear: the current group loses its terms (its pictures stay).
+  _clearGroup() {
+    this._ensureSelection();
+    this._cur();
+    const at = this._groupAt[this._group];
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    expected.groups[this._group] = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
+    const items = this._items.map((x) => ({ ...x }));
+    const text = items[at].text;
+    items[at] = {
+      text: FrameCuratorCard._cut(text, this._termSpans(text).filter((t) => exceptionId(t.text) === null)),
+      slot: true,
+    };
+    return this._takeEdit(items, expected);
+  }
+
+  _addGroup() {
+    this._ensureSelection();
+    this._items = [...this._items, { text: "", slot: true }];
+    this._syncDraft();
+    this._group = this._groups.length - 1;
+  }
+
+  // × Group: the group goes; pictures written inside it stay.
+  _delGroup() {
+    this._ensureSelection();
+    if (this._groups.length < 2) return false;
+    const at = this._groupAt[this._group];
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    expected.groups.splice(this._group, 1);
+    const text = this._items[at].text;
+    const pids = this._termSpans(text).filter((t) => exceptionId(t.text) !== null)
+      .map((t) => text.slice(t.start, t.end)).join("");
+    const items = this._items.map((x) => ({ ...x }));
+    if (ruleTrim(pids)) items[at] = { text: `${at > 0 ? " " : ""}${pids}`, slot: false };
+    else items.splice(at, 1);
+    const before = this._group;
+    const taken = this._takeEdit(items, expected);
+    if (taken) this._group = Math.max(0, before - 1);
+    return taken;
+  }
+
+  _openBuilder() {
+    this._ensureSelection();
+    this._go({ kind: "builder" });
+  }
+
+  // The draft's text: exactly as loaded, plus the edits made since.
   _ruleText() {
-    const parts = this._groups.map((g) => this._groupText(g)).filter(Boolean);
-    return parts.length ? parts.join(", ") : "none yet";
+    if (!this._items) return "none yet";
+    const text = this._draftText();
+    return ruleTrim(text) ? text : "none yet";
   }
 
   _groupMatches(group, tags, fav) {
@@ -998,14 +1477,14 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
+  // The draft's rotation size: its usable groups and its picture exceptions
+  // (a group still being built is left out, as before).
   _previewCount() {
     if (!this._index) return 0;
-    const groups = this._groups.filter((group) => group.inc.size || group.fav);
-    if (!groups.length) return 0;
-    return this._index.items.filter((item) => {
-      const tags = item.tags.map((t) => t.toLowerCase());
-      return groups.some((group) => this._groupMatches(group, tags, !!item.fav));
-    }).length;
+    const draft = this._draft();
+    const parsed = { ...draft, groups: draft.groups.filter((group) => group.inc.size || group.fav) };
+    if (!parsed.groups.length && !parsed.include.size) return 0;
+    return this._index.items.filter((item) => this._itemMatches(parsed, item)).length;
   }
 
   _groupLabel(group, index) {
@@ -1023,7 +1502,28 @@ class FrameCuratorCard extends HTMLElement {
     const tail = count === 0
       ? `<span class="warn">no matches</span>`
       : `<span class="c">${count} photos</span>`;
-    return `<div class="ruleline"><span class="rl-label">Current Rotation Tags:</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>`;
+    return `<div class="ruleline"><span class="rl-label">Current Rotation Tags:</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>${this._exceptionRowsHtml()}`;
+  }
+
+  // 3.4.0: the draft's Included and Excluded pictures as #id chips. A chip
+  // opens its picture; a pid not in the index is shown as missing.
+  _exceptionRowsHtml() {
+    const chip = (pid) => {
+      const item = this._pidItem(pid);
+      const id = this._esc(pid);
+      if (!item) return `<span class="pidchip missing" title="No longer in the library">#${id}</span>`;
+      const thumb = item.thumb ? `<img src="${this._esc(item.thumb)}" alt="" loading="lazy">` : "";
+      return `<button class="pidchip" data-act="open-pid" data-pid="${id}" title="${this._esc(item.name || item.id)}">${thumb}#${id}</button>`;
+    };
+    const row = (kind, label, pids) => (pids.length
+      ? `<div class="exrow ${kind}"><span class="rl-label">${label}:</span> ${pids.map(chip).join("")}</div>`
+      : "");
+    const inc = [...this._pidInc].sort();
+    const exc = [...this._pidExc].sort();
+    const both = inc.filter((pid) => this._pidExc.has(pid))
+      .map((pid) => `<div class="warn exboth" style="margin:4px 0">#${this._esc(pid)} is both included and excluded; the exclusion wins.</div>`)
+      .join("");
+    return `${row("inc", "Included", inc)}${row("exc", "Excluded", exc)}${both}`;
   }
 
   // Sets the pinned frame's rule through set_rule; its response drives the
@@ -1031,18 +1531,15 @@ class FrameCuratorCard extends HTMLElement {
   async _applyBuilder() {
     this._applyError = "";
     this._applyOk = "";
-    const bad = this._groups.findIndex((group) => !group.inc.size && !group.fav);
-    if (bad !== -1) {
-      this._applyError = `Group ${bad + 1} needs at least one + tag or favorites.`;
+    // rules.py's validation (3.4.0: a rule of only included pictures is fine).
+    const invalid = this._draftError();
+    if (invalid) {
+      this._applyError = invalid;
       this._render();
       return;
     }
+    // 3.4.0: no length limit; set_rule stores the whole rule.
     const rule = this._ruleText();
-    if (rule.length > 255) {
-      this._applyError = "The rule is longer than 255 characters";
-      this._render();
-      return;
-    }
     if (!this._hass || !this._frame) {
       this._applyError = "Not connected to Home Assistant";
       this._render();
@@ -1075,13 +1572,333 @@ class FrameCuratorCard extends HTMLElement {
       this._flasher(error, 4000);
       return;
     }
-    this._builder = false;
+    // A successful Apply leaves the builder (Back; it was the first view, so
+    // the window closes). Applied from a picture, the picture stays.
+    if (this._nav.cur && this._nav.cur.kind === "builder") this._backOrClose();
+    else this._builder = false;
     this._builderLoaded = false;
     await this._load();
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._render();
     this._flasher(this._applyOk, 4000);
+  }
+
+  // ---- saved rotations (3.4.0) ----
+  // One named list of rules per Home Assistant, shared by its frames, over
+  // the frame_curator/saved_rotations/* websocket commands. Switch to sets
+  // the frame's rule through set_rule, as Apply does. Names are entered in
+  // an in-card dialog (_savedDialog), never window.prompt or confirm.
+
+  _savedWs(op, data = {}) {
+    return this._hass.callWS({ type: `${DOMAIN}/saved_rotations/${op}`, ...data });
+  }
+
+  // The websocket error codes, in words.
+  _savedErrorText(err) {
+    const code = err && typeof err === "object" ? err.code : null;
+    if (code === "name_invalid") return `A name needs 1 to ${SAVED_NAME_MAX} characters.`;
+    if (code === "name_exists") return "Another saved rotation is already called that.";
+    if (code === "not_found") return "That saved rotation no longer exists; the list has been reloaded.";
+    if (code === "not_loaded") return "The Art Library is not ready yet. Try again in a moment.";
+    if (code === "unknown_command") return "This Home Assistant has no saved rotations yet: update Frame Curator.";
+    if (code === "write_failed") {
+      return "Couldn't save the change to Home Assistant's storage, so nothing was changed. "
+        + "Try again; if it keeps failing, check the Home Assistant log.";
+    }
+    return this._errorText(err);
+  }
+
+  // Fetch the list (each time the builder opens: another frame may have
+  // changed it). One request at a time.
+  _loadSaved() {
+    if (!this._hass || this._savedLoad) return this._savedLoad;
+    const seq = this._savedRequest();
+    this._savedLoad = (async () => {
+      try {
+        const list = await this._savedWs("list");
+        // A message already shown (the not_found that asked for this
+        // reload) stays.
+        this._takeSaved(seq, Array.isArray(list) ? list : []);
+      } catch (err) {
+        this._savedError = this._savedErrorText(err);
+      } finally {
+        this._savedLoad = null;
+      }
+      if (this._builder) this._render();
+    })();
+    return this._savedLoad;
+  }
+
+  // Every list, save, rename and delete request gets the next number when it
+  // starts; a reply only replaces the list when it started after the one
+  // shown, so a list that left before a save cannot undo the save's reply.
+  _savedRequest() {
+    this._savedSeq = (this._savedSeq || 0) + 1;
+    return this._savedSeq;
+  }
+
+  _takeSaved(seq, list) {
+    if (seq <= (this._savedShown || 0)) return;
+    this._savedShown = seq;
+    this._saved = list;
+  }
+
+  _savedNotes() {
+    this._savedError = "";
+    this._savedOk = "";
+  }
+
+  // Rename and Delete are disabled while a Switch to runs.
+  _openSavedDialog(dialog) {
+    if (this._savedBusy && (dialog.kind === "rename" || dialog.kind === "delete")) return;
+    this._savedNotes();
+    this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, ...dialog };
+    // The name field, or the confirmation's primary button, takes the focus,
+    // so Enter confirms and Escape cancels from the keyboard.
+    this._savedFocus = true;
+    this._render();
+  }
+
+  _cancelSavedDialog() {
+    if (!this._savedDialog) return false;
+    this._savedDialog = null;
+    this._render();
+    return true;
+  }
+
+  // Save current as…: the draft shown as the current rotation.
+  _startSave() {
+    this._ensureSelection();
+    const invalid = this._draftError();
+    if (invalid) {
+      this._savedDialog = null;
+      this._savedNotes();
+      this._savedError = `Nothing to save: ${invalid}`;
+      this._render();
+      return;
+    }
+    this._openSavedDialog({ kind: "save", rule: this._ruleText() });
+  }
+
+  // The dialog's OK: Save, Replace, Rename or Delete.
+  async _confirmSaved() {
+    const dialog = this._savedDialog;
+    if (!dialog || dialog.busy || !this._hass) return;
+    let request;
+    if (dialog.kind === "save" || dialog.kind === "rename") {
+      const name = String(dialog.value || "").trim();
+      if (name.length < 1 || name.length > SAVED_NAME_MAX) {
+        dialog.error = this._savedErrorText({ code: "name_invalid" });
+        this._render();
+        return;
+      }
+      request = dialog.kind === "save"
+        ? ["save", { name, rule: dialog.rule, overwrite: false }]
+        : ["rename", { name: dialog.name, new_name: name }];
+      dialog.name = dialog.kind === "save" ? name : dialog.name;
+    } else if (dialog.kind === "overwrite") {
+      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true }];
+    } else {
+      request = ["delete", { name: dialog.name }];
+    }
+    dialog.busy = true;
+    dialog.error = "";
+    this._render();
+    const seq = this._savedRequest();
+    let list;
+    try {
+      list = await this._savedWs(...request);
+    } catch (err) {
+      if (this._savedDialog !== dialog) return;
+      dialog.busy = false;
+      const code = err && err.code;
+      if (dialog.kind === "save" && code === "name_exists") {
+        // Ask before overwriting.
+        this._savedDialog = { ...dialog, kind: "overwrite", error: "" };
+        this._savedFocus = true;
+      } else if ((dialog.kind === "save" || dialog.kind === "rename")
+          && (code === "name_exists" || code === "name_invalid")) {
+        dialog.error = this._savedErrorText(err);
+      } else {
+        this._savedDialog = null;
+        this._savedError = this._savedErrorText(err);
+        if (code === "not_found") this._loadSaved();
+      }
+      this._render();
+      return;
+    }
+    if (this._savedDialog === dialog) this._savedDialog = null;
+    if (Array.isArray(list)) this._takeSaved(seq, list);
+    const done = {
+      save: `Saved as ${dialog.name}`,
+      overwrite: `Replaced ${dialog.name}`,
+      rename: `Renamed to ${request[1].new_name}`,
+      delete: `Deleted ${dialog.name}`,
+    }[dialog.kind];
+    this._savedOk = done;
+    this._render();
+  }
+
+  // Switch to: the frame's rule becomes the saved rule, byte for byte.
+  async _switchSaved(name) {
+    const item = (this._saved || []).find((x) => x.name === name);
+    if (!item || this._savedBusy) return;
+    this._savedDialog = null;
+    this._savedNotes();
+    if (!this._hass || !this._frame) {
+      this._savedError = "Not connected to Home Assistant";
+      this._render();
+      return;
+    }
+    this._savedBusy = true;
+    this._render();
+    const previousWritten = this._lastWrittenRule;
+    this._lastWrittenRule = item.rule;
+    let error = null;
+    let count = null;
+    try {
+      const result = await this._hass.callService(
+        DOMAIN, "set_rule", { rule: item.rule }, { entity_id: this._frameEntity() }, false, true);
+      const response = result && result.response ? result.response : null;
+      if (response && response.error) error = String(response.error);
+      else if (response && Number.isFinite(response.count)) count = response.count;
+    } catch (err) {
+      error = this._errorText(err);
+    }
+    if (error) {
+      this._lastWrittenRule = previousWritten;
+      this._savedBusy = false;
+      this._savedError = error;
+      this._render();
+      this._flasher(error, 4000);
+      return;
+    }
+    // The builder shows the new rule at once (the rule entity follows later;
+    // _lastWrittenRule keeps _followRule from reloading the draft).
+    this._loadDraft(item.rule);
+    this._builderLoaded = true;
+    await this._load();
+    this._savedBusy = false;
+    this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
+    this._render();
+    this._flasher(this._savedOk, 4000);
+  }
+
+  _onSavedInput(event) {
+    const field = event && event.target;
+    if (!field || !field.classList || !field.classList.contains("saved-name") || !this._savedDialog) return;
+    this._savedDialog.value = String(field.value ?? "");
+  }
+
+  // Keys in the dialog: Enter confirms in the name field, Escape cancels
+  // (handled here, so the window's Escape does not go Back).
+  _onSavedKey(event) {
+    if (!this._savedDialog || !event) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this._cancelSavedDialog();
+      return;
+    }
+    const field = event.target;
+    if (event.key === "Enter" && field && field.classList && field.classList.contains("saved-name")) {
+      event.preventDefault();
+      this._confirmSaved();
+    }
+  }
+
+  _savedDialogHtml() {
+    const d = this._savedDialog;
+    if (!d) return "";
+    const name = this._esc(d.name);
+    const off = d.busy ? " disabled" : "";
+    let body;
+    let ok;
+    if (d.kind === "save" || d.kind === "rename") {
+      const label = d.kind === "save" ? "Save the current rotation as" : `Rename “${name}” to`;
+      body = `<label class="sd-label">${label}
+          <input class="saved-name" type="text" maxlength="${SAVED_NAME_MAX}" value="${this._esc(d.value)}" placeholder="Name" aria-label="Name"${off}>
+        </label>`;
+      ok = d.kind === "save" ? "Save" : "Rename";
+    } else if (d.kind === "overwrite") {
+      body = `<div>A saved rotation is already called “${name}”. Replace it with the current rotation?</div>`;
+      ok = "Replace";
+    } else {
+      body = `<div>Delete the saved rotation “${name}”?</div>`;
+      ok = "Delete";
+    }
+    return `<div class="sdialog" role="dialog" aria-label="${ok}">
+        ${body}
+        ${d.error ? `<div class="warn">${this._esc(d.error)}</div>` : ""}
+        <div class="row">
+          <button class="pill" data-act="saved-ok"${off}>${ok}</button>
+          <button class="pill" data-act="saved-cancel">Cancel</button>
+        </div>
+      </div>`;
+  }
+
+  // A rule cut to `max` characters plus "…" (a saved row's tooltip).
+  _shortRule(rule, max) {
+    const text = String(rule ?? "");
+    return text.length > max ? `${text.slice(0, max)}…` : text;
+  }
+
+  _savedHtml() {
+    const list = this._saved || [];
+    const off = this._savedBusy ? " disabled" : "";
+    const rows = list.map((item) => {
+      const name = this._esc(item.name);
+      return `<div class="srow">
+          <span class="sname" title="${this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX))}">${name}</span>
+          <button class="pill small" data-act="saved-switch" data-name="${name}"${off}>Switch to</button>
+          <button class="pill small" data-act="saved-rename" data-name="${name}"${off}>Rename</button>
+          <button class="pill small" data-act="saved-delete" data-name="${name}"${off}>Delete</button>
+        </div>`;
+    }).join("");
+    const empty = this._saved === null
+      ? (this._savedError ? "" : `<div class="muted">Loading…</div>`)
+      : `<div class="muted">No saved rotations yet.</div>`;
+    return `<div class="saved">
+        <div class="saved-head"><span class="rl-label">Saved rotations</span>
+          <button class="pill small" data-act="saved-save">Save current as…</button></div>
+        ${this._savedDialogHtml()}
+        ${this._savedError ? `<div class="warn">${this._esc(this._savedError)}</div>` : ""}
+        ${!this._savedError && this._savedOk ? `<div class="ok">${this._esc(this._savedOk)}</div>` : ""}
+        ${rows || empty}
+      </div><!-- /saved -->`;
+  }
+
+  // After a render: the dialog's name field keeps (or, just opened, gets)
+  // the focus and caret; a confirmation (Delete, Replace) keeps or gets it
+  // on its primary button.
+  _savedFieldFocus() {
+    const active = this.shadowRoot ? this.shadowRoot.activeElement : null;
+    if (active && active.dataset && active.dataset.act === "saved-ok") return { ok: true };
+    if (!active || !active.classList || !active.classList.contains("saved-name")) return null;
+    return { start: active.selectionStart, end: active.selectionEnd };
+  }
+
+  _restoreSavedFocus(caret) {
+    const fresh = this._savedFocus;
+    this._savedFocus = false;
+    if (!caret && !fresh) return;
+    const input = this.shadowRoot.querySelector(".saved-name");
+    if (!input) {
+      const ok = this.shadowRoot.querySelector('.sdialog button[data-act="saved-ok"]');
+      if (ok && typeof ok.focus === "function") ok.focus({ preventScroll: true });
+      return;
+    }
+    if (caret && caret.ok) caret = null;
+    if (typeof input.focus !== "function") return;
+    input.focus({ preventScroll: true });
+    if (typeof input.setSelectionRange !== "function") return;
+    const end = String(input.value || "").length;
+    try {
+      if (caret && caret.start != null) input.setSelectionRange(caret.start, caret.end ?? caret.start);
+      else input.setSelectionRange(0, end);
+    } catch (err) {
+      /* a type without a caret */
+    }
   }
 
   // ---- ⚙ panel: the pinned frame's settings entities ----
@@ -1286,7 +2103,15 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _playlistPanel() {
+  // The window's contents for a grid view (3.4.0: inside the one window).
+  _gridHtml() {
+    if (this._view !== FrameCuratorCard.ROTATION_VIEW) {
+      const items = this._viewItems();
+      return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
+          ${this._sortHtml()}
+          <span class="muted count">${items.length} artworks</span>`)}
+        <div class="scroll">${this._grid(items, this._visible)}</div>`;
+    }
     const playlist = this._playlist();
     const frame = this._index && this._index.frame ? this._index.frame : {};
     const byId = new Map((this._index ? this._index.items : []).map((i) => [i.id, i]));
@@ -1302,19 +2127,12 @@ class FrameCuratorCard extends HTMLElement {
         ${this._pageEndHtml(shown.length, playlist.length)}
         <div class="muted pad-s">Drag a tile, or its ⠿ handle on touch, to reorder.</div>`
       : `<div class="muted pad">Nothing here yet.</div>`;
-    return `<div class="overlay${this._lightbox ? " behind" : ""}" data-panel="viewer">
-      <div class="panel viewer">
-        <div class="panel-head">
-          <strong>${this._esc(this._viewTitle())}</strong>
+    return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
           <span class="muted count">${this._esc(this._countText())}</span>
           <button class="pill small" data-act="pl-previous" title="Previous">⏮ Previous</button>
           <button class="pill small" data-act="pl-next" title="Next">Next ⏭</button>
-          <button class="pill small" data-act="pl-shuffle" title="Shuffle, keeping the current item first">⤮ Shuffle</button>
-          <button class="close" data-act="close-panel" title="Close">✕</button>
-        </div>
-        <div class="scroll">${body}</div>
-      </div>
-    </div>`;
+          <button class="pill small" data-act="pl-shuffle" title="Shuffle, keeping the current item first">⤮ Shuffle</button>`)}
+        <div class="scroll">${body}</div>`;
   }
 
   _dragTile(event) {
@@ -1495,15 +2313,30 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  // The popup stepped to `id`: load the pages up to it, so the grid behind
-  // the popup holds every item the popup has reached.
+  // The popup stepped to `id`: load the pages up to it, so the grid holds
+  // every item the popup has reached. 3.4.0: the picture replaced the grid
+  // in the window, so the grid it came from (the entry Back returns to)
+  // gets the larger loaded count instead.
   _ensureLoaded(id) {
-    if (!this._view || !this._index) return;
-    const pos = this._view === FrameCuratorCard.ROTATION_VIEW
-      ? this._playlist().indexOf(id)
-      : this._viewItems().findIndex((item) => item.id === id);
-    let guard = 0;
-    while (pos >= this._visible && guard < 1000 && this._loadNextPage()) guard += 1;
+    if (!this._index) return;
+    if (this._view) {
+      const pos = this._view === FrameCuratorCard.ROTATION_VIEW
+        ? this._playlist().indexOf(id)
+        : this._viewItems().findIndex((item) => item.id === id);
+      let guard = 0;
+      while (pos >= this._visible && guard < 1000 && this._loadNextPage()) guard += 1;
+      return;
+    }
+    const below = this._nav.back[this._nav.back.length - 1];
+    if (!below || below.kind !== "grid") return;
+    const list = below.view === FrameCuratorCard.ROTATION_VIEW
+      ? this._playlist()
+      : this._viewItems(below.view).map((item) => item.id);
+    const pos = list.indexOf(id);
+    const page = this._config.page_size;
+    let visible = below.visible;
+    while (pos >= visible && visible < list.length) visible = Math.min(list.length, visible + page);
+    below.visible = visible;
   }
 
   // After every full render: a new observer on the new sentinel, rooted at
@@ -1617,15 +2450,11 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     this._syncScrollLock();
-    this._syncLightboxKeys();
+    this._syncWindowKeys();
     if (this._holdRender()) return;
     const filterFocus = this._tagFilterFocus();
-    const prevView = this.shadowRoot.querySelector(".panel.viewer .scroll");
-    const prevBuilder = this.shadowRoot.querySelector(".bgrid.scroll");
-    const prevLight = this.shadowRoot.querySelector(".panel.light");
-    if (prevView) this._scroll.view = prevView.scrollTop;
-    if (prevBuilder) this._scroll.builder = prevBuilder.scrollTop;
-    if (prevLight) this._scroll.light = prevLight.scrollTop;
+    const savedFocus = this._savedFieldFocus();
+    this._captureScrolls();
     if (this._scrollView !== this._view) {
       this._scroll.view = 0;
       this._scrollView = this._view;
@@ -1650,76 +2479,12 @@ class FrameCuratorCard extends HTMLElement {
       .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${t.count}</span></button>`)
       .join("");
 
-    let panel = "";
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
-      panel = this._playlistPanel();
-    } else if (this._view) {
-      const items = this._viewItems();
-      panel = `<div class="overlay${this._lightbox ? " behind" : ""}" data-panel="viewer">
-        <div class="panel viewer">
-          <div class="panel-head">
-            <strong>${this._esc(this._viewTitle())}</strong>
-            ${this._sortHtml()}
-            <span class="muted count">${items.length} artworks</span>
-            <button class="close" data-act="close-panel" title="Close">✕</button>
-          </div>
-          <div class="scroll">${this._grid(items, this._visible)}</div>
-        </div>
-      </div>`;
-    }
-
-    let builder = "";
-    if (this._builder) {
-      const cur = this._cur();
-      const groupChips = this._groups
-        .map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}">Group ${i + 1}</button>`)
-        .join("");
-      const rows = tags
-        .map((t) => {
-          const inc = cur.inc.has(t.tag);
-          const exc = cur.exc.has(t.tag);
-          return `<div class="brow">
-            <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${this._esc(t.tag)}" title="Require this tag">+</button>
-            <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${this._esc(t.tag)}" title="Exclude this tag">−</button>
-            <span class="bt">${this._esc(t.tag)}</span>
-            <span class="c">${t.count}</span>
-          </div>`;
-        })
-        .join("");
-      builder = `<div class="overlay" data-panel="builder">
-        <div class="panel builder">
-          <div class="panel-head">
-            <strong>Build current rotation</strong>
-            <button class="close" data-act="close-builder" title="Close">✕</button>
-          </div>
-          ${this._settingsHtml()}
-          ${this._ruleLine()}
-          <div class="groups">
-            ${groupChips}
-            <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
-            ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
-          </div>
-          <div class="bgrid scroll">
-            <div class="brow">
-              <button class="b ${cur.fav ? "inc" : ""}" data-act="fav-inc" title="Only favorites in this group">+</button>
-              <button class="b ${cur.favExc ? "exc" : ""}" data-act="fav-exc" title="Exclude favorites from this group">−</button>
-              <span class="bt">favorites</span>
-              <span class="c">${favCount}</span>
-            </div>
-            ${rows}
-          </div>
-          ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
-          ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
-          <div class="row">
-            <button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply"}</button>
-            <button class="pill" data-act="clear">Clear group</button>
-          </div>
-          <div class="muted">Groups are joined with OR. Inside a group + requires a tag and − excludes it. Comma separates groups. Apply sets this Frame's rotation rule; its playlist follows the rule.</div>
-        </div>
-      </div>`;
-    }
-
-    const lightbox = this._lightboxHtml();
+    // 3.4.0: one overlay and one window for every view.
+    const windowHtml = this._windowOpen()
+      ? `<div class="overlay" data-panel="window">
+        <div class="panel window ${this._windowKind()}">${this._windowInner()}</div>
+      </div>`
+      : "";
 
     const ready = !!this._index;
     let body;
@@ -1810,19 +2575,25 @@ class FrameCuratorCard extends HTMLElement {
           display: flex; align-items: center; justify-content: center; padding: 16px;
           overscroll-behavior: contain; }
         .overlay .panel, .overlay .scroll { overscroll-behavior: contain; }
-        .overlay.behind { visibility: hidden; }
         .panel { background: var(--card-background-color); color: var(--primary-text-color);
           border-radius: 12px; padding: 12px; width: min(1100px, 96vw); max-height: 90vh; overflow: auto; }
+        /* 3.4.0: one window for every view, one size: the picture view's
+           width and a fixed height, so it never resizes between views. */
+        .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
+        .panel.window.light .scroll { text-align: center; }
         .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
           padding: 4px 2px 8px; border-bottom: 1px solid var(--divider-color); z-index: 2; }
-        .panel-head strong { flex: 1; }
+        .panel-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .whead { flex: 0 0 auto; }
+        .navb { flex: 0 0 auto; box-sizing: border-box; width: 36px; height: 36px; padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
+        .navb:hover { background: var(--secondary-background-color); }
+        .navb[disabled] { opacity: .35; cursor: default; background: var(--card-background-color); }
+        .navb svg { pointer-events: none; }
         /* 2.1.0 sort: the header controls' height and pill shape. */
         .panel-head .sort { box-sizing: border-box; height: var(--fab-header-h); max-width: 46%; padding: 0 12px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
         .close { border: 0; background: transparent; color: var(--primary-text-color); font-size: 18px;
           cursor: pointer; padding: 4px 8px; border-radius: 8px; }
         .close:hover { background: var(--secondary-background-color); }
-        .light { width: min(1500px, 97vw); text-align: center; }
-        .light-head { position: static; }
         .big { max-width: 100%; max-height: 78vh; border-radius: 8px; cursor: default; object-fit: contain; }
         /* 2.0.4 smart crop: the 16:9 window over the photo; outside it is dimmed. */
         .cropbox { position: relative; margin: 0 auto; width: min(100%, calc(78vh * var(--crop-ratio))); aspect-ratio: var(--crop-ratio); overflow: hidden; border-radius: 8px; }
@@ -1850,6 +2621,9 @@ class FrameCuratorCard extends HTMLElement {
           border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; color: var(--secondary-text-color); }
         .tchip.inc { border-color: var(--primary-color); color: var(--primary-color); }
         .tchip.exc { border-color: #b3261e; color: #e0695f; }
+        .tlabel { border: 0; padding: 0 4px 0 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+        .tlabel:hover { text-decoration: underline; }
+        .missing.gone { aspect-ratio: auto; padding: 48px 12px; font-size: 14px; }
         .tb { width: 20px; height: 20px; border: 0; border-radius: 50%; cursor: pointer;
           background: var(--secondary-background-color); color: var(--primary-text-color); line-height: 1; }
         .status[hidden] { display: none; }
@@ -1861,6 +2635,18 @@ class FrameCuratorCard extends HTMLElement {
         .ruleline .rl-label { color: var(--secondary-text-color); }
         .ruleline .c { color: var(--secondary-text-color); font-size: 12px; }
         .ruleline .warn { color: #e0695f; font-size: 12px; }
+        .exrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+          gap: 4px; margin: 2px 0 6px; font-size: 12px; }
+        .exrow .rl-label { color: var(--secondary-text-color); }
+        .pidchip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 2px;
+          border-radius: 999px; border: 1px solid var(--divider-color); background: none;
+          color: inherit; font: 12px monospace; cursor: pointer; }
+        .exrow.inc .pidchip { border-color: var(--primary-color); }
+        .exrow.exc .pidchip { border-color: #b3261e; }
+        .pidchip img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
+        .pidchip.missing { cursor: default; padding-left: 8px; opacity: .6; text-decoration: line-through; }
+        .exboth { color: #e0695f; font-size: 12px; text-align: center; }
+        .whead .pid { color: var(--secondary-text-color); font: 12px monospace; margin-left: 6px; }
         .groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
         .light-groups { justify-content: center; margin: 10px 0 6px; }
         .gchip { border: 1px solid var(--divider-color); background: var(--card-background-color);
@@ -1872,8 +2658,6 @@ class FrameCuratorCard extends HTMLElement {
           font-size: 12px; color: var(--secondary-text-color); }
         .favtoggle .bt { margin-right: 2px; }
         .bgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px 12px; margin-bottom: 10px; }
-        .panel.builder { display: flex; flex-direction: column; overflow: hidden; }
-        .panel.viewer { display: flex; flex-direction: column; overflow: hidden; }
         .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
         .bgrid.scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -1900,6 +2684,18 @@ class FrameCuratorCard extends HTMLElement {
         .setting .sl { flex: 1; color: var(--secondary-text-color); }
         .setting select, .setting input[type="number"] { max-width: 130px; }
         .settings .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
+        .saved { border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 10px; margin: 6px 0 8px;
+          font-size: 12px; max-height: 30vh; overflow: auto; }
+        .saved-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+        .srow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+        .srow .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sdialog { border: 1px solid var(--primary-color); border-radius: 8px; padding: 8px; margin: 4px 0 6px; }
+        .sdialog .sd-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .sdialog input.saved-name { flex: 1; min-width: 140px; font: inherit; padding: 4px 6px;
+          border: 1px solid var(--divider-color); border-radius: 6px;
+          background: var(--card-background-color); color: var(--primary-text-color); }
+        .sdialog .row { justify-content: flex-start; margin: 6px 0 0; }
+        .saved .warn, .saved .ok { margin: 4px 0; }
       </style>
       <ha-card>
         ${this._titleHtml()}<div class="head">
@@ -1912,14 +2708,13 @@ class FrameCuratorCard extends HTMLElement {
         ${body}
         <div class="status"${this._status ? "" : " hidden"}>${this._esc(this._status)}</div>
       </ha-card>
-      ${panel}
-      ${builder}
-      ${lightbox}`;
+      ${windowHtml}`;
 
     if (!this._bound) {
       this._bound = true;
       this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
       this.shadowRoot.addEventListener("input", (event) => {
+        this._onSavedInput(event);
         const field = event.target;
         if (!field || !field.classList || !field.classList.contains("search")) return;
         this._tagFilter = String(field.value ?? "");
@@ -1944,6 +2739,7 @@ class FrameCuratorCard extends HTMLElement {
         if (!this._onCropPointerUp(event)) this._onPointerUp(event);
       });
       root.addEventListener("keydown", (event) => this._onCropKey(event));
+      root.addEventListener("keydown", (event) => this._onSavedKey(event));
       root.addEventListener("pointercancel", () => this._onPointerCancel());
       // One delegated guard for every overlay (they are re-rendered often).
       root.addEventListener("wheel", (event) => this._onOverlayWheel(event), { passive: false });
@@ -1956,24 +2752,352 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._applyTagFilter();
     this._restoreTagFilterFocus(filterFocus);
+    this._restoreSavedFocus(savedFocus);
+    this._afterWindow();
+  }
+
+  // ---- the one window (3.4.0) ----
+  // One overlay frame for every view, a fixed size. Navigation repaints the
+  // window element's contents in place (_paintWindow); a full render (an
+  // edit, a refresh) rebuilds it at the same size.
+
+  _windowOpen() {
+    return !!(this._view || this._lightbox || this._builder);
+  }
+
+  _windowKind() {
+    if (this._builder) return "builder";
+    if (this._lightbox) return "light";
+    return "viewer";
+  }
+
+  _windowInner() {
+    if (this._builder) return this._builderHtml();
+    if (this._lightbox) return this._lightboxHtml();
+    return this._gridHtml();
+  }
+
+  _windowNode() {
+    return this.shadowRoot ? this.shadowRoot.querySelector(".panel.window") : null;
+  }
+
+  // The one header: Back and Forward at the left, the view's own controls,
+  // × at the right. Constants and escaped values only.
+  _windowHead(inner) {
+    const off = (list) => (list.length ? "" : " disabled");
+    return `<div class="panel-head whead">
+          <button class="navb" data-act="nav-back" title="Back" aria-label="Back"${off(this._nav.back)}>${FrameCuratorCard.ICON_BACK}</button>
+          <button class="navb" data-act="nav-fwd" title="Forward" aria-label="Forward"${off(this._nav.fwd)}>${FrameCuratorCard.ICON_FORWARD}</button>
+          ${inner}
+          <button class="close" data-act="close" title="Close" aria-label="Close">✕</button>
+        </div>`;
+  }
+
+  // The open view's scroll boxes into _scroll, when the DOM still shows the
+  // current entry (after navigation it shows the previous one).
+  _captureScrolls() {
+    if (this._shownEntry !== this._nav.cur) return;
+    const root = this.shadowRoot;
+    const view = root.querySelector(".panel.viewer .scroll");
+    const builder = root.querySelector(".bgrid.scroll");
+    const light = root.querySelector(".panel.light .scroll");
+    if (view) this._scroll.view = view.scrollTop;
+    if (builder) this._scroll.builder = builder.scrollTop;
+    if (light) this._scroll.light = light.scrollTop;
+  }
+
+  // After the window's DOM changed (full render or repaint).
+  _afterWindow() {
     this._settingsSig = this._builder ? this._settingsSignature() : null;
     // The tiles now in the grid, for in-place patches (_patchView).
     this._shownIds = this._view && this._index ? this._visibleIds() : null;
+    const root = this.shadowRoot;
     if (this._view) {
-      const el = this.shadowRoot.querySelector(".panel.viewer .scroll");
+      const el = root.querySelector(".panel.viewer .scroll");
       if (el) el.scrollTop = this._scroll.view;
     }
     this._syncObserver();
     if (this._builder) {
-      const el = this.shadowRoot.querySelector(".bgrid.scroll");
+      const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
     }
     if (this._lightbox) {
-      const el = this.shadowRoot.querySelector(".panel.light");
+      const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
+    }
+    this._shownEntry = this._nav.cur;
+  }
+
+  // Repaint the window element's contents in place; the element (and its
+  // size) stays. `keep`: the same view, so its scroll positions are kept.
+  _paintWindow(keep) {
+    const node = this._windowNode();
+    if (!node || !this._windowOpen() || this._configError) {
+      this._render();
+      return;
+    }
+    if (this._holdRender()) return;
+    if (keep) this._captureScrolls();
+    this._syncScrollLock();
+    this._syncWindowKeys();
+    node.className = `panel window ${this._windowKind()}`;
+    node.innerHTML = this._windowInner();
+    this._afterWindow();
+  }
+
+  // ---- view history (3.4.0) ----
+  // Back and Forward like a browser's. Opening a view pushes the current one
+  // onto `back` and drops `fwd`; arrows and swipes in a picture change its
+  // `id` without a new entry.
+
+  _gridEntry(view) {
+    const page = this._config.page_size;
+    let visible = page;
+    if (view === FrameCuratorCard.ROTATION_VIEW) {
+      // Open on the page holding the current item.
+      const frame = this._index && this._index.frame;
+      const cursor = frame && Number.isInteger(frame.cursor) ? frame.cursor : 0;
+      visible = Math.max(page, Math.ceil((cursor + 1) / page) * page);
+    }
+    return { kind: "grid", view, visible, scrollTop: 0 };
+  }
+
+  _go(entry) {
+    let next;
+    if (entry.kind === "grid") {
+      next = this._gridEntry(entry.view);
+      if (Number.isInteger(entry.visible)) next.visible = entry.visible;
+      if (Number.isFinite(entry.scrollTop)) next.scrollTop = entry.scrollTop;
+    } else if (entry.kind === "picture") {
+      next = { kind: "picture", id: entry.id, list: Array.isArray(entry.list) ? entry.list : [] };
+    } else {
+      next = { kind: entry.kind };
+    }
+    const nav = this._nav;
+    if (nav.cur) {
+      this._saveCur();
+      nav.back.push(nav.cur);
+    }
+    nav.fwd = [];
+    nav.cur = next;
+    this._show();
+  }
+
+  _back() {
+    const nav = this._nav;
+    if (!nav.cur || !nav.back.length) return false;
+    this._saveCur();
+    nav.fwd.push(nav.cur);
+    nav.cur = nav.back.pop();
+    this._show();
+    return true;
+  }
+
+  _forward() {
+    const nav = this._nav;
+    if (!nav.cur || !nav.fwd.length) return false;
+    this._saveCur();
+    nav.back.push(nav.cur);
+    nav.cur = nav.fwd.pop();
+    this._show();
+    return true;
+  }
+
+  // Escape, the backdrop and the browser's back button: Back, or close from
+  // the first view.
+  _backOrClose() {
+    if (!this._back()) this._close();
+  }
+
+  // × : close the window and clear both histories. `reopening` (a dashboard
+  // tap opening a fresh history at once) skips the render and keeps the
+  // browser history entry.
+  _close({ reopening = false } = {}) {
+    this._nav = { back: [], fwd: [], cur: null };
+    this._applyCur();
+    if (reopening) return;
+    this._syncHistory();
+    this._render();
+  }
+
+  // The open grid's loaded count and scroll position into its entry.
+  _saveCur() {
+    const cur = this._nav.cur;
+    if (!cur || cur.kind !== "grid") return;
+    cur.visible = this._visible;
+    const el = this._shownEntry === cur ? this.shadowRoot.querySelector(".panel.viewer .scroll") : null;
+    cur.scrollTop = el ? el.scrollTop : this._scroll.view;
+  }
+
+  _show() {
+    this._applyCur();
+    this._syncHistory();
+    this._paintWindow(false);
+  }
+
+  // The card's view state from the current entry.
+  _applyCur() {
+    const cur = this._nav.cur;
+    const kind = cur ? cur.kind : null;
+    this._builder = kind === "builder";
+    this._view = kind === "grid" ? cur.view : null;
+    if (kind === "grid") {
+      this._visible = cur.visible;
+      this._scroll.view = cur.scrollTop || 0;
+      this._scrollView = cur.view;
+    }
+    if (kind === "picture") {
+      const found = this._index ? this._index.items.find((i) => i.id === cur.id) : null;
+      const kept = this._lightbox && this._lightbox.id === cur.id ? this._lightbox : null;
+      // A picture gone from the library since: shown as missing.
+      const item = found || kept || { id: cur.id, name: cur.id, tags: [], missing: true };
+      if (!this._cropEdit || this._cropEdit.id !== item.id) this._cropEdit = null;
+      this._lightbox = item;
+      this._lbList = cur.list;
+      this._scroll.light = 0;
+      this._preloadNeighbours();
+    } else {
+      this._lightbox = null;
+      this._cropEdit = null;
+    }
+    this._cropDrag = null;
+    this._applyOk = "";
+    this._applyError = "";
+    // A saved-rotations dialog does not outlive its view; the list is
+    // fetched again each time the builder opens.
+    this._savedDialog = null;
+    this._savedNotes();
+    if (this._builder) this._loadSaved();
+    // The builder, and a picture's Include / Exclude and tag buttons, show
+    // the draft: load it from the rule if it is not loaded yet.
+    if (this._builder || kind === "picture") this._ensureSelection();
+  }
+
+  // The browser's back button acts as Back: while the window is open, one
+  // history entry of ours sits on top. Its popstate goes Back (and puts a
+  // new entry up if the window stays open); closing otherwise takes it off.
+  _browserHistory() {
+    const win = typeof window !== "undefined" ? window : null;
+    const history = win && win.history;
+    return history && typeof history.pushState === "function" ? history : null;
+  }
+
+  _syncHistory() {
+    const history = this._browserHistory();
+    if (!history) return;
+    if (!this._histToken) this._histToken = `fc-${Math.random().toString(36).slice(2)}`;
+    const open = !!this._nav.cur;
+    if (open && !this._histGuard) {
+      // Our own entry already on top (the browser's Forward after a close,
+      // or a reattach after the browser's Back) is reused, unless our back()
+      // is still queued to pop it (a same-tick detach and reattach, or a
+      // close then reopen); a second entry would swallow the next Back.
+      const state = history.state;
+      if (!this._backPending && state && state.frameCurator === this._histToken) {
+        this._histGuard = true;
+        return;
+      }
+      history.pushState({ frameCurator: this._histToken }, "");
+      this._histGuard = true;
+    } else if (!open && this._histGuard) {
+      this._releaseHistory();
     }
   }
 
+  // Take our entry off: only when it is still on top (after an HA
+  // navigation the top is someone else's, and back() would undo it). Used
+  // by a close, a frame reset and the card's removal.
+  _releaseHistory() {
+    if (!this._histGuard) return;
+    this._histGuard = false;
+    const history = this._browserHistory();
+    const state = history ? history.state : null;
+    if (state && state.frameCurator === this._histToken && typeof history.back === "function") {
+      this._armBackPending();
+      history.back();
+    }
+  }
+
+  // Our history.back() is queued until its popstate. A one-shot listener of
+  // its own clears the flag, attached or not (the card's popstate listener
+  // goes with the window). Without addEventListener the flag stays set, and
+  // a reattach pushes a fresh entry instead of adopting.
+  _armBackPending() {
+    this._backPending = true;
+    const win = typeof window !== "undefined" ? window : null;
+    if (!win || typeof win.addEventListener !== "function" || this._backPendingFn) return;
+    this._backPendingFn = () => {
+      this._backPending = false;
+      win.removeEventListener("popstate", this._backPendingFn);
+      this._backPendingFn = null;
+    };
+    win.addEventListener("popstate", this._backPendingFn);
+  }
+
+  _onPopState(event) {
+    // Our entry was popped (the back button); with no entry of ours, the
+    // popstate is someone else's, or the one our own close caused.
+    if (!this._histGuard || !this._nav.cur) return;
+    // Landing on an entry of ours is never the back button leaving our
+    // entry: it is a close's late back() that ran after a reopen pushed a
+    // new entry (the traversal is relative to the entry current when it
+    // runs). An entry of ours is still on top, so the guard stays.
+    const state = event && event.state;
+    if (state && state.frameCurator === this._histToken) return;
+    this._histGuard = false;
+    this._backOrClose();
+  }
+
+  _builderHtml() {
+    const tags = this._index
+      ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag))
+      : [];
+    const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
+    const cur = this._cur();
+    const groupChips = this._groups
+      .map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}">Group ${i + 1}</button>`)
+      .join("");
+    const rows = tags
+      .map((t) => {
+        const inc = cur.inc.has(t.tag);
+        const exc = cur.exc.has(t.tag);
+        return `<div class="brow">
+            <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${this._esc(t.tag)}" title="Require this tag">+</button>
+            <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${this._esc(t.tag)}" title="Exclude this tag">−</button>
+            <span class="bt">${this._esc(t.tag)}</span>
+            <span class="c">${t.count}</span>
+          </div>`;
+      })
+      .join("");
+    return `${this._windowHead("<strong>Build current rotation</strong>")}
+          ${this._settingsHtml()}
+          ${this._ruleLine()}
+          ${this._savedHtml()}
+          <div class="groups">
+            ${groupChips}
+            <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
+            ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
+          </div>
+          <div class="bgrid scroll">
+            <div class="brow">
+              <button class="b ${cur.fav ? "inc" : ""}" data-act="fav-inc" title="Only favorites in this group">+</button>
+              <button class="b ${cur.favExc ? "exc" : ""}" data-act="fav-exc" title="Exclude favorites from this group">−</button>
+              <span class="bt">favorites</span>
+              <span class="c">${favCount}</span>
+            </div>
+            ${rows}
+          </div>
+          ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
+          ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
+          <div class="row">
+            <button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply"}</button>
+            <button class="pill" data-act="clear">Clear group</button>
+          </div>
+          <div class="muted">Groups are joined with OR. Inside a group + requires a tag and − excludes it. Comma separates groups. Apply sets this Frame's rotation rule; its playlist follows the rule.</div>`;
+  }
+
+  // The picture view's contents. 3.4.0: a tag pill's text opens that tag's
+  // grid; its + and − edit the selected group as before.
   _lightboxHtml() {
     if (!this._lightbox) return "";
     const item = this._lightbox;
@@ -1981,15 +3105,24 @@ class FrameCuratorCard extends HTMLElement {
     const groupChips = this._groups
       .map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}">${this._esc(this._groupLabel(g, i))}</button>`)
       .join("");
-    return `<div class="overlay" data-panel="lightbox">
-      <div class="panel light">
-        <div class="panel-head light-head">
-          <strong class="ttl">${this._esc(item.name)}</strong>${this._lbPosHtml()}
-          <button class="close round" data-act="close-light" title="Close">✕</button>
-        </div>
-        ${this._cropHtml(item, this._lbNavHtml())}
+    const picture = item.missing
+      ? `<div class="missing gone">${this._esc(item.id)} is no longer in the library.</div>`
+      : this._cropHtml(item, this._lbNavHtml());
+    // 3.4.0: the picture's #id, and Include / Exclude for the draft.
+    const pid = item.pid ? String(item.pid).toLowerCase() : "";
+    const pidHtml = pid ? `<span class="pid" title="Picture ID">#${this._esc(pid)}</span>` : "";
+    const included = pid && this._pidInc.has(pid);
+    const excluded = pid && this._pidExc.has(pid);
+    const exceptionButtons = pid
+      ? `<button class="pill${included ? " on" : ""}" data-act="pic-include" title="Always include this picture in the rotation">${included ? "✓ Included" : "＋ Include"}</button>
+          <button class="pill${excluded ? " on" : ""}" data-act="pic-exclude" title="Always keep this picture out of the rotation">${excluded ? "✓ Excluded" : "− Exclude"}</button>`
+      : "";
+    return `${this._windowHead(`<strong class="ttl">${this._esc(item.name)}</strong>${pidHtml}${this._lbPosHtml()}`)}
+      <div class="scroll">
+        ${picture}
         <div class="row">
           <button class="pill" data-act="fav" data-id="${this._esc(item.id)}">${item.fav ? "♥ Unfavorite" : "♡ Favorite"}</button>
+          ${exceptionButtons}
           <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Send to Frame</button>
           ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
           <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
@@ -2005,15 +3138,15 @@ class FrameCuratorCard extends HTMLElement {
             const group = this._cur();
             const inc = group.inc.has(t);
             const exc = group.exc.has(t);
-            return `<span class="tchip ${inc ? "inc" : ""} ${exc ? "exc" : ""}">${this._esc(t)}<button class="tb" data-act="b-inc" data-tag="${this._esc(t)}" title="Require this tag">+</button><button class="tb" data-act="b-exc" data-tag="${this._esc(t)}" title="Exclude this tag">−</button></span>`;
+            const tag = this._esc(t);
+            return `<span class="tchip ${inc ? "inc" : ""} ${exc ? "exc" : ""}"><button class="tlabel" data-act="open-tag" data-tag="${tag}" title="Show all art tagged ${tag}">${tag}</button><button class="tb" data-act="b-inc" data-tag="${tag}" title="Require this tag">+</button><button class="tb" data-act="b-exc" data-tag="${tag}" title="Exclude this tag">−</button></span>`;
           }).join("")}
         </div>
         ${this._ruleLine()}
         ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
         ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
         <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>
-      </div>
-    </div>`;
+      </div>`;
   }
 
   // ---- smart crop (2.0.4) ----
@@ -2105,16 +3238,6 @@ class FrameCuratorCard extends HTMLElement {
     return `${stage(`<div class="cropbox" style="--crop-ratio: ${width} / ${height}">${img}${overlay}</div>`)}
         <div class="cropnote">${this._esc(note)}</div>
         ${buttons ? `<div class="row croprow">${buttons}</div>` : ""}`;
-  }
-
-  _rerenderLightbox() {
-    const old = this.shadowRoot.querySelector('[data-panel="lightbox"]');
-    const tpl = document.createElement("template");
-    tpl.innerHTML = this._lightboxHtml();
-    const node = tpl.content.firstElementChild;
-    if (!node) return;
-    if (old) old.replaceWith(node);
-    else this.shadowRoot.appendChild(node);
   }
 
   _applyCropStyle(el, w) {
@@ -2291,7 +3414,9 @@ class FrameCuratorCard extends HTMLElement {
     // Previous / next step through the play order; outside it, no stepping.
     const known = new Set(this._index.items.map((i) => i.id));
     const rotation = this._playlist().filter((name) => known.has(name));
-    this._openLightbox(item, rotation.includes(item.id) ? rotation : [item.id]);
+    // 3.4.0: a fresh history, starting at this picture.
+    this._close({ reopening: true });
+    this._go({ kind: "picture", id: item.id, list: rotation.includes(item.id) ? rotation : [item.id] });
   }
 
   // ---- previous / next in the photo popup (2.1.0) ----
@@ -2336,8 +3461,17 @@ class FrameCuratorCard extends HTMLElement {
     const item = this._index && this._index.items.find((i) => i.id === id);
     if (!item) return false;
     this._cropEdit = null; // unsaved crop changes are dropped
-    this._ensureLoaded(id); // the grid behind follows past the loaded pages
-    this._openLightbox(item, this._lbList);
+    this._ensureLoaded(id); // the grid it came from follows past the loaded pages
+    // 3.4.0: within the list, no history entry; the picture entry moves.
+    const cur = this._nav.cur;
+    if (cur && cur.kind === "picture") cur.id = id;
+    this._lightbox = item;
+    this._cropDrag = null;
+    this._applyOk = "";
+    this._applyError = "";
+    this._scroll.light = 0;
+    this._preloadNeighbours();
+    this._paintWindow(false);
     return true;
   }
 
@@ -2358,32 +3492,46 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
-  // Document keys while the popup is open: ← → step, Escape closes. Keys
-  // from the crop window (it nudges with the arrows) or a form field do not.
-  _onLightboxKey(event) {
-    if (!this._lightbox || event.defaultPrevented) return;
-    if (event.key === "Escape") {
+  // Document keys while the window is open: Escape acts as Back (3.4.0);
+  // in a picture ← → step. Keys from a form field (input, select, textarea,
+  // contenteditable) belong to the field: neither navigates. The crop
+  // window nudges with the arrows, so they do not step there either.
+  _onWindowKey(event) {
+    if (!this._windowOpen() || event.defaultPrevented) return;
+    if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    // An open saved-rotations dialog takes Escape first: it cancels.
+    if (event.key === "Escape" && this._savedDialog) {
       event.preventDefault();
-      this._closeLightbox();
+      this._cancelSavedDialog();
       return;
     }
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const path = event.composedPath ? event.composedPath() : [event.target];
-    const blocked = path.some((el) => el && (
-      (el.classList && el.classList.contains("cropwin"))
-      || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "")));
-    if (blocked) return;
+    const inField = path.some((el) => el && (
+      /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable === true));
+    if (inField) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this._backOrClose();
+      return;
+    }
+    if (!this._lightbox) return;
+    if (path.some((el) => el && el.classList && el.classList.contains("cropwin"))) return;
     if (this._stepLightbox(event.key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
   }
 
-  _syncLightboxKeys() {
-    const want = !!this._lightbox && !this._detached;
-    if (!this._onKeyBound) this._onKeyBound = (event) => this._onLightboxKey(event);
+  // Document keys and the window's popstate, while the window is open.
+  _syncWindowKeys() {
+    const want = this._windowOpen() && !this._detached && !this._configError;
+    if (!this._onKeyBound) this._onKeyBound = (event) => this._onWindowKey(event);
+    if (!this._onPopBound) this._onPopBound = (event) => this._onPopState(event);
+    const win = typeof window !== "undefined" && window && typeof window.addEventListener === "function" ? window : null;
     if (want && !this._keysBound) {
       document.addEventListener("keydown", this._onKeyBound);
+      if (win) win.addEventListener("popstate", this._onPopBound);
       this._keysBound = true;
     } else if (!want && this._keysBound) {
       document.removeEventListener("keydown", this._onKeyBound);
+      if (win) win.removeEventListener("popstate", this._onPopBound);
       this._keysBound = false;
     }
   }
@@ -2401,7 +3549,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest('[data-panel="lightbox"]') || target.closest(".cropwin")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
@@ -2421,25 +3569,13 @@ class FrameCuratorCard extends HTMLElement {
     this._stepLightbox(dx < 0 ? 1 : -1);
   }
 
+  // Open a picture as a new view (3.4.0: through the history). `list` is
+  // the order ‹ › step through; without one, the current list if it holds
+  // the item, else no stepping.
   _openLightbox(item, list) {
-    if (list) this._lbList = list;
-    else if (!this._lbList || !this._lbList.includes(item.id)) this._lbList = [];
-    if (!this._cropEdit || this._cropEdit.id !== item.id) this._cropEdit = null;
-    this._cropDrag = null;
-    this._lightbox = item;
-    this._syncScrollLock();
-    this._syncLightboxKeys();
-    this._preloadNeighbours();
-    this._applyOk = "";
-    this._applyError = "";
-    const viewer = this.shadowRoot.querySelector('[data-panel="viewer"]');
-    if (viewer) viewer.style.visibility = "hidden";
-    const old = this.shadowRoot.querySelector('[data-panel="lightbox"]');
-    if (old) old.remove();
-    const tpl = document.createElement("template");
-    tpl.innerHTML = this._lightboxHtml();
-    const node = tpl.content.firstElementChild;
-    if (node) this.shadowRoot.appendChild(node);
+    let order = list;
+    if (!order) order = this._lbList && this._lbList.includes(item.id) ? this._lbList : [];
+    this._go({ kind: "picture", id: item.id, list: order });
   }
 
   // The page behind the photo popup must not scroll. Home Assistant scrolls
@@ -2553,41 +3689,41 @@ class FrameCuratorCard extends HTMLElement {
     this._guardOverlayScroll(event, dy);
   }
 
-  _closeLightbox() {
-    this._cropEdit = null;
-    this._cropDrag = null;
-    this._lightbox = null;
-    this._syncScrollLock();
-    this._syncLightboxKeys();
-    this._applyOk = "";
-    this._applyError = "";
-    const node = this.shadowRoot.querySelector('[data-panel="lightbox"]');
-    if (node) node.remove();
-    const viewer = this.shadowRoot.querySelector('[data-panel="viewer"]');
-    if (viewer) {
-      viewer.classList.remove("behind");
-      viewer.style.visibility = "";
-    }
-  }
-
   _onClick(event) {
     const button = event.target.closest("button[data-act]");
     if (button) {
       const act = button.dataset.act;
       if (act.startsWith("b-") || act === "fav-inc" || act === "fav-exc" || act === "clear"
-          || act === "g-select" || act === "g-add" || act === "g-del") {
+          || act === "g-select" || act === "g-add" || act === "g-del"
+          || act === "pic-include" || act === "pic-exclude") {
         this._applyError = "";
         this._applyOk = "";
       }
-      if (act === "all") { this._view = FrameCuratorCard.ALL_VIEW; this._visible = this._config.page_size; this._render(); return; }
-      if (act === "favs") { this._view = FrameCuratorCard.FAV_VIEW; this._visible = this._config.page_size; this._render(); return; }
-      if (act === "rotation") {
-        // Open on the page holding the current item.
-        const page = this._config.page_size;
-        const frame = this._index && this._index.frame;
-        const cursor = frame && Number.isInteger(frame.cursor) ? frame.cursor : 0;
-        this._view = FrameCuratorCard.ROTATION_VIEW;
-        this._visible = Math.max(page, Math.ceil((cursor + 1) / page) * page);
+      // The card's view chips start a fresh history (3.4.0).
+      const chipView = {
+        all: FrameCuratorCard.ALL_VIEW,
+        favs: FrameCuratorCard.FAV_VIEW,
+        rotation: FrameCuratorCard.ROTATION_VIEW,
+        tag: button.dataset.tag,
+      }[act];
+      if (chipView !== undefined) {
+        this._close({ reopening: true });
+        this._go({ kind: "grid", view: chipView });
+        return;
+      }
+      if (act === "nav-back") { this._back(); return; }
+      if (act === "nav-fwd") { this._forward(); return; }
+      if (act === "close") { this._close(); return; }
+      if (act === "open-tag") { this._go({ kind: "grid", view: button.dataset.tag }); return; }
+      if (act === "open-pid") {
+        // `id` is the item's library name; the chip carries the short pid.
+        const item = this._pidItem(String(button.dataset.pid || "").toLowerCase());
+        if (item) this._go({ kind: "picture", id: item.id, list: [item.id] });
+        return;
+      }
+      if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
+        // The same draft as the tag buttons: toggled here, applied with Apply.
+        this._editPid(this._lightbox.pid, act === "pic-include" ? "inc" : "exc");
         this._render();
         return;
       }
@@ -2608,15 +3744,12 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (act === "press") { this._press(button.dataset.key); return; }
-      if (act === "tag") { this._view = button.dataset.tag; this._visible = this._config.page_size; this._render(); return; }
-      if (act === "close-panel") { this._view = null; this._render(); return; }
       if (act === "clear-tag-filter") { this._clearTagFilter(); return; }
-      if (act === "close-light") { this._closeLightbox(); return; }
       if (act === "lb-prev") { this._stepLightbox(-1); return; }
       if (act === "lb-next") { this._stepLightbox(1); return; }
       if (act === "crop-start" && this._lightbox) {
         this._cropEdit = { id: this._lightbox.id, window: this._defaultCropWindow(this._lightbox) };
-        this._rerenderLightbox();
+        this._paintWindow(true);
         return;
       }
       if (act === "crop-save") { this._saveCrop("crop", button.dataset.id); return; }
@@ -2626,44 +3759,14 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "retry") { this._load(); return; }
       if (act === "more") { this._loadNextPage(); return; }
       if (act === "builder") { this._openBuilder(); return; }
-      if (act === "close-builder") {
-        this._builder = false;
-        this._applyOk = "";
-        this._applyError = "";
+      // 3.4.0: each button edits only its own term of the draft text.
+      if (act === "b-inc" || act === "b-exc") {
+        this._editTerm("tag", ruleTag(button.dataset.tag), act === "b-inc" ? "inc" : "exc");
         this._render();
         return;
       }
-      if (act === "b-inc") {
-        this._ensureSelection();
-        const tag = button.dataset.tag;
-        const group = this._cur();
-        group.exc.delete(tag);
-        if (group.inc.has(tag)) group.inc.delete(tag); else group.inc.add(tag);
-        this._render();
-        return;
-      }
-      if (act === "b-exc") {
-        this._ensureSelection();
-        const tag = button.dataset.tag;
-        const group = this._cur();
-        group.inc.delete(tag);
-        if (group.exc.has(tag)) group.exc.delete(tag); else group.exc.add(tag);
-        this._render();
-        return;
-      }
-      if (act === "fav-inc") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.fav = !group.fav;
-        if (group.fav) group.favExc = false;
-        this._render();
-        return;
-      }
-      if (act === "fav-exc") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.favExc = !group.favExc;
-        if (group.favExc) group.fav = false;
+      if (act === "fav-inc" || act === "fav-exc") {
+        this._editTerm("fav", "favorites", act === "fav-inc" ? "inc" : "exc");
         this._render();
         return;
       }
@@ -2674,29 +3777,27 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (act === "g-add") {
-        this._ensureSelection();
-        this._groups.push({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
-        this._group = this._groups.length - 1;
+        this._addGroup();
         this._render();
         return;
       }
       if (act === "g-del") {
-        this._ensureSelection();
-        if (this._groups.length > 1) {
-          this._groups.splice(this._group, 1);
-          this._group = Math.max(0, this._group - 1);
-        }
+        this._delGroup();
         this._render();
         return;
       }
       if (act === "apply") { this._applyBuilder(); return; }
+      if (act === "saved-save") { this._startSave(); return; }
+      if (act === "saved-ok") { this._confirmSaved(); return; }
+      if (act === "saved-cancel") { this._cancelSavedDialog(); return; }
+      if (act === "saved-switch") { this._switchSaved(button.dataset.name); return; }
+      if (act === "saved-rename") {
+        this._openSavedDialog({ kind: "rename", name: button.dataset.name, value: button.dataset.name });
+        return;
+      }
+      if (act === "saved-delete") { this._openSavedDialog({ kind: "delete", name: button.dataset.name }); return; }
       if (act === "clear") {
-        this._ensureSelection();
-        const group = this._cur();
-        group.inc.clear();
-        group.exc.clear();
-        group.fav = false;
-        group.favExc = false;
+        this._clearGroup();
         this._render();
         return;
       }
@@ -2724,15 +3825,10 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
 
+    // The backdrop acts as Back (as it did: a picture over a grid went back
+    // to the grid; a first view closed).
     if (event.target.classList && event.target.classList.contains("overlay")) {
-      if (event.target.dataset.panel === "lightbox") {
-        this._closeLightbox();
-        return;
-      }
-      this._view = null;
-      this._builder = false;
-      this._lightbox = null;
-      this._render();
+      this._backOrClose();
     }
   }
 

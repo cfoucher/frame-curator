@@ -8,13 +8,25 @@ from homeassistant.components import persistent_notification
 from homeassistant.components.text import TextEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .frame_runtime import FrameRuntime
+from .rules import shorten
 from .runtime import SamsungFrameConfigEntry, frame_device_info
 
 _LOGGER = logging.getLogger(__name__)
+
+# HA caps a text entity's state at 255 characters; the frame's rule is not.
+RULE_STATE_MAX = 255
+ATTR_FULL_RULE = "full_rule"
+ATTR_FULL_LENGTH = "full_length"
+
+
+def shortened_rule(rule: str) -> str:
+    """The rule as the entity state shows it: whole up to 255 characters, else cut with '…'."""
+    return shorten(rule, RULE_STATE_MAX)
 
 
 def rule_error_notification_id(entry_id: str) -> str:
@@ -34,7 +46,12 @@ async def async_setup_entry(
 
 
 class FrameRotationRuleText(TextEntity):
-    """The rotation rule (``a+b-c, favorites``); the frame DB holds the value."""
+    """The rotation rule (``a+b-c, favorites``); the frame DB holds the value.
+
+    3.4.0: the stored rule has no length limit. Past 255 characters the state
+    is shortened and ``full_rule`` carries the whole rule; editing the entity
+    is then refused, so a shortened rule never replaces the real one.
+    """
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
@@ -42,7 +59,9 @@ class FrameRotationRuleText(TextEntity):
     _attr_icon = "mdi:filter-variant"
     _attr_should_poll = False
     _attr_native_min = 0
-    _attr_native_max = 255
+    _attr_native_max = RULE_STATE_MAX
+    # The full rule can be several kB; the recorder keeps only its length.
+    _unrecorded_attributes = frozenset({ATTR_FULL_RULE})
 
     def __init__(self, entry: SamsungFrameConfigEntry, frame: FrameRuntime) -> None:
         self._entry = entry
@@ -52,7 +71,12 @@ class FrameRotationRuleText(TextEntity):
 
     @property
     def native_value(self) -> str:
-        return self._frame.rule()
+        return shortened_rule(self._frame.rule())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        rule = self._frame.rule()
+        return {ATTR_FULL_RULE: rule, ATTR_FULL_LENGTH: len(rule)}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -64,7 +88,16 @@ class FrameRotationRuleText(TextEntity):
         self.async_write_ha_state()
 
     async def async_set_value(self, value: str) -> None:
-        """Apply the rule; on error keep the old rule and say why."""
+        """Apply the rule; on error keep the old rule and say why.
+
+        Refused while the stored rule is longer than the state can show: the
+        edit box only ever holds the shortened rule.
+        """
+        if len(self._frame.rule()) > RULE_STATE_MAX:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="rule_too_long_to_edit",
+            )
         note_id = rule_error_notification_id(self._entry.entry_id)
         error = await self._frame.set_rule(value)
         if error:

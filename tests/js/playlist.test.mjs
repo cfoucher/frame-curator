@@ -414,8 +414,7 @@ test("failed favourite reverts", async () => {
 test("group without a plus tag names the rule error with a period", async () => {
   const { hass } = oneFrameHass();
   const { card } = await mountCard(hass);
-  card._groups = [{ inc: new Set(), exc: new Set(["snow"]), fav: false, favExc: false }];
-  card._builderLoaded = true;
+  card._loadDraft("-snow");
   await card._applyBuilder();
   assert.equal(card._applyError, "Group 1 needs at least one + tag or favorites.");
   assert.equal(typeof card._escText, "undefined");

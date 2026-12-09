@@ -56,7 +56,7 @@ from .const import (
 )
 from .database import sqlite_connection
 from .playlist import Playlist
-from .rules import known_tags, normalize_tag, parse_rule, row_matches, validate_groups
+from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ MARKER_TAG = "current rotation"
 # ``frame_state`` keys.
 STATE_MIGRATED = "migrated_v4"  # everything, including the rule step
 STATE_SELECTION_MIGRATED = "selection_migrated"  # playlist, strip, favourites
-STATE_PENDING_RULE = "pending_rule"
+STATE_PENDING_RULE = frame_store.STATE_PENDING_RULE
 STATE_RULE_COPY_ATTEMPTS = "rule_copy_attempts"
 # Starts with the rule helper unavailable before the rule copy is given up.
 MAX_RULE_COPY_ATTEMPTS = 5
@@ -332,13 +332,13 @@ def _rule_selection(
     rule: str, rows: list[tuple[str, str | None, int]], favourites: set[str]
 ) -> list[str] | None:
     """Names the rule selects, or None when the rule is unusable."""
-    groups = parse_rule(rule, known_tags(tags or "" for _name, tags, _fav in rows))
-    if validate_groups(groups):
+    parsed = parse_rule(rule, known_tags(tags or "" for _name, tags, _fav in rows))
+    if validate_rule(parsed):
         return None
     return [
         name
         for name, tags, _fav in rows
-        if row_matches(groups, _tag_set(tags), name in favourites)
+        if rule_matches(parsed, _tag_set(tags), name in favourites, picture_id(name))
     ]
 
 

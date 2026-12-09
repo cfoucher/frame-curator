@@ -412,5 +412,10 @@
         "name": "Smart crop back-fill"
       }
     }
+  },
+  "exceptions": {
+    "rule_too_long_to_edit": {
+      "message": "This rotation rule is longer than 255 characters; edit it in the Frame Curator card, or use the `frame_curator.set_rule` action."
+    }
   }
 }

@@ -5,6 +5,46 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.4.0 (2026-12-08)
+
+The card becomes one window you can move back and forward through, and a
+rotation can be tuned picture by picture and saved under a name.
+
+### Added
+
+- **One window with Back and Forward.** Grids, single pictures and the
+  rotation builder open in one window that keeps its size. **Back** and
+  **Forward** (top left) work like a browser's: Back restores the previous
+  view with its scroll position, opening a new view after going back drops
+  the Forward history, and Escape or the browser's back button act as Back.
+  **×** closes the window and clears the history. Previous, Next and swipe in
+  a picture don't add to the history.
+- **Clickable tag pills.** Clicking a tag pill's text in a picture opens the
+  grid of pictures with that tag; the **+** and **−** buttons keep adding the
+  tag to, or excluding it from, the rule group being built.
+- **Picture IDs and exceptions.** Each picture has an ID (`#` and 8 hex
+  characters, shown in the picture view). A rule can always include a
+  picture with `+#id` or always exclude it with `-#id`, for example
+  `festive, holiday decoration, -#3fa9c21b, +#81d0e4aa`. An exclusion wins;
+  an ID whose picture is gone matches nothing. **Include** and **Exclude** in
+  the picture view write these terms for you, and the builder and picture
+  view list them as clickable **Included** and **Excluded** `#id` chips.
+- **Saved rotations.** **Save current as…**, **Switch to**, **Rename** and
+  **Delete** in the rotation builder. The list is kept per Home Assistant and
+  shared by all of its frames; a client box keeps its own.
+- **Rules longer than 255 characters.** The frame stores its rule at any
+  length; the card, saved rotations and `frame_curator.set_rule` use it
+  whole.
+
+### Changed
+
+- **The Rotation rule entity and long rules.** Past 255 characters the
+  `text.<frame>_rotation_rule` state shows a shortened rule ending in `…`,
+  with the whole rule in the new attribute `full_rule` (and its length in
+  `full_length`). While the rule is that long, setting the entity is refused;
+  use the card or `frame_curator.set_rule`. Rules of 255 characters or less
+  work as before.
+
 ## 3.3.1 (2026-12-07)
 
 ### Changed
