@@ -472,11 +472,16 @@ the same `BEGIN IMMEDIATE` transaction as the writes and raise
 retired runtime's executor job that was already submitted when its unload
 timed out cannot overwrite its replacement. `commit_rule` stores the rule, its
 playlist and the pending-rule clean-up together: `set_rule` either stores all
-three and returns `None`, or none and returns an error. Guarded: the rule
-commit, every playlist save (`_persist`: Next, Previous, ticks, fills,
-reorders), the seen-time save, Auto Shuffle and favourites. Not guarded:
-`record_shown` (an append-only history row for a picture that really was
-shown) and `stamp_crop_fp` (fills only NULL fingerprints on upload rows).
+three and returns `None`, or none and returns an error. A missing generation
+starts a new counter; an unreadable generation prevents loading.
+
+Each loaded runtime shares one writer with its TV client's DB jobs (including
+upload tracking and trim). The writer derives playlist changes from the last
+committed state, commits, then publishes to listeners before releasing its
+lock. Cancelling a queued caller removes it; cancelling an admitted caller
+leaves its write task holding the lock until publication or failure. Display
+history is timestamped at acknowledgement and stored with the cursor. A
+favourite and any resulting membership change also commit together.
 
 ---
 

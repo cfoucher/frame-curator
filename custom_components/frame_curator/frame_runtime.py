@@ -53,7 +53,7 @@ from homeassistant.util import dt as dt_util
 from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
-from .api import TvAsleepError
+from .api import SamsungFrameClient, TvAsleepError
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -190,9 +190,8 @@ class FrameRuntime:
         # Display operations (tick, next, previous, show now) one at a time.
         self._display_lock = asyncio.Lock()
         self._save_lock = asyncio.Lock()
+        self._writer_task: asyncio.Task | None = None
         self._fill_lock = asyncio.Lock()
-        # 3.4.0: set_rule and membership refreshes, one at a time (_apply_rule).
-        self._rule_lock = asyncio.Lock()
         self._fill_task: asyncio.Task | None = None
         self._fill_again = False
         self._closed = False
@@ -209,7 +208,6 @@ class FrameRuntime:
         # display succeeds or the account resets.
         self._advance_quiet = False
         self._display_log_level = logging.WARNING
-        self._seen_lock = asyncio.Lock()
         self._seen_saved_at: float | None = None
         # The (content ID, seconds) last written; unchanged values are not rewritten.
         self._seen_saved: tuple[str | None, float] | None = None
@@ -286,15 +284,16 @@ class FrameRuntime:
         cached = await self.hass.async_add_executor_job(_cached)
         return sum(1 for name in names if name in uploaded), cached
 
-    async def on_library_changed(self, result: ApplyResult) -> None:
+    async def on_library_changed(self, result: ApplyResult) -> str | None:
         """Recompute membership with the stored rule after a replica change.
 
-        The rule is read under the rule lock: a first set_rule in progress
+        The rule is read under the writer lock: a first set_rule in progress
         (the stored rule still empty) is waited for, not skipped.
         """
         error = await self._apply_rule(None, store=False)
         if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
+        return error
 
     # -- persistence ----------------------------------------------------------
 
@@ -303,9 +302,43 @@ class FrameRuntime:
             with sqlite_connection(self.db_path) as conn:
                 return func(conn, *args)
 
-        return await self.hass.async_add_executor_job(_run)
+        return await asyncio.to_thread(_run)
 
-    async def _write(self, func, *args):
+    async def _run_writer(self, operation, *args, final=False):
+        """Serialize preparation, the executor commit and event-loop publication.
+
+        A queued caller can cancel without starting. Once admitted, the task
+        owns the lock through publication even if its caller stops waiting.
+        """
+        if self._closed and not final:
+            raise frame_store.StaleGeneration(ERROR_CLOSED)
+        await self._save_lock.acquire()
+
+        async def run():
+            if self._closed and not final:
+                raise frame_store.StaleGeneration(ERROR_CLOSED)
+            return await operation(*args)
+
+        # Own the task and its SQL executor future: HA can independently
+        # cancel HA-tracked jobs at shutdown, even when the caller shields one.
+        task = self._writer_task = asyncio.create_task(run(), name=f"frame write {self.entry.entry_id}")
+        task.add_done_callback(self._writer_finished)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # The caller can no longer observe a failed write.
+            task.add_done_callback(self._log_abandoned_write)
+            raise
+
+    def _writer_finished(self, _task: asyncio.Task) -> None:
+        self._writer_task = None
+        self._save_lock.release()
+
+    def _log_abandoned_write(self, task: asyncio.Task) -> None:
+        if not task.cancelled() and (err := task.exception()) is not None:
+            _LOGGER.warning("Frame %s: write for cancelled caller failed: %s", self.entry.title, err)
+
+    async def _guarded(self, func, *args):
         """A write that commits only while this runtime owns the frame DB.
 
         3.4.0: ``frame_store.guarded_write`` checks the generation this runtime
@@ -314,18 +347,8 @@ class FrameRuntime:
         """
         return await self._db(frame_store.guarded_write, self._generation, func, *args)
 
-    async def _try_write(self, func, *args) -> bool:
-        """``_write`` for writes nobody waits on: False (logged) when retired."""
-        try:
-            await self._write(func, *args)
-        except frame_store.StaleGeneration:
-            _LOGGER.debug("Frame %s: a newer runtime owns the frame DB; %s skipped",
-                          self.entry.title, getattr(func, "__name__", func))
-            return False
-        return True
-
-    async def async_load(self) -> None:
-        """Create the frame tables, claim the DB's next generation, read the state."""
+    async def _load_frame(self) -> None:
+        """Claim the next generation and publish its committed state under the writer."""
 
         def _load(conn: sqlite3.Connection):
             frame_store.ensure_frame_schema(conn)
@@ -345,9 +368,15 @@ class FrameRuntime:
             self._auto_shuffle,
             seen,
         ) = await self._db(_load)
+        if isinstance(self.client, SamsungFrameClient):
+            self.client.set_frame_writer(partial(self._run_writer, asyncio.to_thread), self._generation)
         # The saved seen time resumes; the first poll starts a new session.
         self._account = SeenTimeAccount(*seen)
         self._seen_saved = seen
+
+    async def async_load(self) -> None:
+        """Create the frame tables, claim the DB's next generation, read the state."""
+        await self._run_writer(self._load_frame)
 
         def _replica_schema() -> None:
             # Once here, not on every crop lookup (the library creates it too).
@@ -365,27 +394,29 @@ class FrameRuntime:
 
     async def set_auto_shuffle(self, on: bool) -> None:
         """Store Auto Shuffle; the next wrap follows it."""
-        await self._write(frame_store.set_auto_shuffle, bool(on))
-        self._auto_shuffle = bool(on)
-        self._notify()
+        async def save():
+            await self._guarded(frame_store.set_auto_shuffle, bool(on))
+            self._auto_shuffle = bool(on)
+            self._notify()
 
-    async def _persist(self) -> None:
-        """Write the current playlist; saves run in order, the last one wins."""
-        async with self._save_lock:
-            # Never after an unload: a late caller must not write the playlist.
-            if self._closed:
-                return
-            snapshot = self.playlist()
-            await self._try_write(frame_store.save_playlist, snapshot)
+        await self._run_writer(save)
 
     def request_sync(self) -> None:
         """Ask the library sync for a run, so the cache window follows."""
         if not self._closed:
             self.library.sync.request_run()
 
-    async def _changed(self) -> None:
-        """After any playlist change: save, and let the cache and TV windows follow."""
-        await self._persist()
+    async def _change_playlist(self, transform, *args, shown=None) -> None:
+        """Under the writer: derive from current state and publish only after commit."""
+        candidate = transform(self._playlist, *args)
+
+        def save(conn):
+            frame_store.save_playlist(conn, candidate)
+            if shown is not None:
+                frame_store.record_shown(conn, *shown)
+
+        await self._guarded(save)
+        self._playlist = candidate
         self._announce()
 
     def _announce(self) -> None:
@@ -399,22 +430,24 @@ class FrameRuntime:
         self._closed = True
         if self._poll_unsub is not None:
             self._poll_unsub()
-        # Rule work in progress finishes (it sees _closed before it writes);
-        # work queued behind it is refused once it gets the lock. Bounded, so
-        # a stuck library read cannot hold up the unload.
+        # Drain admitted writes; queued operations see _closed. A stuck
+        # writer must not hold up unload, even for the final seen-time save.
         try:
-            await asyncio.wait_for(self._rule_lock.acquire(), RULE_DRAIN_SECONDS)
+            await asyncio.wait_for(self._save_lock.acquire(), RULE_DRAIN_SECONDS)
         except TimeoutError:
-            _LOGGER.warning("Frame %s: rule work still running at unload", self.entry.title)
+            drained = False
+            _LOGGER.warning("Frame %s: writer still running at unload", self.entry.title)
         else:
-            self._rule_lock.release()
+            drained = True
+            self._save_lock.release()
         for task in (self._fill_task, self._advance_task, *self._tasks):
             if task is not None and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         # The final save, after every pending pick or save is gone.
         try:
-            await self._save_seen()
+            if drained:
+                await self._save_seen(final=True)
         except Exception as err:  # noqa: BLE001 - an unload must go on
             _LOGGER.warning("Frame %s: cannot save the seen time: %s", self.entry.title, err)
 
@@ -495,7 +528,7 @@ class FrameRuntime:
             else:
                 stale.append((name, content_id))
         if stamps:
-            await self._db(frame_store.stamp_crop_fp, stamps)
+            await self._run_writer(self._guarded, frame_store.stamp_crop_fp, stamps)
         return fresh, stale
 
     async def _uploaded(self) -> dict[str, str]:
@@ -648,15 +681,18 @@ class FrameRuntime:
             _LOGGER.warning("Frame %s: cannot show %s", self.entry.title, name)
         return shown
 
-    async def _land_on(self, name: str) -> None:
-        """Move the cursor to ``name`` in the current playlist and save (fills too)."""
-        names = self._playlist.names
-        if name in names:
-            self._playlist = Playlist(list(names), names.index(name))
-        await self._changed()
+    async def _land_on(self, name: str, *, when=None, before=None, start=None) -> None:
+        """Commit the acknowledged display against the latest playlist."""
+        def land(current):
+            # Keep an auto-shuffled wrap only if nobody reordered during display.
+            if start is not None and current.names == before.names:
+                current = start
+            if name in current.names:
+                return Playlist(current.names, current.names.index(name))
+            return current
 
-    async def _record_shown(self, name: str) -> None:
-        await self._db(frame_store.record_shown, name, dt_util.utcnow())
+        shown = (name, when) if when is not None else None
+        await self._run_writer(partial(self._change_playlist, land, shown=shown))
 
     # -- display operations ---------------------------------------------------
 
@@ -700,13 +736,7 @@ class FrameRuntime:
             start = pl.reshuffle_for_wrap(before, self._rng)
         shown = await self._display_from(start)
         if shown is not None:
-            # Keep the new order only when it was shown and nobody reordered
-            # the playlist meanwhile; a failed wrap keeps the old order.
-            if start.names != before.names and self._playlist.names == before.names:
-                self._playlist = Playlist(list(start.names), start.cursor)
-            # Saving the cursor also requests the fill.
-            await self._land_on(shown)
-            await self._record_shown(shown)
+            await self._land_on(shown, when=dt_util.utcnow(), before=before, start=start)
         return shown
 
     async def _gate(self, action: str) -> bool:
@@ -759,8 +789,7 @@ class FrameRuntime:
             shown = await self._display_one(name)
             if shown and name in self._playlist.names:
                 # Saving the cursor also requests the fill.
-                await self._land_on(name)
-                await self._record_shown(name)
+                await self._land_on(name, when=dt_util.utcnow())
             elif shown:
                 self.request_fill()
             if shown:
@@ -869,7 +898,8 @@ class FrameRuntime:
             self._advance_quiet = False
             self._spawn(
                 self._manual_pick(
-                    observation.manual_pick, adopt=had is None, displays=self._display_count
+                    observation.manual_pick, adopt=had is None, displays=self._display_count,
+                    when=dt_util.utcnow(),
                 ),
                 f"frame manual pick {self.entry.entry_id}",
             )
@@ -948,7 +978,7 @@ class FrameRuntime:
         await self._save_seen_logged()
         self._notify_poll()
 
-    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int) -> None:
+    async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int, when) -> None:
         """The TV shows ``content_id``, which the frame did not put there.
 
         A playlist item moves the cursor to it, is recorded as shown and gets
@@ -972,8 +1002,7 @@ class FrameRuntime:
             elif name is not None and name in self._playlist.names:
                 _LOGGER.info("Frame %s: %s was picked on the TV", self.entry.title, name)
                 # Saving the cursor also requests the fill.
-                await self._land_on(name)
-                await self._record_shown(name)
+                await self._land_on(name, when=when)
             else:
                 _LOGGER.info(
                     "Frame %s: the TV shows %s, which is not in the playlist",
@@ -999,15 +1028,20 @@ class FrameRuntime:
             except Exception:  # noqa: BLE001 - one entity must not stop the rotation
                 _LOGGER.exception("Frame %s: poll listener failed", self.entry.title)
 
-    async def _save_seen(self) -> None:
+    async def _save_seen(self, *, final=False) -> None:
         """Write the account when it changed; saves run in order, the last one wins."""
-        async with self._seen_lock:
+        async def save():
             self._seen_saved_at = _monotonic()
             value = (self._account.content_id, self._account.seen_seconds)
             if value == self._seen_saved:
                 return
-            if await self._try_write(frame_store.save_seen, *value):
-                self._seen_saved = value
+            await self._guarded(frame_store.save_seen, *value)
+            self._seen_saved = value
+
+        try:
+            await self._run_writer(save, final=final)
+        except frame_store.StaleGeneration:
+            _LOGGER.debug("Frame %s: retired before saving seen time", self.entry.title)
 
     async def async_save_seen(self) -> None:
         """Save the seen time now (Home Assistant is stopping); never raises."""
@@ -1126,7 +1160,7 @@ class FrameRuntime:
 
     # -- membership and order -------------------------------------------------
 
-    async def _members(self, rule: str) -> tuple[list[str], str | None]:
+    async def _members(self, rule: str, *, toggle: str | None = None) -> tuple[list[str], str | None]:
         """Names matching ``rule`` in processed order, or an error text."""
 
         def _read():
@@ -1136,6 +1170,8 @@ class FrameRuntime:
 
         rows, order = await self.hass.async_add_executor_job(_read)
         favourites = await self._db(frame_store.favorites)
+        if toggle is not None:
+            favourites.symmetric_difference_update({toggle})
         parsed = parse_rule(rule, known_tags(item["tags"] for item in rows))
         error = validate_rule(parsed)
         if error:
@@ -1162,52 +1198,33 @@ class FrameRuntime:
         rule can never commit its playlist after a newer rule was applied. A
         refresh reads the stored rule once it holds the lock.
         """
-        async with self._rule_lock:
-            # Work that queued behind an unload never runs.
-            if self._closed:
-                return ERROR_CLOSED
-            if rule is None:
-                rule = self._rule
-                if not rule.strip():
-                    return ERROR_EMPTY
-            members, error = await self._members(rule)
-            if error:
-                return error
-            # Nor does work whose unload began while it read the library.
-            if self._closed:
-                return ERROR_CLOSED
-            # The rule, its playlist and (for set_rule) the pending-rule
-            # clean-up commit in one generation-checked transaction (Astra
-            # round 4): all stored and None returned, or nothing stored and
-            # an error. In playlist-save order, behind any save in progress.
-            previous = self._playlist
-            async with self._save_lock:
-                if self._closed:
-                    return ERROR_CLOSED
-                playlist = pl.recompute(self._playlist, members)
-                self._playlist = playlist
-                try:
-                    await self._db(
-                        frame_store.commit_rule,
-                        self._generation,
-                        rule if store else None,
-                        playlist,
-                        store,
-                    )
-                except frame_store.StaleGeneration:
-                    if self._playlist is playlist:
-                        self._playlist = previous
-                    _LOGGER.debug("Frame %s: a newer runtime owns the frame DB", self.entry.title)
-                    return ERROR_CLOSED
-            if store:
-                self._rule = rule
-                # An applied rule supersedes a rule the v3 migration left
-                # waiting: its repair goes too.
-                ir.async_delete_issue(
-                    self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
-                )
-            self._announce()
-            return None
+        try:
+            return await self._run_writer(self._commit_rule, rule, store)
+        except frame_store.StaleGeneration:
+            return ERROR_CLOSED
+        except sqlite3.Error as err:
+            return f"Cannot save the rotation rule: {err}"
+
+    async def _commit_rule(self, rule: str | None, store: bool) -> str | None:
+        if rule is None:
+            rule = self._rule
+            if not rule.strip():
+                return ERROR_EMPTY
+        members, error = await self._members(rule)
+        if error:
+            return error
+        if self._closed:
+            return ERROR_CLOSED
+        playlist = pl.recompute(self._playlist, members)
+        await self._db(frame_store.commit_rule, self._generation, rule if store else None, playlist, store)
+        self._playlist = playlist
+        if store:
+            self._rule = rule
+            ir.async_delete_issue(
+                self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
+            )
+        self._announce()
+        return None
 
     async def set_rule(self, rule: str) -> str | None:
         """Set the rotation rule; return the error text, or None when applied."""
@@ -1215,26 +1232,39 @@ class FrameRuntime:
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""
-        state = await self._write(frame_store.toggle_favorite, name)
-        # The rule is read under the rule lock (see on_library_changed).
-        applied = await self._apply_rule(None, store=False) is None
-        if not applied:
-            # No playlist change announced it; the card index still follows.
-            self._notify()
-        return state
+        async def apply():
+            playlist = None
+            if self._rule.strip():
+                members, error = await self._members(self._rule, toggle=name)
+                if not error:
+                    playlist = pl.recompute(self._playlist, members)
+            if self._closed:
+                raise frame_store.StaleGeneration(ERROR_CLOSED)
+
+            def save(conn):
+                state = frame_store.toggle_favorite(conn, name)
+                if playlist is not None:
+                    frame_store.save_playlist(conn, playlist)
+                return state
+
+            state = await self._guarded(save)
+            if playlist is not None:
+                self._playlist = playlist
+                self._announce()
+            else:
+                self._notify()
+            return state
+
+        return await self._run_writer(apply)
 
     async def shuffle(self) -> None:
-        self._playlist = pl.shuffle(self._playlist, self._rng)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.shuffle, self._rng)
 
     async def move(self, name: str, index: int) -> None:
-        self._playlist = pl.move(self._playlist, name, index)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.move, name, index)
 
     async def play_next(self, name: str) -> None:
-        self._playlist = pl.play_next(self._playlist, name)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.play_next, name)
 
     async def move_to_end(self, name: str) -> None:
-        self._playlist = pl.move_to_end(self._playlist, name)
-        await self._changed()
+        await self._run_writer(self._change_playlist, pl.move_to_end, name)

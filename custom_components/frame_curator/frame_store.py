@@ -164,15 +164,15 @@ def _begin_immediate(conn: sqlite3.Connection) -> None:
 def claim_generation(conn: sqlite3.Connection) -> int:
     """Take the next generation, atomically; return it. The caller commits."""
     _begin_immediate(conn)
-    try:
-        current = int(_state(conn, GENERATION_KEY) or 0)
-    except ValueError:
-        current = 0
+    row = conn.execute("SELECT value FROM frame_state WHERE key = ?", (GENERATION_KEY,)).fetchone()
+    current = int(row[0]) if row is not None else 0
+    if row is not None and (current < 1 or str(current) != row[0]):
+        raise ValueError("Invalid frame DB generation")
     _set_state(conn, GENERATION_KEY, str(current + 1))
     return current + 1
 
 
-def _own(conn: sqlite3.Connection, generation: int) -> None:
+def begin_owned_write(conn: sqlite3.Connection, generation: int) -> None:
     """Open the write transaction; raise StaleGeneration (rolled back) when not ours."""
     _begin_immediate(conn)
     if _state(conn, GENERATION_KEY) != str(generation):
@@ -182,7 +182,7 @@ def _own(conn: sqlite3.Connection, generation: int) -> None:
 
 def guarded_write(conn: sqlite3.Connection, generation: int, func, *args):
     """``func(conn, *args)`` in one transaction, only while ``generation`` owns the DB."""
-    _own(conn, generation)
+    begin_owned_write(conn, generation)
     return func(conn, *args)
 
 
@@ -194,7 +194,7 @@ def commit_rule(
     clear_pending: bool = False,
 ) -> None:
     """The rule (unless None), its playlist and the pending-rule clean-up, all or nothing."""
-    _own(conn, generation)
+    begin_owned_write(conn, generation)
     if rule is not None:
         set_rule(conn, rule)
     save_playlist(conn, playlist)
