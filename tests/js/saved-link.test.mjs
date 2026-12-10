@@ -202,6 +202,65 @@ test("Delete from the builder's list deletes the id the row had when the dialog 
   assert.equal("name" in sent[0], false);
 });
 
+test("a builder row without an id can't be deleted: the list is reloaded, nothing asks or is sent", async () => {
+  const { card: c, hass } = await card({ list: [{ name: "Xmas", rule: "winter" }] });
+  act(c, "builder");
+  await flush();
+  const lists = ws(hass, "list").length;
+  act(c, "saved-delete", { name: "Xmas" });
+  await flush();
+  assert.equal(c._savedDialog, null, "no confirmation");
+  assert.doesNotMatch(html(c), /Delete the saved rotation/);
+  assert.ok(ws(hass, "list").length > lists, "the list is reloaded");
+  // A row the card doesn't know at all: the same.
+  act(c, "saved-delete", { name: "Nowhere" });
+  await flush();
+  assert.equal(c._savedDialog, null);
+  assert.equal(ws(hass, "delete").length, 0);
+});
+
+test("a header Delete without an id asks nothing and refreshes the frame", async () => {
+  const { card: c, hass } = await openRotation({ saved: { name: "Xmas", edited: false } });
+  const index = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
+  const before = index();
+  act(c, "rot-delete");
+  await flush();
+  assert.equal(c._savedDialog, null);
+  assert.ok(index() > before);
+  assert.equal(ws(hass, "delete").length, 0);
+});
+
+test("a delete confirmation without an id never sends a name", async () => {
+  const { card: c, hass } = await card();
+  act(c, "builder");
+  await flush();
+  c._savedDialog = { kind: "delete", name: "Xmas", value: "", rule: "", error: "", busy: false };
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(ws(hass, "delete").length, 0);
+  assert.equal(c._savedDialog, null);
+});
+
+test("every delete the card sends carries saved_id and no name", async () => {
+  const { card: c, hass } = await openRotation({
+    list: [{ id: "id-xmas", name: "Xmas", rule: "winter" }, { id: "id-b", name: "Beach", rule: "sea" }],
+  });
+  act(c, "rot-delete");
+  act(c, "saved-ok");
+  await flush();
+  act(c, "builder");
+  await flush();
+  act(c, "saved-delete", { name: "Beach" });
+  act(c, "saved-ok");
+  await flush();
+  const sent = ws(hass, "delete");
+  assert.equal(sent.length, 2);
+  for (const msg of sent) {
+    assert.equal(typeof msg.saved_id, "string");
+    assert.equal("name" in msg, false);
+  }
+});
+
 test("a header Delete of a rotation that is gone says so and refreshes the frame and the list", async () => {
   const { card: c, hass } = await openRotation({ fail: { delete: { code: "not_found", message: "x" } } });
   act(c, "rot-delete");

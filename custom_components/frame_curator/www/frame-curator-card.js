@@ -1731,8 +1731,15 @@ class FrameCuratorCard extends HTMLElement {
       request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...this._entryRef() }];
     } else {
       // 3.5.0: by the id the confirmation was opened for, never by name (the
-      // name may belong to another rotation by now).
-      request = ["delete", dialog.savedId ? { saved_id: dialog.savedId } : { name: dialog.name }];
+      // name may belong to another rotation by now). Without an id, nothing
+      // is deleted: the list is read again instead.
+      if (!dialog.savedId) {
+        this._savedDialog = null;
+        this._render();
+        this._loadSaved();
+        return;
+      }
+      request = ["delete", { saved_id: dialog.savedId }];
     }
     dialog.busy = true;
     dialog.error = "";
@@ -1869,13 +1876,28 @@ class FrameCuratorCard extends HTMLElement {
 
   _startDeleteLinked() {
     const saved = this._frameSaved();
-    if (saved) this._openSavedDialog({ kind: "delete", name: saved.name, savedId: saved.id });
+    if (!saved) return;
+    // Deletes go by id only; without one, read the frame's state again.
+    if (!saved.id) {
+      this._reloadLink();
+      return;
+    }
+    this._openSavedDialog({ kind: "delete", name: saved.name, savedId: saved.id });
   }
 
-  // Delete in the builder's list: the id that row has now.
+  // Delete in the builder's list: the id that row has now. A row the card
+  // has no id for is not confirmed; the list is read again instead.
   _startDeleteListed(name) {
     const item = (this._saved || []).find((x) => x.name === name);
-    this._openSavedDialog({ kind: "delete", name, savedId: item && item.id ? item.id : undefined });
+    if (!item || !item.id) {
+      if (this._savedDialog) {
+        this._savedDialog = null;
+        this._render();
+      }
+      this._loadSaved();
+      return;
+    }
+    this._openSavedDialog({ kind: "delete", name, savedId: item.id });
   }
 
   // Switch to: the frame's rule becomes the saved rule, byte for byte.
