@@ -5,6 +5,30 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.4.1 (unreleased)
+
+Fixes in the rotation builder.
+
+### Fixed
+
+- **Frame settings line up with their labels.** Each setting's control now
+  sits right after its own label; before, it sat at the far end of its cell,
+  next to the following label.
+- **Saved rotations is usable again.** In the builder window the section was
+  squeezed to a thin strip by the tag list below it, hiding **Save current
+  as…** and the saved list. It now keeps its height (up to 30% of the screen,
+  then it scrolls).
+- **The builder opens at the top.** Opening the builder again after closing
+  the window with **×** started at an old scroll position of the tag list;
+  it now starts at the top.
+
+### Changed
+
+- **Builder tags open their pictures.** Clicking a tag's name in the builder
+  (or **favorites**) opens the grid of those pictures, as tag pills in the
+  picture view do. **Back** returns to the builder with the tag list where
+  you left it; **+** and **−** work as before.
+
 ## 3.4.0 (2026-12-08)
 
 The card becomes one window you can move back and forward through, and a

@@ -138,7 +138,7 @@ test("a chip opens its picture as the next view; a missing one does nothing", as
   act(c, "builder");
   act(c, "open-pid", { pid: "aaaaaaaa" });
   assert.deepEqual(c._nav.cur, { kind: "picture", id: "a.jpg", list: ["a.jpg"] });
-  assert.deepEqual(c._nav.back, [{ kind: "builder" }]);
+  assert.deepEqual(c._nav.back, [{ kind: "builder", scrollTop: 0 }]);
   assert.equal(c._lightbox.id, "a.jpg");
   act(c, "open-pid", { pid: "eeeeeeee" });
   assert.equal(c._nav.cur.id, "a.jpg");

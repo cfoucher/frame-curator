@@ -167,7 +167,7 @@ class FrameCuratorCard extends HTMLElement {
     this._entitiesFor = null; // entry_id the entities were resolved for
     // 3.4.0: one window, and its view history. An entry is one of
     // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
-    // or {kind: "builder"}. _view, _lightbox and _builder follow `cur`.
+    // or {kind: "builder", scrollTop}. _view, _lightbox and _builder follow `cur`.
     this._nav = { back: [], fwd: [], cur: null };
     this._histGuard = false;  // a browser history entry catches its back button
     this._backPending = false; // our own history.back() has not run yet
@@ -2662,6 +2662,9 @@ class FrameCuratorCard extends HTMLElement {
         .bgrid.scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
         .brow .bt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* 3.4.1: a builder tag's name opens its grid, as a tag pill does. */
+        .brow button.bt { flex: 0 1 auto; margin-right: auto; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+        .brow button.bt:hover { text-decoration: underline; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }
         .b { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--divider-color);
           background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; line-height: 1; }
@@ -2679,13 +2682,15 @@ class FrameCuratorCard extends HTMLElement {
         .pad-s { padding: 8px 2px 0; }
         .settings { border: 1px solid var(--divider-color); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
         .settings-head { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-        .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 14px; }
+        .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 32px; }
         .setting { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-        .setting .sl { flex: 1; color: var(--secondary-text-color); }
+        /* 3.4.1: the label keeps its own width, so each control sits right
+           after its label; the wide column gap separates it from the next. */
+        .setting .sl { flex: 0 0 auto; color: var(--secondary-text-color); }
         .setting select, .setting input[type="number"] { max-width: 130px; }
         .settings .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
         .saved { border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 10px; margin: 6px 0 8px;
-          font-size: 12px; max-height: 30vh; overflow: auto; }
+          font-size: 12px; max-height: 30vh; overflow: auto; flex: 0 0 auto; }
         .saved-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
         .srow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
         .srow .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2870,6 +2875,8 @@ class FrameCuratorCard extends HTMLElement {
       if (Number.isFinite(entry.scrollTop)) next.scrollTop = entry.scrollTop;
     } else if (entry.kind === "picture") {
       next = { kind: "picture", id: entry.id, list: Array.isArray(entry.list) ? entry.list : [] };
+    } else if (entry.kind === "builder") {
+      next = { kind: "builder", scrollTop: 0 }; // 3.4.1: a fresh builder starts at the top
     } else {
       next = { kind: entry.kind };
     }
@@ -2921,8 +2928,16 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The open grid's loaded count and scroll position into its entry.
+  // 3.4.1: the builder's tag list keeps its scroll in its entry too (a
+  // tag's name opens its grid, and Back returns to the builder where it was;
+  // a builder opened afresh starts at the top).
   _saveCur() {
     const cur = this._nav.cur;
+    if (cur && cur.kind === "builder") {
+      this._captureScrolls();
+      cur.scrollTop = this._scroll.builder;
+      return;
+    }
     if (!cur || cur.kind !== "grid") return;
     cur.visible = this._visible;
     const el = this._shownEntry === cur ? this.shadowRoot.querySelector(".panel.viewer .scroll") : null;
@@ -2940,6 +2955,7 @@ class FrameCuratorCard extends HTMLElement {
     const cur = this._nav.cur;
     const kind = cur ? cur.kind : null;
     this._builder = kind === "builder";
+    if (this._builder) this._scroll.builder = cur.scrollTop || 0;
     this._view = kind === "grid" ? cur.view : null;
     if (kind === "grid") {
       this._visible = cur.visible;
@@ -3064,7 +3080,7 @@ class FrameCuratorCard extends HTMLElement {
         return `<div class="brow">
             <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${this._esc(t.tag)}" title="Require this tag">+</button>
             <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${this._esc(t.tag)}" title="Exclude this tag">−</button>
-            <span class="bt">${this._esc(t.tag)}</span>
+            <button class="bt" data-act="open-tag" data-tag="${this._esc(t.tag)}" title="Show all art tagged ${this._esc(t.tag)}">${this._esc(t.tag)}</button>
             <span class="c">${t.count}</span>
           </div>`;
       })
@@ -3082,7 +3098,7 @@ class FrameCuratorCard extends HTMLElement {
             <div class="brow">
               <button class="b ${cur.fav ? "inc" : ""}" data-act="fav-inc" title="Only favorites in this group">+</button>
               <button class="b ${cur.favExc ? "exc" : ""}" data-act="fav-exc" title="Exclude favorites from this group">−</button>
-              <span class="bt">favorites</span>
+              <button class="bt" data-act="open-favs" title="Show all favorites">favorites</button>
               <span class="c">${favCount}</span>
             </div>
             ${rows}
@@ -3715,6 +3731,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "nav-fwd") { this._forward(); return; }
       if (act === "close") { this._close(); return; }
       if (act === "open-tag") { this._go({ kind: "grid", view: button.dataset.tag }); return; }
+      if (act === "open-favs") { this._go({ kind: "grid", view: FrameCuratorCard.FAV_VIEW }); return; }
       if (act === "open-pid") {
         // `id` is the item's library name; the chip carries the short pid.
         const item = this._pidItem(String(button.dataset.pid || "").toLowerCase());

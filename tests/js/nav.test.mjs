@@ -544,7 +544,7 @@ test("a picture's tag pill text opens that tag's grid; its + and − still edit 
 test("the builder opens through the history", async () => {
   const { card: c } = await card();
   act(c, "builder");
-  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "builder" } });
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "builder", scrollTop: 0 } });
   assert.equal(c._builder, true);
   assert.match(c.shadowRoot.innerHTML, /<div class="panel window builder">/);
   act(c, "close");
