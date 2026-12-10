@@ -1262,8 +1262,11 @@ class FrameRuntime:
             return None
         return {"id": item["id"], "name": item["name"], "edited": self._rule != item["rule"]}
 
-    async def set_saved_link(self, saved_id: str) -> None:
-        """Link the frame to a saved rotation ('' unlinks) without touching the rule."""
+    async def set_saved_link(self, saved_id: str) -> bool:
+        """Link the frame to a saved rotation ('' unlinks) without touching the rule.
+
+        True when the link was written; False when the frame has been retired.
+        """
 
         async def write() -> None:
             await self._guarded(frame_store.set_saved_id, saved_id)
@@ -1272,8 +1275,40 @@ class FrameRuntime:
         try:
             await self._run_writer(write)
         except frame_store.StaleGeneration:
-            return
+            return False
         self._notify()
+        return True
+
+    FOLLOW_SKIPPED = "skipped"
+    FOLLOW_DONE = "followed"
+    FOLLOW_FAILED = "failed"
+
+    async def follow_saved(
+        self, saved_id: str, old_rule: str, new_rule: str
+    ) -> tuple[str, str | None]:
+        """Switch to ``new_rule`` if this frame is still on ``saved_id`` unchanged.
+
+        The check (linked to ``saved_id`` and ``rule() == old_rule``) and the
+        write run inside the frame's writer, so a rule change that lands in
+        between cannot be overwritten. Returns ``(state, error)`` with state
+        FOLLOW_SKIPPED (edited, other link, or unloading), FOLLOW_DONE or
+        FOLLOW_FAILED (error text; the frame keeps its rule).
+        """
+
+        async def follow() -> tuple[str, str | None]:
+            if self._saved_id != saved_id or self._rule != old_rule:
+                return self.FOLLOW_SKIPPED, None
+            error = await self._commit_rule(new_rule, True, saved_id)
+            if error:
+                return self.FOLLOW_FAILED, error
+            return self.FOLLOW_DONE, None
+
+        try:
+            return await self._run_writer(follow)
+        except frame_store.StaleGeneration:
+            return self.FOLLOW_SKIPPED, None
+        except sqlite3.Error as err:
+            return self.FOLLOW_FAILED, f"Cannot save the rotation rule: {err}"
 
     @callback
     def saved_changed(self) -> None:

@@ -139,11 +139,16 @@ class _Ws:
         assert reply["id"] == self._id
         return reply
 
-    async def raw(self, command: str, **payload):
-        """The reply's result as sent, ids included."""
+    async def full(self, command: str, **payload):
+        """The reply's result exactly as sent (``save``/``update`` reply with an object)."""
         reply = await self.call(command, **payload)
         assert reply["success"], reply
         return reply["result"]
+
+    async def raw(self, command: str, **payload):
+        """The list in the reply, ids included (the object replies' ``rotations``)."""
+        result = await self.full(command, **payload)
+        return result["rotations"] if command in ("save", "update") else result
 
     async def ok(self, command: str, **payload):
         """The reply's result with the ids stripped; use ``raw`` to see them."""

@@ -258,6 +258,12 @@ class SavedRotations:
         return _remove
 
     async def async_save(self, name: str, rule: str, overwrite: bool = False) -> list[dict[str, str]]:
+        return (await self.async_save_item(name, rule, overwrite))[0]
+
+    async def async_save_item(
+        self, name: str, rule: str, overwrite: bool = False
+    ) -> tuple[list[dict[str, str]], str, str | None]:
+        """Save; returns the list, the item's id and the old rule (None: a new item)."""
         name = clean_name(name)
         async with self._lock:
             key = _key(name)
@@ -267,7 +273,8 @@ class SavedRotations:
             existing = self._items.get(key)
             item_id = existing["id"] if existing else uuid.uuid4().hex
             items[key] = {"id": item_id, "name": name, "rule": rule}
-            return await self._async_commit(items)
+            result = await self._async_commit(items)
+            return result, item_id, (existing["rule"] if existing else None)
 
     async def async_rename(self, name: str, new_name: str) -> list[dict[str, str]]:
         async with self._lock:
@@ -379,17 +386,73 @@ async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
         vol.Required("name"): str,
         vol.Required("rule"): str,
         vol.Optional("overwrite", default=False): bool,
+        vol.Optional("entry_id"): str,
     }
 )
 @websocket_api.async_response
 async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Save a rule under a name; an existing name needs ``overwrite``."""
-    await _run(
-        hass,
-        connection,
-        msg,
-        lambda saved: saved.async_save(msg["name"], msg["rule"], msg["overwrite"]),
-    )
+    """Save a rule under a name; an existing name needs ``overwrite``.
+
+    With ``entry_id`` (the frame it was saved from) that frame is linked to the
+    result when its applied rule is exactly the saved rule. Overwriting a rule
+    with a different one makes the unchanged frames on it follow. Replies
+    ``{rotations, id, followed, failed}``.
+    """
+    from .saved_links import async_follow
+    from .targets import loaded_frame_target
+
+    async def _save(saved: SavedRotations) -> dict:
+        rotations, saved_id, old_rule = await saved.async_save_item(
+            msg["name"], msg["rule"], msg["overwrite"]
+        )
+        target = loaded_frame_target(hass, msg["entry_id"]) if "entry_id" in msg else None
+        if target is not None and target.runtime.frame.rule() == msg["rule"]:
+            await target.runtime.frame.set_saved_link(saved_id)
+        followed: list[str] = []
+        failed: list[dict] = []
+        if old_rule is not None and old_rule != msg["rule"]:
+            followed, failed = await async_follow(
+                hass, saved_id, old_rule, msg["rule"], msg.get("entry_id")
+            )
+        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+
+    await _run(hass, connection, msg, _save)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/saved_rotations/update",
+        # Not "id": that key is the websocket message's own request id.
+        vol.Required("saved_id"): str,
+        vol.Required("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def websocket_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
+    """Make a saved rotation's rule the one this frame is playing.
+
+    The frame is linked; every other loaded frame on it, unchanged, follows.
+    Replies ``{rotations, id, followed, failed}``.
+    """
+    from .saved_links import async_follow
+    from .targets import loaded_frame_target
+
+    async def _update(saved: SavedRotations) -> dict:
+        target = loaded_frame_target(hass, msg["entry_id"])
+        if target is None:
+            raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
+        frame = target.runtime.frame
+        rule = frame.rule()
+        saved_id = msg["saved_id"]
+        rotations, old_rule = await saved.async_set_rule(saved_id, rule)
+        await frame.set_saved_link(saved_id)
+        followed: list[str] = []
+        failed: list[dict] = []
+        if old_rule != rule:
+            followed, failed = await async_follow(hass, saved_id, old_rule, rule, msg["entry_id"])
+        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+
+    await _run(hass, connection, msg, _update)
 
 
 @websocket_api.websocket_command(
@@ -419,5 +482,11 @@ async def websocket_delete(hass: HomeAssistant, connection: websocket_api.Active
 
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
-    for command in (websocket_list, websocket_save, websocket_rename, websocket_delete):
+    for command in (
+        websocket_list,
+        websocket_save,
+        websocket_update,
+        websocket_rename,
+        websocket_delete,
+    ):
         websocket_api.async_register_command(hass, command)

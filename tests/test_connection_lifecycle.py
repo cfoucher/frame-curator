@@ -117,6 +117,7 @@ async def test_domain_setup_registers_websocket_interface(hass):
         f"{DOMAIN}/saved_rotations/list",
         f"{DOMAIN}/saved_rotations/rename",
         f"{DOMAIN}/saved_rotations/save",
+        f"{DOMAIN}/saved_rotations/update",
     ]
 
 
