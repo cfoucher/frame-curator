@@ -2663,7 +2663,7 @@ class FrameCuratorCard extends HTMLElement {
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
         .brow .bt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         /* 3.4.1: a builder tag's name opens its grid, as a tag pill does. */
-        .brow button.bt { min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+        .brow button.bt { flex: 0 1 auto; margin-right: auto; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
         .brow button.bt:hover { text-decoration: underline; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }
         .b { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--divider-color);
@@ -2926,8 +2926,11 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The open grid's loaded count and scroll position into its entry.
+  // 3.4.1: the builder's tag list keeps its scroll too (a tag's name opens
+  // its grid, and Back returns to the builder where it was).
   _saveCur() {
     const cur = this._nav.cur;
+    if (cur && cur.kind === "builder") { this._captureScrolls(); return; }
     if (!cur || cur.kind !== "grid") return;
     cur.visible = this._visible;
     const el = this._shownEntry === cur ? this.shadowRoot.querySelector(".panel.viewer .scroll") : null;

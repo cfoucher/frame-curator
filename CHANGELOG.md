@@ -23,8 +23,8 @@ Fixes in the rotation builder.
 
 - **Builder tags open their pictures.** Clicking a tag's name in the builder
   (or **favorites**) opens the grid of those pictures, as tag pills in the
-  picture view do. **Back** returns to the builder; **+** and **−** work as
-  before.
+  picture view do. **Back** returns to the builder with the tag list where
+  you left it; **+** and **−** work as before.
 
 ## 3.4.0 (2026-12-08)
 

@@ -83,3 +83,22 @@ test("the Saved rotations section does not shrink in the window's column", async
   assert.ok(saved, ".saved rule exists");
   assert.match(saved, /flex:\s*0 0 auto/);
 });
+
+test("Back from a tag's grid restores the builder's tag list scroll", async () => {
+  const c = await builder();
+  // The fake shadow root has no DOM: give it the builder's tag list.
+  const list = { scrollTop: 480 };
+  c.shadowRoot.querySelector = (sel) => (sel === ".bgrid.scroll" && c._builder ? list : null);
+  act(c, "open-tag", { tag: "sea" });
+  list.scrollTop = 0; // a fresh builder DOM starts at the top
+  act(c, "nav-back");
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(list.scrollTop, 480);
+});
+
+test("a builder tag button only covers its name, not the row's empty width", async () => {
+  const c = await builder();
+  const bt = rule(c, ".brow button.bt");
+  assert.ok(bt, ".brow button.bt rule exists");
+  assert.match(bt, /flex:\s*0 1 auto/);
+});
