@@ -349,7 +349,9 @@ class FrameCuratorCard extends HTMLElement {
       playlist: (s) => {
         const a = s.attributes || {};
         // The counts move the tiles' "Cached TV" and "Cached HA" chips.
-        return [s.state, a.cursor, a.current, a.rule, a.on_tv_count, a.cached_count].join("|");
+        // 3.5.0: the saved rotation it follows, and whether the rule was edited.
+        return [s.state, a.cursor, a.current, a.rule, a.on_tv_count, a.cached_count,
+          a.saved_rotation, a.saved_rotation_edited].join("|");
       },
       library_sync: (s) => {
         const a = s.attributes || {};
@@ -1557,7 +1559,7 @@ class FrameCuratorCard extends HTMLElement {
       // frame listener. Writing the entity instead would add a persistent
       // notification on every rejected rule.
       const result = await this._hass.callService(
-        DOMAIN, "set_rule", { rule }, { entity_id: this._frameEntity() }, false, true);
+        DOMAIN, "set_rule", { rule, saved_link: "keep" }, { entity_id: this._frameEntity() }, false, true);
       const response = result && result.response ? result.response : null;
       if (response && response.error) error = String(response.error);
       else if (response && Number.isFinite(response.count)) count = response.count;
@@ -1694,11 +1696,11 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       request = dialog.kind === "save"
-        ? ["save", { name, rule: dialog.rule, overwrite: false }]
+        ? ["save", { name, rule: dialog.rule, overwrite: false, ...this._entryRef() }]
         : ["rename", { name: dialog.name, new_name: name }];
       dialog.name = dialog.kind === "save" ? name : dialog.name;
     } else if (dialog.kind === "overwrite") {
-      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true }];
+      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...this._entryRef() }];
     } else {
       request = ["delete", { name: dialog.name }];
     }
@@ -1729,15 +1731,104 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     if (this._savedDialog === dialog) this._savedDialog = null;
-    if (Array.isArray(list)) this._takeSaved(seq, list);
+    // 3.5.0: save answers {rotations, id, followed, failed}; the others a list.
+    const reply = list && !Array.isArray(list) && typeof list === "object" ? list : null;
+    const rotations = reply ? reply.rotations : list;
+    if (Array.isArray(rotations)) this._takeSaved(seq, rotations);
     const done = {
       save: `Saved as ${dialog.name}`,
       overwrite: `Replaced ${dialog.name}`,
       rename: `Renamed to ${request[1].new_name}`,
       delete: `Deleted ${dialog.name}`,
     }[dialog.kind];
-    this._savedOk = done;
+    this._savedOk = done + this._followText(reply);
     this._render();
+    this._flashFollow(reply, this._savedOk);
+    // The frame's link (and a rename or delete's label) comes from the index.
+    this._reloadLink();
+  }
+
+  // {entry_id} for requests that may link or follow the pinned frame.
+  _entryRef() {
+    return this._frame && this._frame.entry_id ? { entry_id: this._frame.entry_id } : {};
+  }
+
+  // The frames that followed a save or update: "; Bedroom, Hall followed".
+  _followText(reply) {
+    const followed = reply && Array.isArray(reply.followed) ? reply.followed : [];
+    return followed.length ? `; ${followed.join(", ")} followed` : "";
+  }
+
+  // The frames that did not follow, one line each.
+  _failedLines(reply) {
+    const failed = reply && Array.isArray(reply.failed) ? reply.failed : [];
+    return failed.map((f) => `${f && f.title} didn't follow: ${f && f.error}`);
+  }
+
+  // The failures are an error note; the success text (when there is one) a flash.
+  _flashFollow(reply, ok) {
+    const lines = this._failedLines(reply);
+    if (lines.length) {
+      this._savedError = lines.join("\n");
+      this._savedOk = "";
+      this._render();
+      this._flasher(lines.join("; "), 6000);
+    } else if (ok) {
+      this._flasher(ok, 4000);
+    }
+  }
+
+  async _reloadLink() {
+    if (this._detached) return;
+    await this._load();
+    this._render();
+  }
+
+  // The saved rotation the pinned frame follows: {id, name, edited} or null.
+  _frameSaved() {
+    const frame = this._index && this._index.frame ? this._index.frame : null;
+    return frame && frame.saved && typeof frame.saved === "object" ? frame.saved : null;
+  }
+
+  // Update "<name>": the saved rotation takes the frame's rule; the frames
+  // linked to it and unedited follow.
+  async _updateSaved() {
+    const saved = this._frameSaved();
+    if (!saved || this._savedBusy || !this._hass || !this._frame) return;
+    this._savedDialog = null;
+    this._savedNotes();
+    this._savedBusy = true;
+    this._render();
+    const seq = this._savedRequest();
+    let reply;
+    try {
+      reply = await this._savedWs("update", { saved_id: saved.id, entry_id: this._frame.entry_id });
+    } catch (err) {
+      this._savedBusy = false;
+      this._savedError = this._savedErrorText(err);
+      this._render();
+      if (err && err.code === "not_found") this._reloadLink();
+      return;
+    }
+    this._savedBusy = false;
+    if (reply && Array.isArray(reply.rotations)) this._takeSaved(seq, reply.rotations);
+    this._savedOk = `Updated ${saved.name}${this._followText(reply)}`;
+    this._render();
+    this._flashFollow(reply, this._savedOk);
+    this._reloadLink();
+  }
+
+  // Save as… / Save as new… in the Current rotation view: the frame's own
+  // applied rule, not the builder's draft.
+  _startSaveFrameRule() {
+    const frame = this._index && this._index.frame ? this._index.frame : null;
+    if (!frame || typeof frame.rule !== "string") return;
+    this._openSavedDialog({ kind: "save", rule: frame.rule });
+  }
+
+  _startDeleteLinked() {
+    const saved = this._frameSaved();
+    if (saved) this._openSavedDialog({ kind: "delete", name: saved.name });
   }
 
   // Switch to: the frame's rule becomes the saved rule, byte for byte.
@@ -1759,7 +1850,7 @@ class FrameCuratorCard extends HTMLElement {
     let count = null;
     try {
       const result = await this._hass.callService(
-        DOMAIN, "set_rule", { rule: item.rule }, { entity_id: this._frameEntity() }, false, true);
+        DOMAIN, "set_rule", { rule: item.rule, saved_link: item.id }, { entity_id: this._frameEntity() }, false, true);
       const response = result && result.response ? result.response : null;
       if (response && response.error) error = String(response.error);
       else if (response && Number.isFinite(response.count)) count = response.count;
@@ -1837,6 +1928,30 @@ class FrameCuratorCard extends HTMLElement {
       </div>`;
   }
 
+  // The error (one line per failed frame) or, failing that, the success note.
+  _savedNotesHtml() {
+    if (this._savedError) {
+      return `<div class="warn">${String(this._savedError).split("\n").map((l) => this._esc(l)).join("<br>")}</div>`;
+    }
+    return this._savedOk ? `<div class="ok">${this._esc(this._savedOk)}</div>` : "";
+  }
+
+  // The Current rotation header: the state label's text, and the buttons.
+  _rotationState() {
+    const saved = this._frameSaved();
+    if (!saved) return { label: "Unsaved rule", buttons: `<button class="pill small" data-act="rot-save">Save as…</button>` };
+    const name = this._esc(saved.name);
+    const off = this._savedBusy ? " disabled" : "";
+    const del = `<button class="pill small" data-act="rot-delete"${off}>Delete &quot;${name}&quot;</button>`;
+    if (!saved.edited) return { label: saved.name, buttons: del };
+    return {
+      label: `${saved.name} (edited)`,
+      buttons: `<button class="pill small" data-act="rot-update"${off}>Update &quot;${name}&quot;</button>
+          <button class="pill small" data-act="rot-save-new"${off}>Save as new…</button>
+          ${del}`,
+    };
+  }
+
   // A rule cut to `max` characters plus "…" (a saved row's tooltip).
   _shortRule(rule, max) {
     const text = String(rule ?? "");
@@ -1846,10 +1961,13 @@ class FrameCuratorCard extends HTMLElement {
   _savedHtml() {
     const list = this._saved || [];
     const off = this._savedBusy ? " disabled" : "";
+    const linked = this._frameSaved();
     const rows = list.map((item) => {
       const name = this._esc(item.name);
+      const badge = linked && item.id !== undefined && linked.id === item.id
+        ? `<span class="badge">${linked.edited ? "current (edited)" : "current"}</span>` : "";
       return `<div class="srow">
-          <span class="sname" title="${this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX))}">${name}</span>
+          <span class="sname" title="${this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX))}">${name}</span>${badge}
           <button class="pill small" data-act="saved-switch" data-name="${name}"${off}>Switch to</button>
           <button class="pill small" data-act="saved-rename" data-name="${name}"${off}>Rename</button>
           <button class="pill small" data-act="saved-delete" data-name="${name}"${off}>Delete</button>
@@ -1862,8 +1980,7 @@ class FrameCuratorCard extends HTMLElement {
         <div class="saved-head"><span class="rl-label">Saved rotations</span>
           <button class="pill small" data-act="saved-save">Save current as…</button></div>
         ${this._savedDialogHtml()}
-        ${this._savedError ? `<div class="warn">${this._esc(this._savedError)}</div>` : ""}
-        ${!this._savedError && this._savedOk ? `<div class="ok">${this._esc(this._savedOk)}</div>` : ""}
+        ${this._savedNotesHtml()}
         ${rows || empty}
       </div><!-- /saved -->`;
   }
@@ -2127,11 +2244,15 @@ class FrameCuratorCard extends HTMLElement {
         ${this._pageEndHtml(shown.length, playlist.length)}
         <div class="muted pad-s">Drag a tile, or its ⠿ handle on touch, to reorder.</div>`
       : `<div class="muted pad">Nothing here yet.</div>`;
-    return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
+    const state = this._rotationState();
+    const notes = `${this._savedDialogHtml()}${this._savedNotesHtml()}`;
+    return `${this._windowHead(`<strong>${this._esc(`${this._viewTitle()} · ${state.label}`)}</strong>
           <span class="muted count">${this._esc(this._countText())}</span>
+          <span class="rot-actions">${state.buttons}</span>
           <button class="pill small" data-act="pl-previous" title="Previous">⏮ Previous</button>
           <button class="pill small" data-act="pl-next" title="Next">Next ⏭</button>
-          <button class="pill small" data-act="pl-shuffle" title="Shuffle, keeping the current item first">⤮ Shuffle</button>`)}
+          <button class="pill small" data-act="pl-shuffle" title="Shuffle, keeping the current item first">⤮ Shuffle</button>`, "rothead")}
+        ${notes ? `<div class="saved rot-notes">${notes}</div>` : ""}
         <div class="scroll">${body}</div>`;
   }
 
@@ -2694,6 +2815,13 @@ class FrameCuratorCard extends HTMLElement {
         .saved-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
         .srow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
         .srow .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .srow .badge { flex: 0 0 auto; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+          background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        /* 3.5.0: the Current rotation header's buttons wrap below the title on narrow cards. */
+        .panel-head.rothead { flex-wrap: wrap; }
+        .panel-head.rothead strong { flex: 1 1 16em; }
+        .rot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .rot-notes { flex: 0 0 auto; margin-bottom: 8px; }
         .sdialog { border: 1px solid var(--primary-color); border-radius: 8px; padding: 8px; margin: 4px 0 6px; }
         .sdialog .sd-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
         .sdialog input.saved-name { flex: 1; min-width: 140px; font: inherit; padding: 4px 6px;
@@ -2788,9 +2916,9 @@ class FrameCuratorCard extends HTMLElement {
 
   // The one header: Back and Forward at the left, the view's own controls,
   // × at the right. Constants and escaped values only.
-  _windowHead(inner) {
+  _windowHead(inner, extraClass = "") {
     const off = (list) => (list.length ? "" : " disabled");
-    return `<div class="panel-head whead">
+    return `<div class="panel-head whead${extraClass ? ` ${extraClass}` : ""}">
           <button class="navb" data-act="nav-back" title="Back" aria-label="Back"${off(this._nav.back)}>${FrameCuratorCard.ICON_BACK}</button>
           <button class="navb" data-act="nav-fwd" title="Forward" aria-label="Forward"${off(this._nav.fwd)}>${FrameCuratorCard.ICON_FORWARD}</button>
           ${inner}
@@ -3808,6 +3936,9 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "saved-ok") { this._confirmSaved(); return; }
       if (act === "saved-cancel") { this._cancelSavedDialog(); return; }
       if (act === "saved-switch") { this._switchSaved(button.dataset.name); return; }
+      if (act === "rot-update") { this._updateSaved(); return; }
+      if (act === "rot-save" || act === "rot-save-new") { this._startSaveFrameRule(); return; }
+      if (act === "rot-delete") { this._startDeleteLinked(); return; }
       if (act === "saved-rename") {
         this._openSavedDialog({ kind: "rename", name: button.dataset.name, value: button.dataset.name });
         return;

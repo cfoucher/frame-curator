@@ -198,7 +198,7 @@ test("apply calls set_rule and shows success", async () => {
 
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.deepEqual(calls.map((c) => [c.data, c.target, c.returnResponse]), [
-    [{ rule: "summer, favorites" }, { entity_id: FRAME_A.media_player }, true],
+    [{ rule: "summer, favorites", saved_link: "keep" }, { entity_id: FRAME_A.media_player }, true],
   ]);
   assert.equal(serviceCalls(hass, "text").length, 0, "the rule entity is not written directly");
   assert.equal(serviceCalls(hass, "input_text").length, 0);
