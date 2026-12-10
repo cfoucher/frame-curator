@@ -2875,6 +2875,8 @@ class FrameCuratorCard extends HTMLElement {
       if (Number.isFinite(entry.scrollTop)) next.scrollTop = entry.scrollTop;
     } else if (entry.kind === "picture") {
       next = { kind: "picture", id: entry.id, list: Array.isArray(entry.list) ? entry.list : [] };
+    } else if (entry.kind === "builder") {
+      next = { kind: "builder", scrollTop: 0 }; // 3.4.1: a fresh builder starts at the top
     } else {
       next = { kind: entry.kind };
     }
@@ -2926,11 +2928,16 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The open grid's loaded count and scroll position into its entry.
-  // 3.4.1: the builder's tag list keeps its scroll too (a tag's name opens
-  // its grid, and Back returns to the builder where it was).
+  // 3.4.1: the builder's tag list keeps its scroll in its entry too (a
+  // tag's name opens its grid, and Back returns to the builder where it was;
+  // a builder opened afresh starts at the top).
   _saveCur() {
     const cur = this._nav.cur;
-    if (cur && cur.kind === "builder") { this._captureScrolls(); return; }
+    if (cur && cur.kind === "builder") {
+      this._captureScrolls();
+      cur.scrollTop = this._scroll.builder;
+      return;
+    }
     if (!cur || cur.kind !== "grid") return;
     cur.visible = this._visible;
     const el = this._shownEntry === cur ? this.shadowRoot.querySelector(".panel.viewer .scroll") : null;
@@ -2948,6 +2955,7 @@ class FrameCuratorCard extends HTMLElement {
     const cur = this._nav.cur;
     const kind = cur ? cur.kind : null;
     this._builder = kind === "builder";
+    if (this._builder) this._scroll.builder = cur.scrollTop || 0;
     this._view = kind === "grid" ? cur.view : null;
     if (kind === "grid") {
       this._visible = cur.visible;

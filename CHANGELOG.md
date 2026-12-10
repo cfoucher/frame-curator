@@ -18,6 +18,9 @@ Fixes in the rotation builder.
   squeezed to a thin strip by the tag list below it, hiding **Save current
   as…** and the saved list. It now keeps its height (up to 30% of the screen,
   then it scrolls).
+- **The builder opens at the top.** Opening the builder again after closing
+  the window with **×** started at an old scroll position of the tag list;
+  it now starts at the top.
 
 ### Changed
 

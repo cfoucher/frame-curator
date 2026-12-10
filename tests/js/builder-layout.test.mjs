@@ -102,3 +102,16 @@ test("a builder tag button only covers its name, not the row's empty width", asy
   assert.ok(bt, ".brow button.bt rule exists");
   assert.match(bt, /flex:\s*0 1 auto/);
 });
+
+test("a builder opened again after × starts at the top of the tag list", async () => {
+  const c = await builder();
+  const list = { scrollTop: 480 };
+  c.shadowRoot.querySelector = (sel) => (sel === ".bgrid.scroll" && c._builder ? list : null);
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "nav-back");
+  assert.equal(list.scrollTop, 480, "Back keeps the position");
+  act(c, "close");
+  act(c, "builder");
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(list.scrollTop, 0, "a fresh builder is a fresh view");
+});
