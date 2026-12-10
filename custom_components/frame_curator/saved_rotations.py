@@ -16,6 +16,8 @@ import json
 import logging
 import os
 import shutil
+import uuid
+from collections.abc import Callable
 from typing import Any
 
 import voluptuous as vol
@@ -29,7 +31,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2
 NAME_MAX = 40
 
 ERR_NAME_INVALID = "name_invalid"
@@ -65,6 +67,11 @@ def _key(name: str) -> str:
     return name.casefold()
 
 
+def _v1_id(name: str) -> str:
+    """The id a rotation without one gets: the same name always gives the same id."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, "frame_curator/saved_rotation/" + _key(name)).hex
+
+
 class _CheckedStore(Store[dict[str, Any]]):
     """A Store whose ``async_save`` says whether the file was really written.
 
@@ -76,6 +83,22 @@ class _CheckedStore(Store[dict[str, Any]]):
     """
 
     _written = False
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: Any
+    ) -> Any:
+        """Version 1 had no ids: give each readable entry its deterministic one."""
+        if old_major_version >= 2 or not isinstance(old_data, dict):
+            return old_data
+        rotations = old_data.get("rotations")
+        if not isinstance(rotations, list):
+            return old_data
+        migrated = []
+        for item in rotations:
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and "id" not in item:
+                item = {"id": _v1_id(item["name"].strip()), **item}
+            migrated.append(item)
+        return {**old_data, "rotations": migrated}
 
     async def _async_write_data(self, *args: Any, **kwargs: Any) -> None:
         await super()._async_write_data(*args, **kwargs)
@@ -149,7 +172,10 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
         if _key(name) in items:
             damaged = True
             continue
-        items[_key(name)] = {"name": name, "rule": rule}
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id:
+            item_id = _v1_id(name)  # a hand-edited file: the same id as a version 1 file
+        items[_key(name)] = {"id": item_id, "name": name, "rule": rule}
     return items, damaged
 
 
@@ -173,6 +199,7 @@ class SavedRotations:
         self._lock = asyncio.Lock()
         self._damaged = False
         self._raw: Any = None
+        self._listeners: list[Callable[[], None]] = []
 
     async def async_load(self) -> None:
         try:
@@ -200,6 +227,36 @@ class SavedRotations:
     def list(self) -> list[dict[str, str]]:
         return _sorted(self._items)
 
+    def get(self, saved_id: str) -> dict[str, str] | None:
+        """The saved rotation with this id, or None."""
+        for item in self._items.values():
+            if item["id"] == saved_id:
+                return dict(item)
+        return None
+
+    def match(self, rule: str, prefer: str | None) -> str | None:
+        """The id of a saved rotation whose rule is exactly ``rule``.
+
+        ``prefer`` (an id) wins when it matches; otherwise the first in sorted
+        order; None when no saved rotation has this rule.
+        """
+        matches = [item["id"] for item in _sorted(self._items) if item["rule"] == rule]
+        if prefer is not None and prefer in matches:
+            return prefer
+        return matches[0] if matches else None
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener`` after every change that is on disk; returns the remover."""
+        self._listeners.append(listener)
+
+        @callback
+        def _remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _remove
+
     async def async_save(self, name: str, rule: str, overwrite: bool = False) -> list[dict[str, str]]:
         name = clean_name(name)
         async with self._lock:
@@ -207,7 +264,9 @@ class SavedRotations:
             if key in self._items and not overwrite:
                 raise SavedRotationError(ERR_NAME_EXISTS, f"A saved rotation is already called {name!r}")
             items = dict(self._items)
-            items[key] = {"name": name, "rule": rule}
+            existing = self._items.get(key)
+            item_id = existing["id"] if existing else uuid.uuid4().hex
+            items[key] = {"id": item_id, "name": name, "rule": rule}
             return await self._async_commit(items)
 
     async def async_rename(self, name: str, new_name: str) -> list[dict[str, str]]:
@@ -223,8 +282,19 @@ class SavedRotations:
                 )
             items = dict(self._items)
             item = items.pop(old_key)
-            items[new_key] = {"name": new_name, "rule": item["rule"]}
+            items[new_key] = {**item, "name": new_name}
             return await self._async_commit(items)
+
+    async def async_set_rule(self, saved_id: str, rule: str) -> tuple[list[dict[str, str]], str]:
+        """Replace one rotation's rule; returns the list and the old rule."""
+        async with self._lock:
+            key = next((key for key, item in self._items.items() if item["id"] == saved_id), None)
+            if key is None:
+                raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation has the id {saved_id!r}")
+            item = self._items[key]
+            items = dict(self._items)
+            items[key] = {**item, "rule": rule}
+            return await self._async_commit(items), item["rule"]
 
     async def async_delete(self, name: str) -> list[dict[str, str]]:
         async with self._lock:
@@ -242,6 +312,11 @@ class SavedRotations:
         self._items = items
         self._damaged = False
         self._raw = None
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:  # noqa: BLE001 - a listener never undoes a written change
+                _LOGGER.exception("Saved rotations: a change listener failed")
         return result
 
     async def _async_backup(self) -> None:
@@ -290,7 +365,7 @@ async def _run(hass, connection, msg: dict, action) -> None:
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/saved_rotations/list"})
 @websocket_api.async_response
 async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """The saved rotations, ``[{name, rule}]`` sorted by name."""
+    """The saved rotations, ``[{id, name, rule}]`` sorted by name."""
 
     async def _list(saved: SavedRotations):
         return saved.list()

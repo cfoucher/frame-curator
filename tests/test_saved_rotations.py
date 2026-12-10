@@ -6,6 +6,8 @@ it over the ``frame_curator/saved_rotations/*`` websocket commands.
 
 from __future__ import annotations
 
+import re
+import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -114,6 +116,15 @@ async def client(http, hass):
     await _unload(hass, entry)
 
 
+def _noid(items):
+    """The items without their ids (ids are random; most tests compare names and rules)."""
+    return [{key: value for key, value in item.items() if key != "id"} for item in items]
+
+
+def _stored(hass_storage) -> list[dict]:
+    return _noid(hass_storage[STORE_KEY]["data"]["rotations"])
+
+
 class _Ws:
     """A websocket client with numbered commands."""
 
@@ -128,10 +139,15 @@ class _Ws:
         assert reply["id"] == self._id
         return reply
 
-    async def ok(self, command: str, **payload):
+    async def raw(self, command: str, **payload):
+        """The reply's result as sent, ids included."""
         reply = await self.call(command, **payload)
         assert reply["success"], reply
         return reply["result"]
+
+    async def ok(self, command: str, **payload):
+        """The reply's result with the ids stripped; use ``raw`` to see them."""
+        return _noid(await self.raw(command, **payload))
 
     async def error(self, command: str, **payload) -> str:
         reply = await self.call(command, **payload)
@@ -151,7 +167,7 @@ async def test_primary_round_trip_through_the_store_across_a_reload(hass, primar
     # Sorted case-insensitively.
     assert result == [{"name": "Beach and hills", "rule": LONG_RULE}, {"name": "sea", "rule": "sea"}]
 
-    assert hass_storage[STORE_KEY]["version"] == 1
+    assert hass_storage[STORE_KEY]["version"] == 2
 
     assert await hass.config_entries.async_reload(primary.entry_id)
     await hass.async_block_till_done()
@@ -174,8 +190,7 @@ async def test_client_library_works_without_the_primary(hass, client, ws, hass_s
     ]
     assert await ws.ok("delete", name="garden") == [{"name": "Family", "rule": "family"}]
     assert await ws.ok("list") == [{"name": "Family", "rule": "family"}]
-    stored = hass_storage[STORE_KEY]["data"]
-    assert stored == {"rotations": [{"name": "Family", "rule": "family"}]}
+    assert _stored(hass_storage) == [{"name": "Family", "rule": "family"}]
 
 
 async def test_name_rules(hass, client, ws):
@@ -299,7 +314,7 @@ async def test_the_list_survives_removing_and_re_adding_the_library(
 
     old = await _setup(hass, _entry(first))
     ws = _Ws(await hass_ws_client(hass))
-    saved = await ws.ok("save", name="Keep me", rule=LONG_RULE)
+    saved = await ws.raw("save", name="Keep me", rule=LONG_RULE)
     assert await hass.config_entries.async_remove(old.entry_id)
     await hass.async_block_till_done()
     assert library_runtime(hass) is None
@@ -309,7 +324,7 @@ async def test_the_list_survives_removing_and_re_adding_the_library(
     try:
         assert new.entry_id != old.entry_id
         assert new.runtime_data.role == second
-        assert await ws.ok("list") == saved
+        assert await ws.raw("list") == saved
         assert await ws.ok("save", name="After", rule="hill") == [
             {"name": "After", "rule": "hill"},
             {"name": "Keep me", "rule": LONG_RULE},
@@ -338,7 +353,7 @@ def _failing_writer(fail):
 
 
 async def test_a_failed_write_is_an_error_and_keeps_the_saved_list(hass, client, ws, hass_storage, caplog):
-    before = await ws.ok("save", name="Kept", rule="sea")
+    before = await ws.raw("save", name="Kept", rule="sea")
     with _failing_writer(lambda: True):
         assert await ws.error("save", name="New", rule="hill") == "write_failed"
         assert await ws.error("save", name="Kept", rule="hill", overwrite=True) == "write_failed"
@@ -346,14 +361,14 @@ async def test_a_failed_write_is_an_error_and_keeps_the_saved_list(hass, client,
         assert await ws.error("delete", name="Kept") == "write_failed"
         # HA swallowed it: the proof is its own log line.
         assert "Error writing config" in caplog.text
-        assert await ws.ok("list") == before
+        assert await ws.raw("list") == before
     assert hass_storage[STORE_KEY]["data"] == {"rotations": before}
     # The next write that works carries only confirmed changes.
     assert await ws.ok("save", name="New", rule="hill") == [
         {"name": "Kept", "rule": "sea"},
         {"name": "New", "rule": "hill"},
     ]
-    assert hass_storage[STORE_KEY]["data"]["rotations"] == await ws.ok("list")
+    assert hass_storage[STORE_KEY]["data"]["rotations"] == await ws.raw("list")
 
 
 async def test_an_exception_from_the_writer_is_write_failed_too(hass, client, ws, hass_storage):
@@ -393,9 +408,9 @@ async def test_changes_run_one_at_a_time_and_a_failed_one_leaves_no_trace(hass, 
         with pytest.raises(saved_rotations.SavedRotationError) as err:
             await first
         assert err.value.code == "write_failed"
-        assert await second == [{"name": "B", "rule": "hill"}]
-    assert saved.list() == [{"name": "B", "rule": "hill"}]
-    assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "B", "rule": "hill"}]}
+        assert _noid(await second) == [{"name": "B", "rule": "hill"}]
+    assert _noid(saved.list()) == [{"name": "B", "rule": "hill"}]
+    assert _stored(hass_storage) == [{"name": "B", "rule": "hill"}]
 
 
 @pytest.mark.parametrize("op", ["save", "rename", "delete"])
@@ -433,8 +448,8 @@ async def test_a_change_refused_while_home_assistant_stops_is_never_written(hass
         finally:
             hass.set_state(CoreState.running)
     assert written == [], "nothing was handed to the writer"
-    assert saved.list() == [{"name": "Kept", "rule": "sea"}]
-    assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "Kept", "rule": "sea"}]}
+    assert _noid(saved.list()) == [{"name": "Kept", "rule": "sea"}]
+    assert _stored(hass_storage) == [{"name": "Kept", "rule": "sea"}]
 
 
 DAMAGED = [
@@ -507,7 +522,7 @@ async def test_the_first_save_backs_a_damaged_file_up_first(hass, http, hass_sto
         backups = sorted(storage_dir.glob(f"{STORE_KEY}.corrupt-*"))
         assert len(backups) == 1, list(storage_dir.iterdir())
         assert json.loads(backups[0].read_text("utf-8"))["data"] == damaged
-        assert hass_storage[STORE_KEY]["data"] == {"rotations": [{"name": "Fresh", "rule": "sea"}]}
+        assert _stored(hass_storage) == [{"name": "Fresh", "rule": "sea"}]
         # Only the first save backs up.
         await ws.ok("save", name="Second", rule="hill")
         assert len(sorted(storage_dir.glob(f"{STORE_KEY}.corrupt-*"))) == 1
@@ -557,3 +572,120 @@ async def test_a_load_error_never_blocks_the_library(hass, http, hass_storage, h
 
 def test_store_key_has_no_entry_id():
     assert saved_rotations.STORAGE_KEY == f"{DOMAIN}.saved_rotations"
+
+
+# -- 3.5.0: permanent ids -------------------------------------------------------
+
+
+def _v1_id(name: str) -> str:
+    return uuid.uuid5(uuid.NAMESPACE_URL, "frame_curator/saved_rotation/" + name.casefold()).hex
+
+
+async def test_items_have_ids(hass, client, ws):
+    saved = await ws.raw("save", name="Sea", rule="sea")
+    assert len(saved) == 1
+    item_id = saved[0]["id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", item_id)
+    assert set(saved[0]) == {"id", "name", "rule"}
+
+    renamed = await ws.raw("rename", name="Sea", new_name="Beach")
+    assert renamed == [{"id": item_id, "name": "Beach", "rule": "sea"}]
+    overwritten = await ws.raw("save", name="BEACH", rule="hill", overwrite=True)
+    assert overwritten == [{"id": item_id, "name": "BEACH", "rule": "hill"}]
+
+    other = await ws.raw("save", name="Other", rule="x")
+    ids = {item["id"] for item in other}
+    assert len(ids) == 2
+    assert await ws.raw("list") == other
+
+
+async def test_v1_store_gets_stable_ids_across_reload(hass, http, hass_storage, hass_ws_client):
+    hass_storage[STORE_KEY] = {
+        "version": 1,
+        "key": STORE_KEY,
+        "data": {"rotations": [{"name": "Xmas", "rule": "festive"}]},
+    }
+    entry = await _setup(hass, _client_entry())
+    ws = _Ws(await hass_ws_client(hass))
+    first = await ws.raw("list")
+    assert first == [{"id": _v1_id("Xmas"), "name": "Xmas", "rule": "festive"}]
+    await _unload(hass, entry)
+
+    entry = await _setup(hass, _client_entry())
+    try:
+        assert await ws.raw("list") == first
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_an_entry_without_an_id_gets_the_deterministic_one(hass, http, hass_storage, hass_ws_client):
+    hass_storage[STORE_KEY] = {
+        "version": 2,
+        "key": STORE_KEY,
+        "data": {"rotations": [{"id": "a" * 32, "name": "Has", "rule": "x"}, {"name": "Lacks", "rule": "y"}]},
+    }
+    entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        assert await ws.raw("list") == [
+            {"id": "a" * 32, "name": "Has", "rule": "x"},
+            {"id": _v1_id("Lacks"), "name": "Lacks", "rule": "y"},
+        ]
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_get_and_set_rule(hass, client, ws):
+    saved = client.runtime_data.saved_rotations
+    item = (await ws.raw("save", name="Sea", rule="sea"))[0]
+    assert saved.get(item["id"]) == item
+    assert saved.get("nope") is None
+
+    result, old = await saved.async_set_rule(item["id"], "sea, hills")
+    assert old == "sea"
+    assert result == [{"id": item["id"], "name": "Sea", "rule": "sea, hills"}]
+    assert saved.get(item["id"])["rule"] == "sea, hills"
+    with pytest.raises(saved_rotations.SavedRotationError) as err:
+        await saved.async_set_rule("nope", "x")
+    assert err.value.code == "not_found"
+
+
+async def test_match_is_byte_exact_and_prefers_current(hass, client, ws):
+    saved = client.runtime_data.saved_rotations
+    await ws.ok("save", name="b", rule="a")
+    await ws.ok("save", name="A", rule="a")
+    await ws.ok("save", name="c", rule="a ")
+    by_name = {item["name"]: item["id"] for item in saved.list()}
+
+    assert saved.match("a", None) == by_name["A"]  # first in sorted order
+    assert saved.match("a", by_name["b"]) == by_name["b"]  # the preferred one wins
+    assert saved.match("a", by_name["c"]) == by_name["A"]  # prefer does not match the rule
+    assert saved.match("a ", by_name["b"]) == by_name["c"]
+    assert saved.match("a ", None) == by_name["c"]
+    assert saved.match("A", None) is None
+    assert saved.match("a  ", None) is None
+    assert saved.match("a", "unknown-id") == by_name["A"]
+
+
+async def test_listener_called_after_commit_only(hass, client, ws):
+    from homeassistant.helpers.storage import Store
+
+    saved = client.runtime_data.saved_rotations
+    calls: list[int] = []
+    remove = saved.async_add_listener(lambda: calls.append(len(saved.list())))
+
+    await ws.ok("save", name="A", rule="sea")
+    assert calls == [1]
+    item_id = saved.list()[0]["id"]
+    await ws.ok("rename", name="A", new_name="B")
+    await saved.async_set_rule(item_id, "hill")
+    await ws.ok("delete", name="B")
+    assert calls == [1, 1, 1, 0]
+
+    with patch.object(Store, "async_save", side_effect=OSError("read-only")):
+        assert await ws.error("save", name="X", rule="y") == "write_failed"
+    assert calls == [1, 1, 1, 0], "a failed write calls no listener"
+
+    remove()
+    await ws.ok("save", name="C", rule="z")
+    assert calls == [1, 1, 1, 0], "a removed listener is not called"
