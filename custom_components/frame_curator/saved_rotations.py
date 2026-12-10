@@ -17,12 +17,13 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import CoreState, HomeAssistant, callback
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -38,6 +39,7 @@ ERR_NAME_INVALID = "name_invalid"
 ERR_NAME_EXISTS = "name_exists"
 ERR_NOT_FOUND = "not_found"
 ERR_NOT_LOADED = "not_loaded"
+ERR_NOT_LINKED = "not_linked"
 ERR_WRITE_FAILED = "write_failed"
 
 
@@ -157,6 +159,7 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
     if not isinstance(rotations, list):
         return {}, True
     items: dict[str, dict[str, str]] = {}
+    ids: set[str] = set()
     damaged = False
     for item in rotations:
         name = item.get("name") if isinstance(item, dict) else None
@@ -175,6 +178,17 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
         item_id = item.get("id")
         if not isinstance(item_id, str) or not item_id:
             item_id = _v1_id(name)  # a hand-edited file: the same id as a version 1 file
+        if item_id in ids:
+            # Two entries with one id: the first keeps it; this one gets the id
+            # its name would get, or a fresh one. The next change writes them.
+            damaged = True
+            item_id = _v1_id(name)
+            while item_id in ids:
+                item_id = uuid.uuid4().hex
+            _LOGGER.warning(
+                "Saved rotations: %r had the id of an earlier entry; it now has its own", name
+            )
+        ids.add(item_id)
         items[_key(name)] = {"id": item_id, "name": name, "rule": rule}
     return items, damaged
 
@@ -221,9 +235,9 @@ class SavedRotations:
         self._raw = data
         if self._damaged:
             _LOGGER.warning(
-                "Saved rotations: skipped unreadable entries in %s; they will be "
-                "dropped on the next change to the list, which first backs the "
-                "file up as %s.corrupt-<time>",
+                "Saved rotations: skipped unreadable entries (or gave duplicate ids "
+                "new ones) in %s; they will be dropped on the next change to the "
+                "list, which first backs the file up as %s.corrupt-<time>",
                 self._store.key,
                 self._store.key,
             )
@@ -298,20 +312,43 @@ class SavedRotations:
 
     async def async_set_rule(self, saved_id: str, rule: str) -> tuple[list[dict[str, str]], str]:
         """Replace one rotation's rule; returns the list and the old rule."""
+        result, old_rule, _rule = await self.async_update_rule(saved_id, lambda: rule)
+        return result, old_rule
+
+    async def async_update_rule(
+        self, saved_id: str, read_rule: Callable[[], str]
+    ) -> tuple[list[dict[str, str]], str, str]:
+        """Replace one rotation's rule with ``read_rule()``, read under the lock.
+
+        ``read_rule`` may raise SavedRotationError to refuse the change. Returns
+        the list, the old rule and the rule written.
+        """
         async with self._lock:
-            key = next((key for key, item in self._items.items() if item["id"] == saved_id), None)
-            if key is None:
-                raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation has the id {saved_id!r}")
+            key = self._key_of(saved_id)
             item = self._items[key]
+            rule = read_rule()
             items = dict(self._items)
             items[key] = {**item, "rule": rule}
-            return await self._async_commit(items), item["rule"]
+            return await self._async_commit(items), item["rule"], rule
+
+    def _key_of(self, saved_id: str) -> str:
+        key = next((key for key, item in self._items.items() if item["id"] == saved_id), None)
+        if key is None:
+            raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation has the id {saved_id!r}")
+        return key
 
     async def async_delete(self, name: str) -> list[dict[str, str]]:
         async with self._lock:
             items = dict(self._items)
             if items.pop(_key(name.strip()), None) is None:
                 raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation is called {name!r}")
+            return await self._async_commit(items)
+
+    async def async_delete_id(self, saved_id: str) -> list[dict[str, str]]:
+        """Delete the rotation with this id (whatever it is called now)."""
+        async with self._lock:
+            items = dict(self._items)
+            del items[self._key_of(saved_id)]
             return await self._async_commit(items)
 
     async def _async_commit(self, items: dict[str, dict[str, str]]) -> list[dict[str, str]]:
@@ -373,6 +410,38 @@ async def _run(hass, connection, msg: dict, action) -> None:
     connection.send_result(msg["id"], result)
 
 
+async def _to_completion(
+    hass: HomeAssistant,
+    saved: SavedRotations,
+    operation: Callable[[SavedRotations], Awaitable[dict]],
+) -> dict:
+    """Run a save or update under ``follow_lock``, to the end even if the caller goes.
+
+    Once the lock is held the store write, the origin's link and the follow
+    run as one task of their own: a dashboard that disconnects (its handler
+    is cancelled) cannot stop the follow halfway, which a retry could not
+    repair (the store would already hold the new rule). The lock is released
+    when that task ends, so a second change of the same rotation never
+    follows first.
+    """
+    await saved.follow_lock.acquire()
+
+    async def run() -> dict:
+        try:
+            return await operation(saved)
+        finally:
+            saved.follow_lock.release()
+
+    try:
+        task = hass.async_create_background_task(run(), f"{DOMAIN} saved rotation change")
+    except BaseException:
+        saved.follow_lock.release()
+        raise
+    # Nobody may be left to read the outcome; never log it as unretrieved.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(task)
+
+
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/saved_rotations/list"})
 @websocket_api.async_response
 async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
@@ -402,31 +471,38 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
     with a different one makes the unchanged frames on it follow. Replies
     ``{rotations, id, followed, failed}``.
     """
-    from .saved_links import async_follow, async_link_origin
+    from .saved_links import async_follow, async_link_origin, may_control
     from .targets import loaded_frame_target
 
-    async def _save(saved: SavedRotations) -> dict:
-        async with saved.follow_lock:
-            rotations, saved_id, old_rule = await saved.async_save_item(
-                msg["name"], msg["rule"], msg["overwrite"]
-            )
-            target = loaded_frame_target(hass, msg["entry_id"]) if "entry_id" in msg else None
-            failed: list[dict] = []
-            # Only a frame already playing the saved rule is linked (and so is
-            # the origin of an overwrite). A frame that saved a builder draft is
-            # left to the follow below like any other frame.
-            origin = None
-            if target is not None and target.runtime.frame.rule() == msg["rule"]:
-                origin = msg["entry_id"]
-                if problem := await async_link_origin(target, saved_id):
-                    failed.append(problem)
-            followed: list[str] = []
-            if old_rule is not None and old_rule != msg["rule"]:
-                followed, more = await async_follow(hass, saved_id, old_rule, msg["rule"], origin)
-                failed += more
-            return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+    user = connection.user
+    target = loaded_frame_target(hass, msg["entry_id"]) if "entry_id" in msg else None
+    if target is not None and not may_control(hass, user, target.entry):
+        raise Unauthorized()
 
-    await _run(hass, connection, msg, _save)
+    async def _save(saved: SavedRotations) -> dict:
+        # Only a frame playing the saved rule when Save was pressed is linked
+        # (and so is the origin of an overwrite), and only if it still plays
+        # it when its writer gets there. A frame that saved a builder draft is
+        # left to the follow below like any other frame.
+        origin = None
+        if target is not None and target.runtime.frame.rule() == msg["rule"]:
+            origin = msg["entry_id"]
+        rotations, saved_id, old_rule = await saved.async_save_item(
+            msg["name"], msg["rule"], msg["overwrite"]
+        )
+        failed: list[dict] = []
+        if origin is not None:
+            if problem := await async_link_origin(target, saved_id, expect_rule=msg["rule"]):
+                failed.append(problem)
+        followed: list[str] = []
+        if old_rule is not None and old_rule != msg["rule"]:
+            followed, more = await async_follow(
+                hass, saved_id, old_rule, msg["rule"], origin, lambda t: may_control(hass, user, t.entry)
+            )
+            failed += more
+        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+
+    await _run(hass, connection, msg, lambda saved: _to_completion(hass, saved, _save))
 
 
 @websocket_api.websocket_command(
@@ -441,31 +517,48 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
 async def websocket_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
     """Make a saved rotation's rule the one this frame is playing.
 
-    The frame is linked; every other loaded frame on it, unchanged, follows.
-    Replies ``{rotations, id, followed, failed}``.
+    The frame must still be linked to it (``not_linked`` otherwise: an
+    automation may have moved it to another rule since the button was shown).
+    Every other loaded frame on it, unchanged, follows. Replies
+    ``{rotations, id, followed, failed}``.
     """
-    from .saved_links import async_follow, async_link_origin
+    from .saved_links import async_follow, async_link_origin, may_control
     from .targets import loaded_frame_target
 
-    async def _update(saved: SavedRotations) -> dict:
-        async with saved.follow_lock:
-            target = loaded_frame_target(hass, msg["entry_id"])
-            if target is None:
-                raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
-            frame = target.runtime.frame
-            rule = frame.rule()
-            saved_id = msg["saved_id"]
-            rotations, old_rule = await saved.async_set_rule(saved_id, rule)
-            failed: list[dict] = []
-            if problem := await async_link_origin(target, saved_id):
-                failed.append(problem)
-            followed: list[str] = []
-            if old_rule != rule:
-                followed, more = await async_follow(hass, saved_id, old_rule, rule, msg["entry_id"])
-                failed += more
-            return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+    user = connection.user
+    saved_id = msg["saved_id"]
+    target = loaded_frame_target(hass, msg["entry_id"])
+    if target is not None and not may_control(hass, user, target.entry):
+        raise Unauthorized()
 
-    await _run(hass, connection, msg, _update)
+    async def _update(saved: SavedRotations) -> dict:
+        if target is None:
+            raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
+        frame = target.runtime.frame
+
+        def read_rule() -> str:
+            # Under the store's lock, right before the write.
+            link = frame.saved_link()
+            if link is None or link["id"] != saved_id:
+                raise SavedRotationError(
+                    ERR_NOT_LINKED,
+                    "This frame is no longer on that saved rotation, so nothing was updated",
+                )
+            return frame.rule()
+
+        rotations, old_rule, rule = await saved.async_update_rule(saved_id, read_rule)
+        failed: list[dict] = []
+        if problem := await async_link_origin(target, saved_id, expect_rule=rule, expect_link=saved_id):
+            failed.append(problem)
+        followed: list[str] = []
+        if old_rule != rule:
+            followed, more = await async_follow(
+                hass, saved_id, old_rule, rule, msg["entry_id"], lambda t: may_control(hass, user, t.entry)
+            )
+            failed += more
+        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+
+    await _run(hass, connection, msg, lambda saved: _to_completion(hass, saved, _update))
 
 
 @websocket_api.websocket_command(
@@ -484,13 +577,23 @@ async def websocket_rename(hass: HomeAssistant, connection: websocket_api.Active
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/saved_rotations/delete",
-        vol.Required("name"): str,
+        # Exactly one: the card sends the id (a name may have moved on to
+        # another rotation since the confirmation was shown).
+        vol.Exclusive("saved_id", "rotation"): str,
+        vol.Exclusive("name", "rotation"): str,
     }
 )
 @websocket_api.async_response
 async def websocket_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Delete a saved rotation."""
-    await _run(hass, connection, msg, lambda saved: saved.async_delete(msg["name"]))
+    """Delete a saved rotation, by ``saved_id`` or by ``name``."""
+    if "saved_id" in msg:
+        await _run(hass, connection, msg, lambda saved: saved.async_delete_id(msg["saved_id"]))
+    elif "name" in msg:
+        await _run(hass, connection, msg, lambda saved: saved.async_delete(msg["name"]))
+    else:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_INVALID_FORMAT, "Give the saved rotation's saved_id or name"
+        )
 
 
 @callback

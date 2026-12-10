@@ -1258,29 +1258,49 @@ class FrameRuntime:
             return None
         return {"id": item["id"], "name": item["name"], "edited": self._rule != item["rule"]}
 
-    async def set_saved_link(self, saved_id: str) -> bool:
+    LINK_DONE = "linked"
+    LINK_CHANGED = "changed"
+    LINK_RETIRED = "retired"
+
+    async def set_saved_link(
+        self,
+        saved_id: str,
+        *,
+        expect_rule: str | None = None,
+        expect_link: str | None = None,
+    ) -> str:
         """Link the frame to a saved rotation ('' unlinks) without touching the rule.
 
-        True when the link was written; False when the frame has been retired.
+        With ``expect_rule`` / ``expect_link`` the link is written only if, in
+        the frame's writer, the rule (and the current link) are still those:
+        a rule change queued meanwhile (an automation's) is never relabelled.
+        Returns LINK_DONE, LINK_CHANGED (nothing written) or LINK_RETIRED (the
+        frame has been unloaded).
         """
 
-        async def write() -> None:
+        async def write() -> str:
+            if expect_rule is not None and self._rule != expect_rule:
+                return self.LINK_CHANGED
+            if expect_link is not None and self._saved_id != expect_link:
+                return self.LINK_CHANGED
             await self._guarded(frame_store.set_saved_id, saved_id)
             self._saved_id = saved_id
+            return self.LINK_DONE
 
         try:
-            await self._run_writer(write)
+            state = await self._run_writer(write)
         except frame_store.StaleGeneration:
-            return False
-        self._notify()
-        return True
+            return self.LINK_RETIRED
+        if state == self.LINK_DONE:
+            self._notify()
+        return state
 
     FOLLOW_SKIPPED = "skipped"
     FOLLOW_DONE = "followed"
     FOLLOW_FAILED = "failed"
 
     async def follow_saved(
-        self, saved_id: str, old_rule: str, new_rule: str
+        self, saved_id: str, old_rule: str, new_rule: str, *, permitted: bool = True
     ) -> tuple[str, str | None]:
         """Switch to ``new_rule`` if this frame is still on ``saved_id`` unchanged.
 
@@ -1288,12 +1308,16 @@ class FrameRuntime:
         write run inside the frame's writer, so a rule change that lands in
         between cannot be overwritten. Returns ``(state, error)`` with state
         FOLLOW_SKIPPED (edited, other link, or unloading), FOLLOW_DONE or
-        FOLLOW_FAILED (error text; the frame keeps its rule).
+        FOLLOW_FAILED (error text; the frame keeps its rule). A frame that
+        would follow but is not ``permitted`` (the user may not control it)
+        fails with "Not permitted".
         """
 
         async def follow() -> tuple[str, str | None]:
             if self._saved_id != saved_id or self._rule != old_rule:
                 return self.FOLLOW_SKIPPED, None
+            if not permitted:
+                return self.FOLLOW_FAILED, "Not permitted"
             error = await self._commit_rule(new_rule, True, saved_id)
             if error:
                 return self.FOLLOW_FAILED, error

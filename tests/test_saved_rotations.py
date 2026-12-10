@@ -945,10 +945,10 @@ async def test_two_concurrent_updates_leave_every_follower_on_the_stored_rule(ha
         entered, release = asyncio.Event(), asyncio.Event()
         real_link = a.set_saved_link
 
-        async def slow_link(saved_id):
+        async def slow_link(saved_id, **kwargs):
             entered.set()
             await release.wait()
-            return await real_link(saved_id)
+            return await real_link(saved_id, **kwargs)
 
         a.set_saved_link = slow_link
         other = await hass_ws_client(hass)
@@ -1031,3 +1031,284 @@ async def test_update_reports_an_origin_that_was_retired(hass, client, ws):
         assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
     finally:
         await _unload(hass, living, hall)
+
+
+# -- Astra review of PR #21 ---------------------------------------------------
+
+CHANGED_MEANWHILE = "The frame's rule changed meanwhile, so it was not linked"
+
+
+async def test_a_stale_update_from_a_frame_no_longer_on_the_rotation_is_refused(hass, client, ws):
+    # Living showed "Xmas (edited)" and Update was pending; an automation then
+    # moved Living to another rule. The Update must not save that rule as Xmas.
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        saved = client.runtime_data.saved_rotations
+        await ws.full("save", name="Beach", rule="sea")
+        for rule in ("sea", "unrelated"):  # linked to Beach; then unsaved
+            assert await a.set_rule(rule) is None
+            assert (a.saved_link() or {}).get("id") != xmas
+
+            reply = await ws.call("update", saved_id=xmas, entry_id=living.entry_id)
+
+            assert not reply["success"] and reply["error"]["code"] == "not_linked", reply
+            assert saved.get(xmas)["rule"] == "festive"
+            assert b.rule() == "festive"
+            assert b.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+            assert a.rule() == rule
+    finally:
+        await _unload(hass, living, hall)
+
+
+def _hold_store(saved):
+    """Hold the next store writes until ``release`` is set; ``entered`` is set on the first."""
+    import asyncio
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = saved._store.async_save_checked
+
+    async def held(data):
+        entered.set()
+        await release.wait()
+        return await real(data)
+
+    saved._store.async_save_checked = held
+    return entered, release
+
+
+async def test_an_automation_change_during_an_update_keeps_the_origin_off_the_rotation(hass, client, ws):
+    import asyncio
+
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+        entered, release = _hold_store(client.runtime_data.saved_rotations)
+        await ws._ws.send_json(
+            {"id": 701, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        assert await a.set_rule("automation") is None  # an automation, meanwhile
+        release.set()
+        reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [{"title": "Living", "error": CHANGED_MEANWHILE}]
+        assert reply["result"]["followed"] == ["Hall"]
+        assert a.rule() == "automation" and a.saved_link() is None
+        assert b.rule() == "festive, sea"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_an_automation_change_during_a_save_keeps_the_origin_unlinked(hass, client, ws):
+    import asyncio
+
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        entered, release = _hold_store(client.runtime_data.saved_rotations)
+        await ws._ws.send_json(
+            {
+                "id": 702,
+                "type": f"{DOMAIN}/saved_rotations/save",
+                "name": "Same",
+                "rule": "festive",
+                "overwrite": False,
+                "entry_id": living.entry_id,
+            }
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        assert await a.set_rule("automation") is None
+        release.set()
+        reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [{"title": "Living", "error": CHANGED_MEANWHILE}]
+        assert a.rule() == "automation" and a.saved_link() is None
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_a_cancelled_update_still_brings_every_follower_along(hass, client, ws):
+    # The dashboard goes away (its websocket handler is cancelled) while Hall
+    # follows and Den waits its turn. The store already holds the new rule,
+    # so both must still follow; a retry could not repair them.
+    import asyncio
+
+    (living, hall, den), xmas = await _linked_pair(hass, client, ws, titles=("Living", "Hall", "Den"))
+    try:
+        a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
+        await a.set_rule("festive, sea", link="keep")
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_follow = b.follow_saved
+
+        async def slow_follow(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await real_follow(*args, **kwargs)
+
+        b.follow_saved = slow_follow
+        await ws._ws.send_json(
+            {"id": 703, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        handlers = [t for t in asyncio.all_tasks() if t.get_name() == "websocket_api.async:websocket_update"]
+        assert len(handlers) == 1
+        handlers[0].cancel()
+        await asyncio.sleep(0.05)
+        release.set()
+        for _ in range(200):
+            if c.rule() == "festive, sea" and b.rule() == "festive, sea":
+                break
+            await asyncio.sleep(0.01)
+
+        assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
+        for frame in (b, c):
+            assert frame.rule() == "festive, sea", frame.entry.title
+            assert frame.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+        assert not client.runtime_data.saved_rotations.follow_lock.locked()
+    finally:
+        await _unload(hass, living, hall, den)
+
+
+async def test_duplicate_ids_in_a_damaged_store_get_their_own_ids(hass, http, hass_storage, hass_ws_client):
+    from pathlib import Path
+
+    dup = "d" * 32
+    hass_storage[STORE_KEY] = {
+        "version": 2,
+        "key": STORE_KEY,
+        "data": {
+            "rotations": [
+                {"id": dup, "name": "First", "rule": "a"},
+                {"id": _v1_id("Third"), "name": "Zed", "rule": "z"},
+                {"id": dup, "name": "Second", "rule": "b"},
+                {"id": dup, "name": "Third", "rule": "c"},
+            ]
+        },
+    }
+    entry = await _setup(hass, _client_entry())
+    try:
+        saved = entry.runtime_data.saved_rotations
+        by_name = {item["name"]: item["id"] for item in saved.list()}
+        assert len(set(by_name.values())) == 4, by_name
+        assert by_name["First"] == dup  # the first keeps its id
+        assert by_name["Zed"] == _v1_id("Third")
+        assert by_name["Second"] == _v1_id("Second")
+        assert re.fullmatch(r"[0-9a-f]{32}", by_name["Third"])
+        assert by_name["Third"] not in {dup, _v1_id("Third")}
+
+        # An update of the first id changes the first only.
+        await saved.async_set_rule(dup, "a2")
+        assert {item["name"]: item["rule"] for item in saved.list()} == {
+            "First": "a2",
+            "Second": "b",
+            "Third": "c",
+            "Zed": "z",
+        }
+        # That change backed the damaged file up first, and wrote unique ids.
+        backups = list(Path(hass.config.path(".storage")).glob(f"{STORE_KEY}.corrupt-*"))
+        assert len(backups) == 1
+        stored_ids = [item["id"] for item in hass_storage[STORE_KEY]["data"]["rotations"]]
+        assert len(set(stored_ids)) == 4
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_delete_by_id_deletes_only_that_rotation(hass, client, ws):
+    # Delete "Xmas" was opened; elsewhere it was renamed and a new "Xmas" saved.
+    old = (await ws.full("save", name="Xmas", rule="a"))["id"]
+    await ws.ok("rename", name="Xmas", new_name="Old Xmas")
+    new = (await ws.full("save", name="Xmas", rule="b"))["id"]
+
+    after = await ws.raw("delete", saved_id=old)
+    assert after == [{"id": new, "name": "Xmas", "rule": "b"}]
+    assert await ws.error("delete", saved_id=old) == "not_found"
+    assert await ws.error("delete", saved_id="0" * 32) == "not_found"
+    assert await ws.raw("list") == [{"id": new, "name": "Xmas", "rule": "b"}]
+    # A name still works; one of the two is needed.
+    assert await ws.error("delete") == "invalid_format"
+    assert await ws.raw("delete", name="xmas") == []
+
+
+@pytest.fixture
+async def players_ws(hass, client, hass_ws_client):
+    """``ws``, opened only after media_player can be set up: opening a
+    websocket freezes the HTTP router, and then the frames get no media player."""
+    assert await async_setup_component(hass, "media_player", {})
+    assert await async_setup_component(hass, "image", {})
+    return _Ws(await hass_ws_client(hass))
+
+
+def _media_player(hass, entry) -> str:
+    from custom_components.frame_curator.index import _media_player_entity
+
+    entity_id = _media_player_entity(hass, entry)
+    assert entity_id, "the frame has a media player"
+    return entity_id
+
+
+async def test_save_and_update_need_control_of_the_origin_frame(
+    hass, client, players_ws, hass_ws_client, hass_read_only_user, hass_read_only_access_token
+):
+    ws = players_ws
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        saved = client.runtime_data.saved_rotations
+        await a.set_rule("festive, sea", link="keep")
+        user = _Ws(await hass_ws_client(hass, hass_read_only_access_token))
+
+        for policy in (None, {"entities": {"entity_ids": {_media_player(hass, hall): True}}}):
+            if policy is not None:  # may control Hall, not Living
+                hass_read_only_user.mock_policy(policy)
+            reply = await user.call("update", saved_id=xmas, entry_id=living.entry_id)
+            assert not reply["success"] and reply["error"]["code"] == "unauthorized", reply
+            reply = await user.call("save", name="New", rule="festive, sea", entry_id=living.entry_id)
+            assert not reply["success"] and reply["error"]["code"] == "unauthorized", reply
+            assert _noid(saved.list()) == [{"name": "Xmas", "rule": "festive"}]
+            assert b.rule() == "festive"
+            assert a.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+
+        # list, rename and delete are unchanged; a save without a frame too.
+        assert await user.ok("list") == [{"name": "Xmas", "rule": "festive"}]
+        await user.ok("save", name="Loose", rule="x")
+        await user.ok("rename", name="Loose", new_name="Looser")
+        await user.ok("delete", name="Looser")
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_a_follower_the_user_cannot_control_is_skipped_and_reported(
+    hass, client, players_ws, hass_ws_client, hass_read_only_user, hass_read_only_access_token
+):
+    ws = players_ws
+    (living, hall, den), xmas = await _linked_pair(hass, client, ws, titles=("Living", "Hall", "Den"))
+    try:
+        a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
+        await a.set_rule("festive, sea", link="keep")
+        await c.set_rule("elsewhere", link="keep")  # edited: not a follower anyway
+        hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        user = _Ws(await hass_ws_client(hass, hass_read_only_access_token))
+
+        reply = await user.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        assert reply["followed"] == []
+        assert reply["failed"] == [{"title": "Hall", "error": "Not permitted"}]
+        assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
+        assert a.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+        assert b.rule() == "festive" and b.saved_link()["edited"] is True
+        assert c.rule() == "elsewhere"
+
+        # An overwrite from the builder reports the same (Hall back on Xmas, unchanged).
+        assert await b.set_rule("festive, sea", link="keep") is None
+        reply = await user.full(
+            "save", name="Xmas", rule="festive, sea, hill", overwrite=True, entry_id=living.entry_id
+        )
+        assert reply["followed"] == ["Living"]
+        assert reply["failed"] == [{"title": "Hall", "error": "Not permitted"}]
+        assert b.rule() == "festive, sea"
+    finally:
+        await _unload(hass, living, hall, den)
