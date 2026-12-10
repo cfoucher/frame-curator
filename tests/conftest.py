@@ -67,5 +67,6 @@ def library_loaded(request):
     runtime.primary = None
     runtime.client = MagicMock(spec=ShareClient)
     runtime.frames = {}
+    runtime.saved_rotations = None  # no saved list: frames see an empty one
     hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = runtime
     yield runtime

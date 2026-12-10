@@ -110,6 +110,7 @@ def library(tmp_path, replica_path):
     runtime.sync = MagicMock()
     runtime.client = MagicMock()
     runtime.client.download = AsyncMock(side_effect=SourceError("down"))
+    runtime.saved_rotations = None
     return runtime
 
 

@@ -185,6 +185,8 @@ class FrameRuntime:
         self._rng = rng or random.Random()
         self._playlist = Playlist([], -1)
         self._rule = ""
+        # 3.5.0: the saved rotation this frame is on ('' = none).
+        self._saved_id = ""
         self._auto_shuffle = False
         self._windows = WindowConfig()
         # Display operations (tick, next, previous, show now) one at a time.
@@ -355,6 +357,7 @@ class FrameRuntime:
                 generation,
                 frame_store.load_playlist(conn),
                 frame_store.get_rule(conn),
+                frame_store.get_saved_id(conn),
                 frame_store.get_auto_shuffle(conn),
                 frame_store.load_seen(conn),
             )
@@ -363,6 +366,7 @@ class FrameRuntime:
             self._generation,
             self._playlist,
             self._rule,
+            self._saved_id,
             self._auto_shuffle,
             seen,
         ) = await self._db(_load)
@@ -1231,20 +1235,67 @@ class FrameRuntime:
             return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
         return [name for name in order if name in matching], None
 
-    async def _apply_rule(self, rule: str | None, *, store: bool) -> str | None:
+    LINK_AUTO = "auto"
+    LINK_KEEP = "keep"
+
+    def _saved_list(self) -> list[dict]:
+        saved = getattr(self.library, "saved_rotations", None)
+        return saved.list() if saved is not None else []
+
+    def _resolve_link(self, rule: str, link: str) -> str:
+        """The saved id a stored ``rule`` gets (see set_rule); '' for none."""
+        saved = getattr(self.library, "saved_rotations", None)
+        if link not in (self.LINK_AUTO, self.LINK_KEEP):
+            return link
+        if saved is None:
+            return ""
+        if link == self.LINK_KEEP and self._saved_id and saved.get(self._saved_id) is not None:
+            return self._saved_id
+        prefer = self._saved_id if link == self.LINK_AUTO else None
+        return saved.match(rule, prefer) or ""
+
+    def saved_link(self) -> dict | None:
+        """{id, name, edited} of the linked saved rotation; None when none or gone."""
+        saved = getattr(self.library, "saved_rotations", None)
+        item = saved.get(self._saved_id) if saved is not None and self._saved_id else None
+        if item is None:
+            return None
+        return {"id": item["id"], "name": item["name"], "edited": self._rule != item["rule"]}
+
+    async def set_saved_link(self, saved_id: str) -> None:
+        """Link the frame to a saved rotation ('' unlinks) without touching the rule."""
+
+        async def write() -> None:
+            await self._guarded(frame_store.set_saved_id, saved_id)
+            self._saved_id = saved_id
+
+        try:
+            await self._run_writer(write)
+        except frame_store.StaleGeneration:
+            return
+        self._notify()
+
+    @callback
+    def saved_changed(self) -> None:
+        """The box's saved list changed: the label may have."""
+        self._notify()
+
+    async def _apply_rule(
+        self, rule: str | None, *, store: bool, link: str = LINK_AUTO
+    ) -> str | None:
         """Recompute the playlist from ``rule`` (``None``: the stored rule).
 
         The frame's shared writer reads the current rule and membership,
         commits the new playlist and publishes it before admitting another write.
         """
         try:
-            return await self._run_writer(self._commit_rule, rule, store)
+            return await self._run_writer(self._commit_rule, rule, store, link)
         except frame_store.StaleGeneration:
             return ERROR_CLOSED
         except sqlite3.Error as err:
             return f"Cannot save the rotation rule: {err}"
 
-    async def _commit_rule(self, rule: str | None, store: bool) -> str | None:
+    async def _commit_rule(self, rule: str | None, store: bool, link: str = LINK_AUTO) -> str | None:
         if rule is None:
             rule = self._rule
             if not rule.strip():
@@ -1255,19 +1306,34 @@ class FrameRuntime:
         if self._closed:
             return ERROR_CLOSED
         playlist = pl.recompute(self._playlist, members)
-        await self._db(frame_store.commit_rule, self._generation, rule if store else None, playlist, store)
+        saved_id = self._resolve_link(rule, link) if store else frame_store.KEEP_LINK
+        await self._db(
+            frame_store.commit_rule,
+            self._generation,
+            rule if store else None,
+            playlist,
+            store,
+            saved_id,
+        )
         self._playlist = playlist
         if store:
             self._rule = rule
+            self._saved_id = saved_id
             ir.async_delete_issue(
                 self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
             )
         self._announce()
         return None
 
-    async def set_rule(self, rule: str) -> str | None:
-        """Set the rotation rule; return the error text, or None when applied."""
-        return await self._apply_rule(rule, store=True)
+    async def set_rule(self, rule: str, link: str = LINK_AUTO) -> str | None:
+        """Set the rotation rule; return the error text, or None when applied.
+
+        ``link``: ``"auto"`` links to the saved rotation whose rule is exactly
+        ``rule`` (the current link wins a tie), else none; ``"keep"`` keeps the
+        current link (the card then shows "edited"); any other value is a saved
+        id the caller has checked. A refused rule changes nothing.
+        """
+        return await self._apply_rule(rule, store=True, link=link)
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""
