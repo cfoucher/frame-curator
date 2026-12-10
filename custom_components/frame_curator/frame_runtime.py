@@ -1250,6 +1250,10 @@ class FrameRuntime:
         prefer = self._saved_id if link == self.LINK_AUTO else None
         return saved.match(rule, prefer) or ""
 
+    def stored_link(self) -> str:
+        """The stored saved-rotation id as it is ('' for none), even one that is gone."""
+        return self._saved_id
+
     def saved_link(self) -> dict | None:
         """{id, name, edited} of the linked saved rotation; None when none or gone."""
         saved = getattr(self.library, "saved_rotations", None)
