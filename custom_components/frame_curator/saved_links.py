@@ -14,7 +14,7 @@ from .frame_runtime import FrameRuntime
 
 _LOGGER = logging.getLogger(__name__)
 
-CHANGED_MEANWHILE = "The frame's rule changed meanwhile, so it was not linked"
+CHANGED_MEANWHILE = "The frame's rule or saved rotation changed meanwhile, so it was not linked"
 
 
 def may_control(hass: HomeAssistant, user, entry) -> bool:

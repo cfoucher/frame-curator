@@ -6,6 +6,7 @@ it over the ``frame_curator/saved_rotations/*`` websocket commands.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1049,7 +1050,7 @@ async def test_update_reports_an_origin_that_was_retired(hass, client, ws):
 
 # -- Astra review of PR #21 ---------------------------------------------------
 
-CHANGED_MEANWHILE = "The frame's rule changed meanwhile, so it was not linked"
+CHANGED_MEANWHILE = "The frame's rule or saved rotation changed meanwhile, so it was not linked"
 
 
 async def test_a_stale_update_from_a_frame_no_longer_on_the_rotation_is_refused(hass, client, ws):
@@ -1335,6 +1336,26 @@ def _send(ws, msg_id: int, command: str, **payload):
     return ws._ws.send_json({"id": msg_id, "type": f"{DOMAIN}/saved_rotations/{command}", **payload})
 
 
+class _SignalLock(asyncio.Lock):
+    """An asyncio.Lock whose ``waiting`` is set when an acquire has to wait."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = asyncio.Event()
+
+    async def acquire(self):
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
+
+
+def _signal_lock(saved, attr: str = "follow_lock") -> _SignalLock:
+    """Swap ``saved.<attr>`` (follow_lock, or the store's _lock) for a _SignalLock."""
+    lock = _SignalLock()
+    setattr(saved, attr, lock)
+    return lock
+
+
 async def test_a_queued_update_reads_the_reloaded_origin_not_the_retired_one(hass, client, ws, hass_storage):
     # Update waits behind another change; meanwhile Living's entry reloads and
     # the new runtime is put on Beach. The Update must see the live frame
@@ -1348,15 +1369,16 @@ async def test_a_queued_update_reads_the_reloaded_origin_not_the_retired_one(has
         old = living.runtime_data.frame
         await old.set_rule("festive, sea", link="keep")
         before = list(hass_storage[STORE_KEY]["data"]["rotations"])
-        await saved.follow_lock.acquire()
+        lock = _signal_lock(saved)
+        await lock.acquire()
         try:
             await _send(ws, 801, "update", saved_id=xmas, entry_id=living.entry_id)
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(lock.waiting.wait(), 5)  # the Update is queued
             new = await _reload_frame(hass, living)
             assert new is not old
             assert await new.set_rule("sea", link=beach) is None
         finally:
-            saved.follow_lock.release()
+            lock.release()
         reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
 
         assert not reply["success"] and reply["error"]["code"] == "not_linked", reply
@@ -1377,22 +1399,24 @@ async def test_a_queued_save_uses_the_reloaded_origin(hass, client, ws):
         beach = (await ws.full("save", name="Beach", rule="sea"))["id"]
         old = living.runtime_data.frame
         await old.set_rule("festive, sea", link="keep")
-        await saved.follow_lock.acquire()
+        lock = _signal_lock(saved)
+        await lock.acquire()
         try:
             await _send(
                 ws, 802, "save", name="Draft", rule="festive, sea", overwrite=False, entry_id=living.entry_id
             )
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(lock.waiting.wait(), 5)  # the Save is queued
             new = await _reload_frame(hass, living)
             assert await new.set_rule("sea", link=beach) is None
         finally:
-            saved.follow_lock.release()
+            lock.release()
         reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
 
-        # Saved (a draft is fine), but the live frame is not on that rule: no
-        # origin, nothing linked, nothing to report about the retired runtime.
+        # Saved. Living was playing that rule when Save was pressed, but the
+        # live frame has since moved to Beach: it keeps Beach, and the reply
+        # says why it was not linked (never "unloaded", about the old runtime).
         assert reply["success"], reply
-        assert reply["result"]["failed"] == []
+        assert reply["result"]["failed"] == [{"title": "Living", "error": CHANGED_MEANWHILE}]
         assert new.saved_link()["id"] == beach
     finally:
         await _unload(hass, living, hall)
@@ -1410,15 +1434,16 @@ async def test_a_queued_update_checks_permission_on_the_live_origin(
         await living.runtime_data.frame.set_rule("festive, sea", link="keep")
         hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
         user = await hass_ws_client(hass, hass_read_only_access_token)
-        await saved.follow_lock.acquire()
+        lock = _signal_lock(saved)
+        await lock.acquire()
         try:
             await user.send_json(
                 {"id": 803, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
             )
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(lock.waiting.wait(), 5)  # the Update is queued
             hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, hall): True}}})
         finally:
-            saved.follow_lock.release()
+            lock.release()
         reply = await asyncio.wait_for(user.receive_json(), 5)
         assert not reply["success"] and reply["error"]["code"] == "unauthorized", reply
         assert saved.get(xmas)["rule"] == "festive"
@@ -1546,3 +1571,138 @@ async def test_an_unexpected_error_in_a_change_nobody_waits_for_is_logged(hass, 
         await saved_rotations._to_completion(hass, saved, refused)
     await asyncio.sleep(0)
     assert "a change failed" not in caplog.text
+
+
+# -- Astra review, round 3 ----------------------------------------------------
+
+
+async def test_a_queued_save_keeps_a_same_rule_switch_made_while_it_waited(hass, client, ws):
+    # Save is pressed on Living (on Xmas, "festive") and waits for follow_lock;
+    # meanwhile another dashboard switches Living to Twin (also "festive").
+    # The Save must not take Living off Twin.
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    saved = client.runtime_data.saved_rotations
+    try:
+        a = living.runtime_data.frame
+        twin = (await ws.full("save", name="Twin", rule="festive"))["id"]
+        lock = _signal_lock(saved)
+        await lock.acquire()
+        try:
+            await _send(ws, 901, "save", name="Same", rule="festive", overwrite=False, entry_id=living.entry_id)
+            await asyncio.wait_for(lock.waiting.wait(), 5)  # the Save is queued
+            assert await a.set_rule("festive", link=twin) is None
+        finally:
+            lock.release()
+        reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [{"title": "Living", "error": CHANGED_MEANWHILE}]
+        assert a.saved_link()["id"] == twin
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_a_save_authorizes_the_origin_under_the_store_lock(
+    hass, client, players_ws, hass_ws_client, hass_read_only_user, hass_read_only_access_token
+):
+    # A rename holds the store lock; the user's Save from Living waits for it
+    # and meanwhile the user loses control of Living. Nothing is saved.
+    ws = players_ws
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    saved = client.runtime_data.saved_rotations
+    try:
+        hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        user = await hass_ws_client(hass, hass_read_only_access_token)
+        store = _signal_lock(saved, "_lock")
+        await store.acquire()
+        try:
+            await user.send_json(
+                {
+                    "id": 902,
+                    "type": f"{DOMAIN}/saved_rotations/save",
+                    "name": "Same",
+                    "rule": "festive",
+                    "entry_id": living.entry_id,
+                }
+            )
+            await asyncio.wait_for(store.waiting.wait(), 5)  # waiting for the store
+            hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, hall): True}}})
+        finally:
+            store.release()
+        reply = await asyncio.wait_for(user.receive_json(), 5)
+
+        assert not reply["success"] and reply["error"]["code"] == "unauthorized", reply
+        assert [item["name"] for item in saved.list()] == ["Xmas"]
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_a_save_links_the_live_origin_after_a_reload_while_the_store_was_busy(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    saved = client.runtime_data.saved_rotations
+    try:
+        old = living.runtime_data.frame
+        store = _signal_lock(saved, "_lock")
+        await store.acquire()
+        try:
+            await _send(ws, 903, "save", name="Same", rule="festive", overwrite=False, entry_id=living.entry_id)
+            await asyncio.wait_for(store.waiting.wait(), 5)  # waiting for the store
+            new = await _reload_frame(hass, living)  # same rule and link, from its database
+            assert new is not old and new.rule() == "festive" and new.saved_link()["id"] == xmas
+        finally:
+            store.release()
+        reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == []
+        assert new.saved_link()["id"] == reply["result"]["id"]
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_duplicate_id_repair_never_takes_an_id_a_discarded_row_owned(hass, http, hass_storage):
+    dup = "d" * 32
+    data = {
+        "rotations": [
+            {"id": dup, "name": "First", "rule": "a"},
+            {"id": _v1_id("Second"), "name": "Broken", "rule": 3},  # unreadable: dropped
+            {"id": dup, "name": "Second", "rule": "b"},
+            {"id": _v1_id("Idless"), "name": "FIRST", "rule": "again"},  # duplicate name: dropped
+            {"name": "Idless", "rule": "i"},
+        ]
+    }
+    hass_storage[STORE_KEY] = {"version": 2, "key": STORE_KEY, "data": data}
+
+    async def load():
+        entry = await _setup(hass, _client_entry())
+        ids = {item["name"]: item["id"] for item in entry.runtime_data.saved_rotations.list()}
+        await _unload(hass, entry)
+        return ids
+
+    first = await load()
+    assert first == await load(), "stable across loads"
+    assert set(first) == {"First", "Second", "Idless"}
+    assert first["First"] == dup
+    assert first["Second"] not in {dup, _v1_id("Second")}
+    assert first["Idless"] != _v1_id("Idless")
+    assert len(set(first.values())) == 3
+
+
+async def test_an_id_given_on_load_is_written_only_after_a_backup(hass, http, hass_storage, hass_ws_client):
+    from pathlib import Path
+
+    hass_storage[STORE_KEY] = {
+        "version": 2,
+        "key": STORE_KEY,
+        "data": {"rotations": [{"id": "a" * 32, "name": "Has", "rule": "x"}, {"name": "Lacks", "rule": "y"}]},
+    }
+    entry = await _setup(hass, _client_entry())
+    try:
+        ws = _Ws(await hass_ws_client(hass))
+        await ws.ok("save", name="New", rule="z")
+        backups = list(Path(hass.config.path(".storage")).glob(f"{STORE_KEY}.corrupt-*"))
+        assert len(backups) == 1, "the file was backed up before its ids were written"
+        stored = {item["name"]: item["id"] for item in hass_storage[STORE_KEY]["data"]["rotations"]}
+        assert stored["Lacks"] == _v1_id("Lacks")
+    finally:
+        await _unload(hass, entry)

@@ -158,6 +158,15 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
     rotations = data["rotations"]
     if not isinstance(rotations, list):
         return {}, True
+    # Ids already stored are what frames link to, so every explicit id in the
+    # file is reserved before any is handed out, including those of rows
+    # dropped below: no row ever takes an id another row has (and with it
+    # that row's frame links).
+    reserved = {
+        item["id"]
+        for item in rotations
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+    }
     readable: list[tuple[str, str, str | None]] = []  # (name, rule, explicit id)
     keys: set[str] = set()
     damaged = False
@@ -179,12 +188,10 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
         item_id = item.get("id")
         readable.append((name, rule, item_id if isinstance(item_id, str) and item_id else None))
 
-    # Ids already stored are what frames link to, so every explicit id is
-    # reserved before any is handed out: a duplicate (or an id-less entry)
-    # never takes an id a later entry has. The first entry with an id keeps
-    # it. Replacements are derived from the name, so they are the same on
-    # every load until the next change writes them.
-    reserved = {item_id for _name, _rule, item_id in readable if item_id is not None}
+    # The first readable row with an id keeps it. Any other row (a duplicate
+    # id, or no id) is given one, derived from its name so it is the same on
+    # every load, and the file counts as damaged: the next change backs it up
+    # before it writes the new ids.
     taken: set[str] = set()
     items: dict[str, dict[str, str]] = {}
     for name, rule, explicit in readable:
@@ -196,11 +203,12 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
             while item_id in taken or item_id in reserved:
                 counter += 1
                 item_id = _v1_id(f"{name}#{counter}")
-            if explicit is not None or counter:
-                damaged = True
-                _LOGGER.warning(
-                    "Saved rotations: %r had an id another entry has; it now has its own", name
-                )
+            damaged = True
+            _LOGGER.warning(
+                "Saved rotations: %r had %s; it now has its own",
+                name,
+                "no id" if explicit is None else "an id another entry has",
+            )
         taken.add(item_id)
         items[_key(name)] = {"id": item_id, "name": name, "rule": rule}
     return items, damaged
@@ -248,9 +256,10 @@ class SavedRotations:
         self._raw = data
         if self._damaged:
             _LOGGER.warning(
-                "Saved rotations: skipped unreadable entries (or gave duplicate ids "
-                "new ones) in %s; they will be dropped on the next change to the "
-                "list, which first backs the file up as %s.corrupt-<time>",
+                "Saved rotations: skipped unreadable entries (or gave entries "
+                "missing or duplicate ids new ones) in %s; they will be dropped "
+                "on the next change to the list, which first backs the file up "
+                "as %s.corrupt-<time>",
                 self._store.key,
                 self._store.key,
             )
@@ -292,14 +301,24 @@ class SavedRotations:
         return (await self.async_save_item(name, rule, overwrite))[0]
 
     async def async_save_item(
-        self, name: str, rule: str, overwrite: bool = False
+        self,
+        name: str,
+        rule: str,
+        overwrite: bool = False,
+        before_commit: Callable[[], None] | None = None,
     ) -> tuple[list[dict[str, str]], str, str | None]:
-        """Save; returns the list, the item's id and the old rule (None: a new item)."""
+        """Save; returns the list, the item's id and the old rule (None: a new item).
+
+        ``before_commit`` runs under the lock right before the write and may
+        raise to refuse the change.
+        """
         name = clean_name(name)
         async with self._lock:
             key = _key(name)
             if key in self._items and not overwrite:
                 raise SavedRotationError(ERR_NAME_EXISTS, f"A saved rotation is already called {name!r}")
+            if before_commit is not None:
+                before_commit()
             items = dict(self._items)
             existing = self._items.get(key)
             item_id = existing["id"] if existing else uuid.uuid4().hex
@@ -512,26 +531,35 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
 
     user = connection.user
     entry_id = msg.get("entry_id")
-    _origin(hass, user, entry_id)  # refuse early; checked again once queued
+    # What the frame was when Save was pressed (refused early if the user may
+    # not control it). Only a frame playing the saved rule then is linked (and
+    # so is the origin of an overwrite), and only if its rule and link are
+    # still these when its writer gets there. A frame that saved a builder
+    # draft is left to the follow below like any other frame.
+    pressed = _origin(hass, user, entry_id)
+    origin = prior_link = None
+    if pressed is not None and pressed.runtime.frame.rule() == msg["rule"]:
+        origin = entry_id
+        prior_link = pressed.runtime.frame.stored_link()
 
     async def _save(saved: SavedRotations) -> dict:
-        # The live frame, once this change's turn has come (its entry may
-        # have reloaded while it waited).
-        target = _origin(hass, user, entry_id)
-        # Only a frame playing the saved rule now is linked (and so is the
-        # origin of an overwrite), and only if its rule and link are still
-        # these when its writer gets there. A frame that saved a builder draft
-        # is left to the follow below like any other frame.
-        origin = prior_link = None
-        if target is not None and target.runtime.frame.rule() == msg["rule"]:
-            origin = entry_id
-            prior_link = target.runtime.frame.stored_link()
+        target = None
+
+        def check_origin() -> None:
+            # Under the store's lock, right before the write: the live frame
+            # (its entry may have reloaded while this change waited) and the
+            # user's permission on it now.
+            nonlocal target
+            target = _origin(hass, user, entry_id)
+
         rotations, saved_id, old_rule = await saved.async_save_item(
-            msg["name"], msg["rule"], msg["overwrite"]
+            msg["name"], msg["rule"], msg["overwrite"], check_origin
         )
         failed: list[dict] = []
         if origin is not None:
-            if problem := await async_link_origin(
+            if target is None:
+                failed.append({"title": pressed.entry.title, "error": "The frame was unloaded"})
+            elif problem := await async_link_origin(
                 target, saved_id, expect_rule=msg["rule"], expect_link=prior_link
             ):
                 failed.append(problem)
@@ -571,12 +599,13 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
     _origin(hass, user, entry_id)  # refuse early; checked again once queued
 
     async def _update(saved: SavedRotations) -> dict:
-        found: list = []
+        target = None
 
         def read_rule() -> str:
             # Under the store's lock, right before the write: the live frame
             # (its entry may have reloaded while this change waited), its
             # permission, and its link.
+            nonlocal target
             target = _origin(hass, user, entry_id)
             if target is None:
                 raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
@@ -587,11 +616,9 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
                     ERR_NOT_LINKED,
                     "This frame is no longer on that saved rotation, so nothing was updated",
                 )
-            found.append(target)
             return frame.rule()
 
         rotations, old_rule, rule = await saved.async_update_rule(saved_id, read_rule)
-        target = found[0]
         failed: list[dict] = []
         if problem := await async_link_origin(target, saved_id, expect_rule=rule, expect_link=saved_id):
             failed.append(problem)
