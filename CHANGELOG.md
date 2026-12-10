@@ -51,8 +51,8 @@ Frames remember which saved rotation they are on.
 ### Upgrade note
 
 - The saved list and every frame's playlist are kept. Existing frames start
-  without a link and show **Unsaved rule** until **Switch to** (or saving or
-  updating from that frame) links them.
+  without a link and show **Unsaved rule** until **Switch to** (or saving the
+  rule a frame is playing from that frame) links them.
 - Home Assistant rewrites the saved-rotations file once in the version 2 format
   when it loads it.
 

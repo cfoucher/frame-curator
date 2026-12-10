@@ -447,7 +447,7 @@ Under the rule, the builder and the picture view show **Included** and **Exclude
 
 The builder's **Saved rotations** section keeps rules under a name:
 
-- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; a draft you haven't applied is saved without changing the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. If you save a draft over the rotation this frame follows, that includes this frame: while it is unchanged, it switches to the draft too. An empty rule can't be saved.
+- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; saved under a new name, a draft you haven't applied doesn't change the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. If you save a draft over the rotation this frame follows, that includes this frame: while it is unchanged, it switches to the draft too. An empty rule can't be saved.
 - **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
 - **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs. Rename keeps every frame's link.
 
@@ -467,7 +467,7 @@ In the builder's saved list, the linked row is marked **current** or **current (
 
 Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
 
-**Upgrading from 3.4.x:** the saved list and every frame's playlist are kept, but existing frames start without a link and show **Unsaved rule** until you **Switch to** a saved rotation (or save or update from that frame).
+**Upgrading from 3.4.x:** the saved list and every frame's playlist are kept, but existing frames start without a link and show **Unsaved rule** until you **Switch to** a saved rotation (or save the rule it is playing from that frame).
 
 A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
