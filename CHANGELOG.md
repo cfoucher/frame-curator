@@ -5,6 +5,52 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.5.0 (unreleased)
+
+Frames remember which saved rotation they are on.
+
+### Added
+
+- **A frame remembers its saved rotation.** Each frame keeps a link to the
+  saved rotation its rule came from, written together with the rule. The card
+  shows **Xmas**, **Xmas (edited)** (the frame's rule no longer equals the
+  saved one) or **Unsaved rule**. The Playlist sensor has the attributes
+  `saved_rotation` (the name, or null) and `saved_rotation_edited`.
+- **Header actions in the current rotation view.** **Delete "Xmas"**,
+  **Update "Xmas"**, **Save as new…** and **Save as…**, depending on the
+  state. The builder's saved list marks the linked row **current** or
+  **current (edited)**.
+- **Update follows.** **Update "Xmas"** changes the saved rotation, and every
+  other loaded frame that is on it and unchanged switches to the new rule.
+  Edited frames keep their rule. A frame that can't take the new rule keeps its
+  old one, and the card says "<frame> didn't follow: <error>". Saving over an
+  existing name (after confirmation) acts as Update. A frame that is not loaded
+  when Update runs doesn't follow, and shows **(edited)** once it is loaded.
+- Deleting a saved rotation removes it from the list; its frames keep their
+  pictures and show **Unsaved rule**. Rename keeps the links.
+
+### Changed
+
+- `frame_curator.set_rule` takes an optional `saved_link`: `keep`, or the ID of
+  a saved rotation. Left out, the link is automatic: the frame links to a saved
+  rotation whose rule is byte-for-byte equal (the current link first), or to
+  none. An unknown ID returns the error "No saved rotation with that ID". The
+  card uses it; automations can leave it out.
+- Saved rotations have a permanent ID, and the store is version 2. Existing
+  entries get an ID derived from their name; new ones get a random one.
+- The websocket command `frame_curator/saved_rotations/save` now replies
+  `{rotations, id, followed, failed}` and takes an optional `entry_id`; the new
+  `frame_curator/saved_rotations/update` takes `{saved_id, entry_id}`. These
+  commands are for the card.
+
+### Behaviour changes
+
+- A `set_rule` from an automation, a change to the **Rotation rule** text
+  entity or a repair now drops the frame's saved-rotation name, unless the new
+  rule exactly equals a saved rotation's.
+- **Update** changes the rule of other frames: every unchanged frame on that
+  saved rotation switches to the new rule.
+
 ## 3.4.1 (unreleased)
 
 Fixes in the rotation builder.

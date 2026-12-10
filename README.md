@@ -449,7 +449,17 @@ The builder's **Saved rotations** section keeps rules under a name:
 
 - **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. A name already in use (ignoring case) asks before it replaces the old rule.
 - **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
-- **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs.
+- **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs. Rename keeps every frame's link.
+
+Each frame remembers which saved rotation its rule came from. The current rotation view says **Xmas** (the rule equals the saved one), **Xmas (edited)** (it differs) or **Unsaved rule**, and its header offers:
+
+- **Delete "Xmas"** removes the saved rotation from the list. Frames keep their pictures and show **Unsaved rule**.
+- **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded.
+- **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
+
+In the builder's saved list, the linked row is marked **current** or **current (edited)**.
+
+A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
 The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time the builder opens, so a change made from another frame's dashboard shows up there.
 
@@ -667,6 +677,11 @@ data:
 The rule is comma-separated OR groups of `+tag` (must have) and `-tag` (must not
 have) terms, plus picture exceptions `+#id` and `-#id`; see
 [Rotation rules](#rotation-rules). `set_rule` takes a rule of any length.
+It also takes an optional `saved_link`: `keep`, or the ID of a saved rotation.
+Left out, the frame links to a saved rotation whose rule is exactly equal (the
+current link first), or to none, which shows as **Unsaved rule** in the card.
+An unknown ID returns the error "No saved rotation with that ID". The card uses
+`saved_link`; automations normally leave it out.
 Writing `text.<frame>_rotation_rule` does the same as `set_rule` for a rule of
 up to 255 characters, and is refused while the current rule is longer (see
 [Long rules](#long-rules)). Images that still match keep their place; newly
@@ -866,7 +881,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Sensors
 | Entity | Description |
 |---|---|
-| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `seen_minutes` (the current picture's seen time), `rotates_in_minutes` (estimated minutes until the next rotation; empty while Rotation is off or the interval is 0). |
+| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `seen_minutes` (the current picture's seen time), `rotates_in_minutes` (estimated minutes until the next rotation; empty while Rotation is off or the interval is 0), `saved_rotation` (the name of the saved rotation the frame is on, or null), `saved_rotation_edited` (true when the rule no longer equals it). |
 
 The library entry has one device, *Frame Curator library*:
 
