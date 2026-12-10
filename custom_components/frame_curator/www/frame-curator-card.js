@@ -167,7 +167,7 @@ class FrameCuratorCard extends HTMLElement {
     this._entitiesFor = null; // entry_id the entities were resolved for
     // 3.4.0: one window, and its view history. An entry is one of
     // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
-    // or {kind: "builder"}. _view, _lightbox and _builder follow `cur`.
+    // or {kind: "builder", scrollTop}. _view, _lightbox and _builder follow `cur`.
     this._nav = { back: [], fwd: [], cur: null };
     this._histGuard = false;  // a browser history entry catches its back button
     this._backPending = false; // our own history.back() has not run yet
