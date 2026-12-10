@@ -169,7 +169,7 @@ test("Update that the backend refuses says why", async () => {
   assert.match(html(c), /no longer exists/);
 });
 
-test("Delete from the header asks first, then deletes by name and refreshes", async () => {
+test("Delete from the header asks first, then deletes by id (never by name) and refreshes", async () => {
   const { card: c, hass } = await openRotation();
   act(c, "rot-delete");
   assert.equal(ws(hass, "delete").length, 0);
@@ -177,9 +177,113 @@ test("Delete from the header asks first, then deletes by name and refreshes", as
   const before = hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
   act(c, "saved-ok");
   await flush();
-  assert.deepEqual(ws(hass, "delete").map((m) => m.name), ["Xmas"]);
+  const sent = ws(hass, "delete");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].saved_id, "id-xmas");
+  assert.equal("name" in sent[0], false);
   assert.ok(hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length > before);
   assert.equal(c._savedDialog, null);
+});
+
+test("Delete from the builder's list deletes the id the row had when the dialog opened", async () => {
+  const { card: c, hass } = await card({
+    list: [{ id: "id-xmas", name: "Xmas", rule: "winter" }, { id: "id-b", name: "Beach", rule: "sea" }],
+  });
+  act(c, "builder");
+  await flush();
+  act(c, "saved-delete", { name: "Xmas" });
+  // Meanwhile another dashboard renamed it and saved a new "Xmas".
+  c._saved = [{ id: "id-new", name: "Xmas", rule: "x" }, { id: "id-xmas", name: "Old", rule: "winter" }];
+  act(c, "saved-ok");
+  await flush();
+  const sent = ws(hass, "delete");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].saved_id, "id-xmas");
+  assert.equal("name" in sent[0], false);
+});
+
+test("a header Delete of a rotation that is gone says so and refreshes the frame and the list", async () => {
+  const { card: c, hass } = await openRotation({ fail: { delete: { code: "not_found", message: "x" } } });
+  act(c, "rot-delete");
+  const index = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
+  const before = index();
+  const lists = ws(hass, "list").length;
+  act(c, "saved-ok");
+  await flush();
+  assert.match(html(c), /no longer exists/);
+  assert.ok(index() > before, "the frame's index is reloaded");
+  assert.ok(ws(hass, "list").length > lists, "the list is reloaded");
+});
+
+test("Update refused because the frame left the rotation says so and refreshes the index", async () => {
+  const { card: c, hass } = await openRotation({
+    saved: { ...XMAS, edited: true },
+    fail: { update: { code: "not_linked", message: "x" } },
+  });
+  const before = hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
+  act(c, "rot-update");
+  await flush();
+  assert.match(html(c), /no longer on that saved rotation/);
+  assert.ok(hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length > before);
+});
+
+// A shadow root that has the open Current rotation view's nodes, so
+// `_update()` really takes the in-place patch path.
+function patchableDom(c) {
+  const ids = c._visibleIds();
+  const tile = () => ({
+    querySelector: (s) => (s === ".thead" || s === ".tfoot" ? { innerHTML: "" } : null),
+    classList: { toggle() {} },
+  });
+  const tiles = ids.map(tile);
+  const nodes = {
+    ".panel.viewer .grid": {},
+    ".panel.viewer .panel-head .count": { textContent: "" },
+    ".panel.viewer .rothead > strong": { textContent: "Current rotation · Xmas" },
+    ".panel.viewer .rothead .rot-actions": { innerHTML: "old buttons" },
+  };
+  c.shadowRoot.querySelector = (s) => nodes[s] || null;
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.viewer .grid .tile" ? tiles : []);
+  return { title: nodes[".panel.viewer .rothead > strong"], actions: nodes[".panel.viewer .rothead .rot-actions"] };
+}
+
+test("a rename, edit or delete elsewhere updates the header on the in-place patch path", async () => {
+  const { card: c } = await openRotation();
+  const { title, actions } = patchableDom(c);
+  let renders = 0;
+  const render = c._render.bind(c);
+  c._render = () => { renders += 1; render(); };
+
+  c._index.frame.saved = { id: "id-xmas", name: "Renamed", edited: false };
+  c._update();
+  assert.equal(renders, 0, "the patch path was taken");
+  assert.equal(title.textContent, "Current rotation · Renamed");
+  assert.match(actions.innerHTML, /Delete &quot;Renamed&quot;/);
+
+  c._index.frame.saved = { id: "id-xmas", name: "Renamed", edited: true };
+  c._update();
+  assert.equal(title.textContent, "Current rotation · Renamed (edited)");
+  assert.match(actions.innerHTML, /data-act="rot-update"/);
+
+  c._index.frame.saved = null;
+  c._update();
+  assert.equal(renders, 0);
+  assert.equal(title.textContent, "Current rotation · Unsaved rule");
+  assert.match(actions.innerHTML, /data-act="rot-save"/);
+  assert.doesNotMatch(actions.innerHTML, /rot-delete/);
+});
+
+test("an unchanged header is not rewritten by a patch", async () => {
+  const { card: c } = await openRotation();
+  const { actions } = patchableDom(c);
+  c._update(); // first patch writes the current header
+  const node = { innerHTML: "" };
+  let writes = 0;
+  Object.defineProperty(node, "innerHTML", { get: () => actions.innerHTML, set: (v) => { writes += 1; actions.innerHTML = v; } });
+  const query = c.shadowRoot.querySelector;
+  c.shadowRoot.querySelector = (s) => (s === ".panel.viewer .rothead .rot-actions" ? node : query(s));
+  c._update();
+  assert.equal(writes, 0, "the buttons (and their focus) are left alone");
 });
 
 test("Save as… from the header saves the frame's applied rule with entry_id", async () => {

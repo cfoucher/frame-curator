@@ -435,6 +435,7 @@ class FrameCuratorCard extends HTMLElement {
     const parts = tiles.map((el) => [el, el.querySelector(".thead"), el.querySelector(".tfoot")]);
     if (parts.some(([, head, foot]) => !head || !foot)) return false;
     const rotation = this._view === FrameCuratorCard.ROTATION_VIEW;
+    if (rotation && !this._patchRotationHead(root)) return false;
     const frame = this._index.frame || {};
     const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
     const currentName = this._currentName();
@@ -456,6 +457,29 @@ class FrameCuratorCard extends HTMLElement {
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
     this._applyTagFilter(); // 2.1.3
     return true;
+  }
+
+  // 3.5.0: the Current rotation header (title and saved-rotation buttons)
+  // follows the linked rotation's id, name and edited flag, which a rename,
+  // update or delete on another dashboard changes without changing the
+  // tiles. Written only when it changed, so a focused button stays put.
+  // False when the header's nodes are not there (then a full render).
+  _patchRotationHead(root) {
+    const key = this._rotationHeadKey();
+    if (key === this._rotHeadKey) return true;
+    const title = root.querySelector(".panel.viewer .rothead > strong");
+    const actions = root.querySelector(".panel.viewer .rothead .rot-actions");
+    if (!title || !actions) return false;
+    const state = this._rotationState();
+    title.textContent = `${this._viewTitle()} · ${state.label}`;
+    actions.innerHTML = state.buttons;
+    this._rotHeadKey = key;
+    return true;
+  }
+
+  _rotationHeadKey() {
+    const state = this._rotationState();
+    return `${this._viewTitle()}\n${state.label}\n${state.buttons}`;
   }
 
   // 2.1.1: thumbnail URLs are signed for 12 h (index.py SIGN_EXPIRY). A view
@@ -1602,6 +1626,10 @@ class FrameCuratorCard extends HTMLElement {
     if (code === "name_invalid") return `A name needs 1 to ${SAVED_NAME_MAX} characters.`;
     if (code === "name_exists") return "Another saved rotation is already called that.";
     if (code === "not_found") return "That saved rotation no longer exists; the list has been reloaded.";
+    if (code === "not_linked") {
+      return "This frame is no longer on that saved rotation (its rule was changed elsewhere), so nothing was updated.";
+    }
+    if (code === "unauthorized") return "You don't have permission to control this frame.";
     if (code === "not_loaded") return "The Art Library is not ready yet. Try again in a moment.";
     if (code === "unknown_command") return "This Home Assistant has no saved rotations yet: update Frame Curator.";
     if (code === "write_failed") {
@@ -1702,7 +1730,9 @@ class FrameCuratorCard extends HTMLElement {
     } else if (dialog.kind === "overwrite") {
       request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...this._entryRef() }];
     } else {
-      request = ["delete", { name: dialog.name }];
+      // 3.5.0: by the id the confirmation was opened for, never by name (the
+      // name may belong to another rotation by now).
+      request = ["delete", dialog.savedId ? { saved_id: dialog.savedId } : { name: dialog.name }];
     }
     dialog.busy = true;
     dialog.error = "";
@@ -1725,7 +1755,10 @@ class FrameCuratorCard extends HTMLElement {
       } else {
         this._savedDialog = null;
         this._savedError = this._savedErrorText(err);
-        if (code === "not_found") this._loadSaved();
+        if (code === "not_found") {
+          this._loadSaved();
+          this._reloadLink();
+        }
       }
       this._render();
       return;
@@ -1807,7 +1840,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedBusy = false;
       this._savedError = this._savedErrorText(err);
       this._render();
-      if (err && err.code === "not_found") this._reloadLink();
+      if (err && (err.code === "not_found" || err.code === "not_linked")) this._reloadLink();
       return;
     }
     this._savedBusy = false;
@@ -1836,7 +1869,13 @@ class FrameCuratorCard extends HTMLElement {
 
   _startDeleteLinked() {
     const saved = this._frameSaved();
-    if (saved) this._openSavedDialog({ kind: "delete", name: saved.name });
+    if (saved) this._openSavedDialog({ kind: "delete", name: saved.name, savedId: saved.id });
+  }
+
+  // Delete in the builder's list: the id that row has now.
+  _startDeleteListed(name) {
+    const item = (this._saved || []).find((x) => x.name === name);
+    this._openSavedDialog({ kind: "delete", name, savedId: item && item.id ? item.id : undefined });
   }
 
   // Switch to: the frame's rule becomes the saved rule, byte for byte.
@@ -2952,6 +2991,9 @@ class FrameCuratorCard extends HTMLElement {
     this._settingsSig = this._builder ? this._settingsSignature() : null;
     // The tiles now in the grid, for in-place patches (_patchView).
     this._shownIds = this._view && this._index ? this._visibleIds() : null;
+    // The Current rotation header just written (_patchRotationHead).
+    this._rotHeadKey = this._view === FrameCuratorCard.ROTATION_VIEW && this._index
+      ? this._rotationHeadKey() : null;
     const root = this.shadowRoot;
     if (this._view) {
       const el = root.querySelector(".panel.viewer .scroll");
@@ -3951,7 +3993,7 @@ class FrameCuratorCard extends HTMLElement {
         this._openSavedDialog({ kind: "rename", name: button.dataset.name, value: button.dataset.name });
         return;
       }
-      if (act === "saved-delete") { this._openSavedDialog({ kind: "delete", name: button.dataset.name }); return; }
+      if (act === "saved-delete") { this._startDeleteListed(button.dataset.name); return; }
       if (act === "clear") {
         this._clearGroup();
         this._render();

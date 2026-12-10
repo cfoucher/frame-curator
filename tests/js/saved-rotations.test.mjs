@@ -73,7 +73,8 @@ function fakeStore(initial = []) {
         return sorted();
       }
       if (op === "delete") {
-        const old = find(msg.name);
+        // 3.5.0: the card deletes by id; a name still works.
+        const old = msg.saved_id !== undefined ? items.find((x) => x.id === msg.saved_id) : find(msg.name);
         if (!old) throw { code: "not_found", message: "No saved rotation" };
         items = items.filter((x) => x !== old);
         return sorted();
@@ -379,7 +380,7 @@ test("Delete asks first; Delete in the question deletes", async () => {
   assert.match(section(c), /Delete the saved rotation “Gone”\?/);
   act(c, "saved-ok");
   await flush();
-  assert.deepEqual(savedWs(hass, "delete").map((m) => m.name), ["Gone"]);
+  assert.deepEqual(savedWs(hass, "delete").map((m) => [m.saved_id, m.name]), [["id-Gone", undefined]]);
   assert.deepEqual(store.items.map((x) => x.name), ["Stay"]);
   assert.doesNotMatch(section(c), /data-name="Gone"/);
 });
