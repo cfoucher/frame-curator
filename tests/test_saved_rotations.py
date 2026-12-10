@@ -694,3 +694,252 @@ async def test_listener_called_after_commit_only(hass, client, ws):
     remove()
     await ws.ok("save", name="C", rule="z")
     assert calls == [1, 1, 1, 0], "a removed listener is not called"
+
+
+# -- 3.5.0: Save links the frame; Update fans out ------------------------------
+
+
+async def _linked_pair(hass, client, ws, rule="festive"):
+    """Two loaded frames (Living, Hall), both on the saved rotation Xmas."""
+    entries = []
+    for host, title in (("living.local", "Living"), ("hall.local", "Hall")):
+        entry = MockConfigEntry(
+            domain=DOMAIN,
+            version=4,
+            title=title,
+            data={CONF_KIND: KIND_FRAME, "host": host, "token": "SAVED"},
+            options={},
+        )
+        with patch(f"{PKG}.api.SamsungFrameClient", return_value=_tv(host)):
+            await _setup(hass, entry)
+        runtime = entry.runtime_data.frame
+        runtime.request_fill = lambda: None
+        runtime.request_sync = lambda: None
+
+        async def members(rule, *, toggle=None):
+            return ([], "No pictures match") if rule.startswith("nothing") else (["a.jpg"], None)
+
+        runtime._members = members
+        entries.append(entry)
+    saved = await ws.full("save", name="Xmas", rule=rule)
+    xmas = saved["id"]
+    for entry in entries:
+        assert await entry.runtime_data.frame.set_rule(rule, link=xmas) is None
+    return entries, xmas
+
+
+async def test_update_follows_unchanged_frames(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        assert await a.set_rule("festive, sea", link="keep") is None
+        assert a.saved_link()["edited"] is True
+
+        reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        assert reply["id"] == xmas
+        assert reply["followed"] == ["Hall"] and reply["failed"] == []
+        assert _noid(reply["rotations"]) == [{"name": "Xmas", "rule": "festive, sea"}]
+        assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
+        assert b.rule() == "festive, sea"
+        assert b.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+        assert a.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_update_leaves_edited_frames_alone(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+        await b.set_rule("festive, hill", link="keep")
+
+        reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        assert reply["followed"] == [] and reply["failed"] == []
+        assert b.rule() == "festive, hill"
+        assert b.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_update_reports_a_frame_that_did_not_follow(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+
+        async def hall_members(rule, *, toggle=None):
+            return ([], "Hall has none") if rule == "festive, sea" else (["a.jpg"], None)
+
+        b._members = hall_members
+
+        reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        assert reply["followed"] == []
+        assert reply["failed"] == [{"title": "Hall", "error": "Hall has none"}]
+        assert b.rule() == "festive"
+        assert b.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_update_errors(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        assert await ws.error("update", saved_id="0" * 32, entry_id=living.entry_id) == "not_found"
+        assert await ws.error("update", saved_id=xmas, entry_id="nope") == "not_loaded"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_update_leaves_frames_on_other_rotations_alone(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        other = (await ws.full("save", name="Other", rule="festive"))["id"]
+        b = hall.runtime_data.frame
+        assert await b.set_rule("festive", link=other) is None
+        await living.runtime_data.frame.set_rule("festive, sea", link="keep")
+
+        reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        assert reply["followed"] == []
+        assert b.rule() == "festive" and b.saved_link()["name"] == "Other"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_follow_saved_checks_link_and_rule_in_the_writer(hass, client, ws):
+    import asyncio
+
+    from custom_components.frame_curator import saved_links
+
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        b = hall.runtime_data.frame
+        assert await b.follow_saved(xmas, "stale", "x") == (b.FOLLOW_SKIPPED, None)
+        assert await b.follow_saved("other-id", "festive", "x") == (b.FOLLOW_SKIPPED, None)
+        assert b.rule() == "festive"
+
+        # A rule change already queued in the writer lands first; the follow then skips.
+        change = asyncio.ensure_future(b.set_rule("elsewhere", link="keep"))
+        await asyncio.sleep(0)
+        follow = asyncio.ensure_future(
+            saved_links.async_follow(hass, xmas, "festive", "festive, sea", living.entry_id)
+        )
+        assert await change is None
+        assert await follow == ([], [])
+        assert b.rule() == "elsewhere"
+        assert b.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_save_links_only_when_rule_matches_frame(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        reply = await ws.full("save", name="Same", rule="festive", entry_id=living.entry_id)
+        assert reply["followed"] == [] and reply["failed"] == []
+        assert a.saved_link()["id"] == reply["id"]
+
+        # A draft rule the frame is not on: saved, the frame keeps its link.
+        reply = await ws.full("save", name="Draft", rule="draft rule", entry_id=living.entry_id)
+        assert a.saved_link()["name"] == "Same"
+        assert reply["id"] in {item["id"] for item in reply["rotations"]}
+
+        # Not a loaded frame, or no entry id: nothing is linked.
+        await ws.full("save", name="Ghost", rule="festive", entry_id="nope")
+        reply = await ws.full("save", name="Plain", rule="festive")
+        assert a.saved_link()["name"] == "Same"
+        assert reply["followed"] == [] and reply["failed"] == []
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_overwrite_save_acts_as_update(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+
+        reply = await ws.full(
+            "save", name="xmas", rule="festive, sea", overwrite=True, entry_id=living.entry_id
+        )
+
+        assert reply["id"] == xmas, "an overwrite keeps the id"
+        assert reply["followed"] == ["Hall"] and reply["failed"] == []
+        assert b.rule() == "festive, sea"
+        assert b.saved_link() == {"id": xmas, "name": "xmas", "edited": False}
+        assert a.saved_link() == {"id": xmas, "name": "xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_overwrite_with_the_same_rule_follows_nobody(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        reply = await ws.full("save", name="Xmas", rule="festive", overwrite=True, entry_id=living.entry_id)
+        assert reply["followed"] == [] and reply["failed"] == []
+        assert living.runtime_data.frame.saved_link()["id"] == xmas
+    finally:
+        await _unload(hass, living, hall)
+
+
+def _fail_link_on(frame):
+    """A ``frame_store.set_saved_id`` that fails only on this frame's database."""
+    import sqlite3
+
+    from custom_components.frame_curator import frame_store
+
+    real = frame_store.set_saved_id
+
+    def _set(conn, saved_id):
+        if conn.execute("PRAGMA database_list").fetchone()[2] == str(frame.db_path):
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, saved_id)
+
+    return patch(f"{PKG}.frame_store.set_saved_id", _set)
+
+async def test_update_with_a_failing_link_write_still_succeeds_and_follows(hass, client, ws, hass_storage):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+        with _fail_link_on(a):
+            reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+
+        # The store change happened, so it is a success; the link problem is in the reply.
+        assert _stored(hass_storage) == [{"name": "Xmas", "rule": "festive, sea"}]
+        assert reply["followed"] == ["Hall"]
+        assert reply["failed"] == [{"title": "Living", "error": "Cannot save the link: disk I/O error"}]
+        assert b.rule() == "festive, sea"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_save_with_a_failing_link_write_still_succeeds(hass, client, ws, hass_storage):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        with _fail_link_on(living.runtime_data.frame):
+            reply = await ws.full("save", name="Same", rule="festive", entry_id=living.entry_id)
+        assert {"name": "Same", "rule": "festive"} in _stored(hass_storage)
+        assert reply["failed"] == [{"title": "Living", "error": "Cannot save the link: disk I/O error"}]
+        assert living.runtime_data.frame.saved_link()["name"] == "Xmas"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_update_reports_an_origin_that_was_retired(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        await a.set_rule("festive, sea", link="keep")
+        with patch.object(type(a), "set_saved_link", AsyncMock(return_value=False)):
+            reply = await ws.full("update", saved_id=xmas, entry_id=living.entry_id)
+        assert reply["failed"] == [{"title": "Living", "error": "The frame was unloaded"}]
+        assert reply["followed"] == ["Hall"]
+        assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
+    finally:
+        await _unload(hass, living, hall)

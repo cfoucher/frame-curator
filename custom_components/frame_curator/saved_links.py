@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 
 from homeassistant.core import HomeAssistant
 
@@ -10,6 +11,21 @@ from . import targets
 from .frame_runtime import FrameRuntime
 
 _LOGGER = logging.getLogger(__name__)
+
+
+async def async_link_origin(target, saved_id: str) -> dict | None:
+    """Link the frame the change came from; ``{"title", "error"}`` if that failed.
+
+    The saved list is already written when this runs, so a failure here is
+    reported in the reply, never raised.
+    """
+    try:
+        if await target.runtime.frame.set_saved_link(saved_id):
+            return None
+        error = "The frame was unloaded"
+    except sqlite3.Error as err:
+        error = f"Cannot save the link: {err}"
+    return {"title": target.entry.title, "error": error}
 
 
 async def async_follow(
