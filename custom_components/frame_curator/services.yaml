@@ -205,6 +205,17 @@ set_rule:
       required: true
       selector:
         text:
+    saved_link:
+      name: Saved rotation link
+      description: >-
+        Used by the dashboard card; automations leave it out. "keep" leaves the
+        Frame's link to a saved rotation as it is (the rule then shows as
+        edited if it differs); a saved rotation's ID links the Frame to it.
+        Left out, the Frame links to a saved rotation whose rule is exactly
+        this rule, and otherwise to none. An unknown ID changes nothing.
+      required: false
+      selector:
+        text:
 
 toggle_favorite:
   name: Toggle Favorite

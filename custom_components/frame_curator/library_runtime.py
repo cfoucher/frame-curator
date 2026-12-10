@@ -282,6 +282,12 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         snapshot=_snapshot(entry),
         saved_rotations=saved_rotations,
     )
+    # A saved-list change (save, update, rename, delete) may change the label
+    # of any frame on this box: tell every attached frame so its sensor and
+    # index are rewritten. Removed at unload with the other unsubscribes.
+    runtime.unsubs.append(
+        saved_rotations.async_add_listener(lambda: _saved_changed(hass, runtime))
+    )
     if primary is not None:
         runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)
     entry.runtime_data = runtime
@@ -396,6 +402,16 @@ def _attached(frame: ConfigEntry, runtime: LibraryRuntime | None) -> bool:
     """True when a loaded frame's runtime uses ``runtime`` as its library."""
     frame_runtime = getattr(getattr(frame, "runtime_data", None), "frame", None)
     return runtime is not None and getattr(frame_runtime, "library", None) is runtime
+
+
+@callback
+def _saved_changed(hass: HomeAssistant, runtime: LibraryRuntime) -> None:
+    """Tell every loaded frame attached to ``runtime`` that the saved list changed."""
+    from .targets import loaded_frame_targets
+
+    for target in loaded_frame_targets(hass):
+        if _attached(target.entry, runtime) and target.runtime.frame is not None:
+            target.runtime.frame.saved_changed()
 
 
 @callback

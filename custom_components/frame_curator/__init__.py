@@ -961,9 +961,16 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     async def async_set_rule(call: ServiceCall):
         error = None
         count = 0
-        for target in await async_resolve_action_targets(hass, call):
+        link = call.data.get("saved_link", FrameRuntime.LINK_AUTO)
+        targets = await async_resolve_action_targets(hass, call)
+        if link not in (FrameRuntime.LINK_AUTO, FrameRuntime.LINK_KEEP):
+            library = roles.library_runtime(hass)
+            saved = getattr(library, "saved_rotations", None)
+            if saved is None or saved.get(link) is None:
+                return {"error": "No saved rotation with that ID", "count": 0}
+        for target in targets:
             frame = _frame(target)
-            frame_error = await frame.set_rule(call.data["rule"])
+            frame_error = await frame.set_rule(call.data["rule"], link=link)
             error = error or frame_error
             count += len(frame.playlist().names)
         if error:
@@ -975,7 +982,12 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         "set_rule",
         async_set_rule,
         schema=vol.Schema(
-            {vol.Required("rule"): cv.string, vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list)}
+            {
+                vol.Required("rule"): cv.string,
+                # For the dashboard card: "keep" or a saved rotation's id.
+                vol.Optional("saved_link"): cv.string,
+                vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
+            }
         ),
         supports_response=SupportsResponse.OPTIONAL,
     )
