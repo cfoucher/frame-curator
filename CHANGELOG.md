@@ -40,8 +40,21 @@ Frames remember which saved rotation they are on.
   entries get an ID derived from their name; new ones get a random one.
 - The websocket command `frame_curator/saved_rotations/save` now replies
   `{rotations, id, followed, failed}` and takes an optional `entry_id`; the new
-  `frame_curator/saved_rotations/update` takes `{saved_id, entry_id}`. These
-  commands are for the card.
+  `frame_curator/saved_rotations/update` takes `{saved_id, entry_id}` and
+  refuses with `not_linked` when that frame is no longer on the rotation.
+  `frame_curator/saved_rotations/delete` takes `saved_id` (the card's way) or
+  `name`. These commands are for the card.
+- Save and Update from a frame need control of that frame's media player for
+  non-admin users (otherwise `unauthorized`); a follower the user can't control
+  stays as it is and is reported as "Not permitted".
+
+### Upgrade note
+
+- The saved list and every frame's playlist are kept. Existing frames start
+  without a link and show **Unsaved rule** until **Switch to** (or saving or
+  updating from that frame) links them.
+- Home Assistant rewrites the saved-rotations file once in the version 2 format
+  when it loads it.
 
 ### Behaviour changes
 

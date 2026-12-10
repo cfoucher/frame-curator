@@ -447,7 +447,7 @@ Under the rule, the builder and the picture view show **Included** and **Exclude
 
 The builder's **Saved rotations** section keeps rules under a name:
 
-- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; a draft you haven't applied is saved without changing the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. An empty rule can't be saved.
+- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; a draft you haven't applied is saved without changing the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. If you save a draft over the rotation this frame follows, that includes this frame: while it is unchanged, it switches to the draft too. An empty rule can't be saved.
 - **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
 - **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs. Rename keeps every frame's link.
 
@@ -460,16 +460,20 @@ Each frame remembers which saved rotation its rule came from. The current rotati
 | **Unsaved rule** | Save as… |
 
 - **Delete "Xmas"** removes the saved rotation from the list. Frames keep their pictures and show **Unsaved rule**.
-- **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded.
+- **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
 - **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
 
 In the builder's saved list, the linked row is marked **current** or **current (edited)**.
+
+Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
+
+**Upgrading from 3.4.x:** the saved list and every frame's playlist are kept, but existing frames start without a link and show **Unsaved rule** until you **Switch to** a saved rotation (or save or update from that frame).
 
 A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
 The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time the builder opens, so a change made from another frame's dashboard shows up there.
 
-A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`.
+A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`. One exception: when you upgrade from 3.4.x, Home Assistant rewrites the file once in the new format as it loads it, so a later `.corrupt-<time>` backup holds that converted file, not the original bytes.
 
 ### Rotation interval row
 
@@ -684,7 +688,8 @@ The rule is comma-separated OR groups of `+tag` (must have) and `-tag` (must not
 have) terms, plus picture exceptions `+#id` and `-#id`; see
 [Rotation rules](#rotation-rules). `set_rule` takes a rule of any length.
 It also takes an optional `saved_link`: `keep`, or the ID of a saved rotation.
-Left out, the frame links to a saved rotation whose rule is exactly equal (the
+`keep` leaves the frame's link as it is (a frame with no link still gets linked
+when the rule is exactly a saved rotation's). Left out, the frame links to a saved rotation whose rule is exactly equal (the
 current link first), or to none, which shows as **Unsaved rule** in the card.
 An unknown ID returns the error "No saved rotation with that ID". The card uses
 `saved_link`; automations normally leave it out.
