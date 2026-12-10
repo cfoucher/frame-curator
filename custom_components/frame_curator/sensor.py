@@ -88,10 +88,14 @@ class FramePlaylistSensor(SensorEntity):
         # (None while Rotation is off): the seen time still missing, or what
         # remains of the 5-minute Art Mode session minimum, whichever is longer.
         seen_minutes, rotates_in = self._frame.seen_status()
+        saved = self._frame.saved_link()
         return {
             "cursor": playlist.cursor,
             "current": pl.current(playlist),
             "rule": self._frame.rule(),
+            # 3.5.0: the saved rotation this frame is on, for the card.
+            "saved_rotation": saved["name"] if saved else None,
+            "saved_rotation_edited": bool(saved and saved["edited"]),
             "on_tv_count": self._on_tv,
             "cached_count": self._cached,
             "seen_minutes": seen_minutes,
@@ -132,6 +136,7 @@ class FramePlaylistSensor(SensorEntity):
             playlist.cursor,
             pl.current(playlist),
             self._frame.rule(),
+            self._frame.saved_link(),
             self._on_tv,
             self._cached,
             self._frame.account.content_id,  # the picture on screen

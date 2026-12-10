@@ -185,6 +185,8 @@ class FrameRuntime:
         self._rng = rng or random.Random()
         self._playlist = Playlist([], -1)
         self._rule = ""
+        # 3.5.0: the saved rotation this frame is on ('' = none).
+        self._saved_id = ""
         self._auto_shuffle = False
         self._windows = WindowConfig()
         # Display operations (tick, next, previous, show now) one at a time.
@@ -355,6 +357,7 @@ class FrameRuntime:
                 generation,
                 frame_store.load_playlist(conn),
                 frame_store.get_rule(conn),
+                frame_store.get_saved_id(conn),
                 frame_store.get_auto_shuffle(conn),
                 frame_store.load_seen(conn),
             )
@@ -363,6 +366,7 @@ class FrameRuntime:
             self._generation,
             self._playlist,
             self._rule,
+            self._saved_id,
             self._auto_shuffle,
             seen,
         ) = await self._db(_load)
@@ -1231,20 +1235,126 @@ class FrameRuntime:
             return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
         return [name for name in order if name in matching], None
 
-    async def _apply_rule(self, rule: str | None, *, store: bool) -> str | None:
+    LINK_AUTO = "auto"
+    LINK_KEEP = "keep"
+
+    def _resolve_link(self, rule: str, link: str) -> str:
+        """The saved id a stored ``rule`` gets (see set_rule); '' for none."""
+        saved = getattr(self.library, "saved_rotations", None)
+        if link not in (self.LINK_AUTO, self.LINK_KEEP):
+            return link
+        if saved is None:
+            return ""
+        if link == self.LINK_KEEP and self._saved_id and saved.get(self._saved_id) is not None:
+            return self._saved_id
+        prefer = self._saved_id if link == self.LINK_AUTO else None
+        return saved.match(rule, prefer) or ""
+
+    def stored_link(self) -> str:
+        """The stored saved-rotation id as it is ('' for none), even one that is gone."""
+        return self._saved_id
+
+    def saved_link(self) -> dict | None:
+        """{id, name, edited} of the linked saved rotation; None when none or gone."""
+        saved = getattr(self.library, "saved_rotations", None)
+        item = saved.get(self._saved_id) if saved is not None and self._saved_id else None
+        if item is None:
+            return None
+        return {"id": item["id"], "name": item["name"], "edited": self._rule != item["rule"]}
+
+    LINK_DONE = "linked"
+    LINK_CHANGED = "changed"
+    LINK_RETIRED = "retired"
+
+    async def set_saved_link(
+        self,
+        saved_id: str,
+        *,
+        expect_rule: str | None = None,
+        expect_link: str | None = None,
+    ) -> str:
+        """Link the frame to a saved rotation ('' unlinks) without touching the rule.
+
+        With ``expect_rule`` / ``expect_link`` the link is written only if, in
+        the frame's writer, the rule (and the current link) are still those:
+        a rule change queued meanwhile (an automation's) is never relabelled.
+        Returns LINK_DONE, LINK_CHANGED (nothing written) or LINK_RETIRED (the
+        frame has been unloaded).
+        """
+
+        async def write() -> str:
+            if expect_rule is not None and self._rule != expect_rule:
+                return self.LINK_CHANGED
+            if expect_link is not None and self._saved_id != expect_link:
+                return self.LINK_CHANGED
+            await self._guarded(frame_store.set_saved_id, saved_id)
+            self._saved_id = saved_id
+            return self.LINK_DONE
+
+        try:
+            state = await self._run_writer(write)
+        except frame_store.StaleGeneration:
+            return self.LINK_RETIRED
+        if state == self.LINK_DONE:
+            self._notify()
+        return state
+
+    FOLLOW_SKIPPED = "skipped"
+    FOLLOW_DONE = "followed"
+    FOLLOW_FAILED = "failed"
+
+    async def follow_saved(
+        self, saved_id: str, old_rule: str, new_rule: str, *, permitted: bool = True
+    ) -> tuple[str, str | None]:
+        """Switch to ``new_rule`` if this frame is still on ``saved_id`` unchanged.
+
+        The check (linked to ``saved_id`` and ``rule() == old_rule``) and the
+        write run inside the frame's writer, so a rule change that lands in
+        between cannot be overwritten. Returns ``(state, error)`` with state
+        FOLLOW_SKIPPED (edited, other link, or unloading), FOLLOW_DONE or
+        FOLLOW_FAILED (error text; the frame keeps its rule). A frame that
+        would follow but is not ``permitted`` (the user may not control it)
+        fails with "Not permitted".
+        """
+
+        async def follow() -> tuple[str, str | None]:
+            if self._saved_id != saved_id or self._rule != old_rule:
+                return self.FOLLOW_SKIPPED, None
+            if not permitted:
+                return self.FOLLOW_FAILED, "Not permitted"
+            error = await self._commit_rule(new_rule, True, saved_id)
+            if error:
+                return self.FOLLOW_FAILED, error
+            return self.FOLLOW_DONE, None
+
+        try:
+            return await self._run_writer(follow)
+        except frame_store.StaleGeneration:
+            return self.FOLLOW_SKIPPED, None
+        except sqlite3.Error as err:
+            return self.FOLLOW_FAILED, f"Cannot save the rotation rule: {err}"
+
+    @callback
+    def saved_changed(self) -> None:
+        """The box's saved list changed: the label may have."""
+        self._notify()
+
+    async def _apply_rule(
+        self, rule: str | None, *, store: bool, link: str = LINK_AUTO
+    ) -> str | None:
         """Recompute the playlist from ``rule`` (``None``: the stored rule).
 
         The frame's shared writer reads the current rule and membership,
         commits the new playlist and publishes it before admitting another write.
         """
         try:
-            return await self._run_writer(self._commit_rule, rule, store)
+            return await self._run_writer(self._commit_rule, rule, store, link)
         except frame_store.StaleGeneration:
             return ERROR_CLOSED
         except sqlite3.Error as err:
             return f"Cannot save the rotation rule: {err}"
 
-    async def _commit_rule(self, rule: str | None, store: bool) -> str | None:
+    async def _commit_rule(self, rule: str | None, store: bool, link: str = LINK_AUTO) -> str | None:
         if rule is None:
             rule = self._rule
             if not rule.strip():
@@ -1255,19 +1365,34 @@ class FrameRuntime:
         if self._closed:
             return ERROR_CLOSED
         playlist = pl.recompute(self._playlist, members)
-        await self._db(frame_store.commit_rule, self._generation, rule if store else None, playlist, store)
+        saved_id = self._resolve_link(rule, link) if store else frame_store.KEEP_LINK
+        await self._db(
+            frame_store.commit_rule,
+            self._generation,
+            rule if store else None,
+            playlist,
+            store,
+            saved_id,
+        )
         self._playlist = playlist
         if store:
             self._rule = rule
+            self._saved_id = saved_id
             ir.async_delete_issue(
                 self.hass, DOMAIN, f"{migration.ISSUE_RULE_DIFFERS}_{self.entry.entry_id}"
             )
         self._announce()
         return None
 
-    async def set_rule(self, rule: str) -> str | None:
-        """Set the rotation rule; return the error text, or None when applied."""
-        return await self._apply_rule(rule, store=True)
+    async def set_rule(self, rule: str, link: str = LINK_AUTO) -> str | None:
+        """Set the rotation rule; return the error text, or None when applied.
+
+        ``link``: ``"auto"`` links to the saved rotation whose rule is exactly
+        ``rule`` (the current link wins a tie), else none; ``"keep"`` keeps the
+        current link (the card then shows "edited"); any other value is a saved
+        id the caller has checked. A refused rule changes nothing.
+        """
+        return await self._apply_rule(rule, store=True, link=link)
 
     async def toggle_favorite(self, name: str) -> bool:
         """Flip a favourite; a rule using ``favorites`` follows at once."""

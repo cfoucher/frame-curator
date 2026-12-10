@@ -254,7 +254,7 @@ test("an untouched draft goes back byte-for-byte, odd spacing and case included"
   card._flasher = () => {};
   card._hass = { states: {}, entities: {}, callService: async (d, s, data) => { calls.push(data); return { response: { error: null, count: 1 } }; } };
   await card._applyBuilder();
-  assert.deepEqual(calls, [{ rule }]);
+  assert.deepEqual(calls, [{ rule, saved_link: "keep" }]);
 });
 
 test("an edit touches only its own term: the rest of the text stays as typed", () => {
@@ -369,7 +369,7 @@ test("an untouched draft keeps its blank comma items byte-for-byte (Astra round 
     card._flasher = () => {};
     card._hass = { states: {}, entities: {}, callService: async (d, s, data) => { calls.push(data); return { response: { error: null, count: 1 } }; } };
     await card._applyBuilder();
-    assert.deepEqual(calls, [{ rule }], JSON.stringify(rule));
+    assert.deepEqual(calls, [{ rule, saved_link: "keep" }], JSON.stringify(rule));
   }
 });
 

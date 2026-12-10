@@ -142,6 +142,8 @@ async def test_index_shape_and_flags(hass, ws, frame, library, hass_client_no_au
         # 2.0.4: the frame's fit mode; crops are edited on the primary only.
         "fit": "smart",
         "crop_edit": False,
+        # 3.5.0: the saved rotation the frame is on (none here).
+        "saved": None,
     }
     items = {item["id"]: item for item in result["items"]}
     assert set(items) == {"a.jpg", "b c.jpg", "d.png", "e#1?.jpg"}
@@ -173,6 +175,41 @@ async def test_index_shape_and_flags(hass, ws, frame, library, hass_client_no_au
     response = await client.get(items["e#1?.jpg"]["full"])
     assert response.status == 200
     assert await response.read() == b"odd"
+
+
+async def test_index_names_the_saved_rotation(hass, ws, frame, library):
+    from custom_components.frame_curator.saved_rotations import SavedRotations
+
+    saved = SavedRotations(hass)
+    await saved.async_load()
+    library.saved_rotations = saved
+    await saved.async_save("Nature", "nature")
+    nature = saved.list()[0]["id"]
+    # The library wiring (not under test here) tells the frame of a list change.
+    frame.saved_changed()
+
+    # Auto-link is only by set_rule; link the frame to it explicitly.
+    await frame.set_saved_link(nature)
+    result = (await _index(ws, frame.entry.entry_id, 1))["result"]
+    assert result["frame"]["saved"] == {"id": nature, "name": "Nature", "edited": False}
+
+    # A rename shows at once: the notification rebuilds the cached index.
+    await saved.async_rename("Nature", "Wild")
+    frame.saved_changed()
+    result = (await _index(ws, frame.entry.entry_id, 2))["result"]
+    assert result["frame"]["saved"]["name"] == "Wild"
+
+    # An edit (rule differs from the saved rule) shows as edited.
+    await saved.async_set_rule(nature, "nature, sky")
+    frame.saved_changed()
+    result = (await _index(ws, frame.entry.entry_id, 3))["result"]
+    assert result["frame"]["saved"] == {"id": nature, "name": "Wild", "edited": True}
+
+    # A deleted rotation leaves the frame unsaved.
+    await saved.async_delete("Wild")
+    frame.saved_changed()
+    result = (await _index(ws, frame.entry.entry_id, 4))["result"]
+    assert result["frame"]["saved"] is None
 
 
 async def test_index_is_cached_and_invalidated(hass, ws, frame, library):

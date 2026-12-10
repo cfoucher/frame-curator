@@ -186,17 +186,35 @@ def guarded_write(conn: sqlite3.Connection, generation: int, func, *args):
     return func(conn, *args)
 
 
+# 3.5.0: commit_rule leaves the stored saved-rotation link alone.
+KEEP_LINK = object()
+
+
+def get_saved_id(conn: sqlite3.Connection) -> str:
+    """The saved rotation this frame is linked to ('' when none)."""
+    return _state(conn, "saved_id") or ""
+
+
+def set_saved_id(conn: sqlite3.Connection, saved_id: str) -> None:
+    """Store the saved-rotation link ('' clears it)."""
+    _set_state(conn, "saved_id", saved_id)
+
+
 def commit_rule(
     conn: sqlite3.Connection,
     generation: int,
     rule: str | None,
     playlist: Playlist,
     clear_pending: bool = False,
+    saved_id=KEEP_LINK,
 ) -> None:
-    """The rule (unless None), its playlist and the pending-rule clean-up, all or nothing."""
+    """The rule (unless None), its saved-rotation link (unless KEEP_LINK), its
+    playlist and the pending-rule clean-up, all or nothing."""
     begin_owned_write(conn, generation)
     if rule is not None:
         set_rule(conn, rule)
+    if saved_id is not KEEP_LINK:
+        set_saved_id(conn, saved_id)
     save_playlist(conn, playlist)
     if clear_pending:
         conn.execute("DELETE FROM frame_state WHERE key = ?", (STATE_PENDING_RULE,))

@@ -19,7 +19,8 @@ project's domain); the product and display name is **Frame Curator**.
 | **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`, plus **picture exceptions** `+#id` / `-#id` (3.4.0). No length limit; stored in the frame's `frame_state`. |
 | **Picture ID** | `#` and the first 8 hex characters of the SHA-1 of an artwork name (`pid` in the card's index), the same on every box. |
 | **Exception** | A rotation-level `+#id` (always include) or `-#id` (always exclude) term. An exclusion wins; a stale ID matches nothing. |
-| **Saved rotation** | A named rule in the box's saved-rotations store, shared by its frames, never synced between boxes. **Switch to** sets it as the frame's rule. |
+| **Saved rotation** | A named rule with a permanent `id` in the box's saved-rotations store, shared by its frames, never synced between boxes. **Switch to** sets it as the frame's rule. |
+| **Linked rotation** | The saved rotation a frame's rule came from, stored in the frame's own database (`saved_id`) with the rule. The card shows `Xmas`, `Xmas (edited)` (rule differs from the saved one) or `Unsaved rule` (no link). **Update** makes unchanged frames on a saved rotation follow its new rule. |
 | **Window** | The card's single overlay (3.4.0): a view stack of grids, a picture and the builder, with Back and Forward. Replaces the separate viewer and photo popup (*lightbox* in code). |
 | **Playlist** | A frame's ordered list of artwork names, built from its rule; the **cursor** marks the current item. The card calls it *Current Rotation*. |
 | **Rotation** | The frame's advance through its playlist: each picture moves on after it has been **seen** (Art Mode on, that picture on screen) for the **rotation interval** minutes, with at least 5 minutes per Art Mode session (3.3.0). Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |

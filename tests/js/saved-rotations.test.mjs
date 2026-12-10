@@ -22,8 +22,10 @@ const LONG_RULE = ["winter", "sea-snow", ...Array.from({ length: 15 }, (_, i) =>
 // A fake of the backend's store (saved_rotations.py): sorted case-insensitively,
 // names unique ignoring case, 1-40 characters after trimming.
 function fakeStore(initial = []) {
-  let items = initial.map((x) => ({ ...x }));
+  let items = initial.map((x) => ({ id: `id-${x.name}`, ...x }));
+  let counter = 0;
   const sorted = () => [...items].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  const bare = (list) => list.map(({ name, rule }) => ({ name, rule }));
   const find = (name) => items.find((x) => x.name.toLowerCase() === String(name).trim().toLowerCase());
   const clean = (name) => {
     const t = String(name).trim();
@@ -31,8 +33,13 @@ function fakeStore(initial = []) {
     return t;
   };
   return {
-    get items() { return sorted(); },
+    // Without ids, to compare names and rules.
+    get items() { return bare(sorted()); },
+    get full() { return sorted(); },
     failNext: null,
+    // What the backend says about the frames that followed or did not.
+    followed: [],
+    failed: [],
     handle(msg) {
       if (this.failNext) {
         const err = this.failNext;
@@ -46,8 +53,15 @@ function fakeStore(initial = []) {
         const old = find(name);
         if (old && !msg.overwrite) throw { code: "name_exists", message: "exists" };
         items = items.filter((x) => x !== old);
-        items.push({ name, rule: msg.rule });
-        return sorted();
+        counter += 1;
+        const id = old ? old.id : `new-${counter}`;
+        items.push({ id, name, rule: msg.rule });
+        return { rotations: sorted(), id, followed: this.followed, failed: this.failed };
+      }
+      if (op === "update") {
+        const old = items.find((x) => x.id === msg.saved_id);
+        if (!old) throw { code: "not_found", message: "No saved rotation" };
+        return { rotations: sorted(), id: old.id, followed: this.followed, failed: this.failed };
       }
       if (op === "rename") {
         const old = find(msg.name);
@@ -59,7 +73,8 @@ function fakeStore(initial = []) {
         return sorted();
       }
       if (op === "delete") {
-        const old = find(msg.name);
+        // 3.5.0: the card deletes by id; a name still works.
+        const old = msg.saved_id !== undefined ? items.find((x) => x.id === msg.saved_id) : find(msg.name);
         if (!old) throw { code: "not_found", message: "No saved rotation" };
         items = items.filter((x) => x !== old);
         return sorted();
@@ -292,7 +307,7 @@ test("Switch to calls set_rule with the exact saved rule, then refreshes and loa
   await flush();
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc" });
+  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc", saved_link: "id-Beach" });
   assert.deepEqual(calls[0].target, { entity_id: FRAME_A.media_player });
   assert.equal(calls[0].returnResponse, true);
   assert.ok(indexCalls() > before, "the index is refreshed");
@@ -365,7 +380,7 @@ test("Delete asks first; Delete in the question deletes", async () => {
   assert.match(section(c), /Delete the saved rotation “Gone”\?/);
   act(c, "saved-ok");
   await flush();
-  assert.deepEqual(savedWs(hass, "delete").map((m) => m.name), ["Gone"]);
+  assert.deepEqual(savedWs(hass, "delete").map((m) => [m.saved_id, m.name]), [["id-Gone", undefined]]);
   assert.deepEqual(store.items.map((x) => x.name), ["Stay"]);
   assert.doesNotMatch(section(c), /data-name="Gone"/);
 });
