@@ -1238,10 +1238,6 @@ class FrameRuntime:
     LINK_AUTO = "auto"
     LINK_KEEP = "keep"
 
-    def _saved_list(self) -> list[dict]:
-        saved = getattr(self.library, "saved_rotations", None)
-        return saved.list() if saved is not None else []
-
     def _resolve_link(self, rule: str, link: str) -> str:
         """The saved id a stored ``rule`` gets (see set_rule); '' for none."""
         saved = getattr(self.library, "saved_rotations", None)

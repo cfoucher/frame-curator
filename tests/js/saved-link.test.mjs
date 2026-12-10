@@ -206,6 +206,19 @@ test("Save as new… from the header saves the frame's rule, not the draft", asy
   assert.equal(ws(hass, "save")[0].rule, "sea");
 });
 
+test("Save as… from the header refuses an empty applied rule, as the builder does", async () => {
+  for (const rule of ["", "   "]) {
+    const { card: c, hass } = await openRotation({ saved: null, rule });
+    act(c, "rot-save");
+    assert.doesNotMatch(html(c), /class="saved-name"/);
+    c._onSavedInput({ target: { value: "Empty", classList: { contains: (x) => x === "saved-name" } } });
+    act(c, "saved-ok");
+    await flush();
+    assert.equal(ws(hass, "save").length, 0, `rule ${JSON.stringify(rule)} must not be saved`);
+    assert.match(html(c), /Nothing to save: The rotation rule is empty\./);
+  }
+});
+
 test("a followed/failed reply from Save is shown", async () => {
   const { card: c } = await openRotation({ saved: null, reply: { failed: [{ title: "Bedroom", error: "boom" }] } });
   act(c, "rot-save");

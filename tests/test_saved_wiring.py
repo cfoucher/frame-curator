@@ -87,7 +87,7 @@ async def _set_rule(hass, entry, rule, **extra):
     )
 
 
-async def test_service_saved_link_id_keep_auto_and_unknown(hass, client, ws, frames):
+async def test_service_saved_link_id_keep_auto_and_unknown(hass, client, ws, frames, caplog):
     living, _hall = frames
     runtime = living.runtime_data.frame
     await ws.ok("save", name="Xmas", rule="festive")
@@ -104,6 +104,7 @@ async def test_service_saved_link_id_keep_auto_and_unknown(hass, client, ws, fra
     # An unknown id is refused and changes nothing.
     reply = await _set_rule(hass, living, "winter", saved_link="0" * 32)
     assert reply == {"error": "No saved rotation with that ID", "count": 0}
+    assert "set_rule: No saved rotation with that ID" in caplog.text
     assert runtime.rule() == "festive, sea"
     assert runtime.saved_link()["id"] == xmas
 

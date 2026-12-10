@@ -967,7 +967,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             library = roles.library_runtime(hass)
             saved = getattr(library, "saved_rotations", None)
             if saved is None or saved.get(link) is None:
-                return {"error": "No saved rotation with that ID", "count": 0}
+                error = "No saved rotation with that ID"
+                _LOGGER.info("set_rule: %s", error)
+                return {"error": error, "count": 0}
         for target in targets:
             frame = _frame(target)
             frame_error = await frame.set_rule(call.data["rule"], link=link)

@@ -447,11 +447,17 @@ Under the rule, the builder and the picture view show **Included** and **Exclude
 
 The builder's **Saved rotations** section keeps rules under a name:
 
-- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. A name already in use (ignoring case) asks before it replaces the old rule.
+- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; a draft you haven't applied is saved without changing the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. An empty rule can't be saved.
 - **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
 - **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs. Rename keeps every frame's link.
 
-Each frame remembers which saved rotation its rule came from. The current rotation view says **Xmas** (the rule equals the saved one), **Xmas (edited)** (it differs) or **Unsaved rule**, and its header offers:
+Each frame remembers which saved rotation its rule came from. The current rotation view says **Xmas** (the rule equals the saved one), **Xmas (edited)** (it differs) or **Unsaved rule**. Its header shows only the buttons for that state:
+
+| State | Buttons |
+|---|---|
+| **Xmas** | Delete "Xmas" |
+| **Xmas (edited)** | Update "Xmas", Save as new…, Delete "Xmas" |
+| **Unsaved rule** | Save as… |
 
 - **Delete "Xmas"** removes the saved rotation from the list. Frames keep their pictures and show **Unsaved rule**.
 - **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded.

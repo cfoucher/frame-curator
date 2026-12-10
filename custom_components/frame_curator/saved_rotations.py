@@ -197,6 +197,10 @@ class SavedRotations:
         self._store = _CheckedStore(hass, STORAGE_VERSION, STORAGE_KEY)
         self._items: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
+        # Held by a save or update from the store write until its frames have
+        # followed, so a second change of the same rotation cannot follow first
+        # and leave a frame on the older rule.
+        self.follow_lock = asyncio.Lock()
         self._damaged = False
         self._raw: Any = None
         self._listeners: list[Callable[[], None]] = []
@@ -402,21 +406,25 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
     from .targets import loaded_frame_target
 
     async def _save(saved: SavedRotations) -> dict:
-        rotations, saved_id, old_rule = await saved.async_save_item(
-            msg["name"], msg["rule"], msg["overwrite"]
-        )
-        target = loaded_frame_target(hass, msg["entry_id"]) if "entry_id" in msg else None
-        failed: list[dict] = []
-        if target is not None and target.runtime.frame.rule() == msg["rule"]:
-            if problem := await async_link_origin(target, saved_id):
-                failed.append(problem)
-        followed: list[str] = []
-        if old_rule is not None and old_rule != msg["rule"]:
-            followed, more = await async_follow(
-                hass, saved_id, old_rule, msg["rule"], msg.get("entry_id")
+        async with saved.follow_lock:
+            rotations, saved_id, old_rule = await saved.async_save_item(
+                msg["name"], msg["rule"], msg["overwrite"]
             )
-            failed += more
-        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+            target = loaded_frame_target(hass, msg["entry_id"]) if "entry_id" in msg else None
+            failed: list[dict] = []
+            # Only a frame already playing the saved rule is linked (and so is
+            # the origin of an overwrite). A frame that saved a builder draft is
+            # left to the follow below like any other frame.
+            origin = None
+            if target is not None and target.runtime.frame.rule() == msg["rule"]:
+                origin = msg["entry_id"]
+                if problem := await async_link_origin(target, saved_id):
+                    failed.append(problem)
+            followed: list[str] = []
+            if old_rule is not None and old_rule != msg["rule"]:
+                followed, more = await async_follow(hass, saved_id, old_rule, msg["rule"], origin)
+                failed += more
+            return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
 
     await _run(hass, connection, msg, _save)
 
@@ -440,21 +448,22 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
     from .targets import loaded_frame_target
 
     async def _update(saved: SavedRotations) -> dict:
-        target = loaded_frame_target(hass, msg["entry_id"])
-        if target is None:
-            raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
-        frame = target.runtime.frame
-        rule = frame.rule()
-        saved_id = msg["saved_id"]
-        rotations, old_rule = await saved.async_set_rule(saved_id, rule)
-        failed: list[dict] = []
-        if problem := await async_link_origin(target, saved_id):
-            failed.append(problem)
-        followed: list[str] = []
-        if old_rule != rule:
-            followed, more = await async_follow(hass, saved_id, old_rule, rule, msg["entry_id"])
-            failed += more
-        return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
+        async with saved.follow_lock:
+            target = loaded_frame_target(hass, msg["entry_id"])
+            if target is None:
+                raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
+            frame = target.runtime.frame
+            rule = frame.rule()
+            saved_id = msg["saved_id"]
+            rotations, old_rule = await saved.async_set_rule(saved_id, rule)
+            failed: list[dict] = []
+            if problem := await async_link_origin(target, saved_id):
+                failed.append(problem)
+            followed: list[str] = []
+            if old_rule != rule:
+                followed, more = await async_follow(hass, saved_id, old_rule, rule, msg["entry_id"])
+                failed += more
+            return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
 
     await _run(hass, connection, msg, _update)
 

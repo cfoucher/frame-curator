@@ -699,10 +699,11 @@ async def test_listener_called_after_commit_only(hass, client, ws):
 # -- 3.5.0: Save links the frame; Update fans out ------------------------------
 
 
-async def _linked_pair(hass, client, ws, rule="festive"):
-    """Two loaded frames (Living, Hall), both on the saved rotation Xmas."""
+async def _linked_pair(hass, client, ws, rule="festive", titles=("Living", "Hall")):
+    """Loaded frames (by default Living, Hall), all on the saved rotation Xmas."""
     entries = []
-    for host, title in (("living.local", "Living"), ("hall.local", "Hall")):
+    for title in titles:
+        host = f"{title.lower()}.local"
         entry = MockConfigEntry(
             domain=DOMAIN,
             version=4,
@@ -885,6 +886,93 @@ async def test_overwrite_with_the_same_rule_follows_nobody(hass, client, ws):
         assert living.runtime_data.frame.saved_link()["id"] == xmas
     finally:
         await _unload(hass, living, hall)
+
+
+async def test_overwrite_from_a_builder_draft_makes_the_unchanged_origin_follow_too(hass, client, ws):
+    # Both frames on Xmas, unchanged; on Living's builder the draft is edited
+    # and saved over "Xmas" without applying it. That is an Update: every frame
+    # on Xmas unchanged follows, Living included (it is not on the draft).
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+
+        reply = await ws.full(
+            "save", name="Xmas", rule="festive, sea", overwrite=True, entry_id=living.entry_id
+        )
+
+        assert reply["id"] == xmas
+        assert sorted(reply["followed"]) == ["Hall", "Living"] and reply["failed"] == []
+        for frame in (a, b):
+            assert frame.rule() == "festive, sea"
+            assert frame.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_overwrite_from_a_draft_leaves_an_edited_origin_alone(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        await a.set_rule("festive, hill", link="keep")
+
+        reply = await ws.full(
+            "save", name="Xmas", rule="festive, sea", overwrite=True, entry_id=living.entry_id
+        )
+
+        assert reply["followed"] == ["Hall"] and reply["failed"] == []
+        assert a.rule() == "festive, hill"
+        assert a.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+        assert b.rule() == "festive, sea"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_two_concurrent_updates_leave_every_follower_on_the_stored_rule(hass, client, ws, hass_ws_client):
+    import asyncio
+
+    # Living (edited to R1) and Hall (edited to R2) press Update one after the
+    # other; Den is on Xmas unchanged (R0). Update 1 is held up linking Living
+    # while Update 2 runs. Whatever the interleaving, Den ends on the rule the
+    # store holds, not on R1 shown as "Xmas (edited)".
+    (living, hall, den), xmas = await _linked_pair(
+        hass, client, ws, titles=("Living", "Hall", "Den")
+    )
+    try:
+        a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
+        await a.set_rule("festive, sea", link="keep")
+        await b.set_rule("festive, sea, hill", link="keep")
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        real_link = a.set_saved_link
+
+        async def slow_link(saved_id):
+            entered.set()
+            await release.wait()
+            return await real_link(saved_id)
+
+        a.set_saved_link = slow_link
+        other = await hass_ws_client(hass)
+        await ws._ws.send_json(
+            {"id": 901, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
+        )
+        await asyncio.wait_for(entered.wait(), 5)
+        await other.send_json(
+            {"id": 902, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": hall.entry_id}
+        )
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+        release.set()
+        first = await asyncio.wait_for(ws._ws.receive_json(), 5)
+        second = await asyncio.wait_for(other.receive_json(), 5)
+        assert first["success"] and second["success"], (first, second)
+
+        stored = client.runtime_data.saved_rotations.get(xmas)["rule"]
+        assert stored == "festive, sea, hill", "Update 2 was pressed last"
+        for frame in (a, b, c):
+            assert frame.rule() == stored, (frame.entry.title, frame.rule())
+            assert frame.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall, den)
 
 
 def _fail_link_on(frame):

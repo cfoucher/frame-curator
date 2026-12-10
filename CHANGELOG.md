@@ -50,6 +50,10 @@ Frames remember which saved rotation they are on.
   rule exactly equals a saved rotation's.
 - **Update** changes the rule of other frames: every unchanged frame on that
   saved rotation switches to the new rule.
+- Downgrading to 3.4.x can't read the version 2 store: the saved list shows
+  empty, and the first saved-rotation change there copies the file to
+  `frame_curator.saved_rotations.corrupt-<time>` and then replaces it with
+  only the new list. The backup keeps the old list.
 
 ## 3.4.1 (unreleased)
 

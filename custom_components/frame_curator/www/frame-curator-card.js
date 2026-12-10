@@ -1823,6 +1823,14 @@ class FrameCuratorCard extends HTMLElement {
   _startSaveFrameRule() {
     const frame = this._index && this._index.frame ? this._index.frame : null;
     if (!frame || typeof frame.rule !== "string") return;
+    if (!frame.rule.trim()) {
+      // As the builder's Save current as…: an empty rule is not worth a name.
+      this._savedDialog = null;
+      this._savedNotes();
+      this._savedError = "Nothing to save: The rotation rule is empty.";
+      this._render();
+      return;
+    }
     this._openSavedDialog({ kind: "save", rule: frame.rule });
   }
 
