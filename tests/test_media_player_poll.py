@@ -5,6 +5,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.api import DeviceUnavailableError
@@ -86,6 +87,49 @@ async def test_first_failed_poll_keeps_previous_data(hass):
     await coordinator.async_refresh()
     assert coordinator.last_update_success is True
     assert coordinator.data == stale
+
+
+async def test_second_failed_poll_raises_update_failed_without_a_traceback(hass, caplog):
+    """Two consecutive failures are a coordinator error, not an unexpected crash."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"})
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.SETUP_IN_PROGRESS)
+    client = MagicMock()
+    client.async_get_state = AsyncMock(
+        side_effect=[
+            {"status": "on", "content_id": "MY_F0012"},
+            DeviceUnavailableError("socket dropped"),
+            DeviceUnavailableError("socket dropped"),
+            DeviceUnavailableError("socket dropped"),
+        ]
+    )
+    entry.runtime_data = SamsungFrameRuntimeData(client=client)
+    caplog.set_level(logging.DEBUG)
+
+    await async_setup_media_player(hass, entry, MagicMock())
+    coordinator = entry.runtime_data.coordinator
+
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    assert coordinator.last_exception is None
+
+    caplog.clear()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert coordinator.data["content_id"] == "MY_F0012"
+    assert "Unexpected error fetching frame_curator_art_mode data" not in caplog.text
+    assert "Error fetching frame_curator_art_mode data: socket dropped" in caplog.text
+
+    # While the TV stays unreachable the coordinator logs no repeated errors,
+    # and the last poll's data is still available.
+    caplog.clear()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+    assert isinstance(coordinator.last_exception, UpdateFailed)
+    assert coordinator.data["content_id"] == "MY_F0012"
+    assert "Error fetching" not in caplog.text
+    assert "Unexpected error fetching" not in caplog.text
 
 
 async def test_state_uses_coordinator_data_when_client_disconnected(hass):

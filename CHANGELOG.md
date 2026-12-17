@@ -48,6 +48,15 @@ Frames remember which saved rotation they are on.
   non-admin users (otherwise `unauthorized`); a follower the user can't control
   stays as it is and is reported as "Not permitted".
 
+### Fixed
+
+- **The Art Mode poll logs a concise error when the TV sleeps.** A second
+  consecutive failure, or a first poll with no previous data, raises the
+  coordinator's `UpdateFailed`. Home Assistant logs one "Error fetching
+  frame_curator_art_mode data" line instead of an "Unexpected error" traceback,
+  and logs recovery when the TV answers again. Entity availability does not
+  change.
+
 ### Upgrade note
 
 - The saved list and every frame's playlist are kept. Existing frames start

@@ -13,7 +13,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .cache import check_name
@@ -73,7 +73,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             # keeps the previous data so the entity does not flap unavailable.
             failures += 1
             if failures > 1 or coordinator.data is None:
-                raise
+                raise UpdateFailed(str(err)) from err
             _LOGGER.debug(
                 "Tolerated poll failure host=%s: %r", client.host, err
             )
