@@ -557,6 +557,7 @@ function refreshClock() {
 for (const timing of ["debounced", "queued behind an active load"]) {
   test(`reattach preserves a library sync ${timing}`, async () => {
     const hass = hassFor();
+    addPlaylistSensor(hass);
     const clock = refreshClock();
     const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
     const before = hass.calls.ws.length;
@@ -581,6 +582,7 @@ for (const timing of ["debounced", "queued behind an active load"]) {
     c.hass = hass;
     if (loading) win.fire(gallery("collection-name"));
     c.disconnectedCallback();
+    updateCachedCount(c, hass); // detached playlist updates cannot displace the library sync
     clock.runTimers();
     loading?.release(oldIndex);
     await flush();
@@ -608,6 +610,44 @@ function addPlaylistSensor(hass) {
 function updateCachedCount(c, hass) {
   hass.states[PLAYLIST_SENSOR].attributes.cached_count += 1;
   c.hass = hass;
+}
+
+for (const timing of ["before disconnect", "while detached", "with the timer elapsed while detached"]) {
+  test(`reattach preserves a playlist refresh ${timing}`, async () => {
+    const hass = hassFor();
+    addPlaylistSensor(hass);
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    const indexCalls = () => hass.calls.ws.filter(({ type }) => type === "frame_curator/index").length;
+    const callWS = hass.callWS;
+    hass.callWS = async (message) => {
+      const result = await callWS(message);
+      if (message.type === "frame_curator/index") result.frame.cursor = 2;
+      return result;
+    };
+    const advancePlaylist = () => {
+      hass.states[PLAYLIST_SENSOR].attributes.cursor = 2;
+      c.hass = hass;
+    };
+
+    if (timing !== "while detached") advancePlaylist();
+    c.disconnectedCallback();
+    if (timing === "while detached") advancePlaylist();
+    if (timing === "with the timer elapsed while detached") clock.runTimers();
+    await flush();
+    assert.equal(indexCalls(), 1, "detached updates do not fetch the index");
+
+    c.connectedCallback();
+    await flush();
+    assert.equal(indexCalls(), 1, "reattach keeps the playlist debounce");
+    clock.runTimers();
+    await flush();
+    win.fire(action({ open: "current", frame: FRAME_A.media_player }));
+    await flush();
+
+    assert.equal(c._lightbox?.id, "b.jpg", "current follows the refreshed cursor without a TV content ID");
+    assert.equal(indexCalls(), 2, "the playlist refresh fetches once");
+  });
 }
 
 for (const timing of ["before an idle tap", "before a tap during a load", "after a tap during a load"]) {

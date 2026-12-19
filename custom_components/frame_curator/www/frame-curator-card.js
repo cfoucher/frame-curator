@@ -289,8 +289,9 @@ class FrameCuratorCard extends HTMLElement {
     this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
-    const pendingLibraryRefresh = this._refreshKind === "library_sync" && this._refreshTimer === null;
-    if (pendingLibraryRefresh || (!this._index && !this._loading)) this._load();
+    const pendingRefresh = this._refreshTimer === null ? this._refreshKind : null;
+    if (pendingRefresh === "library_sync" || (!this._index && !this._loading)) this._load();
+    if (pendingRefresh && pendingRefresh !== "library_sync") this._scheduleRefresh(pendingRefresh);
     if (!this._visBound) {
       this._visBound = true;
       this._onVisible = () => {
@@ -313,7 +314,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     this._syncObserver();
     this._syncCustomAction();
-    this._cancelScheduledRefresh({ keepLibrary: true });
+    if (this._refreshKind === "library_sync") this._cancelScheduledRefresh({ keepKind: true });
     if (this._visBound && this._onVisible) {
       document.removeEventListener("visibilitychange", this._onVisible);
       this._visBound = false;
@@ -380,15 +381,15 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _scheduleRefresh(kind = "index") {
-    if (this._detached) {
-      if (kind === "library_sync") this._refreshKind = kind;
-      return;
-    }
     // A library refresh already waits for the next load instead of a timer.
     if (this._refreshKind === "library_sync" && this._refreshTimer === null) return;
     // A playlist tick can reset the timer without losing another reason to load.
     if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
       this._refreshKind = kind;
+    }
+    if (this._detached && this._refreshKind === "library_sync") {
+      this._cancelScheduledRefresh({ keepKind: true });
+      return;
     }
     clearTimeout(this._refreshTimer);
     this._refreshTimer = setTimeout(() => {
@@ -396,15 +397,15 @@ class FrameCuratorCard extends HTMLElement {
         this._scheduleRefresh("playlist");
         return;
       }
-      this._cancelScheduledRefresh({ keepLibrary: true });
+      this._cancelScheduledRefresh({ keepKind: this._detached || this._refreshKind === "library_sync" });
       if (!this._detached) this._load();
     }, this._refreshDelay);
   }
 
-  _cancelScheduledRefresh({ keepLibrary = false } = {}) {
+  _cancelScheduledRefresh({ keepKind = false } = {}) {
     clearTimeout(this._refreshTimer);
     this._refreshTimer = null;
-    if (!keepLibrary || this._refreshKind !== "library_sync") this._refreshKind = null;
+    if (!keepKind) this._refreshKind = null;
   }
 
   // The status line is written in place (2.1.0): a flash must not rebuild a
@@ -3670,7 +3671,7 @@ class FrameCuratorCard extends HTMLElement {
     // debounce, so frequent cache counts cannot prolong the gallery open.
     while (needIndex || (gallery && (this._loading || this._refreshKind === "library_sync"))) {
       const queuedLibraryRefresh = gallery && this._refreshKind === "library_sync";
-      if (queuedLibraryRefresh) this._cancelScheduledRefresh({ keepLibrary: true });
+      if (queuedLibraryRefresh) this._cancelScheduledRefresh({ keepKind: true });
       try {
         await (this._loading && !queuedLibraryRefresh ? this._loadPromise : this._load());
       } catch (err) {
