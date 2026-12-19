@@ -5,6 +5,10 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## Unreleased
+
+- CI: bumped `actions/setup-python` to v7.1.0 and `home-assistant/actions/hassfest` to the latest `master` revision.
+
 ## 3.5.0 (2026-12-16)
 
 Frames remember which saved rotation they are on.
