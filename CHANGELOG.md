@@ -5,6 +5,17 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.6.0
+
+- **Specified tags on import.** Add `<image file name>.tags.json` to an image
+  for Process Inbox or Sync Library. It works with or without AI.
+- The library stores specified and AI tags separately. Rules, filters and
+  clients still use the combined tags. The upgrade preserves existing tag text.
+- **Tag Untagged Library Images** now classifies images the AI has not seen,
+  even when they already have specified tags.
+- Library export format 2 preserves both tag sets and AI classification history.
+  Restore still accepts format 1 exports.
+
 ## 3.5.0 (2026-12-16)
 
 Frames remember which saved rotation they are on.

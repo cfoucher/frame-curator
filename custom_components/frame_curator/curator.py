@@ -10,7 +10,7 @@ This module handles:
 import asyncio
 import logging
 import os
-import shutil
+import stat
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -47,8 +47,12 @@ from .file_access import (
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     library_unreadable_reason,
+    open_regular_local_file,
+    same_file_version,
 )
 from .roles import library_entry
+from .rules import known_tags
+from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
 from .thumbs import async_index_new_file
 
 _LOGGER = logging.getLogger(__name__)
@@ -66,6 +70,10 @@ class UnsafeAIImageError(ValueError):
     """Raised when an image is unsafe to submit to an AI provider."""
 
 
+class _ImportFileChangedError(OSError):
+    """An import path no longer holds the version this operation inspected."""
+
+
 @dataclass(frozen=True, slots=True)
 class ValidatedAIImage:
     """Validated image payload and metadata passed through the curator."""
@@ -74,6 +82,8 @@ class ValidatedAIImage:
     width: int
     height: int
     file_size: int
+    original: bytes
+    version: os.stat_result
 
 
 def _read_and_validate_ai_image(
@@ -85,11 +95,13 @@ def _read_and_validate_ai_image(
 ) -> ValidatedAIImage:
     """Read and validate an AI input while running in HA's executor."""
     trusted_path = ensure_allowed_local_path(hass, path)
-    if trusted_path.stat().st_size > max_bytes:
-        raise UnsafeAIImageError("Image exceeds the input size limit")
-
-    with trusted_path.open("rb") as file_handle:
+    with open_regular_local_file(trusted_path) as file_handle:
+        version = os.fstat(file_handle.fileno())
+        if version.st_size > max_bytes:
+            raise UnsafeAIImageError("Image exceeds the input size limit")
         data = file_handle.read(max_bytes + 1)
+        if not same_file_version(version, trusted_path.lstat()):
+            raise UnsafeAIImageError("Image changed while it was read")
     if len(data) > max_bytes:
         raise UnsafeAIImageError("Image exceeds the input size limit")
 
@@ -108,7 +120,7 @@ def _read_and_validate_ai_image(
 
     payload = data if provider_reads else _ai_jpeg(data)
     # The width, height and size recorded are the original file's.
-    return ValidatedAIImage(payload, width, height, len(data))
+    return ValidatedAIImage(payload, width, height, len(data), data, version)
 
 
 def _ai_jpeg(data: bytes) -> bytes:
@@ -147,6 +159,149 @@ def _analyzer_limits(analyzer) -> tuple[int, int, int]:
         getattr(analyzer, "max_image_pixels", MAX_AI_IMAGE_PIXELS),
         getattr(analyzer, "max_image_dimension", MAX_AI_IMAGE_DIMENSION),
     )
+
+
+def _load_import_tags(hass, image: Path, operation: str) -> TagFile | None:
+    try:
+        return read_tag_file_snapshot(hass, image)
+    except InvalidTagFile as err:
+        _LOGGER.warning("%s: Ignoring invalid tag file for '%s': %s", operation, image.name, err)
+        return None
+
+
+def _require_current_file(hass, path: Path, expected: os.stat_result) -> None:
+    if ensure_allowed_local_path(hass, path.parent) != path.parent or not same_file_version(expected, path.lstat()):
+        raise _ImportFileChangedError(f"File changed: {path.name}")
+
+
+def _check_import_pair(hass, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
+    _require_current_file(hass, image, version)
+    if tag_file is not None:
+        _require_current_file(hass, tag_file_path(image), tag_file.version)
+
+
+def _read_import_pair(
+    hass, path: Path, operation: str, *limits: int
+) -> tuple[ValidatedAIImage, TagFile | None]:
+    """Blocking: validate the image before taking a snapshot of its tag file."""
+    image = _read_and_validate_ai_image(hass, path, *limits)
+    tag_file = _load_import_tags(hass, path, operation)
+    _check_import_pair(hass, path, image.version, tag_file)
+    return image, tag_file
+
+
+def _consume_tag_file(hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str) -> None:
+    if tag_file is None:
+        return
+    try:
+        _check_import_pair(hass, image, version, tag_file)
+        tag_file_path(image).unlink()
+    except OSError as err:
+        _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
+    except UnsafeLocalPathError:
+        _LOGGER.warning("%s: Kept tag file for '%s': path left the allowed directories", operation, image.name)
+
+
+def _write_exclusive(
+    path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, os.stat_result]
+) -> os.stat_result:
+    """Reserve a name without overwriting any entry, and write the validated bytes."""
+    with path.open("xb", buffering=0) as handle:
+        try:
+            if handle.write(data) != len(data):
+                raise OSError(f"Incomplete write: {path.name}")
+            if source_version is not None:
+                os.fchmod(handle.fileno(), stat.S_IMODE(source_version.st_mode) & 0o777)
+                os.utime(handle.fileno(), ns=(source_version.st_atime_ns, source_version.st_mtime_ns))
+        finally:
+            created[path] = os.fstat(handle.fileno())
+    return created[path]
+
+
+def _rollback_import_files(hass, created: dict[Path, os.stat_result]) -> None:
+    """Remove only our own outputs, image first so a surviving image keeps its tags."""
+    for path, version in reversed(created.items()):
+        try:
+            _require_current_file(hass, path, version)
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except _ImportFileChangedError as err:
+            # A replacement image is not ours. Do not leave our sidecar next
+            # to it, but still check that the sidecar itself is ours.
+            _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
+        except (OSError, UnsafeLocalPathError) as err:
+            _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
+            break
+
+
+def _move_import_pair(
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None
+) -> tuple[Path, os.stat_result, TagFile | None]:
+    """Blocking: copy the pair without clobbering names, then release the source."""
+    _check_import_pair(hass, source, image.version, tag_file)
+    name_limit = os.pathconf(library, "PC_NAME_MAX")
+    stem_limit = name_limit - len(os.fsencode(source.suffix))
+    if tag_file is not None:
+        stem_limit -= len(os.fsencode(tag_file_path(source).name)) - len(os.fsencode(source.name))
+    number = 0
+    while True:
+        suffix = f"_{number}" if number else ""
+        stem = source.stem
+        while name_limit > 0 and len(os.fsencode(stem)) + len(suffix) > stem_limit:
+            stem = stem[:-1]
+            if not stem:
+                raise OSError("No room for a unique library name")
+        dest = library / f"{stem}{suffix}{source.suffix}"
+        dest_tag = tag_file_path(dest)
+        number += 1
+        # lexists includes dangling symlinks. Exclusive creates close the gap
+        # between this fast collision check and claiming the two names.
+        if os.path.lexists(dest) or os.path.lexists(dest_tag):
+            continue
+        if ensure_allowed_local_path(hass, library) != library:
+            raise OSError("Library directory changed")
+        created: dict[Path, os.stat_result] = {}
+        tag_version = None
+        try:
+            # A name too long for this filesystem cannot have a collision.
+            if name_limit < 0 or len(os.fsencode(dest_tag.name)) <= name_limit:
+                tag_version = _write_exclusive(
+                    dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
+                )
+            image_version = _write_exclusive(dest, image.original, image.version, created)
+        except FileExistsError:
+            _rollback_import_files(hass, created)
+            continue
+        except OSError:
+            _rollback_import_files(hass, created)
+            raise
+        break
+
+    try:
+        _require_current_file(hass, dest, image_version)
+        if tag_version is not None:
+            _require_current_file(hass, dest_tag, tag_version)
+            if tag_file is None:
+                dest_tag.unlink()
+                del created[dest_tag]
+        _check_import_pair(hass, source, image.version, tag_file)
+        source.unlink()
+    except (OSError, UnsafeLocalPathError):
+        _rollback_import_files(hass, created)
+        raise
+
+    if tag_file is not None:
+        assert tag_version is not None
+        try:
+            _require_current_file(hass, tag_file_path(source), tag_file.version)
+            tag_file_path(source).unlink()
+        except (OSError, UnsafeLocalPathError) as err:
+            # The library now has the whole pair; do not remove it if the old
+            # tag file cannot be removed from the inbox.
+            _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", source.name, err)
+        tag_file = TagFile(tag_file.tags, tag_file.data, tag_version)
+    return dest, image_version, tag_file
 
 
 class ContentCurator:
@@ -249,20 +404,15 @@ class ContentCurator:
         processed_count = 0
         skipped_count = 0
         batch_error = None
-        max_bytes, max_pixels, max_dimension = _analyzer_limits(analyzer)
+        limits = _analyzer_limits(analyzer)
 
         for source_path in files:
             filename = source_path.name
 
             # 1. Analyze (Atomic: Stop here if fails)
             try:
-                image = await self.hass.async_add_executor_job(
-                    _read_and_validate_ai_image,
-                    self.hass,
-                    source_path,
-                    max_bytes,
-                    max_pixels,
-                    max_dimension,
+                image, tag_file = await self.hass.async_add_executor_job(
+                    _read_import_pair, self.hass, source_path, "Process Inbox", *limits
                 )
                 result = await analyzer.analyze_image(
                     image.data,
@@ -301,27 +451,9 @@ class ContentCurator:
 
                 _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
 
-                # 2. Move to Library (Executor)
-                def _move(source: Path, original_filename: str):
-                    trusted_source = ensure_allowed_local_path(self.hass, source)
-                    # Ensure unique filename in library
-                    dest_filename = original_filename
-                    counter = 1
-                    dest_path = ensure_allowed_local_path(self.hass, library_dir / dest_filename)
-                    while dest_path.exists():
-                        name, ext = os.path.splitext(original_filename)
-                        dest_filename = f"{name}_{counter}{ext}"
-                        counter += 1
-                        dest_path = ensure_allowed_local_path(self.hass, library_dir / dest_filename)
-
-                    shutil.move(str(trusted_source), str(dest_path))
-                    return str(dest_path)
-
                 # Move only after validation and any requested analysis succeed.
-                dest_path = await self.hass.async_add_executor_job(
-                    _move,
-                    source_path,
-                    filename,
+                dest_path, dest_version, tag_file = await self.hass.async_add_executor_job(
+                    _move_import_pair, self.hass, source_path, library_dir, image, tag_file
                 )
 
             except Exception as e:
@@ -329,20 +461,25 @@ class ContentCurator:
                 skipped_count += 1
                 continue
 
-            # 4. Update Database (Now file is moved, record it)
+            # Register the image before consuming its tag file.
             try:
+                await self.hass.async_add_executor_job(_check_import_pair, self.hass, dest_path, dest_version, tag_file)
                 await self.api.async_add_local_art(
-                    file_path=dest_path,
+                    file_path=str(dest_path),
                     tags=tags,
                     description=description,
                     width=image.width,
                     height=image.height,
                     file_size=image.file_size,
                     focus=focus,
+                    specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                     ai_succeeded=analyzer is not None,
                 )
                 processed_count += 1
-                await async_index_new_file(self.hass, dest_path)
+                await self.hass.async_add_executor_job(
+                    _consume_tag_file, self.hass, dest_path, dest_version, tag_file, "Process Inbox"
+                )
+                await async_index_new_file(self.hass, str(dest_path))
 
             except Exception as e:
                 _LOGGER.error(
@@ -366,6 +503,22 @@ class ContentCurator:
     def _library_readable(self) -> str | None:
         """Blocking: return why the library directory cannot be trusted, or None."""
         return library_unreadable_reason(self.hass, self._library_dir)
+
+    async def _async_clean_registered_tag_file(self, image: Path, db_path: str) -> None:
+        """Finish an interrupted cleanup only when the row already has the tags."""
+        try:
+            version, tag_file = await self.hass.async_add_executor_job(
+                lambda: (image.lstat(), _load_import_tags(self.hass, image, "Sync Library"))
+            )
+            if tag_file is None:
+                return
+            specified = await self.api.async_get_local_art_specified_tags(db_path)
+            if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
+                await self.hass.async_add_executor_job(_consume_tag_file, self.hass, image, version, tag_file, "Sync Library")
+            else:
+                _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
+        except OSError as err:
+            _LOGGER.warning("Sync Library: Kept tag file for '%s': %s", image.name, err)
 
     def _issue(self, issue_id: str, placeholders: dict[str, str] | None) -> None:
         """Raise (placeholders given) or clear a repair issue."""
@@ -462,29 +615,35 @@ class ContentCurator:
         def _get_disk_files():
             library_dir = ensure_allowed_local_path(self.hass, self._library_dir)
             if not library_dir.is_dir():
-                return []
-            tracked_paths = set()
+                return [], {}
+            tracked_paths = {}
             for raw_path in db_paths:
                 try:
-                    tracked_paths.add(str(ensure_allowed_local_path(self.hass, raw_path)))
+                    tracked_paths[ensure_allowed_local_path(self.hass, raw_path)] = raw_path
                 except UnsafeLocalPathError:
                     continue
             missing = []
+            leftovers = {}
             for entry in library_image_files(library_dir):
                 try:
                     candidate = ensure_allowed_local_path(self.hass, entry)
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Sync Library: Skipping out-of-root image")
                     continue
-                if candidate.is_file() and str(candidate) not in tracked_paths:
-                    missing.append(candidate)
-            return missing
+                if candidate.is_file():
+                    if candidate not in tracked_paths:
+                        missing.append(candidate)
+                    elif os.path.lexists(tag_file_path(candidate)):
+                        leftovers[candidate] = tracked_paths[candidate]
+            return missing, leftovers
 
         try:
-            missing_files = await self.hass.async_add_executor_job(_get_disk_files)
+            missing_files, leftovers = await self.hass.async_add_executor_job(_get_disk_files)
         except UnsafeLocalPathError as err:
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
-            missing_files = []
+            missing_files, leftovers = [], {}
+        for image_path, db_path in leftovers.items():
+            await self._async_clean_registered_tag_file(image_path, db_path)
         added_count = 0
         skipped_count = 0
         batch_error = None
@@ -498,17 +657,12 @@ class ContentCurator:
             )
         elif missing_files:
             _LOGGER.info("Sync Library: Found %d untracked images. Processing images...", len(missing_files))
-            max_bytes, max_pixels, max_dimension = _analyzer_limits(analyzer)
+            limits = _analyzer_limits(analyzer)
 
             for path in missing_files:
                 try:
-                    image = await self.hass.async_add_executor_job(
-                        _read_and_validate_ai_image,
-                        self.hass,
-                        path,
-                        max_bytes,
-                        max_pixels,
-                        max_dimension,
+                    image, tag_file = await self.hass.async_add_executor_job(
+                        _read_import_pair, self.hass, path, "Sync Library", *limits
                     )
 
                     result = await analyzer.analyze_image(
@@ -541,6 +695,7 @@ class ContentCurator:
                     tags = ",".join(result.get("tags", []))
                     description = result.get("description", "")
 
+                    await self.hass.async_add_executor_job(_check_import_pair, self.hass, path, image.version, tag_file)
                     await self.api.async_add_local_art(
                         file_path=str(path),
                         tags=tags,
@@ -549,10 +704,14 @@ class ContentCurator:
                         height=image.height,
                         file_size=image.file_size,
                         focus=result.get("focus"),
+                        specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                         ai_succeeded=analyzer is not None,
                     )
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
+                    await self.hass.async_add_executor_job(
+                        _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library"
+                    )
                     await async_index_new_file(self.hass, str(path))
                 except Exception as e:
                     skipped_count += 1

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -41,6 +42,28 @@ def ensure_allowed_local_path(
     if not any(candidate.is_relative_to(root) for root in allowed_local_roots(hass)):
         raise UnsafeLocalPathError("Artwork path is outside the allowed local directories")
     return candidate
+
+
+def open_regular_local_file(path: Path) -> BinaryIO:
+    """Open a trusted path without following a replaced leaf or blocking on a FIFO."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnsafeLocalPathError("Expected a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def same_file_version(first: os.stat_result, second: os.stat_result) -> bool:
+    """Compare identity and content metadata without comparing access time."""
+    return (
+        os.path.samestat(first, second)
+        and first.st_size == second.st_size
+        and first.st_mtime_ns == second.st_mtime_ns
+        and first.st_ctime_ns == second.st_ctime_ns
+    )
 
 
 def _pillow_opens_avif() -> bool:

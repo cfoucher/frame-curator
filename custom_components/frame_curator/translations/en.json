@@ -196,7 +196,7 @@
       },
       "ai": {
         "title": "AI tagging",
-        "description": "Choose Without AI for local import with no cloud requests. Cloud providers receive the full image and may charge for usage.",
+        "description": "Choose Without AI for local import with no cloud requests. Tag files still supply specified tags. These images remain eligible for Tag Untagged Library Images. Cloud providers receive the full image and may charge for usage.",
         "data": {
           "ai_provider": "Provider",
           "gemini_api_key": "Gemini API key",

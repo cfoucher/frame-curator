@@ -199,7 +199,7 @@
       },
       "ai": {
         "title": "KI-Tagging",
-        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
+        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Tags aus Tag-Dateien werden weiterhin übernommen. Diese Bilder können später mit „Tag Untagged Library Images“ von der KI klassifiziert werden. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
         "data": {
           "ai_provider": "Anbieter",
           "gemini_api_key": "Gemini-API-Schlüssel",

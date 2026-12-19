@@ -2511,6 +2511,17 @@ class SamsungFrameClient:
                 return []
         return await asyncio.to_thread(_get)
 
+    async def async_get_local_art_specified_tags(self, path: str) -> str | None:
+        """Read only specified tags for an exact registered path, if it exists."""
+        await self._ensure_db()
+
+        def _read():
+            with self._get_db() as conn:
+                row = conn.execute("SELECT specified_tags FROM local_art WHERE file_path = ?", (path,)).fetchone()
+                return row["specified_tags"] if row is not None else None
+
+        return await self.hass.async_add_executor_job(_read)
+
     async def async_remove_local_art_by_path(self, path: str) -> bool:
         """Remove a local_art entry by file path (stale entry cleanup)."""
         await self._ensure_db()

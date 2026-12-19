@@ -223,7 +223,7 @@ The primary uses these folders on its Home Assistant filesystem. The library and
 
 | Folder | Purpose |
 |---|---|
-| `/media/frame/inbox` | Drop new images here. **Process Inbox** validates and moves them to the library, optionally adding AI tags. |
+| `/media/frame/inbox` | Drop new images and optional tag files here. **Process Inbox** validates and imports them. |
 | `/media/frame/library` | Permanent storage for processed images. Served to every box through the share API. |
 | `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
@@ -234,16 +234,46 @@ An artwork is identified by its file name (`<slug>.jpg`) on every box. Import ma
 
 ### Workflow
 1. Under the library's **Configure → AI tagging → Provider**, choose **Without AI (local import)** or a cloud provider.
-2. Drop images into the inbox and run **Process Inbox**. Images are validated and moved to the library. Without AI, tags and descriptions remain empty and no image is sent to a cloud service.
-3. The next sync puts the new images into every box's replica. Images that match a frame's rule are appended to the end of its playlist. Untagged images do not match tag rules such as `nature` or `winter`.
+2. Drop images into the inbox and run **Process Inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
+3. The next sync puts the new images into every box's replica. Images that match a frame's rule go to the end of its playlist. Rules, filters and clients use the combined list of specified and AI tags.
 
 **Sync Library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
+
+### Supply tags with a new image
+
+For either import action, put a UTF-8 JSON file next to the image. Use its exact
+file name, including the extension, followed by `.tags.json`. For example,
+`woodland.jpg` takes `woodland.jpg.tags.json`:
+
+```json
+{"tags": ["Nature", "Winter Woods"]}
+```
+
+Use one `tags` field with a list of up to 50 strings. An empty list is valid.
+The file may be at most 64 KiB. Frame Curator collapses whitespace, converts
+tags to lowercase and removes duplicates. Each cleaned tag must have 1 to 80
+characters, no commas, and valid UTF-8. Use a readable regular file in an
+allowed local folder. Symbolic links do not qualify.
+
+Put the tag file in place before the image so an import can find the pair.
+**Process Inbox** moves a valid pair to the library under the same final
+image name. Both names must be free, including when an orphan tag file exists.
+Both actions delete a valid tag file only after they save the library entry.
+The imported image keeps its original bytes.
+
+An invalid tag file produces a warning and stays in place. The image can
+still import with AI tags if a provider is active. If AI analysis fails, the
+image and tag file stay in place for a retry. If the image reaches the library
+but the metadata save fails, run **Sync Library** to recover the pair.
+For registered images, **Sync Library** deletes a valid leftover tag file only
+if the entry already has all of its specified tags. It leaves other tag files
+and warns. Sync ignores tag files without an image.
 
 ### Tag local imports later
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.
 
-Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This explicitly sends registered images without tags to the selected cloud provider. Existing tags, favourites and files are preserved. Normal library sync does not reclassify existing entries. Provider charges may apply.
+Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favourites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
 
 ```yaml
 action: frame_curator.tag_untagged
@@ -755,7 +785,8 @@ AI's subject box. A manual choice always wins over the AI. Frames upload the
 new crop the next time they show or fill the image, and trim the old copy.
 
 #### process_inbox
-Scan the inbox, validate each image, move it to the library, and register it. Without AI leaves tags empty; a selected cloud provider adds tags.
+Scan the inbox, validate each image, move it to the library, and register it.
+Import [specified tags](#supply-tags-with-a-new-image) with or without an AI provider.
 ```yaml
 action: frame_curator.process_inbox
 target:
@@ -776,7 +807,7 @@ target:
 Reconcile the library folder with the library database:
 1. **Deduplicates** the database (removes duplicate entries, keeps newest)
 2. **Removes stale entries**: database records whose files no longer exist on disk
-3. **Adds untracked images**: files in the library folder that are not yet in the database; imported locally without tags in **Without AI** mode, or tagged by the selected cloud provider
+3. **Adds untracked images**: imports [specified tags](#supply-tags-with-a-new-image) from tag files and adds AI tags if a cloud provider is active.
 ```yaml
 action: frame_curator.sync_library
 target:
@@ -906,7 +937,9 @@ The library entry has one device, *Frame Curator library*:
 
 ## Backup and restore of tags
 
-The AI tags cost money to produce, so the primary keeps a plain JSON copy of the library next to the images, in the export folder (by default `.export` beside the library folder, for example `/media/frame/.export/`):
+The primary keeps a plain JSON copy of the library next to the images, in the export folder (by default `.export` beside the library folder, for example `/media/frame/.export/`).
+Format 2 preserves specified tags, AI tags and the AI classification timestamp.
+Frame Curator can also restore format 1 exports. It treats legacy tags as AI tags.
 
 - `library.json`: always the latest. It is rewritten about 30 seconds after an import or tag change, and nightly.
 - `library-YYYYMMDD.json`: one per day; the newest 30 are kept.

@@ -239,21 +239,21 @@ def _parse_analysis(text: str) -> tuple[list[str], str, Any]:
     if not isinstance(description, str) or not 1 <= len(description.strip()) <= 500:
         raise ValueError("Invalid description")
 
-    tags: list[str] = []
-    seen: set[str] = set()
+    tags = normalize_analysis_tags(tags_source)
+    return tags, description.strip(), parsed.get("focus")
+
+
+def normalize_analysis_tags(tags_source: list) -> list[str]:
+    """Validate each tag and keep distinct normalized tags in input order."""
+    tags: dict[str, None] = {}
     for raw_tag in tags_source:
         if not isinstance(raw_tag, str):
             raise ValueError("Tags must be strings")
         tag = " ".join(raw_tag.split()).lower()
         if not 1 <= len(tag) <= 80 or "," in tag:
             raise ValueError("Invalid tag")
-        if tag in seen:
-            continue
-        seen.add(tag)
-        tags.append(tag)
-    if not tags:
-        raise ValueError("Provider response contains no usable tags")
-    return tags, description.strip(), parsed.get("focus")
+        tags[tag] = None
+    return list(tags)
 
 
 def _focus_result(raw: Any, model: str) -> dict | None:

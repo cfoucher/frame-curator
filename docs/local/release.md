@@ -18,6 +18,28 @@ holds the minimum Home Assistant version (`2026.11.0` for 2.x). The CI job
 (`requirements_test_minimum.lock`); it is not the runtime floor, and raising
 it is a follow-up.
 
+## 3.6.0: specified tags and AI tags
+
+Before installing, back up the primary's library database and the latest
+library export. Keep the pre-upgrade copy for rollback. After installing:
+
+- Compare library names, combined tag text and revisions with the backup.
+  The upgrade does not rewrite combined tags or advance image revisions.
+- In the inbox, publish `woodland.jpg.tags.json` with `{"tags":["winter"]}`
+  before `woodland.jpg`. Run **Process Inbox**. Confirm that the image bytes
+  match the original, the entry has `winter`, and the tag file disappears
+  after the entry exists. Repeat with **Sync Library** for an untracked image
+  in the library folder.
+- With **Without AI** selected, confirm that an imported image with specified
+  tags remains eligible for **Tag Untagged Library Images**. With a provider
+  active, confirm that a successful classification preserves specified tags.
+- Write an export and check the version and separate tag fields. Use a check
+  database to verify that restore accepts format 1 and format 2.
+
+If a save fails after Process Inbox moves a pair, run **Sync Library** to
+recover the entry. Sync leaves invalid tag files and mismatched leftovers
+for inspection. See [tag file rules](../../README.md#supply-tags-with-a-new-image).
+
 ## 2.0.0: primary/client libraries and per-frame playlists
 
 Release notes must list what 2.0.0 removed: the `rotate_art_now`,

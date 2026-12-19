@@ -130,14 +130,14 @@ async def test_legacy_resource_removed(hass):
 
 
 async def test_2x_resource_is_replaced_by_the_new_one(hass):
-    """A8: the 2.x card resource is deleted and the 3.0 one created; exactly one remains."""
+    """A8: replace the 2.x card resource with exactly one current resource."""
     resources = await _storage_resources(hass)
     await resources.async_create_item({"res_type": "module", "url": f"{LEGACY_CARD_URL_PATH}?v=2.1.5"})
     url = await _expected_url(hass)
 
     await async_ensure_card_resource(hass, url)
 
-    assert url == "/frame_curator/frame-curator-card.js?v=3.5.0"
+    assert urlsplit(url).path == "/frame_curator/frame-curator-card.js"
     assert [item["url"] for item in resources.async_items()] == [url]
     assert resources.async_items()[0]["type"] == "module"
 

@@ -1,0 +1,337 @@
+"""Test both import paths with real images and the real library database."""
+
+import os
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from PIL import Image
+
+from custom_components.frame_curator import curator as curator_module
+
+from .test_local_import import prepare
+
+TAG_BYTES = b'{"tags":["  Land Scape ", "WINTER", "land  scape"]}'
+AI_RESULT = {"tags": ["nature"], "description": "Trees"}
+
+
+def _image(path, color="red"):
+    Image.new("RGB", (4, 3), color).save(path)
+    return path.read_bytes()
+
+
+def _sidecar(image):
+    return image.with_name(image.name + ".tags.json")
+
+
+def _attach_analyzer(curator, *, response=None, side_effect=None):
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value=response, side_effect=side_effect))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+
+def _row(api):
+    with api._get_db() as conn:
+        return dict(conn.execute("SELECT * FROM local_art").fetchone())
+
+
+@pytest.fixture(params=["inbox", "library"])
+async def import_image(request, hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    dest = library / "art.png"
+    source = inbox / "art.png" if request.param == "inbox" else dest
+    perform = curator.async_process_inbox if source != dest else curator.async_sync_library
+    return curator, api, source, dest, perform
+
+
+@pytest.mark.parametrize(
+    ("content", "specified", "combined"),
+    [(TAG_BYTES, "land scape,winter", "land scape,winter,nature"), (b'{"tags":[]}', "", "nature"), (None, "", "nature")],
+    ids=["specified-and-ai", "empty-tag-file", "no-tag-file"],
+)
+@pytest.mark.parametrize("extension", [".png", ".bmp"])
+async def test_import_saves_separate_tags_and_ai_metadata(import_image, content, specified, combined, extension):
+    curator, api, source, dest, perform = import_image
+    source, dest = source.with_suffix(extension), dest.with_suffix(extension)
+    original = _image(source)
+    if content is not None:
+        _sidecar(source).write_bytes(content)
+    _attach_analyzer(curator, response=AI_RESULT)
+    result = await perform()
+    assert result.get("count", result.get("added")) == 1
+    assert dest.read_bytes() == original
+    if source != dest:
+        assert not source.exists()
+    assert not _sidecar(source).exists()
+    assert not _sidecar(dest).exists()
+    row = _row(api)
+    assert row["specified_tags"] == specified
+    assert row["ai_tags"] == "nature"
+    assert row["tags"] == combined
+    assert row["description"] == "Trees"
+    assert row["ai_tagged_at"] == row["processed_at"]
+    datetime.fromisoformat(row["ai_tagged_at"])
+
+
+async def test_invalid_file_survives_import_and_does_not_block_ai(import_image, caplog):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    invalid = b'{"tags":["landscape",null]}'
+    _sidecar(source).write_bytes(invalid)
+    _attach_analyzer(curator, response=AI_RESULT)
+    result = await perform()
+    assert result.get("count", result.get("added")) == 1
+    assert dest.read_bytes() == original
+    assert _sidecar(source).read_bytes() == invalid
+    row = _row(api)
+    assert row["specified_tags"] == ""
+    assert row["tags"] == row["ai_tags"] == "nature"
+    assert row["description"] == "Trees"
+    assert row["ai_tagged_at"] == row["processed_at"]
+    assert any("tag file" in record.message.lower() and source.name in record.message for record in caplog.records)
+
+
+async def test_ai_failure_leaves_pair_untouched(import_image):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    _attach_analyzer(curator, response={"error": "Try again"})
+    result = await perform()
+    assert result["skipped"] == 1
+    assert source.read_bytes() == original
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    if source != dest:
+        assert not dest.exists()
+        assert not _sidecar(dest).exists()
+    assert await api.async_get_local_art_paths() == []
+
+
+async def test_failed_save_leaves_pair_for_sync(import_image):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+
+    async def fail_save(**kwargs):
+        assert Path(kwargs["file_path"]) == dest
+        assert dest.read_bytes() == original
+        assert _sidecar(dest).read_bytes() == TAG_BYTES
+        raise OSError("database unavailable")
+
+    with patch.object(api, "async_add_local_art", side_effect=fail_save):
+        assert (await perform())["skipped"] == 1
+    assert dest.read_bytes() == original
+    assert _sidecar(dest).read_bytes() == TAG_BYTES
+    assert await api.async_get_local_art_paths() == []
+    assert (await curator.async_sync_library())["added"] == 1
+    assert not _sidecar(dest).exists()
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert dest.read_bytes() == original
+
+
+@pytest.mark.parametrize("replacement", ["image", "tag file"])
+async def test_replacement_during_ai_is_left_for_retry(import_image, replacement):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+
+    async def analyze(*args, **kwargs):
+        if replacement == "image":
+            new = source.with_name("new.png")
+            _image(new, "blue")
+            new.replace(source)
+        else:
+            new = source.with_name("new.json")
+            new.write_bytes(b'{"tags":["replacement"]}')
+            new.replace(_sidecar(source))
+        return AI_RESULT
+
+    _attach_analyzer(curator, side_effect=analyze)
+    assert (await perform())["skipped"] == 1
+    assert (source.read_bytes() == original) is (replacement == "tag file")
+    assert _sidecar(source).read_bytes() == (TAG_BYTES if replacement == "image" else b'{"tags":["replacement"]}')
+    if source != dest:
+        assert not dest.exists()
+        assert not _sidecar(dest).exists()
+    assert await api.async_get_local_art_paths() == []
+
+
+async def test_image_replacement_while_reading_tags_is_left_for_retry(import_image, monkeypatch):
+    _curator, api, source, dest, perform = import_image
+    _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    new = source.with_name("replacement")
+    with new.open("wb") as handle:
+        Image.new("RGB", (4, 3), "blue").save(handle, format="PNG")
+    replaced_bytes = new.read_bytes()
+    read_tags = curator_module.read_tag_file_snapshot
+
+    def read_and_replace(hass, path):
+        result = read_tags(hass, path)
+        new.replace(source)
+        return result
+
+    monkeypatch.setattr(curator_module, "read_tag_file_snapshot", read_and_replace)
+    assert (await perform())["skipped"] == 1
+    assert source.read_bytes() == replaced_bytes
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    if source != dest:
+        assert not dest.exists()
+        assert not _sidecar(dest).exists()
+    assert await api.async_get_local_art_paths() == []
+
+
+@pytest.mark.parametrize("replacement", ["image", "tag file"])
+async def test_cleanup_leaves_sidecar_if_either_file_was_replaced(import_image, replacement):
+    _curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    real_save = api.async_add_local_art
+
+    async def save_then_replace(**kwargs):
+        await real_save(**kwargs)
+        if replacement == "image":
+            new = dest.with_name("new.png")
+            _image(new, "blue")
+            new.replace(dest)
+        else:
+            new = dest.with_name("new.json")
+            new.write_bytes(TAG_BYTES)
+            new.replace(_sidecar(dest))
+
+    with patch.object(api, "async_add_local_art", side_effect=save_then_replace):
+        assert (await perform())["skipped"] == 0
+    assert _sidecar(dest).read_bytes() == TAG_BYTES
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert (dest.read_bytes() == original) is (replacement == "tag file")
+
+
+async def test_inbox_renames_pair_without_overwriting_any_existing_name(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    orphan = _sidecar(library / "art.png")
+    orphan.symlink_to(library / "missing.json")
+    occupied = library / "art_1.png"
+    kept_bytes = _image(occupied, "blue")
+    dest = library / "art_2.png"
+    real_save = api.async_add_local_art
+
+    async def save(**kwargs):
+        assert Path(kwargs["file_path"]) == dest
+        assert _sidecar(dest).read_bytes() == TAG_BYTES
+        await real_save(**kwargs)
+
+    with patch.object(api, "async_add_local_art", side_effect=save):
+        assert (await curator.async_process_inbox())["count"] == 1
+    assert dest.read_bytes() == original
+    assert not _sidecar(dest).exists()
+    assert not source.exists()
+    assert not _sidecar(source).exists()
+    assert orphan.is_symlink()
+    assert occupied.read_bytes() == kept_bytes
+
+
+async def test_inbox_failed_image_removal_keeps_original_pair(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    unlink = os.unlink
+
+    def fail_unlink(path, *args, **kwargs):
+        if os.fspath(path) == str(source):
+            raise PermissionError("cannot remove source image")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", fail_unlink)
+    assert (await curator.async_process_inbox())["skipped"] == 1
+    assert source.read_bytes() == original
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    assert list(library.iterdir()) == []
+    assert await api.async_get_local_art_paths() == []
+
+
+async def test_inbox_does_not_leave_its_tag_file_next_to_a_replacement_image(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    replacement = library / "replacement"
+    replaced_bytes = _image(replacement.with_suffix(".png"), "blue")
+    unlink = os.unlink
+
+    def replace_during_failed_move(path, *args, **kwargs):
+        if os.fspath(path) == str(source):
+            replacement.with_suffix(".png").replace(dest)
+            raise PermissionError("cannot remove source image")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", replace_during_failed_move)
+    assert (await curator.async_process_inbox())["skipped"] == 1
+    assert source.read_bytes() == original
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    assert dest.read_bytes() == replaced_bytes
+    assert not _sidecar(dest).exists()
+    assert await api.async_get_local_art_paths() == []
+
+
+async def test_long_image_name_with_no_possible_tag_file_still_imports(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    name = "a" * 250 + ".png"
+    original = _image(inbox / name)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / name).read_bytes() == original
+    assert await api.async_get_local_art_paths() == [str(library / name)]
+
+
+@pytest.mark.parametrize(
+    ("leftover", "consumed"),
+    [
+        (b'{"tags":["winter"]}', True),
+        (b'{"tags":["\\u200bwinter"]}', True),
+        (b'{"tags":[]}', True),
+        (b'{"tags":["nature"]}', False),
+        (b"bad", False),
+    ],
+)
+async def test_sync_only_cleans_registered_leftovers_already_in_specified_tags(hass, tmp_path, caplog, leftover, consumed):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    image = library / "art.png"
+    original = _image(image)
+    await api.async_add_local_art(str(image), "nature", "Trees", 4, 3, len(original), specified_tags="winter,landscape")
+    before = _row(api)
+    _sidecar(image).write_bytes(leftover)
+    orphan = library / "missing.png.tags.json"
+    orphan.write_bytes(TAG_BYTES)
+
+    assert (await curator.async_sync_library())["added"] == 0
+    assert _sidecar(image).exists() is not consumed
+    if not consumed:
+        assert _sidecar(image).read_bytes() == leftover
+    assert orphan.read_bytes() == TAG_BYTES
+    assert _row(api) == before
+    assert image.read_bytes() == original
+    notices = [record for record in caplog.records if "tag file" in record.message.lower() and image.name in record.message]
+    assert len(notices) == (0 if consumed else 1)
+
+
+async def test_import_with_ai_off_can_be_classified_later(import_image):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(b'{"tags":["winter"]}')
+    assert (await perform())["skipped"] == 0
+    before = _row(api)
+    assert before["tags"] == before["specified_tags"] == "winter"
+    assert before["ai_tags"] == ""
+    assert before["ai_tagged_at"] is None
+    _attach_analyzer(curator, response=AI_RESULT)
+    assert await curator.async_tag_untagged() == {"tagged": 1, "skipped": 0}
+    after = _row(api)
+    assert after["specified_tags"] == "winter"
+    assert after["tags"] == "winter,nature"
+    assert after["ai_tags"] == "nature"
+    datetime.fromisoformat(after["ai_tagged_at"])
+    assert not _sidecar(dest).exists()
+    assert dest.read_bytes() == original
