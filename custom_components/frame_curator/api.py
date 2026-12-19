@@ -2502,7 +2502,7 @@ class SamsungFrameClient:
 
                 cursor = conn.execute(
                     "UPDATE local_art SET tags=?, ai_tags=?, ai_tagged_at=?, description=?, "
-                    "focus=COALESCE(focus, ?) "
+                    "focus=COALESCE(focus, ?), legacy_playlist_marker=0 "
                     "WHERE file_path=? AND ai_tagged_at IS NULL",
                     (
                         library_db.combine_tags(row["specified_tags"], tags),

@@ -750,10 +750,15 @@ class ContentCurator:
 
     async def _async_clean_registered_tag_file(self, image: Path, db_path: str) -> None:
         """Finish an interrupted cleanup only when the row already has the tags."""
+        def read_leftover():
+            registered = ensure_allowed_local_path(self.hass, db_path)
+            version = image.lstat()
+            if registered != image and not same_file_version(version, registered.lstat()):
+                raise _ImportFileChangedError("The registered path no longer points to the same image")
+            return version, _load_import_tags(self.hass, image, "Sync Library")
+
         try:
-            version, tag_file = await self.hass.async_add_executor_job(
-                lambda: (image.lstat(), _load_import_tags(self.hass, image, "Sync Library"))
-            )
+            version, tag_file = await self.hass.async_add_executor_job(read_leftover)
             if tag_file is None:
                 return
             specified = await self.api.async_get_local_art_specified_tags(db_path)
@@ -761,7 +766,7 @@ class ContentCurator:
                 await self.hass.async_add_executor_job(_consume_tag_file, self.hass, image, version, tag_file, "Sync Library")
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
-        except OSError as err:
+        except (OSError, UnsafeLocalPathError) as err:
             _LOGGER.warning("Sync Library: Kept tag file for '%s': %s", image.name, err)
 
     def _issue(self, issue_id: str, placeholders: dict[str, str] | None) -> None:
@@ -871,11 +876,14 @@ class ContentCurator:
             if not library_dir.is_dir():
                 return [], {}
             tracked_paths = {}
+            case_variants = {}
             for raw_path in db_paths:
                 try:
-                    tracked_paths[ensure_allowed_local_path(self.hass, raw_path)] = raw_path
+                    path = ensure_allowed_local_path(self.hass, raw_path)
                 except UnsafeLocalPathError:
                     continue
+                tracked_paths[path] = raw_path
+                case_variants.setdefault(str(path).casefold(), []).append(path)
             missing = []
             leftovers = {}
             for entry in library_image_files(library_dir):
@@ -884,11 +892,24 @@ class ContentCurator:
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Sync Library: Skipping out-of-root image")
                     continue
-                if candidate.is_file():
-                    if candidate not in tracked_paths:
-                        missing.append(candidate)
-                    elif os.path.lexists(tag_file_path(candidate)):
-                        leftovers[candidate] = tracked_paths[candidate]
+                if not candidate.is_file():
+                    continue
+                db_path = tracked_paths.get(candidate)
+                if db_path is None:
+                    # A case-insensitive share can list a different spelling
+                    # for the registered file. Spelling alone cannot prove it.
+                    try:
+                        for path in case_variants.get(str(candidate).casefold(), ()):
+                            if path.is_file() and candidate.samefile(path):
+                                db_path = tracked_paths[path]
+                                break
+                    except OSError as err:
+                        _LOGGER.warning("Sync Library: Could not compare '%s' with registered paths: %s", candidate.name, err)
+                        continue
+                if db_path is None:
+                    missing.append(candidate)
+                elif os.path.lexists(tag_file_path(candidate)):
+                    leftovers[candidate] = db_path
             return missing, leftovers
 
         try:

@@ -24,6 +24,7 @@ from .const import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_MODEL,
 )
+from .rules import normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -255,7 +256,7 @@ def normalize_analysis_tags(tags_source: list) -> list[str]:
     for raw_tag in tags_source:
         if not isinstance(raw_tag, str):
             raise ValueError("Tags must be strings")
-        tag = " ".join(raw_tag.split()).lower()
+        tag = normalize_tag(raw_tag)
         if not 1 <= len(tag) <= 80 or "," in tag:
             raise ValueError("Invalid tag")
         tags[_require_utf8(tag)] = None

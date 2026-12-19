@@ -106,24 +106,26 @@ def build_fixture(config_dir: Path, entry_id: str) -> tuple[str, str, str]:
     library_dir.mkdir(parents=True, exist_ok=True)
     library_db = db_dir / DB_FILE
     with closing(sqlite3.connect(library_db)) as conn, conn:
-        ensure_library_schema(conn)
+        conn.execute(
+            "CREATE TABLE local_art (file_path TEXT PRIMARY KEY, tags TEXT, description TEXT, "
+            "processed_at TIMESTAMP, width INTEGER, height INTEGER, file_size INTEGER, "
+            "is_favorite INTEGER DEFAULT 0)"
+        )
         for idx in range(ROWS):
             tags = _tags(idx)
             processed_at = _processed_at(idx)
             conn.execute(
                 "INSERT INTO local_art (file_path, tags, description, processed_at, width, height, "
-                "file_size, is_favorite, ai_tags, ai_tagged_at) "
-                "VALUES (?, ?, ?, ?, 3840, 2160, 1000, ?, ?, ?)",
+                "file_size, is_favorite) VALUES (?, ?, ?, ?, 3840, 2160, 1000, ?)",
                 (
                     f"{library_dir}/art_{idx:02d}.jpg",
                     tags,
                     f"art {idx}",
                     processed_at,
                     1 if f"art_{idx:02d}.jpg" == LOCAL_FAVOURITE else 0,
-                    tags,
-                    processed_at,
                 ),
             )
+        ensure_library_schema(conn)
     frame_db = db_dir / f"art_library_{entry_id}.db"
     with closing(sqlite3.connect(frame_db)) as conn, conn:
         conn.execute(

@@ -9,7 +9,7 @@ import pytest
 
 def mock_case_insensitive_lookup(monkeypatch, requested, actual):
     """Model case-folding lookup while the directory retains the real spelling."""
-    lstat, path_lstat, open_file, unlink = os.lstat, Path.lstat, os.open, os.unlink
+    lstat, stat, path_lstat, open_file, unlink = os.lstat, os.stat, Path.lstat, os.open, os.unlink
 
     def lookup(path):
         if os.fspath(path) == str(requested):
@@ -20,6 +20,7 @@ def mock_case_insensitive_lookup(monkeypatch, requested, actual):
         return path
 
     monkeypatch.setattr(os, "lstat", lambda path, *args, **kw: lstat(lookup(path), *args, **kw))
+    monkeypatch.setattr(os, "stat", lambda path, *args, **kw: stat(lookup(path), *args, **kw))
     monkeypatch.setattr(Path, "lstat", lambda path: path_lstat(Path(lookup(path))))
     monkeypatch.setattr(os, "open", lambda path, *args, **kw: open_file(lookup(path), *args, **kw))
     monkeypatch.setattr(os, "unlink", lambda path, *args, **kw: unlink(lookup(path), *args, **kw))
@@ -46,13 +47,19 @@ def pair(hass, tmp_path):
     ids=["absent", "empty", "normalize", "50-entries", "80-characters", "65536-bytes"],
 )
 def test_reads_exact_tag_file(hass, pair, content, expected):
-    from custom_components.frame_curator.tag_files import read_tag_file
+    from custom_components.frame_curator.tag_files import read_tag_file_snapshot
 
     image, tags = pair
     tags.with_suffix(".JSON").write_bytes(b'{"tags":["wrong case"]}')
     if content is not None:
         tags.write_bytes(content)
-    assert read_tag_file(hass, image) == expected
+    snapshot = read_tag_file_snapshot(hass, image)
+    if expected is None:
+        assert snapshot is None
+    else:
+        assert snapshot.tags == expected
+        assert snapshot.data == content
+        assert os.path.samestat(snapshot.version, tags.lstat())
 
 
 @pytest.mark.parametrize(
@@ -66,6 +73,7 @@ def test_reads_exact_tag_file(hass, pair, content, expected):
         b'{"tags":["nature",1]}',
         b'{"tags":["nature","trees, snow"]}',
         b'{"tags":["nature"," \\n\\t "]}',
+        b'{"tags":["nature","\\u200b"]}',
         b'{"tags":["\xff"]}',
         b'{"tags":["\\ud800"]}',
         b'{"tags":[]}'.ljust(65537),
@@ -75,22 +83,22 @@ def test_reads_exact_tag_file(hass, pair, content, expected):
     ],
     ids=[
         "empty-file", "array", "tags-not-list", "extra-field", "duplicate-field", "nonstring",
-        "comma", "whitespace", "invalid-utf8", "surrogate", "65537-bytes", "deeply-nested",
+        "comma", "whitespace", "zero-width", "invalid-utf8", "surrogate", "65537-bytes", "deeply-nested",
         "51-entries", "81-characters",
     ],
 )
 def test_invalid_content_rejects_the_entire_file(hass, pair, content):
-    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file
+    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file_snapshot
 
     image, tags = pair
     tags.write_bytes(content)
     with pytest.raises(InvalidTagFile):
-        read_tag_file(hass, image)
+        read_tag_file_snapshot(hass, image)
 
 
 @pytest.mark.parametrize("target", ["outside", "inside", "dangling"])
 def test_symlink_is_not_a_regular_tag_file(hass, pair, tmp_path, target):
-    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file
+    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file_snapshot
 
     image, tags = pair
     destination = (tmp_path if target == "outside" else tags.parent) / "target.json"
@@ -98,30 +106,30 @@ def test_symlink_is_not_a_regular_tag_file(hass, pair, tmp_path, target):
         destination.write_bytes(b'{"tags":["nature"]}')
     tags.symlink_to(destination)
     with pytest.raises(InvalidTagFile):
-        read_tag_file(hass, image)
+        read_tag_file_snapshot(hass, image)
     assert tags.is_symlink()
 
 
 def test_tag_file_must_be_inside_allowed_roots(hass, pair, tmp_path):
-    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file
+    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file_snapshot
 
     (tmp_path / "other.png.tags.json").write_bytes(b'{"tags":[]}')
     with pytest.raises(InvalidTagFile):
-        read_tag_file(hass, tmp_path / "other.png")
+        read_tag_file_snapshot(hass, tmp_path / "other.png")
 
 
 @pytest.mark.parametrize("make_entry", [Path.mkdir, os.mkfifo])
 def test_nonregular_entries_are_invalid(hass, pair, make_entry):
-    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file
+    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file_snapshot
 
     image, tags = pair
     make_entry(tags)
     with pytest.raises(InvalidTagFile):
-        read_tag_file(hass, image)
+        read_tag_file_snapshot(hass, image)
 
 
 def test_unreadable_file_is_invalid(hass, pair, monkeypatch):
-    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file
+    from custom_components.frame_curator.tag_files import InvalidTagFile, read_tag_file_snapshot
 
     image, tags = pair
     tags.write_bytes(b'{"tags":[]}')
@@ -134,17 +142,17 @@ def test_unreadable_file_is_invalid(hass, pair, monkeypatch):
 
     monkeypatch.setattr(os, "open", deny_file)
     with pytest.raises(InvalidTagFile):
-        read_tag_file(hass, image)
+        read_tag_file_snapshot(hass, image)
 
 
 def test_casefolded_lookup_does_not_accept_wrong_case(hass, pair, monkeypatch):
-    from custom_components.frame_curator.tag_files import read_tag_file
+    from custom_components.frame_curator.tag_files import read_tag_file_snapshot
 
     image, tags = pair
     wrong_case = tags.with_suffix(".JSON")
     wrong_case.write_bytes(b'{"tags":["nature"]}')
     mock_case_insensitive_lookup(monkeypatch, tags, wrong_case)
-    assert read_tag_file(hass, image) is None
+    assert read_tag_file_snapshot(hass, image) is None
 
 
 def test_replacement_during_read_is_retryable(hass, pair, monkeypatch):
@@ -163,7 +171,7 @@ def test_replacement_during_read_is_retryable(hass, pair, monkeypatch):
 
     monkeypatch.setattr(tag_files, "open_regular_local_file", open_and_replace)
     with pytest.raises(OSError, match="changed"):
-        tag_files.read_tag_file(hass, image)
+        tag_files.read_tag_file_snapshot(hass, image)
     assert tags.read_bytes() == b'{"tags":["winter"]}'
 
 
@@ -183,4 +191,4 @@ def test_spelling_miss_after_stat_detects_a_change(hass, pair, monkeypatch, repl
 
     monkeypatch.setattr(tag_files, "has_exact_entry_name", change_before_scan)
     with pytest.raises(OSError, match="changed"):
-        tag_files.read_tag_file(hass, image)
+        tag_files.read_tag_file_snapshot(hass, image)

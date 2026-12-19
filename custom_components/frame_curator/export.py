@@ -31,6 +31,7 @@ from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
     EXPORT_ROW_FIELDS,
     changes_since,
+    has_playlist_marker,
     is_iso_timestamp,
     legacy_ai_tagged_at,
     prepare_library_database,
@@ -253,12 +254,14 @@ def _valid_tag_fields(row: dict, version: int) -> bool:
         # SQLite's TIMESTAMP affinity may have stored legacy values as numbers.
         return _valid_text(processed_at, nullable=True) or type(processed_at) in (int, float)
     tagged_at = row.get("ai_tagged_at")
+    marker = row.get("legacy_playlist_marker", 0)
     return (
         _valid_text(row.get("specified_tags"))
         and _valid_text(row.get("ai_tags"))
         and (processed_at is None or is_iso_timestamp(processed_at))
         and "ai_tagged_at" in row
         and (tagged_at is None or is_iso_timestamp(tagged_at))
+        and type(marker) is int and marker in (0, 1)
     )
 
 
@@ -377,10 +380,14 @@ def restore_export(
                 processed_at=processed_at if is_iso_timestamp(processed_at) else None,
                 specified_tags="",
                 ai_tags=tags or "",
+                legacy_playlist_marker=int(has_playlist_marker(tags)),
                 ai_tagged_at=legacy_ai_tagged_at(
                     tags, row.get("description"), processed_at, restored_at
                 ),
             )
+    else:
+        for row in rows:
+            row.setdefault("legacy_playlist_marker", 0)
 
     target.parent.mkdir(parents=True, exist_ok=True)
     building = target.with_name(f"{target.name}.part")

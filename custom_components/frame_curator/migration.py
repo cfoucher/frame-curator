@@ -55,7 +55,7 @@ from .const import (
     RESIZE_MODE_SMART,
 )
 from .database import sqlite_connection
-from .library_db import LEGACY_PLAYLIST_MARKER, combine_tags, ensure_library_schema
+from .library_db import LEGACY_PLAYLIST_MARKER, combine_tags, ensure_library_schema, has_playlist_marker
 from .playlist import Playlist
 from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
 
@@ -244,23 +244,10 @@ class FrameDataResult:
     rule_gave_up: bool = False
 
 
-def _has_marker(tags: str | None) -> bool:
-    return any(normalize_tag(part) == LEGACY_PLAYLIST_MARKER for part in (tags or "").split(","))
-
-
 def _without_marker(tags: str) -> str:
     """``tags`` without the marker; other tags keep their text and order."""
     kept = [part for part in tags.split(",") if normalize_tag(part) != LEGACY_PLAYLIST_MARKER]
     return ",".join(kept).strip()
-
-
-def _tag_set(tags: str | None) -> set[str]:
-    """The row's tags as the rules see them, ignoring the marker."""
-    return {
-        name
-        for part in (tags or "").split(",")
-        if (name := normalize_tag(part)) and name != LEGACY_PLAYLIST_MARKER
-    }
 
 
 def _state(conn: sqlite3.Connection, key: str) -> str | None:
@@ -287,28 +274,36 @@ def _read_back(frame_db: str) -> list[str]:
         return list(frame_store.load_playlist(conn).names)
 
 
-def _library_rows(library_db: str) -> list[tuple[str, str | None, int]]:
-    """(name, tags, is_favorite) of every named row in ``processed_at`` order."""
+@dataclass
+class _LibrarySelection:
+    """Rule inputs and legacy markers, in processing order."""
+
+    rows: list[tuple[str, str | None, int]] = field(default_factory=list)
+    markers: list[str] = field(default_factory=list)
+    nameless: int = 0
+
+
+def _library_selection(library_db: str) -> _LibrarySelection:
+    selection = _LibrarySelection()
     with sqlite_connection(library_db) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(local_art)")}
         if not columns:
-            return []
-        favourite = "is_favorite" if "is_favorite" in columns else "0"
-        return conn.execute(
-            f"SELECT name, tags, {favourite} FROM local_art "  # noqa: S608 - fixed column names
-            "WHERE name IS NOT NULL ORDER BY processed_at, name"
-        ).fetchall()
-
-
-def _nameless_markers(library_db: str) -> int:
-    with sqlite_connection(library_db) as conn:
-        if not conn.execute("PRAGMA table_info(local_art)").fetchall():
-            return 0
-        return sum(
-            1
-            for (tags,) in conn.execute("SELECT tags FROM local_art WHERE name IS NULL")
-            if _has_marker(tags)
-        )
+            return selection
+        if "legacy_playlist_marker" not in columns:
+            ensure_library_schema(conn)
+        for name, tags, favourite, specified, ai, legacy_marker in conn.execute(
+            "SELECT name, tags, is_favorite, specified_tags, ai_tags, legacy_playlist_marker "
+            "FROM local_art ORDER BY processed_at, name"
+        ):
+            marked = legacy_marker and has_playlist_marker(tags)
+            if name is None:
+                selection.nameless += int(marked)
+                continue
+            if marked:
+                selection.markers.append(name)
+                tags = combine_tags(specified, _without_marker(ai))
+            selection.rows.append((name, tags, favourite))
+    return selection
 
 
 def _legacy_favourites(conn: sqlite3.Connection) -> tuple[set[str], int]:
@@ -336,7 +331,7 @@ def _rule_selection(
     return [
         name
         for name, tags, _fav in rows
-        if rule_matches(parsed, _tag_set(tags), name in favourites, picture_id(name))
+        if rule_matches(parsed, known_tags([tags or ""]), name in favourites, picture_id(name))
     ]
 
 
@@ -381,34 +376,33 @@ def migrate_frame_data(
             current = row[0] if row else None
         legacy_favourites, unmapped = _legacy_favourites(conn)
 
-    rows = _library_rows(library_db)
+    library = _library_selection(library_db)
     if selection_done:
         selection = FrameDataResult(done=True, report=MigrationReport(len(_read_back(frame_db)), None, 0))
     else:
-        selection = _migrate_selection(frame_db, library_db, rows, current, legacy_favourites)
+        selection = _migrate_selection(frame_db, library_db, library, current, legacy_favourites)
         if not selection.done:
             return selection
     selection.unmapped_favourites = unmapped
-    return _migrate_rule(frame_db, rows, rule, complete, selection)
+    return _migrate_rule(frame_db, library.rows, rule, complete, selection)
 
 
 def _migrate_selection(
     frame_db: str,
     library_db: str,
-    rows: list[tuple[str, str | None, int]],
+    library: _LibrarySelection,
     current: str | None,
     legacy_favourites: set[str],
 ) -> FrameDataResult:
     """Playlist, marker strip and favourites; sets ``selection_migrated``."""
-    markers = [name for name, tags, _fav in rows if _has_marker(tags)]
-    nameless = _nameless_markers(library_db)
-    if nameless:
+    markers = library.markers
+    if library.nameless:
         _LOGGER.warning(
             "Frame migration: %d marked row(s) have no library name (duplicate file "
             "names); they stay tagged and are not in the playlist",
-            nameless,
+            library.nameless,
         )
-    favourites = {name for name, _tags, fav in rows if fav} | legacy_favourites
+    favourites = {name for name, _tags, fav in library.rows if fav} | legacy_favourites
 
     # 1-2. The playlist, from the marker rows; then read it back.
     if markers:
@@ -450,15 +444,14 @@ def _migrate_selection(
             ensure_library_schema(conn)
             for name, tags, specified, ai in conn.execute(
                 "SELECT name, tags, specified_tags, ai_tags FROM local_art "
-                "WHERE name IS NOT NULL"
+                "WHERE legacy_playlist_marker = 1 AND name IS NOT NULL"
             ).fetchall():
-                if name in marked and _has_marker(tags):
-                    specified = _without_marker(specified)
+                if name in marked and has_playlist_marker(tags):
                     ai = _without_marker(ai)
                     stripped += conn.execute(
-                        "UPDATE local_art SET tags = ?, specified_tags = ?, ai_tags = ? "
+                        "UPDATE local_art SET tags = ?, ai_tags = ?, legacy_playlist_marker = 0 "
                         "WHERE name = ?",
-                        (combine_tags(specified, ai), specified, ai, name),
+                        (combine_tags(specified, ai), ai, name),
                     ).rowcount
 
     # 4. Favourites; the selection flag goes in the same transaction.

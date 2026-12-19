@@ -500,6 +500,7 @@ async def test_defaults_request_native_schema(provider, response, model):
     '{"tags":["blue"]}',
     '{"tags":[],"description":"Artwork"}',
     '{"tags":[""],"description":"Artwork"}',
+    '{"tags":["blue","\\u200b"],"description":"Artwork"}',
     '{"tags":["blue, red"],"description":"Artwork"}',
     '{"tags":["blue","\\ud800"],"description":"Artwork"}',
     '{"tags":["blue"],"description":"Trees \\udfff"}',

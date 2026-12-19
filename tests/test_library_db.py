@@ -248,6 +248,51 @@ async def test_migration_strips_legacy_marker_without_losing_other_tags(hass, tm
     assert await client.async_get_untagged_local_art_paths() == [f"{LIB}/marker.jpg"]
 
 
+async def test_frame_migration_only_consumes_legacy_marker_provenance(hass, tmp_path):
+    library = tmp_path / "art_library.db"
+    frame = tmp_path / "frame.db"
+    processed = "2026-11-30T00:00:00"
+    with closing(_db(tmp_path)) as conn:
+        _insert(conn, f"{LIB}/old.jpg", "winter,Current Rotation, trees")
+        _insert(conn, f"{LIB}/look-again.jpg", "current rotation")
+    prepare_library_database(str(library))
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(library))
+    await client.async_add_local_art(
+        f"{LIB}/specified.jpg", "", "", 1, 1, 3, specified_tags="current rotation", ai_succeeded=False
+    )
+    await client.async_add_local_art(
+        f"{LIB}/ai.jpg", "current rotation,sea", "", 1, 1, 3, ai_succeeded=True
+    )
+    await client.async_add_local_art(
+        f"{LIB}/both.jpg", "current rotation,sea", "", 1, 1, 3,
+        specified_tags="current rotation", ai_succeeded=True,
+    )
+    assert await client.async_tag_local_art(f"{LIB}/look-again.jpg", "current rotation", "Reclassified")
+    with closing(sqlite3.connect(library)) as conn, conn:
+        conn.execute(
+            "UPDATE local_art SET specified_tags = 'current rotation,fall', "
+            "tags = 'current rotation,fall,winter, trees' WHERE name = 'old.jpg'"
+        )
+        modern = conn.execute(
+            "SELECT * FROM local_art WHERE name != 'old.jpg' ORDER BY name"
+        ).fetchall()
+
+    result = migrate_frame_data(str(frame), str(library), rule="current rotation", current_content_id=None)
+
+    assert result.markers == result.read_back == ["old.jpg"]
+    assert result.report.playlist == result.report.stripped == 1
+    assert result.report.rule_count == 5
+    assert result.rule_differs
+    with closing(sqlite3.connect(library)) as conn:
+        assert conn.execute(
+            "SELECT * FROM local_art WHERE name != 'old.jpg' ORDER BY name"
+        ).fetchall() == modern
+        assert conn.execute(
+            "SELECT tags, specified_tags, ai_tags, ai_tagged_at FROM local_art WHERE name = 'old.jpg'"
+        ).fetchone() == ("current rotation,fall,winter, trees", "current rotation,fall", "winter, trees", processed)
+
+
 @pytest.mark.parametrize("ai_succeeded", [None, True])
 async def test_marker_does_not_override_explicit_ai_success(hass, tmp_path, ai_succeeded):
     client = SamsungFrameClient(hass, "frame.local")

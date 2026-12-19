@@ -44,12 +44,6 @@ def tag_file_path(image: Path) -> Path:
     return image.with_name(f"{image.name}.tags.json")
 
 
-def read_tag_file(hass: HomeAssistant, image: Path) -> list[str] | None:
-    """Blocking: read normalized tags, return None if absent, or raise."""
-    tag_file = read_tag_file_snapshot(hass, image)
-    return tag_file.tags if tag_file is not None else None
-
-
 def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
     """Blocking: read a sidecar and retain the identity needed to consume it."""
     try:

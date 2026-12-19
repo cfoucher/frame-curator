@@ -42,8 +42,9 @@ ROW_FIELDS = (
     "revision",
 )
 
-# Local backups include tag origins. Shares and replicas use ROW_FIELDS only.
-EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at")
+# Local backups include tag origins and any pending legacy playlist marker.
+# Shares and replicas use ROW_FIELDS only.
+EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at", "legacy_playlist_marker")
 
 # Columns whose change is a library change. ``revision`` and ``name`` are
 # deliberately absent so the trigger's own write cannot re-fire it, and
@@ -128,6 +129,11 @@ def legacy_ai_tagged_at(
     return None
 
 
+def has_playlist_marker(tags: str | None) -> bool:
+    """Check the spelling of the old selection flag in a legacy tag string."""
+    return any(normalize_tag(part) == LEGACY_PLAYLIST_MARKER for part in (tags or "").split(","))
+
+
 def ensure_library_schema(conn: sqlite3.Connection) -> None:
     """Create or migrate the shared library tables. Idempotent.
 
@@ -156,6 +162,9 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     if "is_favorite" not in columns:
         _LOGGER.info("DB Sync: adding 'is_favorite' column to local_art")
         conn.execute("ALTER TABLE local_art ADD COLUMN is_favorite INTEGER DEFAULT 0")
+    if "legacy_playlist_marker" not in columns:
+        # Record provenance only when it is known, before separating legacy tags.
+        conn.execute("ALTER TABLE local_art ADD COLUMN legacy_playlist_marker INTEGER NOT NULL DEFAULT 0")
     if "ai_tagged_at" not in columns:
         _upgrade_tag_schema(conn)
     ensure_revision_schema(conn)
@@ -169,9 +178,10 @@ def _upgrade_tag_schema(conn: sqlite3.Connection) -> None:
     upgraded_at = datetime.now().isoformat()
     rows = conn.execute("SELECT rowid, tags, description, processed_at FROM local_art")
     conn.executemany(
-        "UPDATE local_art SET ai_tags = ?, ai_tagged_at = ? WHERE rowid = ?",
+        "UPDATE local_art SET ai_tags = ?, ai_tagged_at = ?, legacy_playlist_marker = ? WHERE rowid = ?",
         (
-            (tags or "", legacy_ai_tagged_at(tags, description, processed_at, upgraded_at), rowid)
+            (tags or "", legacy_ai_tagged_at(tags, description, processed_at, upgraded_at),
+             has_playlist_marker(tags), rowid)
             for rowid, tags, description, processed_at in rows
         ),
     )

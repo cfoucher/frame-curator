@@ -44,6 +44,7 @@ from custom_components.frame_curator.library_db import (
     max_revision,
     prepare_library_database,
 )
+from custom_components.frame_curator.migration import migrate_frame_data
 from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     URL_PREFIX,
@@ -97,7 +98,8 @@ def test_export_round_trip_restore_matches(tmp_path):
     assert data["format"] == 2
     assert datetime.fromisoformat(data["generated"]) == NOW
     shared_rows = [
-        {k: v for k, v in row.items() if k not in _TAG_ORIGIN_FIELDS} for row in data["rows"]
+        {k: v for k, v in row.items() if k not in (*_TAG_ORIGIN_FIELDS, "legacy_playlist_marker")}
+        for row in data["rows"]
     ]
     assert shared_rows == _rows(db)
     assert len(data["rows"]) == 3
@@ -215,9 +217,38 @@ def test_restore_legacy(tmp_path, freezer):
     assert next(row for row in read_export(exported)["rows"] if row["name"] == "null.jpg")[
         "tags"
     ] is None
-    assert restore_export(exported, tmp_path / "roundtrip.db", str(tmp_path / "library"))[
-        "sample_diff"
-    ] == []
+    roundtrip = tmp_path / "roundtrip.db"
+    assert restore_export(exported, roundtrip, str(tmp_path / "library"))["sample_diff"] == []
+    migration = migrate_frame_data(
+        str(tmp_path / "frame.db"), str(roundtrip), rule=None, current_content_id=None,
+    )
+    assert migration.markers == ["marker.jpg"]
+    assert migration.report.stripped == 1
+    assert next(row for row in _rows(roundtrip) if row["name"] == "marker.jpg")["tags"] == ""
+
+
+def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_path):
+    source = tmp_path / "split.json"
+    source.write_text(json.dumps({
+        "format": 2,
+        "rows": [{
+            "name": "modern.jpg",
+            "tags": "current rotation",
+            "specified_tags": "",
+            "ai_tags": "current rotation",
+            "ai_tagged_at": "2026-11-01T10:00:00",
+        }],
+    }))
+    restored = tmp_path / "restored.db"
+    assert restore_export(source, restored, str(tmp_path / "library"))["sample_diff"] == []
+
+    result = migrate_frame_data(
+        str(tmp_path / "frame.db"), str(restored), rule=None, current_content_id=None,
+    )
+
+    assert result.markers == []
+    assert result.report.stripped == 0
+    assert _rows(restored)[0]["tags"] == "current rotation"
 
 
 @pytest.mark.parametrize("processed_at", ["not-a-date", "42", 42, "20261101"])

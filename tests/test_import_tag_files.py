@@ -80,10 +80,10 @@ async def test_import_saves_separate_tags_and_ai_metadata(import_image, content,
     datetime.fromisoformat(row["ai_tagged_at"])
 
 
-async def test_invalid_file_survives_import_and_does_not_block_ai(import_image, caplog):
+@pytest.mark.parametrize("invalid", [b'{"tags":["landscape",null]}', b'{"tags":["\\u200b"]}'])
+async def test_invalid_file_survives_import_and_does_not_block_ai(import_image, caplog, invalid):
     curator, api, source, dest, perform = import_image
     original = _image(source)
-    invalid = b'{"tags":["landscape",null]}'
     _sidecar(source).write_bytes(invalid)
     _attach_analyzer(curator, response=AI_RESULT)
     result = await perform()
@@ -302,6 +302,7 @@ async def test_long_image_name_with_no_possible_tag_file_still_imports(hass, tmp
     [
         (b'{"tags":["winter"]}', True),
         (b'{"tags":["\\u200bwinter"]}', True),
+        (b'{"tags":["\\u200b"]}', False),
         (b'{"tags":[]}', True),
         (b'{"tags":["nature"]}', False),
         (b"bad", False),
@@ -326,6 +327,50 @@ async def test_sync_only_cleans_registered_leftovers_already_in_specified_tags(h
     assert image.read_bytes() == original
     notices = [record for record in caplog.records if "tag file" in record.message.lower() and image.name in record.message]
     assert len(notices) == (0 if consumed else 1)
+
+
+@pytest.mark.parametrize("matching_tags", [False, True])
+async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch, matching_tags):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    registered, actual = library / "Art.png", library / "art.png"
+    original = _image(actual)
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    before = _row(api)
+    tag_bytes = b'{"tags":["winter"]}' if matching_tags else TAG_BYTES
+    _sidecar(actual).write_bytes(tag_bytes)
+    mock_case_insensitive_lookup(monkeypatch, registered, actual)
+
+    analyzer = AsyncMock(return_value=AI_RESULT)
+    curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
+    result = await curator.async_sync_library()
+    assert result["added"] == result["stale_removed"] == 0
+    analyzer.assert_not_awaited()
+    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert _row(api) == before
+    assert actual.read_bytes() == original
+    if matching_tags:
+        assert not _sidecar(actual).exists()
+    else:
+        assert _sidecar(actual).read_bytes() == tag_bytes
+
+
+async def test_sync_imports_distinct_files_with_case_variant_names(hass, tmp_path):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    registered, incoming = library / "Art.png", library / "art.png"
+    original = _image(registered)
+    if incoming.exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    incoming_bytes = _image(incoming, "blue")
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    _sidecar(incoming).write_bytes(TAG_BYTES)
+    assert (await curator.async_sync_library())["added"] == 1
+    assert registered.read_bytes() == original
+    assert incoming.read_bytes() == incoming_bytes
+    assert not _sidecar(incoming).exists()
+    with api._get_db() as conn:
+        assert [tuple(row) for row in conn.execute(
+            "SELECT name, specified_tags, ai_tags FROM local_art ORDER BY name"
+        )] == [("Art.png", "winter", "nature"), ("art.png", "land scape,winter", "")]
 
 
 async def test_import_with_ai_off_can_be_classified_later(import_image):
