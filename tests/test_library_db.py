@@ -264,6 +264,26 @@ async def test_marker_does_not_override_explicit_ai_success(hass, tmp_path, ai_s
         )
 
 
+async def test_insert_only_rejects_null_name_and_rolls_back_revision(hass, tmp_path):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "art_library.db"))
+    existing = f"{LIB}/art.jpg"
+    await client.async_add_local_art(existing, "legacy", "Trees", 4, 3, 90)
+    with client._get_db() as conn:
+        before = changes_since(conn, None, None)
+        next_revision = conn.execute("SELECT value FROM library_meta WHERE key='next_revision'").fetchone()[0]
+
+    with pytest.raises(FileExistsError):
+        await client.async_add_local_art(
+            "/media/elsewhere/art.jpg", "", "", 4, 3, 91, specified_tags="winter", insert_only=True
+        )
+
+    assert await client.async_get_local_art_paths() == [existing]
+    with client._get_db() as conn:
+        assert changes_since(conn, None, None) == before
+        assert conn.execute("SELECT value FROM library_meta WHERE key='next_revision'").fetchone()[0] == next_revision
+
+
 def test_duplicate_basename_does_not_break_schema(tmp_path, caplog):
     conn = _raw(tmp_path)
     conn.execute(

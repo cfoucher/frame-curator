@@ -62,6 +62,9 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
                 return None
             raise
         if not has_exact_entry_name(path):
+            # A stable case-folded lookup is absent by our naming rules. An
+            # entry that vanished or changed after lstat is a retry instead.
+            _check_version(hass, path, version, exact_name=False)
             return None
         if not stat.S_ISREG(version.st_mode) or version.st_size > MAX_TAG_FILE_BYTES:
             raise InvalidTagFile("Expected a regular file of at most 64 KiB")
@@ -93,10 +96,11 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
     return TagFile(tags, data, version)
 
 
-def _check_version(hass: HomeAssistant, path: Path, version: os.stat_result) -> None:
+def _check_version(hass: HomeAssistant, path: Path, version: os.stat_result, *, exact_name: bool = True) -> None:
     try:
-        if ensure_allowed_local_path(hass, path) == path and same_file_version(version, path.lstat()) and has_exact_entry_name(path):
-            return
+        if same_file_version(version, path.lstat()):
+            if not exact_name or (ensure_allowed_local_path(hass, path) == path and has_exact_entry_name(path)):
+                return
     except (FileNotFoundError, UnsafeLocalPathError):
         pass
     raise TagFileChangedError("Tag file changed while it was read")

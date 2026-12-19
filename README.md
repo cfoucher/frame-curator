@@ -257,7 +257,8 @@ allowed local folder. Symbolic links do not qualify.
 
 Put the tag file in place before the image so an import can find the pair.
 **Process Inbox** moves a valid pair to the library under the same final
-image name. Both names must be free, including when an orphan tag file exists.
+image name. Both file names must be free. A registered image reserves its name
+even when its file is missing.
 Both actions delete a valid tag file only after they save the library entry.
 The imported image keeps its original bytes.
 
@@ -265,6 +266,8 @@ An invalid tag file produces a warning and stays in place. The image can
 still import with AI tags if a provider is active. If AI analysis fails, the
 image and tag file stay in place for a retry. If the image reaches the library
 but the metadata save fails, run **Sync Library** to recover the pair.
+If another entry claims the name during import, **Process Inbox** returns the
+incoming pair to the inbox or logs its private recovery path.
 For registered images, **Sync Library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.

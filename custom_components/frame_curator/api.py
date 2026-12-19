@@ -109,6 +109,10 @@ class ArtworkDecodeError(ValueError):
     """An image could not be decoded or preprocessed (a local file problem)."""
 
 
+class LocalArtConflictError(FileExistsError):
+    """An import conflicts with a registered library path or name."""
+
+
 class AuthenticationRejectedError(Exception):
     """Raised when the TV explicitly rejects the persisted identity."""
 
@@ -2453,8 +2457,14 @@ class SamsungFrameClient:
                         crop_mod.dump_focus(focus),
                     ),
                 )
-                if insert_only and not cursor.rowcount:
-                    raise FileExistsError("A library entry with this path or name already exists")
+                if insert_only:
+                    if not cursor.rowcount:
+                        raise LocalArtConflictError("A library entry with this path or name already exists")
+                    # The AFTER INSERT trigger can leave name NULL on a
+                    # basename collision. Roll back the row and its revision.
+                    row = conn.execute("SELECT name FROM local_art WHERE rowid=?", (cursor.lastrowid,)).fetchone()
+                    if row is None or not row["name"]:
+                        raise LocalArtConflictError("The library name is already registered")
         await self._db_write_job(_add)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
@@ -2514,6 +2524,22 @@ class SamsungFrameClient:
                 rows = conn.execute("SELECT file_path FROM local_art").fetchall()
                 return [row["file_path"] for row in rows]
         return await self.hass.async_add_executor_job(_get)
+
+    async def async_get_reserved_local_art_names(self) -> set[str]:
+        """Read names reserved by registered rows, even when their files are missing."""
+        await self._ensure_db()
+
+        def _read():
+            names = set()
+            with self._get_db() as conn:
+                for row in conn.execute("SELECT name, file_path FROM local_art"):
+                    if row["file_path"]:
+                        names.add(os.path.basename(row["file_path"]).casefold())
+                    if row["name"]:
+                        names.add(row["name"].casefold())
+            return names
+
+        return await self.hass.async_add_executor_job(_read)
 
     async def async_get_local_art_specified_tags(self, path: str) -> str | None:
         """Read only specified tags for an exact registered path, if it exists."""

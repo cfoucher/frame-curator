@@ -165,3 +165,22 @@ def test_replacement_during_read_is_retryable(hass, pair, monkeypatch):
     with pytest.raises(OSError, match="changed"):
         tag_files.read_tag_file(hass, image)
     assert tags.read_bytes() == b'{"tags":["winter"]}'
+
+
+@pytest.mark.parametrize("replace", [False, True], ids=["disappeared", "replaced-with-wrong-case"])
+def test_spelling_miss_after_stat_detects_a_change(hass, pair, monkeypatch, replace):
+    from custom_components.frame_curator import tag_files
+
+    image, tags = pair
+    tags.write_bytes(b'{"tags":["nature"]}')
+    scanned = tag_files.has_exact_entry_name
+
+    def change_before_scan(path):
+        path.unlink()
+        if replace:
+            path.with_suffix(".JSON").write_bytes(b'{"tags":["winter"]}')
+        return scanned(path)
+
+    monkeypatch.setattr(tag_files, "has_exact_entry_name", change_before_scan)
+    with pytest.raises(OSError, match="changed"):
+        tag_files.read_tag_file(hass, image)

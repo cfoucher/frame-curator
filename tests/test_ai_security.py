@@ -143,7 +143,7 @@ async def test_process_inbox_uses_home_assistant_shared_session(hass):
             "gemini_api_key": "shared-session-key",
         }
     )
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     session = _FakeSession()
 
@@ -175,7 +175,7 @@ async def test_process_inbox_binds_provider_and_key_once(hass):
             "openai_model": "openai-user-model",
         }
     )
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["safe"]}))
 
@@ -412,7 +412,7 @@ async def test_parallel_inbox_runs_analyze_each_file_only_once(hass):
     inbox.mkdir(parents=True, exist_ok=True)
     (inbox / "art.png").write_bytes(_png_bytes())
     entry = SimpleNamespace(options={"inbox_dir": str(inbox), "library_dir": str(library)})
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     first = ContentCurator(hass, entry, api)
     second = ContentCurator(hass, entry, api)
     first_started = asyncio.Event()
@@ -449,7 +449,7 @@ async def test_batch_fatal_provider_error_stops_after_first_image(hass):
     (inbox / "first.png").write_bytes(_png_bytes())
     (inbox / "second.png").write_bytes(_png_bytes())
     entry = SimpleNamespace(options={"inbox_dir": str(inbox), "library_dir": str(library)})
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     analyzer = SimpleNamespace(
         analyze_image=AsyncMock(

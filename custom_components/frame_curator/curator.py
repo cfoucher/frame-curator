@@ -12,7 +12,7 @@ import errno
 import logging
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import mkdtemp
@@ -30,7 +30,7 @@ from .ai import (
     detect_image_mime,
     get_provider_spec,
 )
-from .api import SamsungFrameClient
+from .api import LocalArtConflictError, SamsungFrameClient
 from .const import (
     AI_PROVIDER_NONE,
     BULK_DELETE_MAX_FRACTION,
@@ -198,45 +198,75 @@ def _read_import_pair(
     return image, tag_file
 
 
-def _consume_tag_file(hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str) -> None:
+def _consume_tag_file(
+    hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str, *, directory: Path | None = None
+) -> None:
     if tag_file is None:
         return
     try:
         _require_current_file(hass, image, version)
-        _remove_import_file(hass, tag_file_path(image), tag_file.version, companion=(image, version))
+        _remove_import_file(hass, tag_file_path(image), tag_file.version, directory=directory, companion=(image, version))
     except OSError as err:
         _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
     except UnsafeLocalPathError:
         _LOGGER.warning("%s: Kept tag file for '%s': path left the allowed directories", operation, image.name)
 
 
-def _restore_claim(claimed: Path, path: Path) -> None:
+def _discard_private_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as err:
+        _LOGGER.warning("Could not clear private import file '%s': %s", path, err)
+
+
+def _discard_empty_claim_directory(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError as err:
+        if err.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+            _LOGGER.warning("Could not remove import claim directory '%s': %s", path, err)
+
+
+def _restore_claim(claimed: Path, path: Path) -> bool:
     """Restore without overwriting a newer file. Keep the claim if we cannot."""
     try:
         os.link(claimed, path, follow_symlinks=False)
-        claimed.unlink()
     except OSError as err:
         _LOGGER.warning("Could not restore '%s' without overwriting another file. Check '%s': %s", path, claimed, err)
+        return False
+    _discard_private_file(claimed)
+    return True
+
+
+def _claim_import_file(hass, path: Path, expected: os.stat_result, directory: Path) -> Path:
+    """Claim the public name and confirm the file identity after the rename."""
+    _require_current_file(hass, path, expected)
+    claimed = directory / path.name
+    if os.path.lexists(claimed):
+        raise FileExistsError(f"Claim already exists: {claimed}")
+    path.rename(claimed)
+    try:
+        # The rename can advance ctime. Match inode, size and mtime.
+        if not same_file_version(expected, claimed.lstat(), ignore_ctime=True):
+            raise _ImportFileChangedError(f"File changed: {path.name}")
+    except OSError:
+        _restore_claim(claimed, path)
+        raise
+    return claimed
 
 
 def _remove_import_file(
-    hass,
-    path: Path,
-    expected: os.stat_result,
-    *,
+    hass, path: Path, expected: os.stat_result, *,
+    directory: Path | None = None,
     companion: tuple[Path, os.stat_result] | None = None,
 ) -> None:
     """Claim the public name, then delete only the version this import owns."""
-    _require_current_file(hass, path, expected)
-    directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
-    claimed = directory / path.name
+    owns_directory = directory is None
+    if directory is None:
+        directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
     try:
-        path.rename(claimed)
+        claimed = _claim_import_file(hass, path, expected, directory)
         try:
-            # The rename can advance ctime. Match the inode, size and mtime
-            # again at its private name before deleting anything.
-            if not same_file_version(expected, claimed.lstat(), ignore_ctime=True):
-                raise _ImportFileChangedError(f"File changed: {path.name}")
             if companion is not None:
                 _require_current_file(hass, *companion)
             claimed.unlink()
@@ -244,11 +274,8 @@ def _remove_import_file(
             _restore_claim(claimed, path)
             raise
     finally:
-        if not os.path.lexists(claimed):
-            try:
-                directory.rmdir()
-            except OSError as err:
-                _LOGGER.warning("Could not remove import claim directory '%s': %s", directory, err)
+        if owns_directory:
+            _discard_empty_claim_directory(directory)
 
 
 def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
@@ -267,7 +294,7 @@ def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
 
 def _write_exclusive(
     path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, os.stat_result]
-) -> os.stat_result:
+) -> None:
     """Reserve a name without overwriting any entry, and write the validated bytes."""
     try:
         with path.open("xb", buffering=0) as handle:
@@ -287,14 +314,13 @@ def _write_exclusive(
             else:
                 if same_file_version(written, closed, ignore_ctime=True):
                     created[path] = closed
-    return created[path]
 
 
-def _rollback_import_files(hass, created: dict[Path, os.stat_result]) -> None:
+def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory: Path) -> None:
     """Remove only our own outputs, image first so a surviving image keeps its tags."""
     for path, version in reversed(created.items()):
         try:
-            _remove_import_file(hass, path, version)
+            _remove_import_file(hass, path, version, directory=directory)
         except FileNotFoundError:
             continue
         except _ImportFileChangedError as err:
@@ -306,11 +332,11 @@ def _rollback_import_files(hass, created: dict[Path, os.stat_result]) -> None:
             break
 
 
-def _move_import_pair(
-    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None
-) -> tuple[Path, os.stat_result, TagFile | None]:
-    """Blocking: copy the pair without clobbering names, then release the source."""
-    _check_import_pair(hass, source, image.version, tag_file)
+def _copy_import_pair(
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+    reserved_names: set[str], library_claims: Path,
+) -> tuple[Path, dict[Path, os.stat_result]]:
+    """Copy into a free library name, including names reserved in the database."""
     name_limit = os.pathconf(library, "PC_NAME_MAX")
     stem_limit = name_limit - len(os.fsencode(source.suffix))
     if tag_file is not None:
@@ -328,51 +354,129 @@ def _move_import_pair(
         number += 1
         # lexists includes dangling symlinks. Exclusive creates close the gap
         # between this fast collision check and claiming the two names.
-        if os.path.lexists(dest) or os.path.lexists(dest_tag):
+        if dest.name.casefold() in reserved_names or os.path.lexists(dest) or os.path.lexists(dest_tag):
             continue
         if ensure_allowed_local_path(hass, library) != library:
             raise OSError("Library directory changed")
         created: dict[Path, os.stat_result] = {}
-        tag_version = None
         try:
             # A name too long for this filesystem cannot have a collision.
             if name_limit < 0 or len(os.fsencode(dest_tag.name)) <= name_limit:
-                tag_version = _write_exclusive(
+                _write_exclusive(
                     dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
                 )
-            image_version = _write_exclusive(dest, image.original, image.version, created)
+            _write_exclusive(dest, image.original, image.version, created)
         except FileExistsError:
-            _rollback_import_files(hass, created)
+            _rollback_import_files(hass, created, library_claims)
             continue
         except OSError:
-            _rollback_import_files(hass, created)
+            _rollback_import_files(hass, created, library_claims)
             raise
-        break
+        return dest, created
 
+
+@dataclass(frozen=True, slots=True)
+class _PendingInboxImport:
+    source: Path
+    source_claims: Path
+    library_claims: Path
+    dest: Path
+    created: dict[Path, os.stat_result]
+    source_tag: TagFile | None
+
+    @property
+    def version(self) -> os.stat_result:
+        return self.created[self.dest]
+
+    @property
+    def dest_tag(self) -> TagFile | None:
+        if self.source_tag is None:
+            return None
+        return replace(self.source_tag, version=self.created[tag_file_path(self.dest)])
+
+
+def _move_import_pair(
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None, reserved_names: set[str]
+) -> _PendingInboxImport:
+    """Prepare both recovery directories before writing either destination."""
+    _check_import_pair(hass, source, image.version, tag_file)
+    if ensure_allowed_local_path(hass, library) != library:
+        raise OSError("Library directory changed")
+    source_claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
+    private_tag = tag_file_path(source_claims / source.name)
+    library_claims = None
     try:
-        _require_current_file(hass, dest, image_version)
-        if tag_version is not None:
-            if tag_file is None:
-                _remove_import_file(hass, dest_tag, tag_version)
+        library_claims = Path(mkdtemp(prefix=".frame-curator-", dir=library))
+        if tag_file is not None:
+            # Keep the validated tags with the held image if the public
+            # sidecar changes before recovery from a registration conflict.
+            if private_tag.write_bytes(tag_file.data) != len(tag_file.data):
+                raise OSError(f"Incomplete write: {private_tag.name}")
+        dest, created = _copy_import_pair(hass, source, library, image, tag_file, reserved_names, library_claims)
+        pending = _PendingInboxImport(source, source_claims, library_claims, dest, created, tag_file)
+        try:
+            _check_import_pair(hass, dest, pending.version, pending.dest_tag)
+            dest_tag = tag_file_path(dest)
+            if tag_file is None and dest_tag in created:
+                _remove_import_file(hass, dest_tag, created[dest_tag], directory=library_claims)
                 del created[dest_tag]
-            else:
-                _require_current_file(hass, dest_tag, tag_version)
-        _check_import_pair(hass, source, image.version, tag_file)
-        _remove_import_file(hass, source, image.version)
+            _check_import_pair(hass, source, image.version, tag_file)
+            _claim_import_file(hass, source, image.version, source_claims)
+        except (OSError, UnsafeLocalPathError):
+            _rollback_import_files(hass, created, library_claims)
+            raise
+        return pending
     except (OSError, UnsafeLocalPathError):
-        _rollback_import_files(hass, created)
+        _discard_private_file(private_tag)
+        _discard_empty_claim_directory(source_claims)
+        if library_claims is not None:
+            _discard_empty_claim_directory(library_claims)
         raise
 
-    if tag_file is not None:
-        assert tag_version is not None
+
+def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
+    """A rejected registration must leave no new bytes at the registered name."""
+    source = pending.source
+    private_image = pending.source_claims / source.name
+    try:
         try:
-            _remove_import_file(hass, tag_file_path(source), tag_file.version)
+            if pending.source_tag is not None:
+                _require_current_file(hass, tag_file_path(source), pending.source_tag.version)
         except (OSError, UnsafeLocalPathError) as err:
-            # The library now has the whole pair; do not remove it if the old
-            # tag file cannot be removed from the inbox.
-            _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", source.name, err)
-        tag_file = TagFile(tag_file.tags, tag_file.data, tag_version)
-    return dest, image_version, tag_file
+            _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+        else:
+            if _restore_claim(private_image, source):
+                _discard_private_file(tag_file_path(private_image))
+        _rollback_import_files(hass, pending.created, pending.library_claims)
+    finally:
+        _discard_empty_claim_directory(pending.source_claims)
+        _discard_empty_claim_directory(pending.library_claims)
+
+
+def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -> None:
+    """Release the inbox pair once the library copy is safe, even if save failed."""
+    source = pending.source
+    private_image = pending.source_claims / source.name
+    try:
+        _check_import_pair(hass, pending.dest, pending.version, pending.dest_tag)
+        _discard_private_file(private_image)
+        _discard_private_file(tag_file_path(private_image))
+        if pending.source_tag is not None:
+            try:
+                _remove_import_file(
+                    hass, tag_file_path(source), pending.source_tag.version, directory=pending.source_claims
+                )
+            except (OSError, UnsafeLocalPathError) as err:
+                _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", source.name, err)
+        if registered:
+            _consume_tag_file(
+                hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox", directory=pending.library_claims
+            )
+    except (OSError, UnsafeLocalPathError) as err:
+        _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+    finally:
+        _discard_empty_claim_directory(pending.source_claims)
+        _discard_empty_claim_directory(pending.library_claims)
 
 
 class ContentCurator:
@@ -470,6 +574,12 @@ class ContentCurator:
             _LOGGER.info("Process Inbox: Inbox folder '%s' is empty. Nothing to process.", self._inbox_dir)
             return {"count": 0}
 
+        try:
+            reserved_names = await self.api.async_get_reserved_local_art_names()
+        except Exception as err:
+            _LOGGER.error("Process Inbox: Could not read registered library names: %s", err)
+            return {"count": 0, "error": "Could not read registered library names. Nothing was moved."}
+
         _LOGGER.info("Process Inbox: Found %d images in '%s'. Processing images...", len(files), self._inbox_dir)
 
         processed_count = 0
@@ -523,8 +633,8 @@ class ContentCurator:
                 _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
 
                 # Move only after validation and any requested analysis succeed.
-                dest_path, dest_version, tag_file = await self.hass.async_add_executor_job(
-                    _move_import_pair, self.hass, source_path, library_dir, image, tag_file
+                pending = await self.hass.async_add_executor_job(
+                    _move_import_pair, self.hass, source_path, library_dir, image, tag_file, reserved_names
                 )
 
             except Exception as e:
@@ -534,9 +644,18 @@ class ContentCurator:
 
             # Register the image before consuming its tag file.
             try:
-                await self.hass.async_add_executor_job(_check_import_pair, self.hass, dest_path, dest_version, tag_file)
+                await self.hass.async_add_executor_job(
+                    _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
+                )
+            except (OSError, UnsafeLocalPathError) as err:
+                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+                _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", filename, err)
+                skipped_count += 1
+                continue
+
+            try:
                 await self.api.async_add_local_art(
-                    file_path=str(dest_path),
+                    file_path=str(pending.dest),
                     tags=tags,
                     description=description,
                     width=image.width,
@@ -547,19 +666,24 @@ class ContentCurator:
                     ai_succeeded=analyzer is not None,
                     insert_only=True,
                 )
-                processed_count += 1
-                await self.hass.async_add_executor_job(
-                    _consume_tag_file, self.hass, dest_path, dest_version, tag_file, "Process Inbox"
-                )
-                await async_index_new_file(self.hass, str(dest_path))
-
-            except Exception as e:
+            except LocalArtConflictError as err:
+                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+                _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", filename, err)
+                skipped_count += 1
+                reserved_names.add(pending.dest.name.casefold())
+            except Exception as err:
+                await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
                 _LOGGER.error(
                     "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
-                    dest_path,
-                    e,
+                    pending.dest,
+                    err,
                 )
                 skipped_count += 1
+            else:
+                reserved_names.add(pending.dest.name.casefold())
+                await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, True)
+                processed_count += 1
+                await async_index_new_file(self.hass, str(pending.dest))
 
         _LOGGER.info("Process Inbox: Finished. Processed: %d, Skipped: %d, Total: %d", processed_count, skipped_count, len(files))
         summary = {"count": processed_count, "skipped": skipped_count}
