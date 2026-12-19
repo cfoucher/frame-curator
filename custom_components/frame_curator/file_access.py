@@ -56,14 +56,20 @@ def open_regular_local_file(path: Path) -> BinaryIO:
         raise
 
 
-def same_file_version(first: os.stat_result, second: os.stat_result) -> bool:
+def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_ctime: bool = False) -> bool:
     """Compare identity and content metadata without comparing access time."""
     return (
         os.path.samestat(first, second)
         and first.st_size == second.st_size
         and first.st_mtime_ns == second.st_mtime_ns
-        and first.st_ctime_ns == second.st_ctime_ns
+        and (ignore_ctime or first.st_ctime_ns == second.st_ctime_ns)
     )
+
+
+def has_exact_entry_name(path: Path) -> bool:
+    """Use the stored spelling even if filesystem lookup folds case."""
+    with os.scandir(path.parent) as entries:
+        return any(entry.name == path.name for entry in entries)
 
 
 def _pillow_opens_avif() -> bool:

@@ -1,6 +1,9 @@
 """Test both import paths with real images and the real library database."""
 
+import errno
 import os
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,8 +13,10 @@ import pytest
 from PIL import Image
 
 from custom_components.frame_curator import curator as curator_module
+from custom_components.frame_curator import tag_files
 
 from .test_local_import import prepare
+from .test_tag_files import mock_case_insensitive_lookup
 
 TAG_BYTES = b'{"tags":["  Land Scape ", "WINTER", "land  scape"]}'
 AI_RESULT = {"tags": ["nature"], "description": "Trees"}
@@ -238,14 +243,14 @@ async def test_inbox_failed_image_removal_keeps_original_pair(hass, tmp_path, mo
     source = inbox / "art.png"
     original = _image(source)
     _sidecar(source).write_bytes(TAG_BYTES)
-    unlink = os.unlink
+    rename = Path.rename
 
-    def fail_unlink(path, *args, **kwargs):
-        if os.fspath(path) == str(source):
+    def fail_rename(path, target):
+        if path == source:
             raise PermissionError("cannot remove source image")
-        return unlink(path, *args, **kwargs)
+        return rename(path, target)
 
-    monkeypatch.setattr(os, "unlink", fail_unlink)
+    monkeypatch.setattr(Path, "rename", fail_rename)
     assert (await curator.async_process_inbox())["skipped"] == 1
     assert source.read_bytes() == original
     assert _sidecar(source).read_bytes() == TAG_BYTES
@@ -260,15 +265,15 @@ async def test_inbox_does_not_leave_its_tag_file_next_to_a_replacement_image(has
     _sidecar(source).write_bytes(TAG_BYTES)
     replacement = library / "replacement"
     replaced_bytes = _image(replacement.with_suffix(".png"), "blue")
-    unlink = os.unlink
+    rename = Path.rename
 
-    def replace_during_failed_move(path, *args, **kwargs):
-        if os.fspath(path) == str(source):
+    def replace_during_failed_move(path, target):
+        if path == source:
             replacement.with_suffix(".png").replace(dest)
             raise PermissionError("cannot remove source image")
-        return unlink(path, *args, **kwargs)
+        return rename(path, target)
 
-    monkeypatch.setattr(os, "unlink", replace_during_failed_move)
+    monkeypatch.setattr(Path, "rename", replace_during_failed_move)
     assert (await curator.async_process_inbox())["skipped"] == 1
     assert source.read_bytes() == original
     assert _sidecar(source).read_bytes() == TAG_BYTES
@@ -335,3 +340,240 @@ async def test_import_with_ai_off_can_be_classified_later(import_image):
     datetime.fromisoformat(after["ai_tagged_at"])
     assert not _sidecar(dest).exists()
     assert dest.read_bytes() == original
+
+
+async def test_sync_database_read_error_preserves_registered_tags_and_unmatched_sidecar(hass, tmp_path):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    image = library / "art.png"
+    original = _image(image)
+    await api.async_add_local_art(str(image), "legacy", "Existing description", 4, 3, len(original))
+    before = _row(api)
+    _sidecar(image).write_bytes(TAG_BYTES)
+    get_db = api._get_db
+
+    class FailedPathQuery:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def execute(self, sql, *args):
+            if sql == "SELECT file_path FROM local_art":
+                raise sqlite3.OperationalError("database unavailable")
+            return self.connection.execute(sql, *args)
+
+    @contextmanager
+    def patched_db(*args, **kwargs):
+        with get_db(*args, **kwargs) as connection:
+            yield FailedPathQuery(connection) if not kwargs.get("write") else connection
+
+    with patch.object(api, "_get_db", side_effect=patched_db):
+        result = await curator.async_sync_library()
+    assert result["error"]
+    assert result["added"] == 0
+    assert _row(api) == before
+    assert image.read_bytes() == original
+    assert _sidecar(image).read_bytes() == TAG_BYTES
+
+
+async def test_new_import_cannot_replace_a_row_registered_after_scan(import_image):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+
+    async def register_during_analysis(*args, **kwargs):
+        await api.async_add_local_art(str(dest), "legacy", "Existing description", 4, 3, len(original))
+        return AI_RESULT
+
+    _attach_analyzer(curator, side_effect=register_during_analysis)
+    assert (await perform())["skipped"] == 1
+    assert _row(api)["tags"] == "legacy"
+    assert _row(api)["description"] == "Existing description"
+    assert dest.read_bytes() == original
+    assert _sidecar(dest).read_bytes() == TAG_BYTES
+
+
+async def test_tag_replacement_during_read_leaves_pair_for_retry(import_image, monkeypatch):
+    _curator, api, source, dest, perform = import_image
+    original = _image(source)
+    sidecar = _sidecar(source)
+    sidecar.write_bytes(TAG_BYTES)
+    replacement = sidecar.with_suffix(".new")
+    newer = b'{"tags":["replacement"]}'
+    replacement.write_bytes(newer)
+    open_file = tag_files.open_regular_local_file
+
+    def open_and_replace(path):
+        handle = open_file(path)
+        if replacement.exists():
+            replacement.replace(sidecar)
+        return handle
+
+    monkeypatch.setattr(tag_files, "open_regular_local_file", open_and_replace)
+    assert (await perform())["skipped"] == 1
+    assert source.read_bytes() == original
+    assert sidecar.read_bytes() == newer
+    assert await api.async_get_local_art_paths() == []
+    assert (await perform())["skipped"] == 0
+    assert dest.read_bytes() == original
+    assert _row(api)["specified_tags"] == "replacement"
+    assert not _sidecar(dest).exists()
+
+
+async def test_wrong_case_sidecar_is_ignored_on_casefolded_lookup(import_image, monkeypatch):
+    curator, api, source, dest, perform = import_image
+    original = _image(source)
+    wrong_case = _sidecar(source).with_suffix(".JSON")
+    wrong_case.write_bytes(TAG_BYTES)
+    mock_case_insensitive_lookup(monkeypatch, _sidecar(source), wrong_case)
+    assert (await perform())["skipped"] == 0
+    assert _row(api)["specified_tags"] == ""
+    assert dest.read_bytes() == original
+    assert wrong_case.read_bytes() == TAG_BYTES
+    await curator.async_sync_library()
+    assert wrong_case.read_bytes() == TAG_BYTES
+
+
+async def test_sync_does_not_clean_a_matching_wrong_case_sidecar(hass, tmp_path, monkeypatch):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    image = library / "art.png"
+    original = _image(image)
+    await api.async_add_local_art(str(image), "", "", 4, 3, len(original), specified_tags="winter")
+    wrong_case = _sidecar(image).with_suffix(".JSON")
+    wrong_case.write_bytes(b'{"tags":["winter"]}')
+    mock_case_insensitive_lookup(monkeypatch, _sidecar(image), wrong_case)
+
+    assert (await curator.async_sync_library())["added"] == 0
+    assert wrong_case.read_bytes() == b'{"tags":["winter"]}'
+    assert image.read_bytes() == original
+
+
+def _replace_at_removal(monkeypatch, target, replacement):
+    """Change the public name at the first attempt to remove or claim it."""
+    unlink, rename = Path.unlink, Path.rename
+
+    def swap(path):
+        if path == target and replacement.exists():
+            replacement.replace(target)
+
+    def unlink_after_swap(path, *args, **kwargs):
+        swap(path)
+        return unlink(path, *args, **kwargs)
+
+    def rename_after_swap(path, dest):
+        swap(path)
+        return rename(path, dest)
+
+    monkeypatch.setattr(Path, "unlink", unlink_after_swap)
+    monkeypatch.setattr(Path, "rename", rename_after_swap)
+
+
+async def test_cleanup_preserves_sidecar_replaced_at_public_name(import_image, monkeypatch):
+    _curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    replacement = dest.with_suffix(".replacement")
+    newer = b'{"tags":["replacement"]}'
+    replacement.write_bytes(newer)
+    _replace_at_removal(monkeypatch, _sidecar(dest), replacement)
+    assert (await perform())["skipped"] == 0
+    assert dest.read_bytes() == original
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert _sidecar(dest).read_bytes() == newer
+
+
+@pytest.mark.parametrize("occupied", [True, False], ids=["new-public-file", "hard-links-unsupported"])
+async def test_cleanup_keeps_a_replacement_claim_if_it_cannot_restore(import_image, monkeypatch, caplog, occupied):
+    _curator, api, source, dest, perform = import_image
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    public = _sidecar(dest)
+    replacement = dest.with_suffix(".replacement")
+    replacement.write_bytes(b'{"tags":["replacement"]}')
+    rename = Path.rename
+
+    def replace_before_claim(path, claimed):
+        if path != public:
+            return rename(path, claimed)
+        replacement.replace(path)
+        result = rename(path, claimed)
+        if occupied:
+            path.write_bytes(b'{"tags":["newer"]}')
+        return result
+
+    def no_hard_links(*args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(Path, "rename", replace_before_claim)
+    if not occupied:
+        monkeypatch.setattr(os, "link", no_hard_links)
+    assert (await perform())["skipped"] == 0
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert dest.read_bytes() == original
+    claims = list(dest.parent.glob(f".frame-curator-*/{public.name}"))
+    assert len(claims) == 1
+    assert claims[0].read_bytes() == b'{"tags":["replacement"]}'
+    assert str(claims[0]) in caplog.text
+    if occupied:
+        assert public.read_bytes() == b'{"tags":["newer"]}'
+    else:
+        assert not public.exists()
+
+
+@pytest.mark.parametrize("file_to_replace", ["image", "tag"])
+async def test_inbox_move_preserves_source_replaced_at_public_name(hass, tmp_path, monkeypatch, file_to_replace):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    replacement = inbox / "replacement"
+    target = source if file_to_replace == "image" else _sidecar(source)
+    replacement.write_bytes(b"replacement")
+    _replace_at_removal(monkeypatch, target, replacement)
+
+    result = await curator.async_process_inbox()
+    assert target.read_bytes() == b"replacement"
+    if file_to_replace == "image":
+        assert result["skipped"] == 1
+        assert await api.async_get_local_art_paths() == []
+        assert _sidecar(source).read_bytes() == TAG_BYTES
+        assert not dest.exists()
+    else:
+        assert result["count"] == 1
+        assert dest.read_bytes() == original
+        assert _row(api)["specified_tags"] == "land scape,winter"
+
+
+async def test_inbox_keeps_tags_when_share_does_not_support_chmod(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+
+    def unsupported(*args):
+        raise OSError(errno.EOPNOTSUPP, "Operation not supported")
+
+    monkeypatch.setattr(os, "fchmod", unsupported)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert (library / source.name).read_bytes() == original
+    assert not _sidecar(library / source.name).exists()
+
+
+async def test_inbox_keeps_tags_when_share_updates_ctime_on_close(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    open_path = Path.open
+
+    @contextmanager
+    def deferred_ctime(path, *args, **kwargs):
+        with open_path(path, *args, **kwargs) as handle:
+            yield handle
+        if path.parent == library and args == ("xb",):
+            path.chmod(path.stat().st_mode)
+
+    monkeypatch.setattr(Path, "open", deferred_ctime)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert _row(api)["specified_tags"] == "land scape,winter"
+    assert (library / source.name).read_bytes() == original
+    assert not _sidecar(library / source.name).exists()

@@ -8,12 +8,14 @@ This module handles:
 """
 
 import asyncio
+import errno
 import logging
 import os
 import stat
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
+from tempfile import mkdtemp
 from weakref import WeakKeyDictionary
 
 from homeassistant.helpers import issue_registry as ir
@@ -46,6 +48,7 @@ from .file_access import (
     LIBRARY_PILLOW_FORMATS,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
+    has_exact_entry_name,
     library_unreadable_reason,
     open_regular_local_file,
     same_file_version,
@@ -63,6 +66,7 @@ ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
 MAX_AI_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES
 MAX_AI_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
 MAX_AI_IMAGE_DIMENSION = DEFAULT_MAX_IMAGE_DIMENSION
+_OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
 _CURATOR_LOCKS: WeakKeyDictionary = WeakKeyDictionary()
 
 
@@ -170,7 +174,11 @@ def _load_import_tags(hass, image: Path, operation: str) -> TagFile | None:
 
 
 def _require_current_file(hass, path: Path, expected: os.stat_result) -> None:
-    if ensure_allowed_local_path(hass, path.parent) != path.parent or not same_file_version(expected, path.lstat()):
+    if (
+        ensure_allowed_local_path(hass, path.parent) != path.parent
+        or not same_file_version(expected, path.lstat())
+        or (path.name.endswith(".tags.json") and not has_exact_entry_name(path))
+    ):
         raise _ImportFileChangedError(f"File changed: {path.name}")
 
 
@@ -194,27 +202,91 @@ def _consume_tag_file(hass, image: Path, version: os.stat_result, tag_file: TagF
     if tag_file is None:
         return
     try:
-        _check_import_pair(hass, image, version, tag_file)
-        tag_file_path(image).unlink()
+        _require_current_file(hass, image, version)
+        _remove_import_file(hass, tag_file_path(image), tag_file.version, companion=(image, version))
     except OSError as err:
         _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
     except UnsafeLocalPathError:
         _LOGGER.warning("%s: Kept tag file for '%s': path left the allowed directories", operation, image.name)
 
 
+def _restore_claim(claimed: Path, path: Path) -> None:
+    """Restore without overwriting a newer file. Keep the claim if we cannot."""
+    try:
+        os.link(claimed, path, follow_symlinks=False)
+        claimed.unlink()
+    except OSError as err:
+        _LOGGER.warning("Could not restore '%s' without overwriting another file. Check '%s': %s", path, claimed, err)
+
+
+def _remove_import_file(
+    hass,
+    path: Path,
+    expected: os.stat_result,
+    *,
+    companion: tuple[Path, os.stat_result] | None = None,
+) -> None:
+    """Claim the public name, then delete only the version this import owns."""
+    _require_current_file(hass, path, expected)
+    directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
+    claimed = directory / path.name
+    try:
+        path.rename(claimed)
+        try:
+            # The rename can advance ctime. Match the inode, size and mtime
+            # again at its private name before deleting anything.
+            if not same_file_version(expected, claimed.lstat(), ignore_ctime=True):
+                raise _ImportFileChangedError(f"File changed: {path.name}")
+            if companion is not None:
+                _require_current_file(hass, *companion)
+            claimed.unlink()
+        except (OSError, UnsafeLocalPathError):
+            _restore_claim(claimed, path)
+            raise
+    finally:
+        if not os.path.lexists(claimed):
+            try:
+                directory.rmdir()
+            except OSError as err:
+                _LOGGER.warning("Could not remove import claim directory '%s': %s", directory, err)
+
+
+def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
+    """Copy metadata when the destination share permits it."""
+    try:
+        os.fchmod(fd, stat.S_IMODE(source.st_mode) & 0o777)
+    except OSError as err:
+        if err.errno not in _OPTIONAL_METADATA_ERRORS:
+            raise
+    try:
+        os.utime(fd, ns=(source.st_atime_ns, source.st_mtime_ns))
+    except OSError as err:
+        if err.errno not in _OPTIONAL_METADATA_ERRORS:
+            raise
+
+
 def _write_exclusive(
     path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, os.stat_result]
 ) -> os.stat_result:
     """Reserve a name without overwriting any entry, and write the validated bytes."""
-    with path.open("xb", buffering=0) as handle:
-        try:
-            if handle.write(data) != len(data):
-                raise OSError(f"Incomplete write: {path.name}")
-            if source_version is not None:
-                os.fchmod(handle.fileno(), stat.S_IMODE(source_version.st_mode) & 0o777)
-                os.utime(handle.fileno(), ns=(source_version.st_atime_ns, source_version.st_mtime_ns))
-        finally:
-            created[path] = os.fstat(handle.fileno())
+    try:
+        with path.open("xb", buffering=0) as handle:
+            try:
+                if handle.write(data) != len(data):
+                    raise OSError(f"Incomplete write: {path.name}")
+                if source_version is not None:
+                    _copy_import_metadata(handle.fileno(), source_version)
+            finally:
+                created[path] = os.fstat(handle.fileno())
+    finally:
+        if (written := created.get(path)) is not None:
+            try:
+                closed = path.lstat()
+            except OSError:
+                pass  # The caller's identity check or rollback will handle it.
+            else:
+                if same_file_version(written, closed, ignore_ctime=True):
+                    created[path] = closed
     return created[path]
 
 
@@ -222,8 +294,7 @@ def _rollback_import_files(hass, created: dict[Path, os.stat_result]) -> None:
     """Remove only our own outputs, image first so a surviving image keeps its tags."""
     for path, version in reversed(created.items()):
         try:
-            _require_current_file(hass, path, version)
-            path.unlink()
+            _remove_import_file(hass, path, version)
         except FileNotFoundError:
             continue
         except _ImportFileChangedError as err:
@@ -281,12 +352,13 @@ def _move_import_pair(
     try:
         _require_current_file(hass, dest, image_version)
         if tag_version is not None:
-            _require_current_file(hass, dest_tag, tag_version)
             if tag_file is None:
-                dest_tag.unlink()
+                _remove_import_file(hass, dest_tag, tag_version)
                 del created[dest_tag]
+            else:
+                _require_current_file(hass, dest_tag, tag_version)
         _check_import_pair(hass, source, image.version, tag_file)
-        source.unlink()
+        _remove_import_file(hass, source, image.version)
     except (OSError, UnsafeLocalPathError):
         _rollback_import_files(hass, created)
         raise
@@ -294,8 +366,7 @@ def _move_import_pair(
     if tag_file is not None:
         assert tag_version is not None
         try:
-            _require_current_file(hass, tag_file_path(source), tag_file.version)
-            tag_file_path(source).unlink()
+            _remove_import_file(hass, tag_file_path(source), tag_file.version)
         except (OSError, UnsafeLocalPathError) as err:
             # The library now has the whole pair; do not remove it if the old
             # tag file cannot be removed from the inbox.
@@ -474,6 +545,7 @@ class ContentCurator:
                     focus=focus,
                     specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                     ai_succeeded=analyzer is not None,
+                    insert_only=True,
                 )
                 processed_count += 1
                 await self.hass.async_add_executor_job(
@@ -557,13 +629,24 @@ class ContentCurator:
             }
         self._issue(ISSUE_LIBRARY_UNREADABLE, None)
 
+        try:
+            db_paths = dict.fromkeys(await self.api.async_get_local_art_paths())
+        except Exception as err:
+            _LOGGER.error("Sync Library: Could not read registered image paths: %s", err)
+            return {
+                "added": 0,
+                "skipped": 0,
+                "stale_removed": 0,
+                "duplicates_removed": 0,
+                "error": "Could not read registered image paths. Nothing was changed.",
+            }
+
         # ── Phase 1: Remove duplicates ──────────────────────────────────
         dupes_removed = await self.api.async_remove_duplicate_local_art()
         if dupes_removed > 0:
             _LOGGER.info("Sync Library: Removed %d duplicate DB entries.", dupes_removed)
 
         # ── Phase 2: Remove stale entries (in DB but not on disk) ───────
-        db_paths = await self.api.async_get_local_art_paths()
         stale_count = 0
 
         def _check_stale():
@@ -602,12 +685,11 @@ class ContentCurator:
             removed = await self.api.async_remove_local_art_by_path(path)
             if removed:
                 stale_count += 1
+                del db_paths[path]
                 _LOGGER.info("Sync Library: Removed stale entry (file missing): %s", os.path.basename(path))
 
         if stale_count > 0:
             _LOGGER.info("Sync Library: Cleaned up %d stale DB entries.", stale_count)
-            # Refresh db_paths after cleanup
-            db_paths = await self.api.async_get_local_art_paths()
 
         # ── Phase 3: Add untracked files (on disk but not in DB) ────────
         analyzer, api_key, analyzer_err = self._build_analyzer()
@@ -706,6 +788,7 @@ class ContentCurator:
                         focus=result.get("focus"),
                         specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                         ai_succeeded=analyzer is not None,
+                        insert_only=True,
                     )
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)

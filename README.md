@@ -268,6 +268,8 @@ but the metadata save fails, run **Sync Library** to recover the pair.
 For registered images, **Sync Library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
+If a file changes during import, run the action again when the pair is ready.
+A warning gives the recovery path if a replacement cannot return to its original name.
 
 ### Tag local imports later
 

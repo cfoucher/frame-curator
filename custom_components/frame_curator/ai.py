@@ -240,7 +240,13 @@ def _parse_analysis(text: str) -> tuple[list[str], str, Any]:
         raise ValueError("Invalid description")
 
     tags = normalize_analysis_tags(tags_source)
-    return tags, description.strip(), parsed.get("focus")
+    return tags, _require_utf8(description.strip()), parsed.get("focus")
+
+
+def _require_utf8(value: str) -> str:
+    """Reject lone surrogates that JSON escapes can introduce."""
+    value.encode("utf-8")
+    return value
 
 
 def normalize_analysis_tags(tags_source: list) -> list[str]:
@@ -252,7 +258,7 @@ def normalize_analysis_tags(tags_source: list) -> list[str]:
         tag = " ".join(raw_tag.split()).lower()
         if not 1 <= len(tag) <= 80 or "," in tag:
             raise ValueError("Invalid tag")
-        tags[tag] = None
+        tags[_require_utf8(tag)] = None
     return list(tags)
 
 

@@ -2408,11 +2408,13 @@ class SamsungFrameClient:
         *,
         specified_tags: str = "",
         ai_succeeded: bool | None = None,
+        insert_only: bool = False,
     ):
         """Add local art, with ``tags`` from the AI and separate specified tags.
 
         Legacy callers can omit ``ai_succeeded`` to infer success from their
-        tags or description. Imports explicitly report whether analysis ran.
+        tags or description. Imports explicitly report whether analysis ran
+        and reject a conflict with an existing row.
         """
         await self._ensure_db()
 
@@ -2426,13 +2428,16 @@ class SamsungFrameClient:
             specified = ",".join(dict.fromkeys(
                 tag for part in specified_tags.split(",") if (tag := normalize_tag(part))
             ))
+            insert = "INSERT" if insert_only else "INSERT OR REPLACE"
+            on_conflict = "ON CONFLICT DO NOTHING" if insert_only else ""
             with self._get_db(write=True) as conn:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO local_art
+                cursor = conn.execute(
+                    f"""
+                    {insert} INTO local_art
                     (file_path, tags, specified_tags, ai_tags, ai_tagged_at,
                      description, processed_at, width, height, file_size, focus)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    {on_conflict}
                     """,
                     (
                         file_path,
@@ -2448,6 +2453,8 @@ class SamsungFrameClient:
                         crop_mod.dump_focus(focus),
                     ),
                 )
+                if insert_only and not cursor.rowcount:
+                    raise FileExistsError("A library entry with this path or name already exists")
         await self._db_write_job(_add)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
@@ -2500,16 +2507,13 @@ class SamsungFrameClient:
         return await self._db_write_job(_update)
 
     async def async_get_local_art_paths(self) -> list[str]:
-        """Return a list of all file paths currently in the local_art database."""
+        """Return registered paths, or raise if a complete read is unavailable."""
         await self._ensure_db()
         def _get():
-            try:
-                with self._get_db() as conn:
-                    rows = conn.execute("SELECT file_path FROM local_art").fetchall()
-                    return [row["file_path"] for row in rows]
-            except Exception:
-                return []
-        return await asyncio.to_thread(_get)
+            with self._get_db() as conn:
+                rows = conn.execute("SELECT file_path FROM local_art").fetchall()
+                return [row["file_path"] for row in rows]
+        return await self.hass.async_add_executor_job(_get)
 
     async def async_get_local_art_specified_tags(self, path: str) -> str | None:
         """Read only specified tags for an exact registered path, if it exists."""

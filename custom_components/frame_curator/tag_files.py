@@ -10,7 +10,13 @@ from pathlib import Path
 from homeassistant.core import HomeAssistant
 
 from .ai import _unique_keys, normalize_analysis_tags
-from .file_access import ensure_allowed_local_path, open_regular_local_file, same_file_version
+from .file_access import (
+    UnsafeLocalPathError,
+    ensure_allowed_local_path,
+    has_exact_entry_name,
+    open_regular_local_file,
+    same_file_version,
+)
 
 MAX_TAG_FILE_BYTES = 64 * 1024
 MAX_TAG_FILE_ENTRIES = 50
@@ -18,6 +24,10 @@ MAX_TAG_FILE_ENTRIES = 50
 
 class InvalidTagFile(ValueError):
     """The sidecar exists but cannot supply specified tags."""
+
+
+class TagFileChangedError(OSError):
+    """The sidecar changed during a read. Leave the pair for another attempt."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +45,7 @@ def tag_file_path(image: Path) -> Path:
 
 
 def read_tag_file(hass: HomeAssistant, image: Path) -> list[str] | None:
-    """Blocking: return normalized specified tags, None if absent, or raise."""
+    """Blocking: read normalized tags, return None if absent, or raise."""
     tag_file = read_tag_file_snapshot(hass, image)
     return tag_file.tags if tag_file is not None else None
 
@@ -51,16 +61,23 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
             if err.errno in {errno.ENOENT, errno.ENAMETOOLONG}:
                 return None
             raise
+        if not has_exact_entry_name(path):
+            return None
         if not stat.S_ISREG(version.st_mode) or version.st_size > MAX_TAG_FILE_BYTES:
             raise InvalidTagFile("Expected a regular file of at most 64 KiB")
-        with open_regular_local_file(path) as handle:
-            if not same_file_version(version, os.fstat(handle.fileno())):
-                raise InvalidTagFile("File changed before it could be read")
-            data = handle.read(MAX_TAG_FILE_BYTES + 1)
-            if len(data) > MAX_TAG_FILE_BYTES:
-                raise InvalidTagFile("File exceeds 64 KiB")
-            if ensure_allowed_local_path(hass, path) != path or not same_file_version(version, path.lstat()):
-                raise InvalidTagFile("File changed while it was read")
+        try:
+            with open_regular_local_file(path) as handle:
+                if not same_file_version(version, os.fstat(handle.fileno())):
+                    raise TagFileChangedError("Tag file changed before it could be read")
+                data = handle.read(MAX_TAG_FILE_BYTES + 1)
+        except TagFileChangedError:
+            raise
+        except (OSError, UnsafeLocalPathError):
+            _check_version(hass, path, version)
+            raise
+        _check_version(hass, path, version)
+        if len(data) > MAX_TAG_FILE_BYTES:
+            raise InvalidTagFile("File exceeds 64 KiB")
         parsed = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys)
         if not isinstance(parsed, dict) or set(parsed) != {"tags"}:
             raise InvalidTagFile("Expected an object with a single 'tags' field")
@@ -68,11 +85,18 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
         if not isinstance(raw_tags, list) or len(raw_tags) > MAX_TAG_FILE_ENTRIES:
             raise InvalidTagFile("Expected a list of at most 50 tags")
         tags = normalize_analysis_tags(raw_tags)
-        for tag in tags:
-            tag.encode("utf-8")  # JSON escapes can produce lone surrogates.
-    except InvalidTagFile:
+    except (InvalidTagFile, TagFileChangedError):
         raise
     except (OSError, RuntimeError, ValueError) as err:
         # Do not log the JSON or disclose a symlink target.
         raise InvalidTagFile("Unable to read a valid UTF-8 tag file") from err
     return TagFile(tags, data, version)
+
+
+def _check_version(hass: HomeAssistant, path: Path, version: os.stat_result) -> None:
+    try:
+        if ensure_allowed_local_path(hass, path) == path and same_file_version(version, path.lstat()) and has_exact_entry_name(path):
+            return
+    except (FileNotFoundError, UnsafeLocalPathError):
+        pass
+    raise TagFileChangedError("Tag file changed while it was read")

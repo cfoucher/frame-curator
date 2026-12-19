@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -119,6 +120,19 @@ async def test_guard_allows_small_delete(hass, tmp_path):
     removed = sorted(call.args[0] for call in api.async_remove_local_art_by_path.await_args_list)
     assert [Path(p).name for p in removed] == ["img000.jpg", "img001.jpg", "img002.jpg"]
     assert _issue(hass, "bulk_delete_blocked") is None
+
+
+async def test_path_query_failure_aborts_before_sync_writes(hass, tmp_path):
+    curator, api, _library = _setup(hass, tmp_path, rows=5, missing=1)
+    api.async_get_local_art_paths.side_effect = sqlite3.OperationalError("database unavailable")
+
+    result = await curator.async_sync_library(confirm_bulk_delete=True)
+
+    assert result["error"]
+    assert result["added"] == result["stale_removed"] == result["duplicates_removed"] == 0
+    api.async_remove_duplicate_local_art.assert_not_awaited()
+    api.async_remove_local_art_by_path.assert_not_awaited()
+    api.async_add_local_art.assert_not_awaited()
 
 
 async def test_sync_library_action_passes_confirm(hass):

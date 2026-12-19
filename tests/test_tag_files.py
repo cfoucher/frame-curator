@@ -7,6 +7,24 @@ from pathlib import Path
 import pytest
 
 
+def mock_case_insensitive_lookup(monkeypatch, requested, actual):
+    """Model case-folding lookup while the directory retains the real spelling."""
+    lstat, path_lstat, open_file, unlink = os.lstat, Path.lstat, os.open, os.unlink
+
+    def lookup(path):
+        if os.fspath(path) == str(requested):
+            try:
+                lstat(requested)
+            except FileNotFoundError:
+                return actual
+        return path
+
+    monkeypatch.setattr(os, "lstat", lambda path, *args, **kw: lstat(lookup(path), *args, **kw))
+    monkeypatch.setattr(Path, "lstat", lambda path: path_lstat(Path(lookup(path))))
+    monkeypatch.setattr(os, "open", lambda path, *args, **kw: open_file(lookup(path), *args, **kw))
+    monkeypatch.setattr(os, "unlink", lambda path, *args, **kw: unlink(lookup(path), *args, **kw))
+
+
 @pytest.fixture
 def pair(hass, tmp_path):
     root = tmp_path / "config"
@@ -117,3 +135,33 @@ def test_unreadable_file_is_invalid(hass, pair, monkeypatch):
     monkeypatch.setattr(os, "open", deny_file)
     with pytest.raises(InvalidTagFile):
         read_tag_file(hass, image)
+
+
+def test_casefolded_lookup_does_not_accept_wrong_case(hass, pair, monkeypatch):
+    from custom_components.frame_curator.tag_files import read_tag_file
+
+    image, tags = pair
+    wrong_case = tags.with_suffix(".JSON")
+    wrong_case.write_bytes(b'{"tags":["nature"]}')
+    mock_case_insensitive_lookup(monkeypatch, tags, wrong_case)
+    assert read_tag_file(hass, image) is None
+
+
+def test_replacement_during_read_is_retryable(hass, pair, monkeypatch):
+    from custom_components.frame_curator import tag_files
+
+    image, tags = pair
+    tags.write_bytes(b'{"tags":["nature"]}')
+    replacement = tags.with_suffix(".new")
+    replacement.write_bytes(b'{"tags":["winter"]}')
+    open_file = tag_files.open_regular_local_file
+
+    def open_and_replace(path):
+        handle = open_file(path)
+        replacement.replace(tags)
+        return handle
+
+    monkeypatch.setattr(tag_files, "open_regular_local_file", open_and_replace)
+    with pytest.raises(OSError, match="changed"):
+        tag_files.read_tag_file(hass, image)
+    assert tags.read_bytes() == b'{"tags":["winter"]}'

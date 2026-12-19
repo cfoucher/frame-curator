@@ -501,6 +501,8 @@ async def test_defaults_request_native_schema(provider, response, model):
     '{"tags":[],"description":"Artwork"}',
     '{"tags":[""],"description":"Artwork"}',
     '{"tags":["blue, red"],"description":"Artwork"}',
+    '{"tags":["blue","\\ud800"],"description":"Artwork"}',
+    '{"tags":["blue"],"description":"Trees \\udfff"}',
     '{"tags":["blue"],"description":"Artwork","extra":true}',
     '{"tags":["blue"],"tags":["red"],"description":"Artwork"}',
     '{"tags":["blue"],"description":"Artwork"',
@@ -518,6 +520,26 @@ def test_short_tag_lists_are_normalized_without_filler():
     assert _normalized_analysis(json.dumps({"tags": [" Blue ", "blue", "abstract"], "description": " An artwork. "})) == (
         ["blue", "abstract"], "An artwork.",
     )
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai", "anthropic"])
+@pytest.mark.parametrize("field", ["tags", "description"])
+async def test_provider_treats_lone_surrogates_as_failed_analysis(provider, field):
+    analysis = {"tags": ["nature"], "description": "Trees"}
+    analysis[field] = ["nature", "\ud800"] if field == "tags" else "Trees \udfff"
+    text = json.dumps(analysis)
+    responses = {
+        "gemini": {"candidates": [{"content": {"parts": [{"text": text}]}}]},
+        "openai": {"choices": [{"message": {"content": text}}]},
+        "anthropic": {"content": [{"type": "text", "text": text}]},
+    }
+    response = _FakeGeminiResponse()
+    response.json = AsyncMock(return_value=responses[provider])
+    analyzer, _ = create_analyzer(provider, session=_FakeSession(response))
+
+    result = await analyzer.analyze_image(_png_bytes(), "Describe", api_key="key")
+    assert result["error"] == "AI provider returned no usable tags"
+    assert {"tags", "description"}.isdisjoint(result)
 
 
 @pytest.mark.parametrize("provider", ["gemini", "openai", "anthropic"])
