@@ -223,6 +223,8 @@ def _discard_worker_result(worker: asyncio.Task) -> None:
 # than a substring, so an unrelated name that merely contains "timeout" cannot
 # be mistaken for one.
 _TIMEOUT_TYPE_SUFFIXES = ("TimeoutError", "TimeoutException")
+# Keep selection's transport errors aligned with frame_runtime._tv_gone.
+_TRANSPORT_TYPE_NAMES = frozenset({"WebSocketException", "ConnectionFailure"})
 
 
 def _is_timeout(err: BaseException | None) -> bool:
@@ -368,6 +370,13 @@ class SamsungFrameClient:
     def upload_cooldown_remaining(self) -> float:
         """Seconds until the next upload probe is allowed."""
         return max(0.0, self._upload_paused_until - monotonic())
+
+    def _check_upload_breaker(self) -> None:
+        remaining = self.upload_cooldown_remaining
+        if remaining:
+            raise UploadCircuitOpen(
+                f"uploads paused after repeated timeouts ({remaining:.0f} s left)"
+            )
 
     def _record_upload_timeout(self) -> float:
         """Count one timeout; return the new pause length in seconds (0 = closed)."""
@@ -1306,8 +1315,8 @@ class SamsungFrameClient:
     async def async_select_content(self, content_id: str, matte: str = "none", *, on_selected=None) -> bool:
         """Show an image that is already on the TV; False when it is not there.
 
-        Raises ``OSError`` (timeouts, refused connections) when the TV cannot
-        be reached, so callers can stop instead of trying further items.
+        Propagates transport errors when the TV cannot be reached, so callers
+        can stop instead of trying further items.
         ``on_selected`` receives the acknowledged ID before upload tracking.
         """
         try:
@@ -1315,9 +1324,11 @@ class SamsungFrameClient:
                 selected = await self._async_select_image_id(
                     [content_id], matte=matte, require_available=True
                 )
-        except OSError:
-            raise
         except Exception as err:  # noqa: BLE001
+            if isinstance(err, OSError) or any(
+                base.__name__ in _TRANSPORT_TYPE_NAMES for base in type(err).__mro__
+            ):
+                raise
             _LOGGER.debug("Select %s failed on %s: %r", content_id, self._host, err)
             return False
         if not selected:
@@ -2164,11 +2175,7 @@ class SamsungFrameClient:
         the TV keeps showing what it shows now. ``on_selected`` runs only for
         an acknowledged selection, before tracking that upload.
         """
-        if self.uploads_paused:
-            remaining = self.upload_cooldown_remaining
-            raise UploadCircuitOpen(
-                f"uploads paused after repeated timeouts ({remaining:.0f} s left)"
-            )
+        self._check_upload_breaker()
         if source_file:
             source_file = await asyncio.to_thread(
                 _canonical_source_identity,
@@ -2243,6 +2250,7 @@ class SamsungFrameClient:
 
         if source_file and self._db_path:
             async with self._art_lock:
+                self._check_upload_breaker()
                 existing_content_id = await _reuse_existing_upload()
             if existing_content_id:
                 return existing_content_id
@@ -2258,7 +2266,7 @@ class SamsungFrameClient:
         # Optional preflight removed to reduce chatter; rely on upload errors for feedback
 
         try:
-            from samsungtvws import SamsungTVWS  # type: ignore
+            from samsungtvws import SamsungTVWS  # type: ignore  # noqa: F401
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("samsungtvws import failed, cannot upload image: %s", err)
             return
@@ -2307,7 +2315,24 @@ class SamsungFrameClient:
             finally:
                 self._close_art_connection(tv, art_client)
 
+        def _prime():
+            tv = self._make_tv(timeout=ART_OPERATION_TIMEOUT_SECONDS)
+            art = None
+            try:
+                art = self._make_art(tv)
+                try:
+                    art.supported()
+                except Exception:
+                    pass
+                try:
+                    art.get_artmode()
+                except Exception:
+                    pass
+            finally:
+                self._close_art_connection(tv, art)
+
         async with self._art_lock:
+            self._check_upload_breaker()
             # Another caller may have uploaded this source while preprocessing.
             existing_content_id = await _reuse_existing_upload()
             if existing_content_id:
@@ -2317,120 +2342,93 @@ class SamsungFrameClient:
             backoff_seconds = [0.75, 1.5, 2.5, 4.0]
             for attempt in range(1, 5 + 1):
                 try:
-                    # Prime art channel just before attempt
-                    try:
-                        from samsungtvws import SamsungTVWS  # type: ignore  # noqa: F401
-                        def _prime():
-                            tvp = self._make_tv(
-                                timeout=ART_OPERATION_TIMEOUT_SECONDS
-                            )
-                            art_client = None
-                            try:
-                                art_client = self._make_art(tvp)
-                                try:
-                                    art_client.supported()
-                                except Exception:
-                                    pass
-                                try:
-                                    art_client.get_artmode()
-                                except Exception:
-                                    pass
-                            finally:
-                                self._close_art_connection(tvp, art_client)
-                        await self._async_run_blocking_contained(
-                            _prime,
-                            ART_OPERATION_TIMEOUT_SECONDS,
-                        )
-                        await asyncio.sleep(0.3)
-                    except TvOperationAborted:
-                        raise
-                    except Exception:
-                        pass
+                    await self._async_run_blocking_contained(
+                        _prime, ART_OPERATION_TIMEOUT_SECONDS
+                    )
+                    await asyncio.sleep(0.3)
+                except TvOperationAborted:
+                    raise
+                except Exception:
+                    pass
 
+                try:
                     res = await self._async_run_blocking_contained(
                         _upload_once,
                         120,
                     )
-                    if res:
-                        self._reset_upload_breaker()
-                    _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
-                    if res and not select:
-                        await self.async_track_art(
-                            res,
-                            tags=tags,
-                            source_file=source_file,
-                            crop_fp=crop_fp,
-                        )
-                        return str(res)
-                    if res:
-                        try:
-                            uploaded_content_id = str(res)
-                            await self._async_run_blocking_contained(
-                                lambda content_id=uploaded_content_id: _select_once(content_id),
-                                30,
-                            )
-                        except TvOperationAborted:
-                            raise
-                        except TimeoutError:
-                            _LOGGER.warning(
-                                "Upload selection timed out on host=%s for content_id=%s; "
-                                "not repeating the completed upload",
-                                self._host,
-                                res,
-                            )
-                        except Exception as err:  # noqa: BLE001
-                            _LOGGER.warning(
-                                "Upload selection failed on host=%s for content_id=%s: %r; "
-                                "not repeating the completed upload",
-                                self._host,
-                                res,
-                                err,
-                            )
-                        else:
-                            if on_selected is not None:
-                                await on_selected(uploaded_content_id)
-                        finally:
-                            await self.async_track_art(
-                                res, tags=tags, source_file=source_file, crop_fp=crop_fp
-                            )
-                        self._fire_art_changed(res)
-                    try:
-                        # Confirm selection by logging current content id
-                        diag_ok = await self._async_art_diagnostics_locked(
-                            max_ids=1
-                        )
-                        _LOGGER.debug("Upload post-check on %s: current=%s", self._host, diag_ok.get("current"))
-                    except TvOperationAborted:
-                        raise
-                    except Exception:
-                        pass
-                    if res:
-                        return str(res)
-                    break
                 except TvOperationAborted:
                     raise
-                except TimeoutError as err:
-                    # asyncio.to_thread cannot cancel the synchronous upload.
-                    # Retrying could therefore create a duplicate if the TV
-                    # accepted the first request before the local timeout.
-                    delay = self._record_upload_timeout()
-                    _LOGGER.warning(
-                        "Upload timed out on host=%s (attempt %s); outcome unknown, "
-                        "not retrying to avoid a duplicate%s",
-                        self._host,
-                        attempt,
-                        f"; uploads paused for {delay:.0f} s" if delay else "",
-                    )
-                    raise UploadTimeoutError(str(err)) from err
-                except Exception as exc:  # noqa: BLE001
-                    # Detect samsungtvws ConnectionFailure without importing globally
-                    exc_name = type(exc).__name__
-                    if exc_name == "ConnectionFailure" and attempt < 5:
+                except Exception as err:  # noqa: BLE001
+                    if self._art_lock.stale():
+                        raise TvOperationAborted("Upload was aborted by a connection reset") from err
+                    connection_failure = type(err).__name__ == "ConnectionFailure"
+                    # samsungtvws wraps websocket receive timeouts in ConnectionFailure.
+                    if _is_timeout(err) or (connection_failure and _is_timeout(err.__cause__)):
+                        # The TV may have accepted the bytes before the timeout.
+                        delay = self._record_upload_timeout()
+                        _LOGGER.warning(
+                            "Upload timed out on host=%s (attempt %s); outcome unknown, "
+                            "not retrying to avoid a duplicate%s",
+                            self._host,
+                            attempt,
+                            f"; uploads paused for {delay:.0f} s" if delay else "",
+                        )
+                        raise UploadTimeoutError(str(err)) from err
+                    if connection_failure and attempt < 5:
                         _LOGGER.debug("Upload ConnectionFailure on %s, retrying (attempt %s)", self._host, attempt)
-                        await asyncio.sleep(backoff_seconds[min(attempt - 1, len(backoff_seconds) - 1)])
+                        await asyncio.sleep(backoff_seconds[attempt - 1])
                         continue
                     raise
-        return None
+                break
+
+            if res:
+                self._reset_upload_breaker()
+            _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
+            if res and not select:
+                await self.async_track_art(
+                    res, tags=tags, source_file=source_file, crop_fp=crop_fp
+                )
+                return str(res)
+            if res:
+                uploaded_content_id = str(res)
+                try:
+                    await self._async_run_blocking_contained(
+                        lambda: _select_once(uploaded_content_id), 30
+                    )
+                except TvOperationAborted:
+                    raise
+                except TimeoutError:
+                    _LOGGER.warning(
+                        "Upload selection timed out on host=%s for content_id=%s; "
+                        "not repeating the completed upload",
+                        self._host,
+                        res,
+                    )
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "Upload selection failed on host=%s for content_id=%s: %r; "
+                        "not repeating the completed upload",
+                        self._host,
+                        res,
+                        err,
+                    )
+                else:
+                    if on_selected is not None:
+                        await on_selected(uploaded_content_id)
+                finally:
+                    await self.async_track_art(
+                        res, tags=tags, source_file=source_file, crop_fp=crop_fp
+                    )
+                self._fire_art_changed(res)
+            try:
+                # Confirm selection by logging current content id
+                diag_ok = await self._async_art_diagnostics_locked(max_ids=1)
+                _LOGGER.debug("Upload post-check on %s: current=%s", self._host, diag_ok.get("current"))
+            except TvOperationAborted:
+                raise
+            except Exception:
+                pass
+            return str(res) if res else None
 
     async def async_art_diagnostics(self, max_ids: int = 10) -> dict:
         """Collect Art Mode diagnostics via samsungtvws.
