@@ -36,6 +36,14 @@ Read `AGENTS.md`, `ARCHITECTURE.md`, and `CONTEXT.md` before deciding. Map each
 upstream path to Frame Curator's renamed `frame_curator` domain, shared
 libraries, and per-frame playlists as applicable.
 
+Before classifying any commit, scan `git log --format='%H%n%B' origin/main`
+for `Upstream: ...@<full sha>` trailers that match the range. For each match,
+compare the merged port's patch with the current code on `origin/main`.
+If the change is still present, record **already covered** and cite the merged
+commit as the reason. If the change is gone, classify the upstream commit
+normally. In the reason, cite the earlier port and say it was reverted or
+otherwise removed.
+
 List open PRs with the shell's read-only token:
 
 ```sh
@@ -63,21 +71,23 @@ with a matching SHA fails these checks, or multiple branches match. If one
 matches, use Pullfrog's git tool for `git switch -c <branch> <tip>`.
 
 On either reused branch, inspect the branch-only commit messages. For each
-matching full SHA, compare the prior port's patch with the branch's current
-diff against `origin/main` (`git diff origin/main...HEAD`) and the current code.
+matching full SHA that `origin/main` does not already cover, compare the prior
+port's patch with the branch's current diff against `origin/main`
+(`git diff origin/main...HEAD`) and the current code.
 Confirm the port is still present before recording **port** with the reason
 that a prior attempt applied it. Do not port it again or duplicate its changelog
 entry.
 
-If a trailer claims a port that the current diff and code do not confirm, stop
-before editing or publishing. Use Pullfrog's `create_issue_comment` to report
-the trailer and what is missing on the tracking issue. Ask the maintainer to
+If this reuse check cannot confirm a port claimed by a trailer, stop before
+editing or publishing. Use Pullfrog's `create_issue_comment` to report the
+trailer and what is missing on the tracking issue. Ask the maintainer to
 resolve the mismatch. Do not include a marker or the `## Upstream sync result`
 heading. Leave the marker unchanged.
 
 ## 3. Decide for each commit
 
-Give every commit one decision and a one-line reason, oldest first:
+Give every commit one decision and a one-line reason, oldest first. Keep the
+decisions from section 2. Use these criteria for the remaining commits:
 
 - **port**: a bug fix, security fix, or improvement for a code path Frame
   Curator still uses.
