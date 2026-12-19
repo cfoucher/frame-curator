@@ -196,6 +196,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applyOk = "";
     this._detached = false;
     this._refreshTimer = null;
+    this._refreshKind = null;
     this._refreshDelay = 1500;
     this._status = "";
     this._loading = false;
@@ -361,7 +362,7 @@ class FrameCuratorCard extends HTMLElement {
         return [s.state, a.last_run, a.items].join("|");
       },
     };
-    let changed = false;
+    let refreshKind = null;
     for (const [key, signature] of Object.entries(signatures)) {
       const id = this._entities[key];
       const state = id ? hass.states[id] : null;
@@ -371,16 +372,24 @@ class FrameCuratorCard extends HTMLElement {
         this._watched[key] = value;
       } else if (this._watched[key] !== value) {
         this._watched[key] = value;
-        changed = true;
+        if (!refreshKind || key === "library_sync") refreshKind = key;
       }
     }
-    if (changed) this._scheduleRefresh();
+    if (refreshKind) this._scheduleRefresh(refreshKind);
   }
 
-  _scheduleRefresh() {
+  _scheduleRefresh(kind = "index") {
+    // A playlist tick can reset the timer without losing another reason to load.
+    if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
+      this._refreshKind = kind;
+    }
     clearTimeout(this._refreshTimer);
     this._refreshTimer = setTimeout(() => {
-      this._refreshTimer = null;
+      if (!this._detached && this._loading && this._refreshKind === "playlist") {
+        this._scheduleRefresh("playlist");
+        return;
+      }
+      this._cancelScheduledRefresh();
       if (!this._detached) this._load();
     }, this._refreshDelay);
   }
@@ -388,6 +397,7 @@ class FrameCuratorCard extends HTMLElement {
   _cancelScheduledRefresh() {
     clearTimeout(this._refreshTimer);
     this._refreshTimer = null;
+    this._refreshKind = null;
   }
 
   // The status line is written in place (2.1.0): a flash must not rebuild a
@@ -3638,13 +3648,13 @@ class FrameCuratorCard extends HTMLElement {
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
     let needIndex = !this._index;
-    // A refresh can add or remove tags. Run any queued refresh now and join
-    // any active load without adding a second request for the same refresh.
-    while (needIndex || (gallery && (this._loading || this._refreshTimer !== null))) {
-      const queuedRefresh = gallery && this._refreshTimer !== null;
-      if (queuedRefresh) this._cancelScheduledRefresh();
+    // A library sync can add or remove tags. Let playlist updates keep their
+    // debounce, so frequent cache counts cannot prolong the gallery open.
+    while (needIndex || (gallery && (this._loading || this._refreshKind === "library_sync"))) {
+      const queuedLibraryRefresh = gallery && this._refreshKind === "library_sync";
+      if (queuedLibraryRefresh) this._cancelScheduledRefresh();
       try {
-        await (this._loading && !queuedRefresh ? this._loadPromise : this._load());
+        await (this._loading && !queuedLibraryRefresh ? this._loadPromise : this._load());
       } catch (err) {
         /* reported by the card */
       }

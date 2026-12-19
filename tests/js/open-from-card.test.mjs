@@ -495,7 +495,7 @@ function refreshClock() {
       },
     },
     runTimers() {
-      for (const [timer, callback] of scheduled) {
+      for (const [timer, callback] of [...scheduled]) {
         scheduled.delete(timer);
         callback();
       }
@@ -503,9 +503,23 @@ function refreshClock() {
   };
 }
 
+const PLAYLIST_SENSOR = "sensor.living_room_frame_playlist";
+
+function addPlaylistSensor(hass) {
+  hass.states[PLAYLIST_SENSOR] = {
+    entity_id: PLAYLIST_SENSOR, state: "3", attributes: { cached_count: 0 },
+  };
+}
+
+function updateCachedCount(c, hass) {
+  hass.states[PLAYLIST_SENSOR].attributes.cached_count += 1;
+  c.hass = hass;
+}
+
 for (const timing of ["before an idle tap", "before a tap during a load", "after a tap during a load"]) {
   test(`a gallery uses the refresh queued ${timing}`, async () => {
     const hass = hassFor();
+    addPlaylistSensor(hass);
     const clock = refreshClock();
     const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
     const before = hass.calls.ws.length;
@@ -528,6 +542,7 @@ for (const timing of ["before an idle tap", "before a tap during a load", "after
     const sync = hass.states[librarySyncRegistry().entityId];
     sync.attributes.items += 1;
     c.hass = hass;
+    updateCachedCount(c, hass); // a playlist update must keep the queued library refresh
     if (timing !== "after a tap during a load") win.fire(gallery("new-tag"));
     loading?.release(oldIndex);
     await flush();
@@ -538,5 +553,41 @@ for (const timing of ["before an idle tap", "before a tap during a load", "after
     await flush();
     const indexCalls = hass.calls.ws.slice(before).filter(({ type }) => type === "frame_curator/index");
     assert.equal(indexCalls.length, loading ? 2 : 1, "each active or queued refresh fetches exactly once");
+  });
+}
+
+for (const debounce of ["pending", "elapsed"]) {
+  test(`a gallery opens after one index reply with playlist debounce ${debounce}`, async () => {
+    const hass = hassFor();
+    addPlaylistSensor(hass);
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    const before = hass.calls.ws.length;
+    const callWS = hass.callWS;
+    let updatesLeft = 6;
+    hass.callWS = async (message) => {
+      const reply = await callWS(message);
+      if (message.type === "frame_curator/index" && updatesLeft > 0) {
+        updatesLeft -= 1;
+        updateCachedCount(c, hass);
+        if (debounce === "elapsed") clock.runTimers();
+      }
+      return reply;
+    };
+    const indexCalls = () => hass.calls.ws.slice(before).filter(({ type }) => type === "frame_curator/index").length;
+
+    const load = c._load();
+    win.fire(gallery("collection-name"));
+    await load;
+    await flush();
+
+    assert.equal(indexCalls(), 1, "playlist count updates do not delay the gallery with more fetches");
+    assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+
+    for (let i = 0; i < 5; i += 1) updateCachedCount(c, hass);
+    updatesLeft = 0;
+    clock.runTimers();
+    await flush();
+    assert.equal(indexCalls(), 2, "the background refresh still runs once after debounce");
   });
 }
