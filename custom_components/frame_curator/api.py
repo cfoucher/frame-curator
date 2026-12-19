@@ -9,9 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import socket as _socket
 from contextlib import contextmanager
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import HomeAssistantError
@@ -61,6 +62,10 @@ ART_OPERATION_TIMEOUT_SECONDS = 15
 # (and the Art lock) waits for the thread to return before abandoning it. An
 # operation therefore holds the lock at most its timeout plus this.
 ABORT_DRAIN_SECONDS = ART_OPERATION_TIMEOUT_SECONDS
+# Upload fault mitigations: write D2D bytes in bounded chunks and give the
+# write side a brief graceful close before tearing the socket down.
+UPLOAD_CHUNK_BYTES = 64 * 1024
+UPLOAD_CLOSE_GRACE_SECONDS = 0.05
 ART_PREVIEW_CACHE_SECONDS = 5
 ART_LIBRARY_SCHEMA_VERSION = 1
 
@@ -117,6 +122,54 @@ class DeviceUnavailableError(ConnectionError):
 
 class TvOperationAborted(TimeoutError):
     """A TV operation was stopped by a connection reset or an unload."""
+
+
+class _ChunkedSocket:
+    """Socket proxy used for uploads: bounded writes and a graceful half-close."""
+
+    def __init__(
+        self,
+        sock,
+        *,
+        chunk_size: int = UPLOAD_CHUNK_BYTES,
+        close_grace: float = UPLOAD_CLOSE_GRACE_SECONDS,
+    ) -> None:
+        self._sock = sock
+        self._chunk_size = max(1, int(chunk_size))
+        self._close_grace = max(0.0, float(close_grace))
+        self._closed = False
+
+    def sendall(self, data, *args, **kwargs) -> None:
+        view = memoryview(data)
+        for start in range(0, len(view), self._chunk_size):
+            self._sock.sendall(view[start : start + self._chunk_size], *args, **kwargs)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._sock.shutdown(_socket.SHUT_WR)
+        except OSError:
+            pass
+        if self._close_grace:
+            sleep(self._close_grace)
+        self._sock.close()
+
+    def __getattr__(self, name: str):
+        return getattr(self._sock, name)
+
+
+def _wrap_upload_socket(art) -> None:
+    """Make the art client's upload D2D sockets write in chunks."""
+    open_d2d = getattr(art, "_open_d2d_socket", None)
+    if not callable(open_d2d):
+        return
+
+    def _open_chunked(conn_info, _open=open_d2d):
+        return _ChunkedSocket(_open(conn_info))
+
+    art._open_d2d_socket = _open_chunked
 
 
 # The card shows this text as is (2.1.0).
@@ -2174,6 +2227,7 @@ class SamsungFrameClient:
                 _LOGGER.debug("Upload: starting art.upload on %s (matte=%s)", self._host, matte)
                 # Pass matte to upload so it applies immediately if supported
                 art_client = self._make_art(tv)
+                _wrap_upload_socket(art_client)
                 remote_filename = art_client.upload(processed, file_type="JPEG", matte=matte)
                 _LOGGER.debug("Upload: art.upload returned filename=%s on %s", remote_filename, self._host)
                 return remote_filename
