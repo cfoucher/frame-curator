@@ -345,5 +345,12 @@ def render(image, placement: Placement):
 
 def to_jpeg(image) -> bytes:
     out = io.BytesIO()
-    image.save(out, format="JPEG", quality=85, optimize=True, progressive=True)
+    image.save(
+        out,
+        format="JPEG",
+        quality=92,
+        optimize=True,
+        progressive=False,
+        subsampling=2,
+    )
     return out.getvalue()

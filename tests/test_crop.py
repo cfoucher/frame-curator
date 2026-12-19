@@ -267,6 +267,17 @@ def test_jpeg_bytes_round_trip():
         assert im.format == "JPEG" and im.size == (3840, 2160)
 
 
+def test_to_jpeg_is_baseline_420():
+    data = crop.to_jpeg(_image(64, 36))
+    assert b"\xff\xc0" in data, "expected baseline SOF0 marker"
+    assert b"\xff\xc2" not in data, "progressive SOF2 marker must not be present"
+    idx = data.index(b"\xff\xc0")
+    n_components = data[idx + 9]
+    assert n_components == 3
+    sampling = [data[idx + 10 + 3 * i + 1] for i in range(n_components)]
+    assert sampling == [0x22, 0x11, 0x11], "expected 4:2:0 sampling factors"
+
+
 # -- keep_whole (2.0.4, live sample decision 2026-12-03) -------------------------
 
 FULL = [0.0, 0.0, 1.0, 1.0]
