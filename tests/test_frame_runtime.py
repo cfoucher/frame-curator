@@ -1953,20 +1953,30 @@ async def test_legacy_rows_are_stamped_so_a_later_mode_switch_marks_them_stale(
     assert stored() == smart_fp, "a stale row is not restamped"
 
 
-async def test_upload_timeout_falls_back_to_next_uploaded_art(hass, frame, tv, library):
-    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
-    _cache(library, "b.jpg", b"B")
-    _mark_uploaded(frame, "c.jpg", "MY_C")
-    tv.async_upload_image.side_effect = UploadTimeoutError("upload hung")
+@pytest.mark.parametrize("error", [UploadTimeoutError, UploadCircuitOpen])
+@pytest.mark.parametrize("failed_name", ["b.jpg", "c.jpg"])
+async def test_upload_failure_switches_walk_to_resident_art(
+    frame, tv, library, error, failed_name
+):
+    await _set_playlist(frame, _SIX, 0)
+    frame.set_windows(WindowConfig(tv=2, ha=0, back=0))
+    if failed_name == "b.jpg":
+        _cache(library, "b.jpg", b"B")
+    _cache(library, "c.jpg", b"C")
+    _cache(library, "d.jpg", b"D")
+    _mark_uploaded(frame, "d.jpg", "MY_D")
+    _mark_uploaded(frame, "f.jpg", "MY_F")
+    tv.async_upload_image.side_effect = error("uploads unavailable")
+    tv.async_select_content.side_effect = lambda cid, matte: cid == "MY_F"
     frame.fill_and_trim = AsyncMock()
 
     assert await frame.tick() == TICK_DONE
-    await hass.async_block_till_done()
 
-    tv.async_upload_image.assert_awaited_once()
-    tv.async_select_content.assert_awaited_once_with("MY_C", "none")
-    assert frame.playlist().cursor == 2
-    assert _shown(frame) == ["c.jpg"]
+    expected = b"B" if failed_name == "b.jpg" else b"C"
+    assert [call.args[0] for call in tv.async_upload_image.await_args_list] == [expected]
+    assert [call.args[0] for call in tv.async_select_content.await_args_list] == ["MY_D", "MY_F"]
+    assert frame.playlist().cursor == 5
+    assert _shown(frame) == ["f.jpg"]
 
 
 async def test_paused_tick_scans_whole_playlist_for_uploaded_art(hass, frame, tv, library):
@@ -1986,16 +1996,84 @@ async def test_paused_tick_scans_whole_playlist_for_uploaded_art(hass, frame, tv
     assert _shown(frame) == ["e.jpg"]
 
 
-async def test_paused_fill_skips_uploads(hass, frame, tv, library):
-    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)
-    frame.set_windows(WindowConfig(tv=2, ha=0, back=0))
-    _mark_uploaded(frame, "a.jpg", "MY_A")
+async def test_walk_stays_resident_after_pause_ends(frame, tv, library):
+    await _set_playlist(frame, _SIX, 0)
+    frame.set_windows(WindowConfig(tv=1, ha=0, back=0))
+    _mark_uploaded(frame, "b.jpg", "MY_B")
+    _mark_uploaded(frame, "f.jpg", "MY_F")
     _cache(library, "b.jpg", b"B")
+    _cache(library, "c.jpg", b"C")
     tv.uploads_paused = True
+    frame.fill_and_trim = AsyncMock()
 
-    await frame.fill_and_trim()
+    def select(content_id, matte):
+        tv.uploads_paused = False
+        return content_id == "MY_F"
+
+    tv.async_select_content.side_effect = select
+
+    assert await frame.tick() == TICK_DONE
 
     tv.async_upload_image.assert_not_awaited()
+    assert [call.args[0] for call in tv.async_select_content.await_args_list] == ["MY_B", "MY_F"]
+    assert _shown(frame) == ["f.jpg"]
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_resident_walk_does_not_reselect_current(frame, tv, library, paused):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    frame.account.reset("MY_A")
+    frame.account.seen_seconds = 120
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _cache(library, "b.jpg", b"B")
+    tv.uploads_paused = paused
+    tv.async_upload_image.side_effect = UploadTimeoutError("upload hung")
+    frame.fill_and_trim = AsyncMock()
+
+    for _ in range(2):
+        assert await frame.tick() == TICK_DONE
+
+    tv.async_select_content.assert_not_awaited()
+    assert frame.playlist().cursor == 0
+    assert frame.account.seen_seconds == 120
+    assert _shown(frame) == []
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_successive_ticks_keep_fallback_art_after_fill_and_trim(frame, tv, library, paused):
+    await _set_playlist(frame, _SIX, 0)
+    frame.set_windows(WindowConfig(tv=1, ha=0, back=0))
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _mark_uploaded(frame, "c.jpg", "MY_C")
+    _mark_uploaded(frame, "x.jpg", "MY_X")
+    _cache(library, "b.jpg", b"B")
+    _cache(library, "d.jpg", b"D")
+    tv.uploads_paused = paused
+    tv.async_upload_image.side_effect = UploadTimeoutError("upload hung")
+
+    def delete(content_ids):
+        with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+            conn.executemany(
+                "UPDATE art_library SET on_tv=0 WHERE content_id=?", [(cid,) for cid in content_ids]
+            )
+        return content_ids
+
+    tv.async_delete_content.side_effect = delete
+
+    for cursor in (2, 0):
+        assert await frame.tick() == TICK_DONE
+        assert frame.playlist().cursor == cursor
+        await frame._fill_task
+
+    tv.async_delete_content.assert_awaited_once_with(["MY_X"])
+    if paused:
+        tv.async_upload_image.assert_not_awaited()
+    else:
+        assert [
+            call.args[0] for call in tv.async_upload_image.await_args_list
+            if call.kwargs.get("select") is False
+        ] == [b"D", b"B"]
+    assert _shown(frame) == ["c.jpg", "a.jpg"]
 
 
 async def test_fill_stops_if_circuit_opens_mid_run(hass, frame, tv, library):
