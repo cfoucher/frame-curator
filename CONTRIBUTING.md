@@ -63,6 +63,12 @@ Use the issue templates. For bugs, include your TV model/year and HA version, an
 turn on **Verbose debug logging** (integration options → Advanced) before
 capturing logs filtered by `frame_curator`.
 
+## Upstream sync
+The [pinned `upstream-sync` issue](https://github.com/cfoucher/frame-curator/issues?q=is%3Aissue+is%3Aopen+label%3Aupstream-sync)
+records which upstream commits the weekly workflow reviews and why it ports or
+skips them. Pullfrog puts relevant changes in one PR for maintainer review.
+The workflow never auto-merges the PR.
+
 ## Brand logo
 Since **Home Assistant 2026.3**, custom integrations ship their own brand images
 locally — no `home-assistant/brands` PR needed. They live in the integration's
