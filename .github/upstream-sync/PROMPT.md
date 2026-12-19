@@ -70,19 +70,19 @@ to confirm it has no PR, even a closed one. Stop if a lookup fails, a branch
 with a matching SHA fails these checks, or multiple branches match. If one
 matches, use Pullfrog's git tool for `git switch -c <branch> <tip>`.
 
-On either reused branch, inspect the branch-only commit messages. For each
-matching full SHA that `origin/main` does not already cover, compare the prior
-port's patch with the branch's current diff against `origin/main`
-(`git diff origin/main...HEAD`) and the current code.
-Confirm the port is still present before recording **port** with the reason
-that a prior attempt applied it. Do not port it again or duplicate its changelog
-entry.
+On either reused branch, inspect every branch-only commit with an `Upstream:`
+trailer that matches the range. Compare its patch with
+`git diff origin/main...HEAD` and the current branch code. If the SHA is already
+covered on `origin/main`, confirm the branch preserves that change and keep
+**already covered**. For other confirmed branch ports, record **port** and note
+that a prior attempt applied it. Do not repeat a port or its changelog entry.
 
-If this reuse check cannot confirm a port claimed by a trailer, stop before
-editing or publishing. Use Pullfrog's `create_issue_comment` to report the
-trailer and what is missing on the tracking issue. Ask the maintainer to
-resolve the mismatch. Do not include a marker or the `## Upstream sync result`
-heading. Leave the marker unchanged.
+If a matching commit contradicts a port intact on `origin/main`, or the current
+branch code does not confirm a claimed port, stop before editing or publishing.
+Use Pullfrog's `create_issue_comment` to report the trailer and the conflicting
+or missing change on the tracking issue. Ask the maintainer to resolve the
+mismatch. Do not include a marker or the `## Upstream sync result` heading.
+Leave the marker unchanged.
 
 ## 3. Decide for each commit
 
