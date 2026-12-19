@@ -53,7 +53,12 @@ from homeassistant.util import dt as dt_util
 from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
-from .api import SamsungFrameClient, TvAsleepError
+from .api import (
+    SamsungFrameClient,
+    TvAsleepError,
+    UploadCircuitOpen,
+    UploadTimeoutError,
+)
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -462,6 +467,10 @@ class FrameRuntime:
         """
         return bool(getattr(self.client, "tv_ready", True))
 
+    def _uploads_paused(self) -> bool:
+        """True when the TV client's upload breaker is open."""
+        return getattr(self.client, "uploads_paused", False) is True
+
     async def _art_status(self) -> str | None:
         """'on', another known status, or None when the TV did not answer."""
         try:
@@ -623,6 +632,9 @@ class FrameRuntime:
                 if _tv_gone(err):
                     raise _TvUnreachable(repr(err)) from err
                 _LOGGER.debug("Frame %s: select %s failed: %s", self.entry.title, name, err)
+        if self._uploads_paused():
+            _LOGGER.debug("Frame %s: upload of %s skipped, uploads are paused", self.entry.title, name)
+            return False
         path = await self._cached_path(name, fetch=fetch)
         if path is None:
             return False
@@ -639,6 +651,18 @@ class FrameRuntime:
             raise
         except sqlite3.Error:
             raise
+        except UploadCircuitOpen as err:
+            _LOGGER.debug("Frame %s: upload of %s paused: %s", self.entry.title, name, err)
+            return False
+        except UploadTimeoutError as err:
+            _LOGGER.log(
+                self._display_log_level,
+                "Frame %s: upload of %s timed out: %s",
+                self.entry.title,
+                name,
+                err,
+            )
+            return False
         except Exception as err:  # noqa: BLE001
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
             if acknowledged:
@@ -667,16 +691,25 @@ class FrameRuntime:
         if first is None:
             return None
         finish = partial(self._finish_display, before=before, start=start)
+        paused = self._uploads_paused()
         try:
             if await self.display(first, on_shown=finish):
                 return first
             uploaded = await self._uploaded()
             total = len(start.names)
-            for step in range(1, min(total, self._windows.tv + 1)):
+            steps = (
+                range(1, total)
+                if paused
+                else range(1, min(total, self._windows.tv + 1))
+            )
+            for step in steps:
                 name = start.names[(start.cursor + step) % total]
-                available = (
-                    name in uploaded or await self._cached_path(name, fetch=False) is not None
-                )
+                if paused:
+                    available = name in uploaded
+                else:
+                    available = (
+                        name in uploaded or await self._cached_path(name, fetch=False) is not None
+                    )
                 if available and await self.display(name, fetch=False, on_shown=finish):
                     # A success: it ends any quiet episode, so it always warns.
                     _LOGGER.warning(
@@ -1143,6 +1176,9 @@ class FrameRuntime:
         return plan_tv(snapshot, self._windows, uploaded, current_id, favourites, stale)
 
     async def _fill(self) -> None:
+        if self._uploads_paused():
+            _LOGGER.debug("Frame %s: fill skipped, uploads are paused", self.entry.title)
+            return
         plan = await self._plan()
         matte = self._matte()
         for name in plan.upload:
@@ -1165,6 +1201,9 @@ class FrameRuntime:
                 )
             except (sqlite3.Error, frame_store.StaleGeneration):
                 raise
+            except UploadCircuitOpen as err:
+                _LOGGER.info("Frame %s: fill paused: %s", self.entry.title, err)
+                return
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
                     _LOGGER.info("Frame %s: fill stopped at %s: %r", self.entry.title, name, err)

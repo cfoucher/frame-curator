@@ -22,7 +22,11 @@ from websocket import WebSocketConnectionClosedException, WebSocketTimeoutExcept
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import frame_store
-from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.api import (
+    SamsungFrameClient,
+    UploadCircuitOpen,
+    UploadTimeoutError,
+)
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.frame_runtime import (
@@ -1947,3 +1951,61 @@ async def test_legacy_rows_are_stamped_so_a_later_mode_switch_marks_them_stale(
     current, stale = await frame._uploads()
     assert current == {} and stale == [("b.jpg", "MY_LEGACY")]
     assert stored() == smart_fp, "a stale row is not restamped"
+
+
+async def test_upload_timeout_falls_back_to_next_uploaded_art(hass, frame, tv, library):
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
+    _cache(library, "b.jpg", b"B")
+    _mark_uploaded(frame, "c.jpg", "MY_C")
+    tv.async_upload_image.side_effect = UploadTimeoutError("upload hung")
+    frame.fill_and_trim = AsyncMock()
+
+    assert await frame.tick() == TICK_DONE
+    await hass.async_block_till_done()
+
+    tv.async_upload_image.assert_awaited_once()
+    tv.async_select_content.assert_awaited_once_with("MY_C", "none")
+    assert frame.playlist().cursor == 2
+    assert _shown(frame) == ["c.jpg"]
+
+
+async def test_paused_tick_scans_whole_playlist_for_uploaded_art(hass, frame, tv, library):
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"], 0)
+    _cache(library, "c.jpg", b"C")
+    _mark_uploaded(frame, "e.jpg", "MY_E")
+    tv.uploads_paused = True
+    frame.set_windows(WindowConfig(tv=2, ha=0, back=0))
+    frame.fill_and_trim = AsyncMock()
+
+    assert await frame.tick() == TICK_DONE
+    await hass.async_block_till_done()
+
+    tv.async_upload_image.assert_not_awaited()
+    tv.async_select_content.assert_awaited_once_with("MY_E", "none")
+    assert frame.playlist().cursor == 4
+    assert _shown(frame) == ["e.jpg"]
+
+
+async def test_paused_fill_skips_uploads(hass, frame, tv, library):
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)
+    frame.set_windows(WindowConfig(tv=2, ha=0, back=0))
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _cache(library, "b.jpg", b"B")
+    tv.uploads_paused = True
+
+    await frame.fill_and_trim()
+
+    tv.async_upload_image.assert_not_awaited()
+
+
+async def test_fill_stops_if_circuit_opens_mid_run(hass, frame, tv, library):
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
+    frame.set_windows(WindowConfig(tv=2, ha=0, back=0))
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _cache(library, "b.jpg", b"B")
+    _cache(library, "c.jpg", b"C")
+    tv.async_upload_image.side_effect = UploadCircuitOpen("paused")
+
+    await frame.fill_and_trim()
+
+    tv.async_upload_image.assert_awaited_once()
