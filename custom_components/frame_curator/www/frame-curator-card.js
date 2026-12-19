@@ -242,7 +242,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _resetFrame() {
-    clearTimeout(this._refreshTimer);
+    this._cancelScheduledRefresh();
     this._frames = null;
     this._frame = null;
     this._entities = {};
@@ -303,6 +303,7 @@ class FrameCuratorCard extends HTMLElement {
 
   disconnectedCallback() {
     this._detached = true;
+    this._lastOpenAction = null;
     this._syncScrollLock();
     // Removed with the window open: take our history entry off, so the
     // next browser Back is not swallowed (only if it is still on top).
@@ -310,7 +311,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     this._syncObserver();
     this._syncCustomAction();
-    clearTimeout(this._refreshTimer);
+    this._cancelScheduledRefresh();
     if (this._visBound && this._onVisible) {
       document.removeEventListener("visibilitychange", this._onVisible);
       this._visBound = false;
@@ -382,6 +383,11 @@ class FrameCuratorCard extends HTMLElement {
       this._refreshTimer = null;
       if (!this._detached) this._load();
     }, this._refreshDelay);
+  }
+
+  _cancelScheduledRefresh() {
+    clearTimeout(this._refreshTimer);
+    this._refreshTimer = null;
   }
 
   // The status line is written in place (2.1.0): a flash must not rebuild a
@@ -3122,6 +3128,7 @@ class FrameCuratorCard extends HTMLElement {
   // tap opening a fresh history at once) skips the render and keeps the
   // browser history entry.
   _close({ reopening = false } = {}) {
+    this._lastOpenAction = null;
     this._nav = { back: [], fwd: [], cur: null };
     this._applyCur();
     if (reopening) return;
@@ -3147,6 +3154,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _show() {
+    this._lastOpenAction = null;
     this._applyCur();
     this._syncHistory();
     this._paintWindow(false);
@@ -3627,16 +3635,22 @@ class FrameCuratorCard extends HTMLElement {
 
   async _openFromAction(request) {
     const { open, tag } = request;
-    // A refresh can add or remove tags. Join it without queuing another load.
-    if (!this._index || (tag !== undefined && this._loading)) {
-      const frame = this._frameEntity();
+    const gallery = tag !== undefined;
+    const frame = this._frameEntity();
+    let needIndex = !this._index;
+    // A refresh can add or remove tags. Run any queued refresh now and join
+    // any active load without adding a second request for the same refresh.
+    while (needIndex || (gallery && (this._loading || this._refreshTimer !== null))) {
+      const queuedRefresh = gallery && this._refreshTimer !== null;
+      if (queuedRefresh) this._cancelScheduledRefresh();
       try {
-        await (this._loading ? this._loadPromise : this._load());
+        await (this._loading && !queuedRefresh ? this._loadPromise : this._load());
       } catch (err) {
         /* reported by the card */
       }
       if (request !== this._lastOpenAction || this._detached
           || (this._index && frame && frame !== this._frameEntity())) return;
+      needIndex = false;
     }
     if (!this._index) {
       this._toast("The Art Library is not loaded yet");
@@ -3644,7 +3658,7 @@ class FrameCuratorCard extends HTMLElement {
     }
 
     let entry;
-    if (tag !== undefined) {
+    if (gallery) {
       if (!this._index.items.some((item) => item.tags.includes(tag))) {
         this._toast(`Tag "${tag}" is not in the library`);
         return;
@@ -3709,6 +3723,7 @@ class FrameCuratorCard extends HTMLElement {
     const id = this._lbList[target];
     const item = this._index && this._index.items.find((i) => i.id === id);
     if (!item) return false;
+    this._lastOpenAction = null;
     this._cropEdit = null; // unsaved crop changes are dropped
     this._ensureLoaded(id); // the grid it came from follows past the loaded pages
     // 3.4.0: within the list, no history entry; the picture entry moves.

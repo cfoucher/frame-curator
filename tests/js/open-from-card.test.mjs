@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FRAME_A, FRAME_B, flush, frameRegistry, loadCard, makeHass, makeIndex } from "./helpers.mjs";
+import { FRAME_A, FRAME_B, flush, frameRegistry, librarySyncRegistry, loadCard, makeHass, makeIndex } from "./helpers.mjs";
 
 function fakeWindow() {
   return {
@@ -36,13 +36,15 @@ const TAGS = [
 function hassFor({ contentId, frames = [FRAME_A], items = ITEMS } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const b = frameRegistry(FRAME_B, "parents_frame", "devB");
+  const library = librarySyncRegistry();
   const frame = { playlist: ["c.jpg", "a.jpg", "b.jpg"], cursor: 1, favorites: [], on_tv: ["a.jpg", "b.jpg"], on_tv_ids: { "a.jpg": "MY_A", "b.jpg": "MY_B" } };
   return makeHass({
     frames,
-    display: { ...a.display, ...b.display },
-    full: { ...a.full, ...b.full },
+    display: { ...a.display, ...b.display, ...library.display },
+    full: { ...a.full, ...b.full, ...library.full },
     states: {
       [FRAME_A.media_player]: { entity_id: FRAME_A.media_player, state: "on", attributes: contentId ? { content_id: contentId } : {} },
+      [library.entityId]: { entity_id: library.entityId, state: "idle", attributes: { items: items.length } },
     },
     indexes: {
       entryA: makeIndex("entryA", { items, tags: TAGS, frame }),
@@ -52,8 +54,8 @@ function hassFor({ contentId, frames = [FRAME_A], items = ITEMS } = {}) {
 }
 
 // Cards that share one class (one module), like cards on one dashboard.
-async function cards(hass, configs, win = fakeWindow()) {
-  const loaded = loadCard({ globals: { window: win } });
+async function cards(hass, configs, win = fakeWindow(), globals = {}) {
+  const loaded = loadCard({ globals: { window: win, ...globals } });
   const made = [];
   for (const config of configs) {
     const card = new loaded.Card();
@@ -342,7 +344,9 @@ function delayNextWS(hass, type) {
     if (message.type !== type) return callWS(message);
     hass.callWS = callWS;
     start();
-    return (await reply) ?? callWS(message);
+    const response = await reply;
+    const value = await callWS(message);
+    return response ?? value;
   };
   return { requested, release };
 }
@@ -429,3 +433,110 @@ test("an untargeted gallery tap before discovery cannot follow a frame reset", a
   assert.equal(c._index.frame.entry_id, "entryB");
   assert.equal(c._nav.cur, null);
 });
+
+const nativeMoves = [
+  ["a native tag chip overrides", (c) => button(c, "tag", { tag: "fav" }), "fav"],
+  ["a picture's tag button overrides", (c) => button(c, "open-tag", { tag: "all" }), "all"],
+  ["Back overrides", (c) => button(c, "nav-back"), "collection-name"],
+  ["the next picture overrides", (c) => button(c, "lb-next"), "d.jpg"],
+  ["Close cancels", (c) => button(c, "close"), null],
+];
+
+for (const [description, move, expected] of nativeMoves) {
+  test(`${description} a pending dashboard gallery tap`, async () => {
+    const hass = hassFor();
+    const { win, made: [c] } = await cards(hass, [{}]);
+    button(c, "tag", { tag: "collection-name" });
+    tile(c, "a.jpg");
+    const { requested, release } = delayNextWS(hass, "frame_curator/index");
+    const load = c._load();
+    await requested;
+
+    win.fire(gallery("rotation"));
+    move(c);
+    const where = () => c._lightbox?.id ?? c._view;
+    const duringLoad = where();
+    release();
+    await load;
+
+    assert.equal(duringLoad, expected, "the native action takes effect before the refresh ends");
+    assert.equal(where(), expected, "the late gallery cannot replace the native action");
+  });
+}
+
+test("reattach does not revive a gallery tap from before disconnect", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  const { requested, release } = delayNextWS(hass, "frame_curator/index");
+  const load = c._load();
+  await requested;
+
+  win.fire(gallery("collection-name"));
+  c.disconnectedCallback();
+  c.connectedCallback();
+  release();
+  await load;
+
+  assert.equal(c._nav.cur, null);
+});
+
+function refreshClock() {
+  const scheduled = new Map();
+  return {
+    globals: {
+      setTimeout(callback, ms, ...args) {
+        if (ms !== 1500) return setTimeout(callback, ms, ...args).unref();
+        const timer = {};
+        scheduled.set(timer, () => callback(...args));
+        return timer;
+      },
+      clearTimeout(timer) {
+        if (!scheduled.delete(timer)) clearTimeout(timer);
+      },
+    },
+    runTimers() {
+      for (const [timer, callback] of scheduled) {
+        scheduled.delete(timer);
+        callback();
+      }
+    },
+  };
+}
+
+for (const timing of ["before an idle tap", "before a tap during a load", "after a tap during a load"]) {
+  test(`a gallery uses the refresh queued ${timing}`, async () => {
+    const hass = hassFor();
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    const before = hass.calls.ws.length;
+    const oldIndex = makeIndex("entryA", { items: ITEMS, tags: TAGS });
+    const added = { id: "e.jpg", title: "e", tags: ["new-tag"] };
+    const freshIndex = makeIndex("entryA", { items: [...ITEMS, added], tags: [...TAGS, { tag: "new-tag", count: 1 }] });
+    const callWS = hass.callWS;
+    hass.callWS = async (message) => {
+      const result = await callWS(message);
+      return message.type === "frame_curator/index" ? freshIndex : result;
+    };
+
+    let loading;
+    if (timing !== "before an idle tap") {
+      loading = delayNextWS(hass, "frame_curator/index");
+      c._load();
+      await loading.requested;
+    }
+    if (timing === "after a tap during a load") win.fire(gallery("new-tag"));
+    const sync = hass.states[librarySyncRegistry().entityId];
+    sync.attributes.items += 1;
+    c.hass = hass;
+    if (timing !== "after a tap during a load") win.fire(gallery("new-tag"));
+    loading?.release(oldIndex);
+    await flush();
+
+    assert.deepEqual(gridIds(c), ["e.jpg"], "the tap sees the new tag without waiting for the debounce timer");
+    assert.equal(c._status, "");
+    clock.runTimers();
+    await flush();
+    const indexCalls = hass.calls.ws.slice(before).filter(({ type }) => type === "frame_curator/index");
+    assert.equal(indexCalls.length, loading ? 2 : 1, "each active or queued refresh fetches exactly once");
+  });
+}
