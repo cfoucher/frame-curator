@@ -510,10 +510,23 @@ tap_action:
 ```
 
 - The picture opens in the card's [window](#one-dashboard-per-frame) with a fresh Back and Forward history.
-- `open: current` (also the default when `open` is left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
+- `open: current` (also the default when both `open` and `gallery` are left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
 - `open: <file name>` opens that library item.
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
 - An Art Library card for that frame must be loaded on the page (the same dashboard view); it is the card that handles the event.
+
+Use `gallery.tag` to open the Art Library's tag grid from another card:
+
+```yaml
+tap_action:
+  action: fire-dom-event
+  frame_curator:
+    frame: media_player.example
+    gallery:
+      tag: collection-name
+```
+
+Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and draft intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
 The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 

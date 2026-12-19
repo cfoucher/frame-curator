@@ -1,6 +1,5 @@
-// 2.1.0: another card opens this card's photo popup with HA's fire-dom-event
-// action. HA fires `ll-custom` (bubbles, composed) with the action config as
-// `detail`: { action: "fire-dom-event", frame_curator: { open, frame } }.
+// Another card opens a picture or a tag grid with HA's fire-dom-event action.
+// HA fires `ll-custom` (bubbles, composed) with the action config as `detail`.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -22,10 +21,16 @@ function fakeWindow() {
 }
 
 const ITEMS = [
-  { id: "a.jpg", title: "a", tags: [] },
-  { id: "b.jpg", title: "b", tags: [] },
-  { id: "c.jpg", title: "c", tags: [] },
-  { id: "d.jpg", title: "d", tags: [] },
+  { id: "a.jpg", title: "a", tags: ["collection-name", "all"] },
+  { id: "b.jpg", title: "b", tags: ["fav"] },
+  { id: "c.jpg", title: "c", tags: ["rotation"] },
+  { id: "d.jpg", title: "d", tags: ["collection-name"] },
+];
+const TAGS = [
+  { tag: "all", count: 1 },
+  { tag: "collection-name", count: 2 },
+  { tag: "fav", count: 1 },
+  { tag: "rotation", count: 1 },
 ];
 
 function hassFor({ contentId, frames = [FRAME_A] } = {}) {
@@ -40,8 +45,8 @@ function hassFor({ contentId, frames = [FRAME_A] } = {}) {
       [FRAME_A.media_player]: { entity_id: FRAME_A.media_player, state: "on", attributes: contentId ? { content_id: contentId } : {} },
     },
     indexes: {
-      entryA: makeIndex("entryA", { items: ITEMS, frame }),
-      entryB: makeIndex("entryB", { items: ITEMS, frame: { playlist: [], cursor: 0 } }),
+      entryA: makeIndex("entryA", { items: ITEMS, tags: TAGS, frame }),
+      entryB: makeIndex("entryB", { items: ITEMS, tags: TAGS, frame: { playlist: ["b.jpg"], cursor: 0 } }),
     },
   });
 }
@@ -95,6 +100,10 @@ test("a wrong frame is ignored; a missing frame opens when this is the only card
   win.fire(action({ open: "current" }));
   await flush();
   assert.equal(c._lightbox.id, "a.jpg");
+  c._close();
+  win.fire(action({}));
+  await flush();
+  assert.equal(c._lightbox.id, "a.jpg", "omitting both open and gallery still opens the current picture");
 });
 
 test("two cards for the same frame: only one popup opens", async () => {
@@ -162,4 +171,173 @@ test("an index that is not loaded yet is loaded first", async () => {
   await flush();
   assert.ok(c._index);
   assert.equal(c._lightbox.id, "a.jpg");
+});
+
+const gallery = (tag, target = {}) => action({ gallery: { tag }, ...target });
+
+function click(c, selector, dataset) {
+  c.shadowRoot.dispatch("click", {
+    target: {
+      closest: (s) => (s === selector ? { dataset } : null),
+      classList: { contains: () => false },
+      dataset: {},
+    },
+  });
+}
+
+const button = (c, act, extra = {}) => click(c, "button[data-act]", { act, ...extra });
+const tile = (c, id) => click(c, ".tile", { id });
+const gridIds = (c) => [...c.shadowRoot.innerHTML.matchAll(/<div class="tile" data-id="([^"]+)"/g)].map((match) => match[1]);
+
+test("gallery opens the native tag grid with fresh history and leaves the draft intact", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  button(c, "all");
+  tile(c, "b.jpg");
+  button(c, "open-tag", { tag: "fav" });
+  button(c, "nav-back");
+  c._loadDraft("all, fav");
+
+  win.fire(gallery(" collection-name ", { frame: FRAME_A.media_player }));
+  await flush();
+
+  assert.deepEqual(c._nav, {
+    back: [], fwd: [], cur: { kind: "grid", view: "collection-name", visible: 60, scrollTop: 0 },
+  });
+  assert.equal(c._lightbox, null);
+  assert.match(c.shadowRoot.innerHTML, /<strong>collection-name<\/strong>/);
+  assert.match(c.shadowRoot.innerHTML, /aria-label="Sort"/);
+  assert.match(c.shadowRoot.innerHTML, /data-act="nav-back"[^>]* disabled/);
+  assert.match(c.shadowRoot.innerHTML, /data-act="nav-fwd"[^>]* disabled/);
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  assert.equal(c._draftText(), "all, fav");
+  assert.equal(c._index.frame.rule, "winter");
+  assert.deepEqual(hass.calls.services, []);
+
+  tile(c, "a.jpg");
+  button(c, "lb-next");
+  assert.equal(c._lightbox.id, "d.jpg", "the picture follows the tag grid order");
+  button(c, "nav-back");
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  button(c, "nav-fwd");
+  assert.equal(c._lightbox.id, "d.jpg");
+  button(c, "close");
+  assert.equal(c._nav.cur, null);
+});
+
+test("gallery treats ordinary tag names like all, fav and rotation as tags", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  for (const [tag, id] of [["all", "a.jpg"], ["fav", "b.jpg"], ["rotation", "c.jpg"]]) {
+    win.fire(gallery(tag));
+    await flush();
+    assert.deepEqual(gridIds(c), [id], tag);
+  }
+});
+
+test("malformed gallery actions never fall back to a picture or another view", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  const invalid = [
+    action({ gallery: null }),
+    action({ gallery: "collection-name" }),
+    action({ gallery: [] }),
+    action({ gallery: {} }),
+    gallery(1),
+    gallery(""),
+    gallery(" \t "),
+    gallery("\u0000all"),
+    gallery("\u0000fav"),
+    gallery("\u0000rotation"),
+    gallery("collection-name", { open: "current" }),
+    gallery("collection-name", { open: null }),
+    gallery("collection-name", { frame: "" }),
+    { ...gallery("collection-name"), action: "navigate" },
+  ];
+  for (const detail of invalid) {
+    win.fire(detail);
+    await flush();
+    assert.equal(c._nav.cur, null, JSON.stringify(detail));
+    assert.equal(c._lightbox, null, JSON.stringify(detail));
+  }
+});
+
+test("an unknown gallery tag reports the missing tag and leaves the open window alone", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  button(c, "tag", { tag: "collection-name" });
+  tile(c, "d.jpg");
+  const picture = c._nav.cur;
+  win.fire(gallery("unknown-tag"));
+  await flush();
+  assert.match(c._status, /unknown-tag.*not in the library/i);
+  assert.equal(c._nav.cur, picture);
+  assert.equal(c._lightbox.id, "d.jpg");
+  assert.equal(c._nav.back.length, 1);
+});
+
+test("a gallery targets one matching listener per tap, even while its index is cold", async () => {
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+  const { win, made } = await cards(hass, [
+    { frame: FRAME_B.media_player }, { frame: FRAME_A.media_player }, { frame: FRAME_A.media_player },
+  ]);
+  const [other, first, duplicate] = made;
+  first._index = null;
+  duplicate._index = null;
+  const before = hass.calls.ws.length;
+  win.fire(gallery("collection-name"));
+  win.fire(gallery("collection-name", { frame: "media_player.example" }));
+  await flush();
+  assert.ok(made.every((c) => c._nav.cur === null));
+  assert.equal(hass.calls.ws.length, before, "unmatched and ambiguous requests start no load");
+
+  const detail = gallery("collection-name", { frame: FRAME_A.media_player });
+  win.fire(detail);
+  await flush();
+  assert.deepEqual(gridIds(first), ["a.jpg", "d.jpg"]);
+  assert.equal(other._nav.cur, null);
+  assert.equal(duplicate._nav.cur, null);
+  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+  button(first, "close");
+  win.fire(detail);
+  await flush();
+  assert.deepEqual(gridIds(first), ["a.jpg", "d.jpg"], "a new tap can reuse the action config");
+  assert.equal(duplicate._nav.cur, null);
+});
+
+test("gallery reports an unavailable index without opening a window", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  c._index = null;
+  const callWS = hass.callWS;
+  hass.callWS = (message) => message.type === "frame_curator/index"
+    ? Promise.reject(new Error("Library unavailable"))
+    : callWS(message);
+
+  win.fire(gallery("collection-name"));
+  await flush();
+  assert.equal(c._nav.cur, null);
+  assert.equal(c._status, "The Art Library is not loaded yet");
+});
+
+test("a cold gallery request does not open on a card re-pinned during the load", async () => {
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+  const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  c._index = null;
+  const callWS = hass.callWS;
+  const { promise: waiting, resolve: started } = Promise.withResolvers();
+  const { promise: loading, resolve: resume } = Promise.withResolvers();
+  hass.callWS = async (message) => {
+    if (message.type === "frame_curator/index" && message.entry_id === "entryA") {
+      started();
+      await loading;
+    }
+    return callWS(message);
+  };
+
+  win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+  await waiting;
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  resume();
+  await flush();
+
+  assert.equal(c._index.frame.entry_id, "entryB");
+  assert.equal(c._nav.cur, null);
 });

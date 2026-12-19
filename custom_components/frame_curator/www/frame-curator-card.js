@@ -3551,7 +3551,7 @@ class FrameCuratorCard extends HTMLElement {
       );
   }
 
-  // ---- open the popup from another card (2.1.0) ----
+  // ---- open a picture or tag grid from another card ----
   // A picture card's `tap_action: { action: fire-dom-event, frame_curator:
   // { open: current, frame: media_player.x } }` makes HA fire `ll-custom`
   // (bubbles, composed; detail = the action config) up to window.
@@ -3581,8 +3581,22 @@ class FrameCuratorCard extends HTMLElement {
     } else if (FrameCuratorCard._cards.size !== 1) {
       return; // no frame named and several cards: ambiguous
     }
+
+    let request;
+    if ("gallery" in spec) {
+      const { gallery } = spec;
+      if (detail.action !== "fire-dom-event" || "open" in spec
+          || !gallery || typeof gallery !== "object" || Array.isArray(gallery)
+          || typeof gallery.tag !== "string") return;
+      if ("frame" in spec && (typeof spec.frame !== "string" || !spec.frame.trim())) return;
+      const tag = gallery.tag.trim();
+      if (!tag || tag.includes("\u0000")) return; // NUL keys are reserved for built-in views
+      request = { tag };
+    } else {
+      request = { open: String(spec.open ?? "current") };
+    }
     FrameCuratorCard._claimed.add(event); // one popup per tap
-    this._openFromAction(spec.open === undefined || spec.open === null ? "current" : String(spec.open));
+    this._openFromAction(request);
   }
 
   // The name on the TV: the media player's content_id through the index's
@@ -3608,31 +3622,44 @@ class FrameCuratorCard extends HTMLElement {
     this.dispatchEvent(event);
   }
 
-  async _openFromAction(open) {
+  async _openFromAction({ open, tag }) {
     if (!this._index) {
+      const frame = this._frameEntity();
       try {
         await this._load();
       } catch (err) {
         /* reported by the card */
       }
+      if (this._detached || (this._index && frame && frame !== this._frameEntity())) return;
     }
     if (!this._index) {
       this._toast("The Art Library is not loaded yet");
       return;
     }
-    const current = open === "current";
-    const found = current ? this._nameOnTv() : { name: open };
-    const item = found.name ? this._index.items.find((i) => i.id === found.name) : null;
-    if (!item) {
-      this._toast(current ? "The art on the TV is not in the library" : `${open} is not in the library`);
-      return;
+
+    let entry;
+    if (tag !== undefined) {
+      if (!this._index.items.some((item) => item.tags.includes(tag))) {
+        this._toast(`Tag "${tag}" is not in the library`);
+        return;
+      }
+      entry = { kind: "grid", view: tag };
+    } else {
+      const current = open === "current";
+      const found = current ? this._nameOnTv() : { name: open };
+      const item = found.name ? this._index.items.find((i) => i.id === found.name) : null;
+      if (!item) {
+        this._toast(current ? "The art on the TV is not in the library" : `${open} is not in the library`);
+        return;
+      }
+      // Previous / next step through the play order; outside it, no stepping.
+      const known = new Set(this._index.items.map((i) => i.id));
+      const rotation = this._playlist().filter((name) => known.has(name));
+      entry = { kind: "picture", id: item.id, list: rotation.includes(item.id) ? rotation : [item.id] };
     }
-    // Previous / next step through the play order; outside it, no stepping.
-    const known = new Set(this._index.items.map((i) => i.id));
-    const rotation = this._playlist().filter((name) => known.has(name));
-    // 3.4.0: a fresh history, starting at this picture.
+    // A dashboard tap starts a fresh history.
     this._close({ reopening: true });
-    this._go({ kind: "picture", id: item.id, list: rotation.includes(item.id) ? rotation : [item.id] });
+    this._go(entry);
   }
 
   // ---- previous / next in the photo popup (2.1.0) ----
