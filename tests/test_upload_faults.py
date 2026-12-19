@@ -165,10 +165,9 @@ async def test_upload_timeout_trips_breaker_and_skips_tv_calls_while_paused(hass
         patch("custom_components.frame_curator.api.monotonic", side_effect=lambda: clock[0]),
         patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}),
     ):
-        with pytest.raises((api.UploadTimeoutError, ConnectionFailure, WebSocketTimeoutException)) as caught:
+        with pytest.raises(api.UploadTimeoutError) as caught:
             await client.async_upload_image(_jpeg())
         assert art.upload_calls == 1
-        assert isinstance(caught.value, api.UploadTimeoutError)
         assert type(caught.value.__cause__) is type(upload_error)
         assert client.uploads_paused is False
         assert client.upload_cooldown_remaining == 0

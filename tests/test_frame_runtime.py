@@ -2020,10 +2020,12 @@ async def test_walk_stays_resident_after_pause_ends(frame, tv, library):
 
 
 @pytest.mark.parametrize("paused", [False, True])
-async def test_resident_walk_does_not_reselect_current(frame, tv, library, paused):
+@pytest.mark.parametrize("displayed_id", [None, "MY_A"])
+async def test_resident_walk_does_not_reselect_current(frame, tv, library, paused, displayed_id):
     await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
-    frame.account.reset("MY_A")
-    frame.account.seen_seconds = 120
+    frame.account.reset(displayed_id)
+    seen = 120 if displayed_id is not None else 0
+    frame.account.seen_seconds = seen
     _mark_uploaded(frame, "a.jpg", "MY_A")
     _cache(library, "b.jpg", b"B")
     tv.uploads_paused = paused
@@ -2035,8 +2037,46 @@ async def test_resident_walk_does_not_reselect_current(frame, tv, library, pause
 
     tv.async_select_content.assert_not_awaited()
     assert frame.playlist().cursor == 0
-    assert frame.account.seen_seconds == 120
+    assert frame.account.seen_seconds == seen
     assert _shown(frame) == []
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_tick_returns_to_cursor_after_show_now_outside_playlist(frame, tv, library, paused):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _cache(library, "x.jpg")
+    tv.async_upload_image.return_value = "MY_X"
+    frame.fill_and_trim = AsyncMock()
+    assert await frame.show_now("x.jpg") is True
+    assert frame.playlist().cursor == 0
+    assert frame.account.content_id == "MY_X"
+    tv.async_upload_image.reset_mock()
+    tv.uploads_paused = paused
+
+    assert await frame.tick() == TICK_DONE
+    assert await frame.tick() == TICK_DONE
+
+    tv.async_select_content.assert_awaited_once_with("MY_A", "none")
+    tv.async_upload_image.assert_not_awaited()
+    assert frame.account.content_id == "MY_A"
+    assert _shown(frame) == ["a.jpg"]
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_walk_skips_displayed_content_ahead_of_cursor(frame, tv, paused):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _mark_uploaded(frame, "b.jpg", "MY_B")
+    frame.account.reset("MY_B")
+    tv.uploads_paused = paused
+    frame.fill_and_trim = AsyncMock()
+
+    assert await frame.tick() == TICK_DONE
+
+    tv.async_select_content.assert_awaited_once_with("MY_A", "none")
+    assert frame.account.content_id == "MY_A"
+    assert _shown(frame) == ["a.jpg"]
 
 
 @pytest.mark.parametrize("paused", [False, True])

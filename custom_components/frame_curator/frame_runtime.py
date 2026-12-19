@@ -616,6 +616,7 @@ class FrameRuntime:
         fetch: bool,
         on_shown,
         resident_uploads: dict[str, str] | None = None,
+        skip_displayed: bool = False,
     ) -> bool:
         """Try one item, with no upload when given a snapshot of resident art."""
         acknowledged = False
@@ -636,6 +637,8 @@ class FrameRuntime:
         uploaded_by_name = await self._uploaded() if resident_uploads is None else resident_uploads
         content_id = uploaded_by_name.get(name)
         if content_id:
+            if skip_displayed and content_id == self._account.content_id:
+                return False
             try:
                 if await self.client.async_select_content(content_id, matte, **options):
                     if not acknowledged:
@@ -718,23 +721,32 @@ class FrameRuntime:
         if first is None:
             return None
         finish = partial(self._finish_display, before=before, start=start)
-        current = pl.current(before)
+        cursor_name = pl.current(before)
+
+        def on_cursor_with_unknown_display(name: str) -> bool:
+            # Without a content ID, assume the cursor item is still on screen.
+            return self._account.content_id is None and name == cursor_name
+
         shown = None
         resident_only = False
         try:
             try:
                 if self._uploads_paused():
                     raise _UploadUnavailable
-                if await self._display(first, fetch=True, on_shown=finish):
+                if await self._display(
+                    first, fetch=True, on_shown=finish, skip_displayed=len(start.names) > 1
+                ):
                     return first
                 uploaded = await self._uploaded()
                 for name in pl.ahead(start, self._windows.tv):
                     if self._uploads_paused():
                         raise _UploadUnavailable
-                    if name == current:
+                    if on_cursor_with_unknown_display(name):
                         continue
                     available = name in uploaded or await self._cached_path(name, fetch=False) is not None
-                    if available and await self._display(name, fetch=False, on_shown=finish):
+                    if available and await self._display(
+                        name, fetch=False, on_shown=finish, skip_displayed=True
+                    ):
                         shown = name
                         break
                 if shown is None and self._uploads_paused():
@@ -743,10 +755,14 @@ class FrameRuntime:
                 resident_only = True
                 uploaded = await self._uploaded()
                 for name in (first, *pl.ahead(start, len(start.names) - 1)):
-                    if name == current or name not in uploaded:
+                    if name not in uploaded or on_cursor_with_unknown_display(name):
                         continue
                     if await self._display(
-                        name, fetch=False, on_shown=finish, resident_uploads=uploaded
+                        name,
+                        fetch=False,
+                        on_shown=finish,
+                        resident_uploads=uploaded,
+                        skip_displayed=True,
                     ):
                         shown = name
                         break
