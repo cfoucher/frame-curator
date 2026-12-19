@@ -13,13 +13,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
 
-from custom_components.frame_curator import async_setup
+from custom_components.frame_curator import async_setup, replica
 from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_ROLE,
@@ -28,6 +29,7 @@ from custom_components.frame_curator.const import (
     ROLE_CLIENT,
 )
 from custom_components.frame_curator.export import (
+    ExportFormatError,
     ExportScheduler,
     ExportShrunk,
     restore_export,
@@ -40,8 +42,16 @@ from custom_components.frame_curator.library_db import (
     max_revision,
     prepare_library_database,
 )
+from custom_components.frame_curator.share_api import (
+    SHARE_CONTEXT_KEY,
+    URL_PREFIX,
+    ShareContext,
+    register_share_views,
+)
+from custom_components.frame_curator.share_auth import new_key
 
 NOW = datetime(2026, 12, 1, 3, 30, tzinfo=UTC)
+_TAG_ORIGIN_FIELDS = ("specified_tags", "ai_tags", "ai_tagged_at")
 
 
 def _make_db(path: Path, library_dir: str, count: int = 3) -> None:
@@ -82,9 +92,12 @@ def test_export_round_trip_restore_matches(tmp_path):
     with closing(sqlite3.connect(db)) as conn:
         assert data["epoch"] == current_epoch(conn)
         assert data["revision"] == max_revision(conn)
-    assert data["format"] == 1
+    assert data["format"] == 2
     assert datetime.fromisoformat(data["generated"]) == NOW
-    assert data["rows"] == _rows(db)
+    shared_rows = [
+        {k: v for k, v in row.items() if k not in _TAG_ORIGIN_FIELDS} for row in data["rows"]
+    ]
+    assert shared_rows == _rows(db)
     assert len(data["rows"]) == 3
     dated = export_dir / "library-20261201.json"
     assert json.loads(dated.read_text(encoding="utf-8")) == data
@@ -96,7 +109,7 @@ def test_export_round_trip_restore_matches(tmp_path):
     assert result == {"rows": 3, "target_rows": 3, "sample_diff": []}
     rebuilt = _rows(target)
     strip = [{k: v for k, v in row.items() if k != "revision"} for row in rebuilt]
-    assert strip == [{k: v for k, v in row.items() if k != "revision"} for row in data["rows"]]
+    assert strip == [{k: v for k, v in row.items() if k != "revision"} for row in shared_rows]
     with closing(sqlite3.connect(target)) as conn:
         paths = sorted(row[0] for row in conn.execute("SELECT file_path FROM local_art"))
     assert paths == [f"{library_dir}/img{i}.jpg" for i in range(3)]
@@ -116,6 +129,192 @@ def test_export_round_trip_restore_matches(tmp_path):
     bad.write_text(json.dumps({**data, "rows": [{**data["rows"][0], "name": "../evil.jpg"}]}))
     with pytest.raises(ValueError, match="malformed"):
         restore_export(bad, tmp_path / "bad.db", library_dir)
+
+
+def _make_split_db(path: Path, library_dir: str) -> None:
+    prepare_library_database(str(path))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO local_art (file_path, tags, specified_tags, ai_tags, ai_tagged_at) "
+            "VALUES (?, 'blue,source', 'source', 'blue', '2026-11-01T10:00:00+00:00')",
+            (f"{library_dir}/art.jpg",),
+        )
+
+
+def test_restore_split_roundtrip(tmp_path):
+    library_dir = str(tmp_path / "library")
+    db = tmp_path / "art_library.db"
+    _make_split_db(db, library_dir)
+    source = write_export(str(db), tmp_path / ".export", NOW)
+    row = _load(source)["rows"][0]
+    assert (row["tags"], *(row.get(field) for field in _TAG_ORIGIN_FIELDS)) == (
+        "blue,source", "source", "blue", "2026-11-01T10:00:00+00:00"
+    )
+
+    target = tmp_path / "restore.db"
+    replacement = tmp_path / "replace.db"
+    _make_db(replacement, library_dir)
+    result = restore_export(source, target, library_dir, live_db=replacement)
+
+    assert result == {"rows": 1, "target_rows": 1, "sample_diff": []}
+    for restored in (target, replacement):
+        with closing(sqlite3.connect(restored)) as conn:
+            assert conn.execute(
+                "SELECT tags, specified_tags, ai_tags, ai_tagged_at FROM local_art"
+            ).fetchall() == [("blue,source", "source", "blue", "2026-11-01T10:00:00+00:00")]
+
+
+def test_restore_legacy(tmp_path, freezer):
+    freezer.move_to(NOW)
+    source = tmp_path / "legacy.json"
+    source.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "rows": [
+                    {
+                        "name": "art.jpg",
+                        "tags": " Blue,écru,Blue ",
+                        "processed_at": "2026-11-01 10:00:00",
+                    },
+                    {"name": "fallback.jpg", "tags": "blue"},
+                    {"name": "described.jpg", "tags": "", "description": "A picture"},
+                    {"name": "empty.jpg", "tags": ""},
+                    {"name": "null.jpg", "tags": None},
+                    {"name": "marker.jpg", "tags": "current rotation"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    target = tmp_path / "restore.db"
+
+    result = restore_export(source, target, str(tmp_path / "library"))
+
+    assert result == {"rows": 6, "target_rows": 6, "sample_diff": []}
+    with closing(sqlite3.connect(target)) as conn:
+        assert conn.execute(
+            "SELECT name, tags, specified_tags, ai_tags, ai_tagged_at "
+            "FROM local_art ORDER BY name"
+        ).fetchall() == [
+            ("art.jpg", " Blue,écru,Blue ", "", " Blue,écru,Blue ", "2026-11-01 10:00:00"),
+            ("described.jpg", "", "", "", "2026-12-01T03:30:00"),
+            ("empty.jpg", "", "", "", None),
+            ("fallback.jpg", "blue", "", "blue", "2026-12-01T03:30:00"),
+            ("marker.jpg", "current rotation", "", "current rotation", None),
+            ("null.jpg", None, "", "", None),
+        ]
+
+
+async def test_export_private_fields(hass, hass_client_no_auth, tmp_path):
+    library_dir = str(tmp_path / "library")
+    db = tmp_path / "art_library.db"
+    _make_split_db(db, library_dir)
+    source = write_export(str(db), tmp_path / ".export", NOW)
+    exported = _load(source)["rows"][0]
+    assert set(_TAG_ORIGIN_FIELDS) <= exported.keys()
+
+    assert await async_setup_component(hass, "http", {})
+    key, client_key = new_key("test")
+    hass.data.setdefault(DOMAIN, {})[SHARE_CONTEXT_KEY] = ShareContext(
+        db_path=str(db), library_dir=library_dir, thumbs_dir=str(tmp_path), keys=[client_key]
+    )
+    register_share_views(hass)
+    client = await hass_client_no_auth()
+    response = await client.get(f"{URL_PREFIX}/library", headers={"Authorization": f"Bearer {key}"})
+    assert response.status == 200
+    payload = await response.json()
+    shared = payload["rows"][0]
+    assert shared["tags"] == "blue,source"
+    assert set(_TAG_ORIGIN_FIELDS).isdisjoint(shared)
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        replica.ensure_replica_schema(conn)
+        replica.apply_changes(conn, payload)
+        assert replica.all_rows(conn) == [shared]
+        assert set(_TAG_ORIGIN_FIELDS).isdisjoint(
+            col[1] for col in conn.execute("PRAGMA table_info(replica)")
+        )
+
+
+@pytest.mark.parametrize(
+    ("version", "override"),
+    [
+        (1, {"tags": ["blue"]}),
+        (1, {"description": 42}),
+        (1, {"processed_at": True}),
+        (2, {"specified_tags": ["source"]}),
+        (2, {"ai_tags": None}),
+        (2, {"ai_tags": "\ud800"}),
+        (2, {"ai_tagged_at": 42}),
+    ],
+)
+def test_restore_rejects_malformed_tag_fields(tmp_path, version, override):
+    row = {"name": "art.jpg", "tags": "blue"}
+    if version == 2:
+        row.update(specified_tags="", ai_tags="blue", ai_tagged_at=None)
+    source = tmp_path / "library.json"
+    source.write_text(json.dumps({"format": version, "rows": [{**row, **override}]}))
+    target = tmp_path / "restore.db"
+
+    with pytest.raises(ExportFormatError, match="malformed tag fields"):
+        restore_export(source, target, str(tmp_path / "library"))
+
+    assert not target.exists()
+    assert not target.with_suffix(".db.part").exists()
+
+
+@pytest.mark.parametrize("field", ("tags", *_TAG_ORIGIN_FIELDS))
+def test_restore_rejects_missing_tag_field(tmp_path, field):
+    row = {"name": "art.jpg", "tags": "", "specified_tags": "", "ai_tags": "", "ai_tagged_at": None}
+    del row[field]
+    source = tmp_path / "library.json"
+    source.write_text(json.dumps({"format": 2, "rows": [row]}))
+
+    with pytest.raises(ExportFormatError, match="malformed tag fields"):
+        restore_export(source, tmp_path / "restore.db", str(tmp_path / "library"))
+
+
+@pytest.mark.parametrize(
+    ("field", "before", "after"),
+    [
+        ("specified_tags", "source", ""),
+        ("ai_tags", "blue", ""),
+        ("ai_tagged_at", None, "2026-11-01T10:00:00"),
+    ],
+)
+def test_restore_diff_reports_tag_origins(field, before, after):
+    assert sample_diff(
+        [{"name": "art.jpg", field: before}], [{"name": "art.jpg", field: after}]
+    ) == [{"name": "art.jpg", "field": field, "export": before, "target": after}]
+
+
+@pytest.mark.parametrize("shrank", [False, True])
+def test_export_upgrades_over_legacy_backup(tmp_path, shrank):
+    db = tmp_path / "art_library.db"
+    _make_db(db, str(tmp_path / "library"))
+    export_dir = tmp_path / ".export"
+    export_dir.mkdir()
+    latest = export_dir / "library.json"
+    dated = export_dir / "library-20261201.json"
+    legacy = json.dumps({"format": 1, "rows": _rows(db)})
+    latest.write_text(legacy)
+    dated.write_text(legacy)
+
+    if shrank:
+        _delete_rows(db, 1)
+        with pytest.raises(ExportShrunk) as caught:
+            write_export(str(db), export_dir, NOW)
+        assert caught.value.previous_rows == 3
+        assert latest.read_text() == dated.read_text() == legacy
+        assert _load(caught.value.side_path)["format"] == 2
+        write_export(str(db), export_dir, NOW, accept_shrink=True)
+        assert dated.read_text() == legacy
+    else:
+        write_export(str(db), export_dir, NOW)
+        assert _load(dated)["format"] == 2
+
+    assert _load(latest)["format"] == 2
 
 
 def test_export_retention_30(tmp_path):

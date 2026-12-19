@@ -29,15 +29,17 @@ from homeassistant.util import dt as dt_util
 
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
-    ROW_FIELDS,
+    EXPORT_ROW_FIELDS,
     changes_since,
+    legacy_ai_tagged_at,
     prepare_library_database,
     rotate_epoch,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-EXPORT_FORMAT = 1
+_LEGACY_EXPORT_FORMAT = 1
+EXPORT_FORMAT = 2
 EXPORT_FILE = "library.json"
 EXPORT_KEEP = 30
 EXPORT_DEBOUNCE_S = 30
@@ -54,8 +56,8 @@ EXPORT_STALE_AFTER_S = 24 * 3600
 _DATED = re.compile(r"^library-\d{8}\.json$")
 _SUSPECT = re.compile(r"^library-suspect-\d{14}\.json$")
 # Compared by the restore diff. ``revision`` is reassigned by the triggers.
-_DIFF_FIELDS = tuple(f for f in ROW_FIELDS if f not in ("name", "revision"))
-_INSERT_FIELDS = tuple(f for f in ROW_FIELDS if f != "revision")
+_DIFF_FIELDS = tuple(f for f in EXPORT_ROW_FIELDS if f not in ("name", "revision"))
+_INSERT_FIELDS = tuple(f for f in EXPORT_ROW_FIELDS if f != "revision")
 
 
 class ExportFormatError(ValueError):
@@ -99,7 +101,7 @@ def _write_atomic(path: Path, payload: bytes) -> None:
     os.replace(part, path)
 
 
-def _snapshot(db_path: str) -> dict[str, Any]:
+def _snapshot(db_path: str | Path) -> dict[str, Any]:
     """Read epoch, revision and rows in one read transaction."""
     # mode=rw: a missing DB is an error, not a new empty file.
     uri = Path(db_path).resolve().as_uri() + "?mode=rw"
@@ -107,7 +109,7 @@ def _snapshot(db_path: str) -> dict[str, Any]:
     with closing(conn):
         conn.execute("BEGIN")
         try:
-            change = changes_since(conn, None, None)
+            change = changes_since(conn, None, None, for_export=True)
         finally:
             conn.execute("ROLLBACK")
     return {"epoch": change.epoch, "revision": change.revision, "rows": change.rows}
@@ -223,12 +225,42 @@ def write_export(
     return latest
 
 
+def _valid_text(value: object, *, nullable: bool = False) -> bool:
+    if value is None:
+        return nullable
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _valid_tag_fields(row: dict, version: int) -> bool:
+    if not all(
+        _valid_text(row.get(field), nullable=True)
+        for field in ("tags", "description", "processed_at")
+    ):
+        return False
+    if version == _LEGACY_EXPORT_FORMAT:
+        return True
+    return (
+        "tags" in row
+        and _valid_text(row.get("specified_tags"))
+        and _valid_text(row.get("ai_tags"))
+        and "ai_tagged_at" in row
+        and _valid_text(row["ai_tagged_at"], nullable=True)
+    )
+
+
 def read_export(source: Path) -> dict[str, Any]:
     """Blocking: load and check an export file."""
     with open(source, encoding="utf-8") as handle:
         document = json.load(handle)
-    if not isinstance(document, dict) or document.get("format") != EXPORT_FORMAT:
-        raise ExportFormatError(f"{source} is not a format {EXPORT_FORMAT} library export")
+    version = document.get("format") if isinstance(document, dict) else None
+    if type(version) is not int or version not in (_LEGACY_EXPORT_FORMAT, EXPORT_FORMAT):
+        raise ExportFormatError(f"{source} is not a format 1 or 2 library export")
     rows = document.get("rows")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
@@ -242,6 +274,9 @@ def read_export(source: Path) -> dict[str, Any]:
     names = [row["name"] for row in rows]
     if len(set(names)) != len(names):
         raise ExportFormatError(f"{source} names a file twice")
+    for row in rows:
+        if not _valid_tag_fields(row, version):
+            raise ExportFormatError(f"{source} has malformed tag fields for {row['name']!r}")
     return document
 
 
@@ -293,11 +328,6 @@ def _fill(conn: sqlite3.Connection, rows: list[dict], library_dir: str) -> None:
         )
 
 
-def _all_rows(path: Path) -> list[dict]:
-    with closing(sqlite3.connect(path)) as conn:
-        return changes_since(conn, None, None).rows
-
-
 def _rotate_backup(backup: Path) -> None:
     """Move an earlier ``.pre-restore`` aside; never overwrite a backup."""
     if not backup.exists():
@@ -329,6 +359,18 @@ def restore_export(
     source, target = Path(source), Path(target)
     document = read_export(source)
     rows = document["rows"]
+    if document["format"] == _LEGACY_EXPORT_FORMAT:
+        # Match the schema upgrade while keeping the original combined tags.
+        restored_at = datetime.now().isoformat()
+        for row in rows:
+            tags = row.get("tags")
+            row.update(
+                specified_tags="",
+                ai_tags=tags or "",
+                ai_tagged_at=legacy_ai_tagged_at(
+                    tags, row.get("description"), row.get("processed_at"), restored_at
+                ),
+            )
 
     target.parent.mkdir(parents=True, exist_ok=True)
     building = target.with_name(f"{target.name}.part")
@@ -337,7 +379,7 @@ def restore_export(
     with closing(sqlite3.connect(building)) as conn, conn:
         _fill(conn, rows, library_dir)
     os.replace(building, target)
-    target_rows = _all_rows(target)
+    target_rows = _snapshot(target)["rows"]
     result = {
         "rows": len(rows),
         "target_rows": len(target_rows),

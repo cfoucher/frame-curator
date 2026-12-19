@@ -41,6 +41,9 @@ ROW_FIELDS = (
     "revision",
 )
 
+# Local backups include tag origins. Shares and replicas use ROW_FIELDS only.
+EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at")
+
 # Columns whose change is a library change. ``revision`` and ``name`` are
 # deliberately absent so the trigger's own write cannot re-fire it, and
 # ``is_favorite`` is no longer part of the shared library.
@@ -401,15 +404,20 @@ def rotate_epoch(conn: sqlite3.Connection) -> str:
 
 
 def changes_since(
-    conn: sqlite3.Connection, since: int | None, epoch: str | None
+    conn: sqlite3.Connection,
+    since: int | None,
+    epoch: str | None,
+    *,
+    for_export: bool = False,
 ) -> ChangeSet:
-    """Return what changed after ``since``, or everything when that is unsafe."""
+    """Read changes or a full snapshot; include tag origins only for local exports."""
     schema = _q(conn)
     current = current_epoch(conn)
     revision = max_revision(conn)
     full = since is None or epoch != current or since > revision
+    fields = EXPORT_ROW_FIELDS if for_export else ROW_FIELDS
     select = (
-        f"SELECT {', '.join(ROW_FIELDS)} FROM {schema}local_art "
+        f"SELECT {', '.join(fields)} FROM {schema}local_art "
         "WHERE name IS NOT NULL"
     )
     if full:
@@ -427,7 +435,7 @@ def changes_since(
                 (since,),
             )
         ]
-    rows = [dict(zip(ROW_FIELDS, row, strict=True)) for row in cursor]
+    rows = [dict(zip(fields, row, strict=True)) for row in cursor]
     return ChangeSet(
         epoch=current, revision=revision, rows=rows, deleted=deleted, full=full
     )
