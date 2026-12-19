@@ -69,6 +69,22 @@ records which upstream commits the weekly workflow reviews and why it ports or
 skips them. Pullfrog puts relevant changes in one PR for maintainer review.
 The workflow never auto-merges the PR.
 
+The workflow uses the newest trusted `<!-- upstream-sync last=<full-sha> -->`
+marker. It trusts the issue body, comments from owners, members or
+collaborators, and comments from `pullfrog[bot]` with the heading
+`## Upstream sync result`. It ignores markers in quotes and fenced code
+blocks.
+
+To review an earlier range again, add a new comment on the tracking issue as
+an owner, member or collaborator. On its own line, paste the marker above
+with the full 40-character SHA of the last upstream commit to keep as reviewed.
+Do not quote the line or put it in a code block.
+
+GitHub disables scheduled workflows in public repositories after 60 days
+without repository activity. In **Actions**, select **Upstream sync**, then
+**Enable workflow**. Use **Run workflow** (`workflow_dispatch`) to catch up:
+the range from the marker covers all upstream commits missed during the pause.
+
 ## Brand logo
 Since **Home Assistant 2026.3**, custom integrations ship their own brand images
 locally — no `home-assistant/brands` PR needed. They live in the integration's

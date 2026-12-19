@@ -36,9 +36,14 @@ Read `AGENTS.md`, `ARCHITECTURE.md`, and `CONTEXT.md` before deciding. Map each
 upstream path to Frame Curator's renamed `frame_curator` domain, shared
 libraries, and per-frame playlists as applicable.
 
-List open PRs with `GET /repos/cfoucher/frame-curator/pulls?state=open&per_page=100`.
-Follow `Link` pages. Look for the `upstream-sync` label or, if labelling failed,
-a same-repository `upstream-sync/` branch into `main` with a decision table.
+List open PRs with the shell's read-only token:
+
+```sh
+gh api --paginate "repos/cfoucher/frame-curator/pulls?state=open&per_page=100"
+```
+
+Look for the `upstream-sync` label or, if labelling failed, a same-repository
+`upstream-sync/` branch into `main` with a decision table.
 Stop if the lookup fails or multiple PRs match. Verify the PR's head is in
 Frame Curator and its base is `main`, then use Pullfrog's `checkout_pr`.
 
@@ -58,8 +63,17 @@ with a matching SHA fails these checks, or multiple branches match. If one
 matches, use Pullfrog's git tool for `git switch -c <branch> <tip>`.
 
 On either reused branch, inspect the branch-only commit messages. For each
-matching full SHA, record **port** with the reason that a prior attempt
-applied it. Do not port it again or duplicate its changelog entry.
+matching full SHA, compare the prior port's patch with the branch's current
+diff against `origin/main` (`git diff origin/main...HEAD`) and the current code.
+Confirm the port is still present before recording **port** with the reason
+that a prior attempt applied it. Do not port it again or duplicate its changelog
+entry.
+
+If a trailer claims a port that the current diff and code do not confirm, stop
+before editing or publishing. Use Pullfrog's `create_issue_comment` to report
+the trailer and what is missing on the tracking issue. Ask the maintainer to
+resolve the mismatch. Do not include a marker or the `## Upstream sync result`
+heading. Leave the marker unchanged.
 
 ## 3. Decide for each commit
 
@@ -101,20 +115,21 @@ in `CHANGELOG.md`. Add that heading above the latest release if it is missing.
 Use Pullfrog's GitHub tools for PR writes, labels, and comments. Do not use
 shell `gh` for these operations. Its `GH_TOKEN` is read-only.
 
-If there are no ports, skip this step. Ports from an earlier attempt count.
-Use `push_branch` only for new local commits. If the sync PR exists, update
-its decision table and add the label if missing. Keep rows from prior ranges
-and replace duplicates by SHA. Otherwise, open the PR into `main` from the
-selected branch, even if a prior attempt published all its commits. Use the
+If there are no ports, skip this step. Confirmed ports from an earlier attempt
+count. Use `push_branch` only for new local commits. If the sync PR exists,
+update its decision table and add the label if missing. Keep rows from prior
+ranges and replace duplicates by SHA. Otherwise, open the PR into `main` from
+the selected branch, even if a prior attempt published all its commits. Use the
 decision table as its body and add the `upstream-sync` label.
 
 Never force-push, merge, or enable auto-merge.
 
 ## 6. Record the decisions and advance the marker
 
-Use `create_issue_comment` only after PR work succeeds or after a no-port
-decision. Post one Markdown table on the tracking issue with one row per
-commit: Upstream SHA, Title, Decision, Reason, PR link. Use `—` when no PR
-applies. Escape pipes and angle brackets in upstream text. End the comment
-body with `<!-- upstream-sync last=<head sha> -->` using the workflow's full
+Post the result with `create_issue_comment` only after PR work succeeds or
+after a no-port decision. Start the tracking issue comment with exactly
+`## Upstream sync result` on its own line. Post one Markdown table with one row
+per commit: Upstream SHA, Title, Decision, Reason, PR link. Use `—` when no PR
+applies. Escape pipes and angle brackets in upstream text. End the comment body
+with `<!-- upstream-sync last=<head sha> -->` using the workflow's full
 40-character head SHA. Report any PR failure and leave the marker unchanged.
