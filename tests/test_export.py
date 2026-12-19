@@ -32,6 +32,7 @@ from custom_components.frame_curator.export import (
     ExportFormatError,
     ExportScheduler,
     ExportShrunk,
+    read_export,
     restore_export,
     sample_diff,
     write_export,
@@ -39,6 +40,7 @@ from custom_components.frame_curator.export import (
 from custom_components.frame_curator.library_db import (
     changes_since,
     current_epoch,
+    ensure_revision_schema,
     max_revision,
     prepare_library_database,
 )
@@ -135,8 +137,10 @@ def _make_split_db(path: Path, library_dir: str) -> None:
     prepare_library_database(str(path))
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.execute(
-            "INSERT INTO local_art (file_path, tags, specified_tags, ai_tags, ai_tagged_at) "
-            "VALUES (?, 'blue,source', 'source', 'blue', '2026-11-01T10:00:00+00:00')",
+            "INSERT INTO local_art "
+            "(file_path, tags, specified_tags, ai_tags, ai_tagged_at, processed_at) "
+            "VALUES (?, 'blue,source', 'source', 'blue', "
+            "'2026-11-01T10:00:00+00:00', '2026-11-01 10:00:00.010')",
             (f"{library_dir}/art.jpg",),
         )
 
@@ -150,6 +154,7 @@ def test_restore_split_roundtrip(tmp_path):
     assert (row["tags"], *(row.get(field) for field in _TAG_ORIGIN_FIELDS)) == (
         "blue,source", "source", "blue", "2026-11-01T10:00:00+00:00"
     )
+    assert row["processed_at"] == "2026-11-01 10:00:00.010"
 
     target = tmp_path / "restore.db"
     replacement = tmp_path / "replace.db"
@@ -160,8 +165,10 @@ def test_restore_split_roundtrip(tmp_path):
     for restored in (target, replacement):
         with closing(sqlite3.connect(restored)) as conn:
             assert conn.execute(
-                "SELECT tags, specified_tags, ai_tags, ai_tagged_at FROM local_art"
-            ).fetchall() == [("blue,source", "source", "blue", "2026-11-01T10:00:00+00:00")]
+                "SELECT tags, specified_tags, ai_tags, ai_tagged_at, processed_at FROM local_art"
+            ).fetchall() == [
+                ("blue,source", "source", "blue", "2026-11-01T10:00:00+00:00", "2026-11-01 10:00:00.010")
+            ]
 
 
 def test_restore_legacy(tmp_path, freezer):
@@ -204,6 +211,57 @@ def test_restore_legacy(tmp_path, freezer):
             ("marker.jpg", "current rotation", "", "current rotation", None),
             ("null.jpg", None, "", "", None),
         ]
+    exported = write_export(str(target), tmp_path / ".export", NOW)
+    assert next(row for row in read_export(exported)["rows"] if row["name"] == "null.jpg")[
+        "tags"
+    ] is None
+    assert restore_export(exported, tmp_path / "roundtrip.db", str(tmp_path / "library"))[
+        "sample_diff"
+    ] == []
+
+
+@pytest.mark.parametrize("processed_at", ["not-a-date", "42", 42, "20261101"])
+def test_restore_legacy_invalid_processed_at_uses_restore_time(tmp_path, freezer, processed_at):
+    freezer.move_to(NOW)
+    source = tmp_path / "legacy.json"
+    source.write_text(json.dumps(
+        {"format": 1, "rows": [{"name": "art.jpg", "tags": "blue", "processed_at": processed_at}]}
+    ))
+    library_dir = str(tmp_path / "library")
+    target = tmp_path / "restore.db"
+
+    assert restore_export(source, target, library_dir)["sample_diff"] == []
+    exported = write_export(str(target), tmp_path / ".export", NOW)
+    row = read_export(exported)["rows"][0]
+    assert row["processed_at"] is None
+    assert row["ai_tagged_at"] == "2026-12-01T03:30:00"
+    assert restore_export(exported, tmp_path / "roundtrip.db", library_dir)["sample_diff"] == []
+
+
+def test_export_after_schema_upgrade_with_invalid_processed_at(tmp_path, freezer):
+    freezer.move_to(NOW)
+    db = tmp_path / "art_library.db"
+    library_dir = tmp_path / "library"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE local_art (file_path TEXT PRIMARY KEY, tags TEXT, description TEXT, "
+            "processed_at TIMESTAMP, width INTEGER, height INTEGER, file_size INTEGER)"
+        )
+        ensure_revision_schema(conn)
+        conn.execute(
+            "INSERT INTO local_art (file_path, tags, processed_at) VALUES (?, 'blue', '42')",
+            (str(library_dir / "art.jpg"),),
+        )
+    before = _rows(db)
+
+    prepare_library_database(str(db))
+    exported = write_export(str(db), tmp_path / ".export", NOW)
+
+    assert _rows(db) == before
+    row = read_export(exported)["rows"][0]
+    assert row["processed_at"] is None
+    assert row["ai_tagged_at"] == "2026-12-01T03:30:00"
+    assert restore_export(exported, tmp_path / "roundtrip.db", str(library_dir))["sample_diff"] == []
 
 
 async def test_export_private_fields(hass, hass_client_no_auth, tmp_path):
@@ -247,6 +305,11 @@ async def test_export_private_fields(hass, hass_client_no_auth, tmp_path):
         (2, {"ai_tags": None}),
         (2, {"ai_tags": "\ud800"}),
         (2, {"ai_tagged_at": 42}),
+        (2, {"ai_tagged_at": "42"}),
+        (2, {"ai_tagged_at": "20261101"}),
+        (2, {"ai_tagged_at": "not-a-date"}),
+        (2, {"ai_tagged_at": "2026-02-30T10:00:00"}),
+        (2, {"processed_at": "not-a-date"}),
     ],
 )
 def test_restore_rejects_malformed_tag_fields(tmp_path, version, override):
@@ -264,12 +327,17 @@ def test_restore_rejects_malformed_tag_fields(tmp_path, version, override):
     assert not target.with_suffix(".db.part").exists()
 
 
-@pytest.mark.parametrize("field", ("tags", *_TAG_ORIGIN_FIELDS))
-def test_restore_rejects_missing_tag_field(tmp_path, field):
-    row = {"name": "art.jpg", "tags": "", "specified_tags": "", "ai_tags": "", "ai_tagged_at": None}
+@pytest.mark.parametrize(
+    ("version", "field"),
+    [(1, "tags"), (2, "tags"), (2, "specified_tags"), (2, "ai_tags"), (2, "ai_tagged_at")],
+)
+def test_restore_rejects_missing_tag_field(tmp_path, version, field):
+    row = {"name": "art.jpg", "tags": ""}
+    if version == 2:
+        row.update(specified_tags="", ai_tags="", ai_tagged_at=None)
     del row[field]
     source = tmp_path / "library.json"
-    source.write_text(json.dumps({"format": 2, "rows": [row]}))
+    source.write_text(json.dumps({"format": version, "rows": [row]}))
 
     with pytest.raises(ExportFormatError, match="malformed tag fields"):
         restore_export(source, tmp_path / "restore.db", str(tmp_path / "library"))

@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import TypeGuard
 
 from .rules import normalize_tag
 
@@ -104,15 +105,26 @@ def combine_tags(specified: str, ai: str) -> str:
     return ",".join(unique.values())
 
 
+def is_iso_timestamp(value: object) -> TypeGuard[str]:
+    """Check date and time text, including SQLite's space separator."""
+    if not isinstance(value, str) or not any(separator in value for separator in ("T", "t", " ")):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def legacy_ai_tagged_at(
-    tags: str | None, description: str | None, processed_at: str | None, upgraded_at: str
+    tags: str | None, description: str | None, processed_at: object, upgraded_at: str
 ) -> str | None:
     """Infer AI history for a row from before it was recorded separately."""
     if (description or "").strip() or any(
         (name := normalize_tag(part)) and name != LEGACY_PLAYLIST_MARKER
         for part in (tags or "").split(",")
     ):
-        return processed_at if processed_at is not None else upgraded_at
+        return processed_at if is_iso_timestamp(processed_at) else upgraded_at
     return None
 
 

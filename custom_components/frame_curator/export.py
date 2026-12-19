@@ -31,6 +31,7 @@ from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
     EXPORT_ROW_FIELDS,
     changes_since,
+    is_iso_timestamp,
     legacy_ai_tagged_at,
     prepare_library_database,
     rotate_epoch,
@@ -180,6 +181,11 @@ def write_export(
     """
     export_dir = Path(export_dir)
     snapshot = _snapshot(db_path)
+    # An old database may still hold an invalid processing time.
+    # Clear it in the backup without changing the database.
+    for row in snapshot["rows"]:
+        if not is_iso_timestamp(row["processed_at"]):
+            row["processed_at"] = None
     document = {
         "format": EXPORT_FORMAT,
         "generated": now.isoformat(),
@@ -238,19 +244,21 @@ def _valid_text(value: object, *, nullable: bool = False) -> bool:
 
 
 def _valid_tag_fields(row: dict, version: int) -> bool:
-    if not all(
-        _valid_text(row.get(field), nullable=True)
-        for field in ("tags", "description", "processed_at")
+    if "tags" not in row or not all(
+        _valid_text(row.get(field), nullable=True) for field in ("tags", "description")
     ):
         return False
+    processed_at = row.get("processed_at")
     if version == _LEGACY_EXPORT_FORMAT:
-        return True
+        # SQLite's TIMESTAMP affinity may have stored legacy values as numbers.
+        return _valid_text(processed_at, nullable=True) or type(processed_at) in (int, float)
+    tagged_at = row.get("ai_tagged_at")
     return (
-        "tags" in row
-        and _valid_text(row.get("specified_tags"))
+        _valid_text(row.get("specified_tags"))
         and _valid_text(row.get("ai_tags"))
+        and (processed_at is None or is_iso_timestamp(processed_at))
         and "ai_tagged_at" in row
-        and _valid_text(row["ai_tagged_at"], nullable=True)
+        and (tagged_at is None or is_iso_timestamp(tagged_at))
     )
 
 
@@ -363,12 +371,14 @@ def restore_export(
         # Match the schema upgrade while keeping the original combined tags.
         restored_at = datetime.now().isoformat()
         for row in rows:
-            tags = row.get("tags")
+            tags = row["tags"]
+            processed_at = row.get("processed_at")
             row.update(
+                processed_at=processed_at if is_iso_timestamp(processed_at) else None,
                 specified_tags="",
                 ai_tags=tags or "",
                 ai_tagged_at=legacy_ai_tagged_at(
-                    tags, row.get("description"), row.get("processed_at"), restored_at
+                    tags, row.get("description"), processed_at, restored_at
                 ),
             )
 
