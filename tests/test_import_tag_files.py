@@ -1,5 +1,6 @@
 """Test both import paths with real images and the real library database."""
 
+import asyncio
 import errno
 import os
 import sqlite3
@@ -209,6 +210,11 @@ async def test_cleanup_leaves_sidecar_if_either_file_was_replaced(import_image, 
     assert _sidecar(dest).read_bytes() == TAG_BYTES
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert (dest.read_bytes() == original) is (replacement == "tag file")
+    if source != dest:
+        assert not _sidecar(source).exists()
+        [recovered] = source.parent.glob(".frame-curator-*/art.png")
+        assert recovered.read_bytes() == original
+        assert _sidecar(recovered).read_bytes() == TAG_BYTES
 
 
 async def test_inbox_renames_pair_without_overwriting_any_existing_name(hass, tmp_path):
@@ -396,7 +402,7 @@ async def test_new_import_cannot_replace_a_row_registered_after_scan(import_imag
         assert _row(api)["tags"] == "legacy"
 
 
-@pytest.mark.parametrize("change", ["no-hard-links", "new-sidecar"])
+@pytest.mark.parametrize("change", ["no-hard-links", "new-sidecar", "new-sidecar-no-hard-links"])
 async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkeypatch, caplog, change):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     source, dest = inbox / "art.png", library / "art.png"
@@ -406,7 +412,7 @@ async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkey
 
     async def register_conflict_then_save(**kwargs):
         await save(str(dest), "legacy", "Existing description", 4, 3, len(original))
-        if change == "new-sidecar":
+        if change.startswith("new-sidecar"):
             new = source.with_suffix(".new")
             new.write_bytes(b'{"tags":["replacement"]}')
             new.replace(_sidecar(source))
@@ -415,7 +421,7 @@ async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkey
     def unsupported(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
-    if change == "no-hard-links":
+    if change.endswith("no-hard-links"):
         monkeypatch.setattr(os, "link", unsupported)
     with patch.object(api, "async_add_local_art", side_effect=register_conflict_then_save):
         assert (await curator.async_process_inbox())["skipped"] == 1
@@ -426,7 +432,130 @@ async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkey
     assert recovered.read_bytes() == original
     assert _sidecar(recovered).read_bytes() == TAG_BYTES
     assert str(recovered) in caplog.text
-    assert _sidecar(source).read_bytes() == (TAG_BYTES if change == "no-hard-links" else b'{"tags":["replacement"]}')
+    if change.startswith("new-sidecar"):
+        assert _sidecar(source).read_bytes() == b'{"tags":["replacement"]}'
+    else:
+        public_sidecar_left = _sidecar(source).exists()
+        next_bytes = _image(source, "blue")
+        assert (await curator.async_process_inbox())["count"] == 1
+        imported = library / "art_1.png"
+        assert imported.read_bytes() == next_bytes
+        with api._get_db() as conn:
+            assert conn.execute("SELECT specified_tags FROM local_art WHERE file_path=?", (str(imported),)).fetchone()[0] == ""
+        assert not public_sidecar_left
+        assert _sidecar(recovered).read_bytes() == TAG_BYTES
+
+
+@pytest.mark.parametrize("stage", ["move", "registration", "cleanup"])
+async def test_inbox_drains_cancelled_import_before_next_image(hass, tmp_path, monkeypatch, stage):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    entered, release = asyncio.Event(), asyncio.Event()
+    add_job, save = hass.async_add_executor_job, api.async_add_local_art
+
+    async def hold():
+        entered.set()
+        await release.wait()
+
+    def add_paused_job(job, *args):
+        if not entered.is_set():
+            if stage == "move" and job is curator_module._move_import_pair:
+                async def pause_after_move():
+                    pending = await add_job(job, *args)
+                    await hold()
+                    return pending
+
+                return asyncio.create_task(pause_after_move())
+            if stage == "cleanup" and job is curator_module._finish_inbox_import:
+                async def pause_before_cleanup():
+                    await hold()
+                    return await add_job(job, *args)
+
+                return asyncio.create_task(pause_before_cleanup())
+        return add_job(job, *args)
+
+    async def save_after_pause(**kwargs):
+        if stage == "registration" and not entered.is_set():
+            await hold()
+        await save(**kwargs)
+
+    monkeypatch.setattr(hass, "async_add_executor_job", add_paused_job)
+    with patch.object(api, "async_add_local_art", side_effect=save_after_pause):
+        first = asyncio.create_task(curator.async_process_inbox())
+        following = None
+        try:
+            await asyncio.wait_for(entered.wait(), 10)
+            first.cancel()
+            await asyncio.sleep(0)
+            first.cancel()
+            await asyncio.sleep(0)
+            assert not first.done()
+            assert curator_module._curator_lock(hass).locked()
+
+            next_bytes = _image(source, "blue")
+            following = asyncio.create_task(curator.async_process_inbox())
+            await asyncio.sleep(0)
+            assert not following.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert (await following)["count"] == 1
+        finally:
+            release.set()
+            await asyncio.gather(*(task for task in (first, following) if task is not None), return_exceptions=True)
+
+    assert dest.read_bytes() == original
+    assert (library / "art_1.png").read_bytes() == next_bytes
+    assert list(inbox.iterdir()) == []
+    assert set(library.iterdir()) == {dest, library / "art_1.png"}
+    with api._get_db() as conn:
+        assert dict(conn.execute("SELECT name, specified_tags FROM local_art")) == {
+            "art.png": "land scape,winter", "art_1.png": ""
+        }
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before-commit", "after-commit"])
+@pytest.mark.parametrize("replace_tag", [False, True], ids=["original-sidecar", "new-sidecar"])
+async def test_internal_registration_cancellation_leaves_one_recoverable_pair(hass, tmp_path, committed, replace_tag):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    save = api.async_add_local_art
+
+    async def cancelled_save(**kwargs):
+        if committed:
+            await save(**kwargs)
+        if replace_tag:
+            replacement = source.with_suffix(".new")
+            replacement.write_bytes(b'{"tags":["replacement"]}')
+            replacement.replace(_sidecar(source))
+        raise asyncio.CancelledError
+
+    with patch.object(api, "async_add_local_art", side_effect=cancelled_save):
+        with pytest.raises(asyncio.CancelledError):
+            await curator.async_process_inbox()
+
+    assert dest.read_bytes() == original
+    assert not list(inbox.glob(".frame-curator-*"))
+    assert set(library.iterdir()) == {dest, _sidecar(dest)}
+    assert _sidecar(dest).read_bytes() == TAG_BYTES
+    if replace_tag:
+        assert _sidecar(source).read_bytes() == b'{"tags":["replacement"]}'
+    else:
+        assert not _sidecar(source).exists()
+
+    assert (await curator.async_sync_library())["added"] == (0 if committed else 1)
+    assert not _sidecar(dest).exists()
+    next_bytes = _image(source, "blue")
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / "art_1.png").read_bytes() == next_bytes
+    with api._get_db() as conn:
+        assert dict(conn.execute("SELECT name, specified_tags FROM local_art")) == {
+            "art.png": "land scape,winter", "art_1.png": "replacement" if replace_tag else ""
+        }
 
 
 @pytest.mark.parametrize("registered_in_library", [True, False], ids=["registered-path", "registered-basename"])

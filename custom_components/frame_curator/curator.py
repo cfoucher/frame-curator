@@ -238,10 +238,9 @@ def _restore_claim(claimed: Path, path: Path) -> bool:
     return True
 
 
-def _claim_import_file(hass, path: Path, expected: os.stat_result, directory: Path) -> Path:
+def _claim_import_file(hass, path: Path, expected: os.stat_result, claimed: Path) -> None:
     """Claim the public name and confirm the file identity after the rename."""
     _require_current_file(hass, path, expected)
-    claimed = directory / path.name
     if os.path.lexists(claimed):
         raise FileExistsError(f"Claim already exists: {claimed}")
     path.rename(claimed)
@@ -252,20 +251,21 @@ def _claim_import_file(hass, path: Path, expected: os.stat_result, directory: Pa
     except OSError:
         _restore_claim(claimed, path)
         raise
-    return claimed
 
 
 def _remove_import_file(
     hass, path: Path, expected: os.stat_result, *,
     directory: Path | None = None,
+    claim_name: str | None = None,
     companion: tuple[Path, os.stat_result] | None = None,
 ) -> None:
     """Claim the public name, then delete only the version this import owns."""
     owns_directory = directory is None
     if directory is None:
         directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
+    claimed = directory / (claim_name or path.name)
     try:
-        claimed = _claim_import_file(hass, path, expected, directory)
+        _claim_import_file(hass, path, expected, claimed)
         try:
             if companion is not None:
                 _require_current_file(hass, *companion)
@@ -421,7 +421,7 @@ def _move_import_pair(
                 _remove_import_file(hass, dest_tag, created[dest_tag], directory=library_claims)
                 del created[dest_tag]
             _check_import_pair(hass, source, image.version, tag_file)
-            _claim_import_file(hass, source, image.version, source_claims)
+            _claim_import_file(hass, source, image.version, source_claims / source.name)
         except (OSError, UnsafeLocalPathError):
             _rollback_import_files(hass, created, library_claims)
             raise
@@ -434,10 +434,26 @@ def _move_import_pair(
         raise
 
 
+def _remove_inbox_source_tag(hass, pending: _PendingInboxImport) -> None:
+    """Clear only the original sidecar. Keep any newer public file."""
+    if pending.source_tag is None:
+        return
+    try:
+        _remove_import_file(
+            hass, tag_file_path(pending.source), pending.source_tag.version,
+            directory=pending.source_claims, claim_name=".claimed-source-tag",
+        )
+    except FileNotFoundError:
+        pass
+    except (OSError, UnsafeLocalPathError) as err:
+        _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", pending.source.name, err)
+
+
 def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
     """A rejected registration must leave no new bytes at the registered name."""
     source = pending.source
     private_image = pending.source_claims / source.name
+    restored = False
     try:
         try:
             if pending.source_tag is not None:
@@ -445,8 +461,13 @@ def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
         except (OSError, UnsafeLocalPathError) as err:
             _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
         else:
-            if _restore_claim(private_image, source):
-                _discard_private_file(tag_file_path(private_image))
+            restored = _restore_claim(private_image, source)
+        if restored:
+            _discard_private_file(tag_file_path(private_image))
+        else:
+            # The private copy already has the validated tags. Do not let the
+            # public copy pair with an unrelated image of the same name.
+            _remove_inbox_source_tag(hass, pending)
         _rollback_import_files(hass, pending.created, pending.library_claims)
     finally:
         _discard_empty_claim_directory(pending.source_claims)
@@ -461,13 +482,6 @@ def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -
         _check_import_pair(hass, pending.dest, pending.version, pending.dest_tag)
         _discard_private_file(private_image)
         _discard_private_file(tag_file_path(private_image))
-        if pending.source_tag is not None:
-            try:
-                _remove_import_file(
-                    hass, tag_file_path(source), pending.source_tag.version, directory=pending.source_claims
-                )
-            except (OSError, UnsafeLocalPathError) as err:
-                _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", source.name, err)
         if registered:
             _consume_tag_file(
                 hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox", directory=pending.library_claims
@@ -475,8 +489,26 @@ def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -
     except (OSError, UnsafeLocalPathError) as err:
         _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
     finally:
+        _remove_inbox_source_tag(hass, pending)
         _discard_empty_claim_directory(pending.source_claims)
         _discard_empty_claim_directory(pending.library_claims)
+
+
+async def _async_wait_for_inbox_import(task: asyncio.Task[bool]) -> bool:
+    """Let the current import settle before its caller can release the curator lock."""
+    cancelled = None
+    while not task.done():
+        try:
+            # Cancelling the wait does not cancel the import. Wait again if a
+            # second cancellation arrives before registration or cleanup ends.
+            await asyncio.wait((task,))
+        except asyncio.CancelledError as err:
+            cancelled = err
+    if cancelled is not None:
+        if not task.cancelled() and (err := task.exception()) is not None:
+            _LOGGER.error("Process Inbox: Import failed after cancellation: %s", err)
+        raise cancelled
+    return task.result()
 
 
 class ContentCurator:
@@ -626,70 +658,86 @@ class ContentCurator:
                     skipped_count += 1
                     continue
 
-                tags = ",".join(result.get("tags", []))
-                description = result.get("description", "")
-                focus = result.get("focus")
-
-                _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
-
-                # Move only after validation and any requested analysis succeed.
-                pending = await self.hass.async_add_executor_job(
-                    _move_import_pair, self.hass, source_path, library_dir, image, tag_file, reserved_names
-                )
-
             except Exception as e:
-                _LOGGER.error("Process Inbox: Failed to analyze/move '%s': %s", filename, e)
+                _LOGGER.error("Process Inbox: Failed to analyze '%s': %s", filename, e)
                 skipped_count += 1
                 continue
 
-            # Register the image before consuming its tag file.
-            try:
-                await self.hass.async_add_executor_job(
-                    _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
-                )
-            except (OSError, UnsafeLocalPathError) as err:
-                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
-                _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", filename, err)
-                skipped_count += 1
-                continue
-
-            try:
-                await self.api.async_add_local_art(
-                    file_path=str(pending.dest),
-                    tags=tags,
-                    description=description,
-                    width=image.width,
-                    height=image.height,
-                    file_size=image.file_size,
-                    focus=focus,
-                    specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
-                    ai_succeeded=analyzer is not None,
-                    insert_only=True,
-                )
-            except LocalArtConflictError as err:
-                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
-                _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", filename, err)
-                skipped_count += 1
-                reserved_names.add(pending.dest.name.casefold())
-            except Exception as err:
-                await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
-                _LOGGER.error(
-                    "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
-                    pending.dest,
-                    err,
-                )
-                skipped_count += 1
-            else:
-                reserved_names.add(pending.dest.name.casefold())
-                await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, True)
+            _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
+            operation = asyncio.create_task(
+                self._async_import_inbox_pair(source_path, library_dir, image, tag_file, result, analyzer is not None, reserved_names),
+                name=f"Frame Curator inbox import: {filename}",
+            )
+            if await _async_wait_for_inbox_import(operation):
                 processed_count += 1
-                await async_index_new_file(self.hass, str(pending.dest))
+            else:
+                skipped_count += 1
 
         _LOGGER.info("Process Inbox: Finished. Processed: %d, Skipped: %d, Total: %d", processed_count, skipped_count, len(files))
         summary = {"count": processed_count, "skipped": skipped_count}
         if batch_error:
             summary["error"] = batch_error
         return summary
+
+    async def _async_import_inbox_pair(
+        self, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+        result: dict, ai_succeeded: bool, reserved_names: set[str],
+    ) -> bool:
+        """Move and register one validated image, then resolve its file claims."""
+        try:
+            tags = ",".join(result.get("tags", []))
+            pending = await self.hass.async_add_executor_job(
+                _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
+            )
+        except Exception as err:
+            _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
+            return False
+
+        try:
+            try:
+                await self.hass.async_add_executor_job(
+                    _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
+                )
+            except (OSError, UnsafeLocalPathError) as err:
+                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+                _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", source.name, err)
+                return False
+
+            await self.api.async_add_local_art(
+                file_path=str(pending.dest),
+                tags=tags,
+                description=result.get("description", ""),
+                width=image.width,
+                height=image.height,
+                file_size=image.file_size,
+                focus=result.get("focus"),
+                specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
+                ai_succeeded=ai_succeeded,
+                insert_only=True,
+            )
+        except LocalArtConflictError as err:
+            await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+            _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", source.name, err)
+            reserved_names.add(pending.dest.name.casefold())
+            return False
+        except asyncio.CancelledError:
+            # The registration can cancel before or after commit. Leave a
+            # single recoverable library pair for Sync Library in both cases.
+            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            raise
+        except Exception as err:
+            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            _LOGGER.error(
+                "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
+                pending.dest,
+                err,
+            )
+            return False
+
+        reserved_names.add(pending.dest.name.casefold())
+        await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, True)
+        await async_index_new_file(self.hass, str(pending.dest))
+        return True
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
