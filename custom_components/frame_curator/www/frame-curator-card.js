@@ -289,7 +289,8 @@ class FrameCuratorCard extends HTMLElement {
     this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
-    if (!this._index && !this._loading) this._load();
+    const pendingLibraryRefresh = this._refreshKind === "library_sync" && this._refreshTimer === null;
+    if (pendingLibraryRefresh || (!this._index && !this._loading)) this._load();
     if (!this._visBound) {
       this._visBound = true;
       this._onVisible = () => {
@@ -312,7 +313,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     this._syncObserver();
     this._syncCustomAction();
-    this._cancelScheduledRefresh();
+    this._cancelScheduledRefresh({ keepLibrary: true });
     if (this._visBound && this._onVisible) {
       document.removeEventListener("visibilitychange", this._onVisible);
       this._visBound = false;
@@ -379,6 +380,12 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _scheduleRefresh(kind = "index") {
+    if (this._detached) {
+      if (kind === "library_sync") this._refreshKind = kind;
+      return;
+    }
+    // A library refresh already waits for the next load instead of a timer.
+    if (this._refreshKind === "library_sync" && this._refreshTimer === null) return;
     // A playlist tick can reset the timer without losing another reason to load.
     if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
       this._refreshKind = kind;
@@ -389,15 +396,15 @@ class FrameCuratorCard extends HTMLElement {
         this._scheduleRefresh("playlist");
         return;
       }
-      this._cancelScheduledRefresh();
+      this._cancelScheduledRefresh({ keepLibrary: true });
       if (!this._detached) this._load();
     }, this._refreshDelay);
   }
 
-  _cancelScheduledRefresh() {
+  _cancelScheduledRefresh({ keepLibrary = false } = {}) {
     clearTimeout(this._refreshTimer);
     this._refreshTimer = null;
-    this._refreshKind = null;
+    if (!keepLibrary || this._refreshKind !== "library_sync") this._refreshKind = null;
   }
 
   // The status line is written in place (2.1.0): a flash must not rebuild a
@@ -599,6 +606,9 @@ class FrameCuratorCard extends HTMLElement {
     try {
       do {
         this._loadAgain = false;
+        // Consume a ready library refresh only when its load starts. Detach
+        // can skip a queued pass, so keep its reason until the next pass runs.
+        if (this._refreshKind === "library_sync" && this._refreshTimer === null) this._refreshKind = null;
         await this._loadOnce();
       } while (this._loadAgain && !this._detached);
     } finally {
@@ -3592,10 +3602,17 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
+  _canOpenFromAction() {
+    if (this._configError) return false;
+    // A configured entity name can outlive the frame that supplied the index.
+    return !this._index || (this._frame && this._index.frame.entry_id === this._frame.entry_id);
+  }
+
   _onCustomAction(event) {
     const detail = event ? event.detail : null;
     const spec = detail && typeof detail === "object" ? detail.frame_curator : null;
     if (!spec || typeof spec !== "object" || Array.isArray(spec) || FrameCuratorCard._claimed.has(event)) return;
+    if (!this._canOpenFromAction()) return;
     if (spec.frame) {
       if (spec.frame !== this._frameEntity()) return;
     } else if (FrameCuratorCard._cards.size !== 1) {
@@ -3647,18 +3664,20 @@ class FrameCuratorCard extends HTMLElement {
     const { open, tag } = request;
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
+    const entryId = this._frame?.entry_id;
     let needIndex = !this._index;
     // A library sync can add or remove tags. Let playlist updates keep their
     // debounce, so frequent cache counts cannot prolong the gallery open.
     while (needIndex || (gallery && (this._loading || this._refreshKind === "library_sync"))) {
       const queuedLibraryRefresh = gallery && this._refreshKind === "library_sync";
-      if (queuedLibraryRefresh) this._cancelScheduledRefresh();
+      if (queuedLibraryRefresh) this._cancelScheduledRefresh({ keepLibrary: true });
       try {
         await (this._loading && !queuedLibraryRefresh ? this._loadPromise : this._load());
       } catch (err) {
         /* reported by the card */
       }
-      if (request !== this._lastOpenAction || this._detached
+      if (request !== this._lastOpenAction || this._detached || !this._canOpenFromAction()
+          || (entryId && entryId !== this._frame?.entry_id)
           || (this._index && frame && frame !== this._frameEntity())) return;
       needIndex = false;
     }

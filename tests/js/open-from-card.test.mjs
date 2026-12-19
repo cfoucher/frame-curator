@@ -305,6 +305,36 @@ test("a gallery targets one matching listener per tap, even while its index is c
   assert.equal(duplicate._nav.cur, null);
 });
 
+test("a removed frame's card leaves the gallery tap for its replacement", async () => {
+  const frames = [FRAME_A];
+  const hass = hassFor({ frames });
+  const config = { type: "custom:frame-curator-card", frame: FRAME_A.media_player };
+  const { win, made: [removed] } = await cards(hass, [config]);
+  const replacementFrame = { ...FRAME_A, entry_id: "entryA2" };
+  frames[0] = replacementFrame;
+  const newItem = { id: "e.jpg", title: "e", tags: ["collection-name"] };
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    if (message.type !== "frame_curator/index") return callWS(message);
+    if (message.entry_id === FRAME_A.entry_id) {
+      throw { code: "not_found", message: "No loaded frame with that entry_id" };
+    }
+    return makeIndex(replacementFrame.entry_id, { items: [newItem], tags: [{ tag: "collection-name", count: 1 }] });
+  };
+  await removed._load();
+  const replacement = new removed.constructor();
+  replacement.setConfig(config);
+  replacement.hass = hass;
+  replacement.connectedCallback();
+  await flush();
+
+  win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+  await flush();
+
+  assert.deepEqual(gridIds(replacement), ["e.jpg"]);
+  assert.equal(removed._nav.cur, null);
+});
+
 test("gallery reports an unavailable index without opening a window", async () => {
   const hass = hassFor();
   const { win, made: [c] } = await cards(hass, [{}]);
@@ -350,6 +380,27 @@ function delayNextWS(hass, type) {
   };
   return { requested, release };
 }
+
+test("a gallery tap waiting on an index cannot open after its frame disappears", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    if (message.type === "frame_curator/index") {
+      throw { code: "not_found", message: "No loaded frame with that entry_id" };
+    }
+    return callWS(message);
+  };
+  const { requested, release } = delayNextWS(hass, "frame_curator/index");
+  const load = c._load();
+  await requested;
+
+  win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+  release();
+  await load;
+
+  assert.equal(c._nav.cur, null);
+});
 
 test("a cold gallery joins an active index load without asking for another fetch", async () => {
   const hass = hassFor();
@@ -501,6 +552,49 @@ function refreshClock() {
       }
     },
   };
+}
+
+for (const timing of ["debounced", "queued behind an active load"]) {
+  test(`reattach preserves a library sync ${timing}`, async () => {
+    const hass = hassFor();
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    const before = hass.calls.ws.length;
+    const indexCalls = () => hass.calls.ws.slice(before).filter(({ type }) => type === "frame_curator/index").length;
+    const oldIndex = makeIndex("entryA", { items: ITEMS, tags: TAGS });
+    const added = { id: "e.jpg", title: "e", tags: ["new-tag"] };
+    const freshIndex = makeIndex("entryA", { items: [...ITEMS, added], tags: [...TAGS, { tag: "new-tag", count: 1 }] });
+    const callWS = hass.callWS;
+    hass.callWS = async (message) => {
+      const result = await callWS(message);
+      return message.type === "frame_curator/index" ? freshIndex : result;
+    };
+
+    let loading;
+    if (timing === "queued behind an active load") {
+      loading = delayNextWS(hass, "frame_curator/index");
+      c._load();
+      await loading.requested;
+    }
+    const sync = hass.states[librarySyncRegistry().entityId];
+    sync.attributes.items += 1;
+    c.hass = hass;
+    if (loading) win.fire(gallery("collection-name"));
+    c.disconnectedCallback();
+    clock.runTimers();
+    loading?.release(oldIndex);
+    await flush();
+    assert.equal(indexCalls(), loading ? 1 : 0, "no new fetch while detached");
+
+    c.connectedCallback();
+    await flush();
+    assert.equal(c._nav.cur, null, "the pre-disconnect tap stays canceled");
+    win.fire(gallery("new-tag"));
+    await flush();
+    assert.deepEqual(gridIds(c), ["e.jpg"]);
+    assert.equal(c._status, "");
+    assert.equal(indexCalls(), loading ? 2 : 1, "the library refresh fetches once");
+  });
 }
 
 const PLAYLIST_SENSOR = "sensor.living_room_frame_playlist";
