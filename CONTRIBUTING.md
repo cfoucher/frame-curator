@@ -63,6 +63,39 @@ Use the issue templates. For bugs, include your TV model/year and HA version, an
 turn on **Verbose debug logging** (integration options → Advanced) before
 capturing logs filtered by `frame_curator`.
 
+## Upstream sync
+The [pinned `upstream-sync` issue](https://github.com/cfoucher/frame-curator/issues?q=is%3Aissue+is%3Aopen+label%3Aupstream-sync)
+records which upstream commits the weekly workflow reviews and why it ports or
+skips them. Pullfrog puts relevant changes in one PR for maintainer review.
+The workflow never auto-merges the PR.
+
+The workflow uses the newest trusted `<!-- upstream-sync last=<full-sha> -->`
+marker. It trusts the issue body, comments from owners, members or
+collaborators, and comments from `pullfrog[bot]` with the heading
+`## Upstream sync result`. It ignores markers in quotes and fenced code
+blocks.
+
+To review an earlier range again, add a new comment on the tracking issue as
+an owner, member or collaborator. On its own line, paste the marker above
+with the full 40-character SHA of the last upstream commit to keep as reviewed.
+Do not quote the line or put it in a code block.
+
+GitHub disables scheduled workflows in public repositories after 60 days
+without repository activity. In **Actions**, select **Upstream sync**, then
+**Enable workflow**. Use **Run workflow** (`workflow_dispatch`) to catch up:
+the range from the marker covers all upstream commits missed during the pause.
+
+### Prerequisites
+
+- The `sync` job uses `opencode-go/deepseek-v4.1-flash`. The OpenCode workspace
+  opt-in for DeepSeek (China hosting) is off by default. Enable it in the
+  OpenCode workspace settings so the agent can start. See
+  [Pullfrog's OpenCode provider docs](https://pullfrog.com/docs/providers#opencode-zen-and-opencode-go).
+- If the repository's **Model** card in the Pullfrog console stores a model,
+  it overrides the workflow's `model:` input. Click **Reset** on that card so
+  each workflow uses its own `model:`. PR reviews use `opencode-go/hy4-flash`
+  through [pullfrog.yml](.github/workflows/pullfrog.yml).
+
 ## Brand logo
 Since **Home Assistant 2026.3**, custom integrations ship their own brand images
 locally — no `home-assistant/brands` PR needed. They live in the integration's
