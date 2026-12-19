@@ -66,6 +66,10 @@ ABORT_DRAIN_SECONDS = ART_OPERATION_TIMEOUT_SECONDS
 # write side a brief graceful close before tearing the socket down.
 UPLOAD_CHUNK_BYTES = 64 * 1024
 UPLOAD_CLOSE_GRACE_SECONDS = 0.05
+# After repeated upload timeouts, pause uploads instead of hanging each cycle.
+UPLOAD_BREAKER_THRESHOLD = 2
+UPLOAD_BREAKER_BASE_SECONDS = 15 * 60
+UPLOAD_BREAKER_MAX_SECONDS = 6 * 60 * 60
 ART_PREVIEW_CACHE_SECONDS = 5
 ART_LIBRARY_SCHEMA_VERSION = 1
 
@@ -122,6 +126,14 @@ class DeviceUnavailableError(ConnectionError):
 
 class TvOperationAborted(TimeoutError):
     """A TV operation was stopped by a connection reset or an unload."""
+
+
+class UploadTimeoutError(TimeoutError):
+    """An upload attempt timed out; the TV may still hold the bytes."""
+
+
+class UploadCircuitOpen(Exception):
+    """Uploads are paused after repeated timeouts."""
 
 
 class _ChunkedSocket:
@@ -280,6 +292,9 @@ class SamsungFrameClient:
         # handshake has finished; listeners run then (entities, the frame).
         self._tv_ready = False
         self._connection_listeners: list = []
+        # Upload circuit breaker: per client instance, resets on reload.
+        self._upload_failures = 0
+        self._upload_paused_until = 0.0
 
     @property
     def tv_ready(self) -> bool:
@@ -343,6 +358,33 @@ class SamsungFrameClient:
     @property
     def resize_mode(self) -> str:
         return self._resize_mode
+
+    @property
+    def uploads_paused(self) -> bool:
+        """True while the upload circuit breaker is open."""
+        return monotonic() < self._upload_paused_until
+
+    @property
+    def upload_cooldown_remaining(self) -> float:
+        """Seconds until the next upload probe is allowed."""
+        return max(0.0, self._upload_paused_until - monotonic())
+
+    def _record_upload_timeout(self) -> float:
+        """Count one timeout; return the new pause length in seconds (0 = closed)."""
+        self._upload_failures += 1
+        if self._upload_failures < UPLOAD_BREAKER_THRESHOLD:
+            return 0.0
+        exponent = min(self._upload_failures - UPLOAD_BREAKER_THRESHOLD, 20)
+        delay = min(
+            UPLOAD_BREAKER_BASE_SECONDS * (2**exponent),
+            UPLOAD_BREAKER_MAX_SECONDS,
+        )
+        self._upload_paused_until = monotonic() + delay
+        return delay
+
+    def _reset_upload_breaker(self) -> None:
+        self._upload_failures = 0
+        self._upload_paused_until = 0.0
 
     def set_token_persister(self, persister) -> None:
         """Register a callback used to persist a refreshed token.
@@ -2122,6 +2164,11 @@ class SamsungFrameClient:
         the TV keeps showing what it shows now. ``on_selected`` runs only for
         an acknowledged selection, before tracking that upload.
         """
+        if self.uploads_paused:
+            remaining = self.upload_cooldown_remaining
+            raise UploadCircuitOpen(
+                f"uploads paused after repeated timeouts ({remaining:.0f} s left)"
+            )
         if source_file:
             source_file = await asyncio.to_thread(
                 _canonical_source_identity,
@@ -2304,6 +2351,8 @@ class SamsungFrameClient:
                         _upload_once,
                         120,
                     )
+                    if res:
+                        self._reset_upload_breaker()
                     _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
                     if res and not select:
                         await self.async_track_art(
@@ -2360,17 +2409,19 @@ class SamsungFrameClient:
                     break
                 except TvOperationAborted:
                     raise
-                except TimeoutError:
+                except TimeoutError as err:
                     # asyncio.to_thread cannot cancel the synchronous upload.
                     # Retrying could therefore create a duplicate if the TV
                     # accepted the first request before the local timeout.
+                    delay = self._record_upload_timeout()
                     _LOGGER.warning(
                         "Upload timed out on host=%s (attempt %s); outcome unknown, "
-                        "not retrying to avoid a duplicate",
+                        "not retrying to avoid a duplicate%s",
                         self._host,
                         attempt,
+                        f"; uploads paused for {delay:.0f} s" if delay else "",
                     )
-                    raise
+                    raise UploadTimeoutError(str(err)) from err
                 except Exception as exc:  # noqa: BLE001
                     # Detect samsungtvws ConnectionFailure without importing globally
                     exc_name = type(exc).__name__
