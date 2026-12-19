@@ -33,7 +33,7 @@ const TAGS = [
   { tag: "rotation", count: 1 },
 ];
 
-function hassFor({ contentId, frames = [FRAME_A] } = {}) {
+function hassFor({ contentId, frames = [FRAME_A], items = ITEMS } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const b = frameRegistry(FRAME_B, "parents_frame", "devB");
   const frame = { playlist: ["c.jpg", "a.jpg", "b.jpg"], cursor: 1, favorites: [], on_tv: ["a.jpg", "b.jpg"], on_tv_ids: { "a.jpg": "MY_A", "b.jpg": "MY_B" } };
@@ -45,7 +45,7 @@ function hassFor({ contentId, frames = [FRAME_A] } = {}) {
       [FRAME_A.media_player]: { entity_id: FRAME_A.media_player, state: "on", attributes: contentId ? { content_id: contentId } : {} },
     },
     indexes: {
-      entryA: makeIndex("entryA", { items: ITEMS, tags: TAGS, frame }),
+      entryA: makeIndex("entryA", { items, tags: TAGS, frame }),
       entryB: makeIndex("entryB", { items: ITEMS, tags: TAGS, frame: { playlist: ["b.jpg"], cursor: 0 } }),
     },
   });
@@ -237,6 +237,7 @@ test("gallery treats ordinary tag names like all, fav and rotation as tags", asy
 test("malformed gallery actions never fall back to a picture or another view", async () => {
   const { win, made: [c] } = await cards(hassFor(), [{}]);
   const invalid = [
+    action([{ gallery: { tag: "collection-name" } }]),
     action({ gallery: null }),
     action({ gallery: "collection-name" }),
     action({ gallery: [] }),
@@ -321,21 +322,108 @@ test("a cold gallery request does not open on a card re-pinned during the load",
   const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
   const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
   c._index = null;
-  const callWS = hass.callWS;
-  const { promise: waiting, resolve: started } = Promise.withResolvers();
-  const { promise: loading, resolve: resume } = Promise.withResolvers();
-  hass.callWS = async (message) => {
-    if (message.type === "frame_curator/index" && message.entry_id === "entryA") {
-      started();
-      await loading;
-    }
-    return callWS(message);
-  };
+  const { requested, release } = delayNextWS(hass, "frame_curator/index");
 
   win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
-  await waiting;
+  await requested;
   c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
-  resume();
+  release();
+  await flush();
+
+  assert.equal(c._index.frame.entry_id, "entryB");
+  assert.equal(c._nav.cur, null);
+});
+
+function delayNextWS(hass, type) {
+  const callWS = hass.callWS;
+  const { promise: requested, resolve: start } = Promise.withResolvers();
+  const { promise: reply, resolve: release } = Promise.withResolvers();
+  hass.callWS = async (message) => {
+    if (message.type !== type) return callWS(message);
+    hass.callWS = callWS;
+    start();
+    return (await reply) ?? callWS(message);
+  };
+  return { requested, release };
+}
+
+test("a cold gallery joins an active index load without asking for another fetch", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  const before = hass.calls.ws.length;
+  c._index = null;
+  const { requested, release } = delayNextWS(hass, "frame_curator/index");
+  const load = c._load();
+  await requested;
+
+  win.fire(gallery("collection-name"));
+  release();
+  await load;
+
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+});
+
+test("a newer picture tap supersedes a gallery tap that waits for the index", async () => {
+  const items = ITEMS.map((item, i) => ({ ...item, pid: `a000000${i}` }));
+  const hass = hassFor({ items });
+  const { win, made: [c] } = await cards(hass, [{}]);
+  c._index = null;
+  const { requested, release } = delayNextWS(hass, "frame_curator/index");
+  const load = c._load();
+  // Tap before the cache is restored, then use the cache to open a picture
+  // while the gallery still waits for the live index.
+  win.fire(gallery("collection-name"));
+  await requested;
+  win.fire(action({ open: "b.jpg" }));
+  const pictureDuringLoad = c._lightbox?.id;
+  release();
+  await load;
+
+  assert.equal(pictureDuringLoad, "b.jpg");
+  assert.equal(c._lightbox?.id, "b.jpg");
+});
+
+for (const tag of ["collection-name", "new-tag"]) {
+  test(`gallery checks ${tag} against the refreshed index instead of the cached index`, async () => {
+    const hass = hassFor();
+    const { win, made: [c] } = await cards(hass, [{}]);
+    const { requested, release } = delayNextWS(hass, "frame_curator/index");
+    const load = c._load();
+    await requested;
+
+    win.fire(gallery(tag));
+    const viewDuringLoad = c._nav.cur;
+    const statusDuringLoad = c._status;
+    const items = ITEMS.map((item) => ({
+      ...item,
+      tags: item.tags.map((value) => value === "collection-name" ? "new-tag" : value),
+    }));
+    const tags = TAGS.map((value) => value.tag === "collection-name" ? { tag: "new-tag", count: 2 } : value);
+    release(makeIndex("entryA", { items, tags }));
+    await load;
+
+    assert.equal(viewDuringLoad, null);
+    assert.equal(statusDuringLoad, "");
+    if (tag === "new-tag") {
+      assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+    } else {
+      assert.equal(c._nav.cur, null);
+      assert.match(c._status, /collection-name.*not in the library/i);
+    }
+  });
+}
+
+test("an untargeted gallery tap before discovery cannot follow a frame reset", async () => {
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+  const { requested, release } = delayNextWS(hass, "frame_curator/frames");
+  const { win, made: [c] } = await cards(hass, [{}]);
+  await requested;
+  assert.equal(c._frameEntity(), undefined);
+
+  win.fire(gallery("collection-name"));
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  release();
   await flush();
 
   assert.equal(c._index.frame.entry_id, "entryB");

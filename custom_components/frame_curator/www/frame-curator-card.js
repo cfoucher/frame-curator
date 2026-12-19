@@ -201,6 +201,7 @@ class FrameCuratorCard extends HTMLElement {
     this._loading = false;
     this._loadAgain = false;
     this._loadPromise = null;
+    this._lastOpenAction = null;
     this._lastRule = null;
     this._lastWrittenRule = null;
     this._watched = {};       // watched entity key -> last state signature
@@ -247,6 +248,7 @@ class FrameCuratorCard extends HTMLElement {
     this._entities = {};
     this._entitiesFor = null;
     this._index = null;
+    this._lastOpenAction = null;
     // Our history entry comes off if it is still on top (_releaseHistory).
     this._nav = { back: [], fwd: [], cur: null };
     this._releaseHistory();
@@ -3575,7 +3577,7 @@ class FrameCuratorCard extends HTMLElement {
   _onCustomAction(event) {
     const detail = event ? event.detail : null;
     const spec = detail && typeof detail === "object" ? detail.frame_curator : null;
-    if (!spec || typeof spec !== "object" || FrameCuratorCard._claimed.has(event)) return;
+    if (!spec || typeof spec !== "object" || Array.isArray(spec) || FrameCuratorCard._claimed.has(event)) return;
     if (spec.frame) {
       if (spec.frame !== this._frameEntity()) return;
     } else if (FrameCuratorCard._cards.size !== 1) {
@@ -3596,6 +3598,7 @@ class FrameCuratorCard extends HTMLElement {
       request = { open: String(spec.open ?? "current") };
     }
     FrameCuratorCard._claimed.add(event); // one popup per tap
+    this._lastOpenAction = request;
     this._openFromAction(request);
   }
 
@@ -3622,15 +3625,18 @@ class FrameCuratorCard extends HTMLElement {
     this.dispatchEvent(event);
   }
 
-  async _openFromAction({ open, tag }) {
-    if (!this._index) {
+  async _openFromAction(request) {
+    const { open, tag } = request;
+    // A refresh can add or remove tags. Join it without queuing another load.
+    if (!this._index || (tag !== undefined && this._loading)) {
       const frame = this._frameEntity();
       try {
-        await this._load();
+        await (this._loading ? this._loadPromise : this._load());
       } catch (err) {
         /* reported by the card */
       }
-      if (this._detached || (this._index && frame && frame !== this._frameEntity())) return;
+      if (request !== this._lastOpenAction || this._detached
+          || (this._index && frame && frame !== this._frameEntity())) return;
     }
     if (!this._index) {
       this._toast("The Art Library is not loaded yet");
