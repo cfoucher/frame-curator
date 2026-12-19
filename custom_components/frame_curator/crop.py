@@ -348,6 +348,7 @@ def to_jpeg(image) -> bytes:
     image.save(
         out,
         format="JPEG",
+        comment=b"",  # Pillow otherwise inherits the source JPEG comment.
         quality=92,
         optimize=True,
         progressive=False,

@@ -267,6 +267,16 @@ def test_jpeg_bytes_round_trip():
         assert im.format == "JPEG" and im.size == (3840, 2160)
 
 
+def test_to_jpeg_strips_source_metadata():
+    image = _image(64, 36)
+    image.info["comment"] = b"private caption"
+    image.info["exif"] = b"Exif\0\0private"
+    image.info["icc_profile"] = b"private profile"
+    with Image.open(io.BytesIO(crop.to_jpeg(image))) as exported:
+        assert not {"comment", "exif", "icc_profile"}.intersection(exported.info)
+    assert image.info["comment"] == b"private caption"
+
+
 def test_to_jpeg_is_baseline_420():
     data = crop.to_jpeg(_image(64, 36))
     assert b"\xff\xc0" in data, "expected baseline SOF0 marker"
