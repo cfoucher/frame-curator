@@ -55,7 +55,7 @@ from .const import (
     RESIZE_MODE_SMART,
 )
 from .database import sqlite_connection
-from .library_db import combine_tags, ensure_library_schema
+from .library_db import LEGACY_PLAYLIST_MARKER, combine_tags, ensure_library_schema
 from .playlist import Playlist
 from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
 
@@ -68,9 +68,6 @@ CONF_MIGRATE_FRAME_DATA = "migrate_frame_data"
 
 # The Home Assistant helper that held the rule before the frame owned it.
 LEGACY_RULE_ENTITY = "input_text.frame_art_rule"
-# The tag that marked the current selection in ``local_art.tags``.
-MARKER_TAG = "current rotation"
-
 # ``frame_state`` keys.
 STATE_MIGRATED = "migrated_v4"  # everything, including the rule step
 STATE_SELECTION_MIGRATED = "selection_migrated"  # playlist, strip, favourites
@@ -248,12 +245,12 @@ class FrameDataResult:
 
 
 def _has_marker(tags: str | None) -> bool:
-    return any(normalize_tag(part) == MARKER_TAG for part in (tags or "").split(","))
+    return any(normalize_tag(part) == LEGACY_PLAYLIST_MARKER for part in (tags or "").split(","))
 
 
 def _without_marker(tags: str) -> str:
     """``tags`` without the marker; other tags keep their text and order."""
-    kept = [part for part in tags.split(",") if normalize_tag(part) != MARKER_TAG]
+    kept = [part for part in tags.split(",") if normalize_tag(part) != LEGACY_PLAYLIST_MARKER]
     return ",".join(kept).strip()
 
 
@@ -262,7 +259,7 @@ def _tag_set(tags: str | None) -> set[str]:
     return {
         name
         for part in (tags or "").split(",")
-        if (name := normalize_tag(part)) and name != MARKER_TAG
+        if (name := normalize_tag(part)) and name != LEGACY_PLAYLIST_MARKER
     }
 
 
@@ -442,7 +439,7 @@ def _migrate_selection(
             _LOGGER.warning(
                 "Frame migration: no library row is tagged %r and the frame has no "
                 "playlist; the frame starts with an empty playlist until a rule is set",
-                MARKER_TAG,
+                LEGACY_PLAYLIST_MARKER,
             )
 
     # 3. Strip the marker, in one transaction, from the rows now in the playlist.

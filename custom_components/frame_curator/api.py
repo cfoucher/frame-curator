@@ -2422,7 +2422,7 @@ class SamsungFrameClient:
                 tagged_at = library_db.legacy_ai_tagged_at(tags, description, None, now)
             else:
                 tagged_at = now if ai_succeeded else None
-            ai_tags = (tags or "") if tagged_at is not None else ""
+            ai_tags = (tags or "") if ai_succeeded is not False else ""
             specified = ",".join(dict.fromkeys(
                 tag for part in specified_tags.split(",") if (tag := normalize_tag(part))
             ))

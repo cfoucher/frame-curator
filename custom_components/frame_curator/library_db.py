@@ -24,6 +24,9 @@ _LOGGER = logging.getLogger(__name__)
 # would shadow them through an ATTACH (see database._prepare_entry_database).
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
 
+# The old selection flag in local_art.tags was not an AI tag.
+LEGACY_PLAYLIST_MARKER = "current rotation"
+
 ROW_FIELDS = (
     "name",
     "tags",
@@ -102,7 +105,10 @@ def legacy_ai_tagged_at(
     tags: str | None, description: str | None, processed_at: str | None, upgraded_at: str
 ) -> str | None:
     """Infer AI history for a row from before it was recorded separately."""
-    if (tags or "").strip() or (description or "").strip():
+    if (description or "").strip() or any(
+        (name := normalize_tag(part)) and name != LEGACY_PLAYLIST_MARKER
+        for part in (tags or "").split(",")
+    ):
         return processed_at if processed_at is not None else upgraded_at
     return None
 
