@@ -55,6 +55,7 @@ from .const import (
     RESIZE_MODE_SMART,
 )
 from .database import sqlite_connection
+from .library_db import combine_tags, ensure_library_schema
 from .playlist import Playlist
 from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
 
@@ -449,13 +450,18 @@ def _migrate_selection(
     marked = set(markers)
     if marked:
         with sqlite_connection(library_db) as conn:
-            for name, tags in conn.execute(
-                "SELECT name, tags FROM local_art WHERE name IS NOT NULL"
+            ensure_library_schema(conn)
+            for name, tags, specified, ai in conn.execute(
+                "SELECT name, tags, specified_tags, ai_tags FROM local_art "
+                "WHERE name IS NOT NULL"
             ).fetchall():
                 if name in marked and _has_marker(tags):
+                    specified = _without_marker(specified)
+                    ai = _without_marker(ai)
                     stripped += conn.execute(
-                        "UPDATE local_art SET tags = ? WHERE name = ? AND tags = ?",
-                        (_without_marker(tags), name, tags),
+                        "UPDATE local_art SET tags = ?, specified_tags = ?, ai_tags = ? "
+                        "WHERE name = ?",
+                        (combine_tags(specified, ai), specified, ai, name),
                     ).rowcount
 
     # 4. Favourites; the selection flag goes in the same transaction.

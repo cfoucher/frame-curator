@@ -14,6 +14,9 @@ import os
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime
+
+from .rules import normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +88,25 @@ def _columns(conn: sqlite3.Connection) -> list[str]:
     return [row[1] for row in conn.execute("PRAGMA table_info(local_art)")]
 
 
+def combine_tags(specified: str, ai: str) -> str:
+    """Combine tags in source order, keeping the first spelling of each tag."""
+    unique: dict[str, str] = {}
+    for source in (specified, ai):
+        for part in source.split(","):
+            if name := normalize_tag(part):
+                unique.setdefault(name, part)
+    return ",".join(unique.values())
+
+
+def legacy_ai_tagged_at(
+    tags: str | None, description: str | None, processed_at: str | None, upgraded_at: str
+) -> str | None:
+    """Infer AI history for a row from before it was recorded separately."""
+    if (tags or "").strip() or (description or "").strip():
+        return processed_at if processed_at is not None else upgraded_at
+    return None
+
+
 def ensure_library_schema(conn: sqlite3.Connection) -> None:
     """Create or migrate the shared library tables. Idempotent.
 
@@ -92,6 +114,10 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     the client's DB init) and the library primary both call this. The caller
     owns the transaction.
     """
+    # SQLite does not start a transaction for DDL. Lock before checking the
+    # schema so concurrent initializers cannot both attempt the same upgrade.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS local_art (
@@ -105,10 +131,29 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    if "is_favorite" not in _columns(conn):
+    columns = _columns(conn)
+    if "is_favorite" not in columns:
         _LOGGER.info("DB Sync: adding 'is_favorite' column to local_art")
         conn.execute("ALTER TABLE local_art ADD COLUMN is_favorite INTEGER DEFAULT 0")
+    if "ai_tagged_at" not in columns:
+        _upgrade_tag_schema(conn)
     ensure_revision_schema(conn)
+
+
+def _upgrade_tag_schema(conn: sqlite3.Connection) -> None:
+    """Classify legacy rows without writing any revision-tracked columns."""
+    conn.execute("ALTER TABLE local_art ADD COLUMN specified_tags TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tags TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tagged_at TIMESTAMP")
+    upgraded_at = datetime.now().isoformat()
+    rows = conn.execute("SELECT rowid, tags, description, processed_at FROM local_art")
+    conn.executemany(
+        "UPDATE local_art SET ai_tags = ?, ai_tagged_at = ? WHERE rowid = ?",
+        (
+            (tags or "", legacy_ai_tagged_at(tags, description, processed_at, upgraded_at), rowid)
+            for rowid, tags, description, processed_at in rows
+        ),
+    )
 
 
 def prepare_library_database(path: str) -> None:

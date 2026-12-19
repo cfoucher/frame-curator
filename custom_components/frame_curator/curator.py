@@ -339,6 +339,7 @@ class ContentCurator:
                     height=image.height,
                     file_size=image.file_size,
                     focus=focus,
+                    ai_succeeded=analyzer is not None,
                 )
                 processed_count += 1
                 await async_index_new_file(self.hass, dest_path)
@@ -548,6 +549,7 @@ class ContentCurator:
                         height=image.height,
                         file_size=image.file_size,
                         focus=result.get("focus"),
+                        ai_succeeded=analyzer is not None,
                     )
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
@@ -581,7 +583,7 @@ class ContentCurator:
         return summary
 
     async def async_tag_untagged(self):
-        """Explicitly classify registered images without tags; never move files."""
+        """Classify registered images the AI has not seen; never move files."""
         async with _curator_lock(self.hass):
             analyzer, api_key, error = self._build_analyzer()
             summary = {"tagged": 0, "skipped": 0}
@@ -602,7 +604,7 @@ class ContentCurator:
                             break
                         continue
                     tags = ",".join(result.get("tags", []))
-                    if tags and await self.api.async_tag_local_art(
+                    if await self.api.async_tag_local_art(
                         path, tags, result.get("description", ""), focus=result.get("focus")
                     ):
                         summary["tagged"] += 1

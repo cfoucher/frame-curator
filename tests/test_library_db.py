@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 
 import pytest
 
@@ -19,8 +20,10 @@ from custom_components.frame_curator.library_db import (
     ensure_revision_schema,
     library_schema,
     max_revision,
+    prepare_library_database,
     rotate_epoch,
 )
+from custom_components.frame_curator.migration import migrate_frame_data
 
 LIB = "/media/FrameArt/library"
 
@@ -55,7 +58,7 @@ def _db(tmp_path) -> sqlite3.Connection:
 
 
 def _insert(conn, file_path: str, tags: str) -> None:
-    # Mirrors async_add_local_art: only the old columns are written.
+    # Model a write from outside the integration.
     conn.execute(
         "INSERT OR REPLACE INTO local_art (file_path, tags, description, "
         "processed_at, width, height, file_size) VALUES (?, ?, '', "
@@ -158,6 +161,76 @@ def test_schema_is_idempotent_and_backfills_names(tmp_path):
     assert max_revision(conn) == rev == max(revisions)
 
 
+async def test_upgrade_twice(hass, tmp_path):
+    path = tmp_path / "art_library.db"
+    processed = "2026-11-30T00:00:00"
+    with closing(_db(tmp_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO local_art (file_path, tags, description, processed_at) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (f"{LIB}/tagged.jpg", "Trees, winter, Trees", "", processed),
+                (f"{LIB}/description.jpg", None, "Snow on a branch", None),
+                (f"{LIB}/blank.jpg", "", "", processed),
+            ],
+        )
+        before = changes_since(conn, None, None)
+
+    prepare_library_database(str(path))
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(path))
+    assert await client.async_get_untagged_local_art_paths() == [f"{LIB}/blank.jpg"]
+
+    with closing(sqlite3.connect(path)) as conn:
+        assert changes_since(conn, None, None) == before
+        rows = {
+            name: (specified, ai, tagged_at)
+            for name, specified, ai, tagged_at in conn.execute(
+                "SELECT name, specified_tags, ai_tags, ai_tagged_at FROM local_art"
+            )
+        }
+        assert rows["tagged.jpg"] == ("", "Trees, winter, Trees", processed)
+        assert rows["blank.jpg"] == ("", "", None)
+        assert rows["description.jpg"][:2] == ("", "")
+        datetime.fromisoformat(rows["description.jpg"][2])
+    await client.async_add_local_art(f"{LIB}/new.jpg", "", "", 1, 1, 3, specified_tags="winter")
+    with closing(sqlite3.connect(path)) as conn:
+        before_retry = changes_since(conn, None, None)
+
+    prepare_library_database(str(path))
+    with closing(sqlite3.connect(path)) as conn:
+        assert changes_since(conn, None, None) == before_retry
+        assert conn.execute(
+            "SELECT specified_tags, ai_tags, ai_tagged_at FROM local_art WHERE name='new.jpg'"
+        ).fetchone() == ("winter", "", None)
+        assert conn.execute(
+            "SELECT ai_tagged_at FROM local_art WHERE name='description.jpg'"
+        ).fetchone()[0] == rows["description.jpg"][2]
+
+
+def test_migration_strips_legacy_marker_without_losing_other_tags(tmp_path):
+    library = tmp_path / "art_library.db"
+    processed = "2026-11-30T00:00:00"
+    with closing(_db(tmp_path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO local_art (file_path, tags, description, processed_at) "
+            "VALUES (?, 'winter,current rotation, Trees', 'Snow on a branch', ?)",
+            (f"{LIB}/art.jpg", processed),
+        )
+
+    result = migrate_frame_data(
+        str(tmp_path / "frame.db"), str(library), rule=None, current_content_id=None
+    )
+
+    assert result.report.stripped == 1
+    with closing(sqlite3.connect(library)) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(local_art)")}
+        assert {"specified_tags", "ai_tags", "ai_tagged_at"} <= columns
+        assert conn.execute(
+            "SELECT tags, specified_tags, ai_tags, ai_tagged_at FROM local_art"
+        ).fetchone() == ("winter, Trees", "", "winter, Trees", processed)
+
+
 def test_duplicate_basename_does_not_break_schema(tmp_path, caplog):
     conn = _raw(tmp_path)
     conn.execute(
@@ -248,6 +321,12 @@ async def test_api_schema_setup_adds_revisions(hass, tmp_path, shared):
         cs = changes_since(conn, None, None)
         assert [(r["name"], r["tags"]) for r in cs.rows] == [("api.jpg", "t")]
         assert cs.revision == max_revision(conn) >= 1
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(local_art)")}
+        assert {"specified_tags", "ai_tags", "ai_tagged_at"} <= columns
+        specified, ai, tagged_at, processed_at = conn.execute(
+            "SELECT specified_tags, ai_tags, ai_tagged_at, processed_at FROM local_art"
+        ).fetchone()
+        assert (specified, ai, tagged_at) == ("", "t", processed_at)
 
 
 async def _client_with_stale_frame_copy(hass, tmp_path):

@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any
@@ -31,6 +32,7 @@ from .file_access import (
     resolve_upload_source,
 )
 from .preview_deadline import bound_preview_reads
+from .rules import normalize_tag
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -2395,24 +2397,51 @@ class SamsungFrameClient:
         return data
 
     async def async_add_local_art(
-        self, file_path, tags, description, width, height, file_size, focus: dict | None = None
+        self,
+        file_path,
+        tags,
+        description,
+        width,
+        height,
+        file_size,
+        focus: dict | None = None,
+        *,
+        specified_tags: str = "",
+        ai_succeeded: bool | None = None,
     ):
-        """Add -local only- art to the database (with the AI focus box, if any)."""
+        """Add local art, with ``tags`` from the AI and separate specified tags.
+
+        Legacy callers can omit ``ai_succeeded`` to infer success from their
+        tags or description. Imports explicitly report whether analysis ran.
+        """
         await self._ensure_db()
 
         def _add():
+            now = datetime.now().isoformat()
+            if ai_succeeded is None:
+                tagged_at = library_db.legacy_ai_tagged_at(tags, description, None, now)
+            else:
+                tagged_at = now if ai_succeeded else None
+            ai_tags = (tags or "") if tagged_at is not None else ""
+            specified = ",".join(dict.fromkeys(
+                tag for part in specified_tags.split(",") if (tag := normalize_tag(part))
+            ))
             with self._get_db(write=True) as conn:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO local_art 
-                    (file_path, tags, description, processed_at, width, height, file_size, focus)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR REPLACE INTO local_art
+                    (file_path, tags, specified_tags, ai_tags, ai_tagged_at,
+                     description, processed_at, width, height, file_size, focus)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         file_path,
-                        tags,
+                        library_db.combine_tags(specified, ai_tags),
+                        specified,
+                        ai_tags,
+                        tagged_at,
                         description,
-                        __import__("datetime").datetime.now().isoformat(),
+                        now,
                         width,
                         height,
                         file_size,
@@ -2422,33 +2451,50 @@ class SamsungFrameClient:
         await self._db_write_job(_add)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
-        """Return registered files that have no tags, including local imports."""
+        """Return registered files the AI has not classified."""
         await self._ensure_db()
 
         def _read():
             with self._get_db() as conn:
                 return [row["file_path"] for row in conn.execute(
-                    "SELECT file_path FROM local_art WHERE TRIM(COALESCE(tags, '')) = ''"
+                    "SELECT file_path FROM local_art WHERE ai_tagged_at IS NULL"
                 )]
         return await self.hass.async_add_executor_job(_read)
 
     async def async_tag_local_art(
         self, path: str, tags: str, description: str, focus: dict | None = None
     ) -> bool:
-        """Tag an existing untagged row without replacing favorites or metadata.
+        """Record AI results for a row the AI has not already classified.
 
         An AI focus is stored only where the row has none (a manual crop or
-        an earlier focus is never replaced here).
+        an earlier focus is never replaced here). Specified tags stay intact.
         """
         await self._ensure_db()
 
         def _update():
             with self._get_db(write=True) as conn:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT specified_tags FROM local_art "
+                    "WHERE file_path=? AND ai_tagged_at IS NULL",
+                    (path,),
+                ).fetchone()
+                if row is None:
+                    return False
+
                 cursor = conn.execute(
-                    "UPDATE local_art SET tags=?, description=?, "
+                    "UPDATE local_art SET tags=?, ai_tags=?, ai_tagged_at=?, description=?, "
                     "focus=COALESCE(focus, ?) "
-                    "WHERE file_path=? AND TRIM(COALESCE(tags, '')) = ''",
-                    (tags, description, crop_mod.dump_focus(focus), path),
+                    "WHERE file_path=? AND ai_tagged_at IS NULL",
+                    (
+                        library_db.combine_tags(row["specified_tags"], tags),
+                        tags,
+                        datetime.now().isoformat(),
+                        description,
+                        crop_mod.dump_focus(focus),
+                        path,
+                    ),
                 )
                 return cursor.rowcount > 0
         return await self._db_write_job(_update)
