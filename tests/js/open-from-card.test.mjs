@@ -527,6 +527,105 @@ test("Discard uses the confirmed index while the rule entity lags after Apply", 
   assert.equal(hass.calls.services.length, 1, "discard never writes either frame");
 });
 
+async function twoApplies(initialRule, globals) {
+  const ruleA = "text.living_room_frame_rotation_rule";
+  const ruleB = "text.parents_frame_rotation_rule";
+  const ruleState = (rule) => ({ state: rule, attributes: { full_rule: rule } });
+  let indexRule = initialRule;
+  const hass = hassFor({
+    frames: [FRAME_A, FRAME_B],
+    service: ({ data }) => {
+      indexRule = data.rule;
+      return { response: { count: 1 } };
+    },
+  });
+  hass.states[ruleA] = ruleState(initialRule);
+  hass.states[ruleB] = ruleState("rotation");
+  const callWS = hass.callWS;
+  hass.callWS = async (request) => {
+    const result = await callWS(request);
+    if (request.type === "frame_curator/index" && request.entry_id === FRAME_A.entry_id) result.frame.rule = indexRule;
+    return result;
+  };
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }], undefined, globals);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-expand");
+  c._loadDraft("winter, summer");
+  button(c, "apply");
+  await flush();
+  button(c, "g-select", { i: "1" });
+  button(c, "g-del");
+  button(c, "apply");
+  await flush();
+  assert.deepEqual(hass.calls.services.map(({ data }) => data.rule), ["winter, summer", "winter"]);
+  assert.equal(c._index.frame.rule, "winter");
+  assert.equal(hass.states[ruleA].state, initialRule, "neither write changed the entity fixture");
+  return {
+    c,
+    hass,
+    emit(rule, id = ruleA) {
+      hass.states[id] = ruleState(rule);
+      c.hass = hass;
+    },
+    changeIndex(rule) { indexRule = rule; },
+  };
+}
+
+for (const [label, initial, updates] of [
+  ["in write order", "winter", ["winter, summer", "winter"]],
+  ["in reverse order", "all", ["winter", "winter, summer"]],
+  ["with a repeated state first", "winter", ["winter", "winter, summer"]],
+]) {
+  test(`two Apply echoes ${label} preserve the newer draft and let Discard restore the confirmed rule`, async () => {
+    const { c, hass, emit, changeIndex } = await twoApplies(initial);
+    for (const rule of updates) {
+      button(c, "gallery-add");
+      emit(rule);
+      assert.equal(c._draftText(), "winter, collection-name", `echo ${rule} did not replace newer edits`);
+      button(c, "discard-draft");
+      assert.equal(c._draftText(), "winter", `Discard ignores the lag after echo ${rule}`);
+    }
+    changeIndex("all");
+    emit("all");
+    assert.equal(c._draftText(), "all", "a distinct external edit still loads");
+    changeIndex("winter, summer");
+    emit("winter, summer");
+    assert.equal(c._draftText(), "winter, summer", "a later external edit can use a previously applied rule");
+    assert.equal(hass.calls.services.length, 2);
+  });
+}
+
+test("the index can confirm an external edit matching a still-expected Apply echo", async () => {
+  const { c, emit, changeIndex } = await twoApplies("winter");
+  changeIndex("winter, summer");
+  emit("winter, summer");
+  await c._load();
+  assert.equal(c._draftText(), "winter, summer");
+  button(c, "gallery-add");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "winter, summer");
+});
+
+test("old Apply echoes expire and do not suppress a later external edit", async () => {
+  let now = Date.now();
+  const clock = class extends Date { static now() { return now; } };
+  const { c, emit, changeIndex } = await twoApplies("winter", { Date: clock });
+  now += 60_000;
+  changeIndex("winter, summer");
+  emit("winter, summer");
+  assert.equal(c._draftText(), "winter, summer");
+});
+
+test("frame reset drops outstanding Apply echoes", async () => {
+  const { c, emit } = await twoApplies("winter");
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  await flush();
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-expand");
+  emit("winter, summer", "text.parents_frame_rotation_rule");
+  assert.equal(c._draftText(), "winter, summer");
+});
+
 test("malformed gallery actions never fall back to a picture or another view", async () => {
   const { win, made: [c] } = await cards(hassFor(), [{}]);
   const invalid = [

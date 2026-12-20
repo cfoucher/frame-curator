@@ -65,6 +65,9 @@ const SAVED_TITLE_MAX = 200;
 // A failed load (config error or index error) retries on later hass updates
 // after these delays; the last one repeats.
 const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
+// Multiple successful Apply calls can precede their rule entity updates.
+const APPLY_ECHO_MS = 30000;
+const APPLY_ECHO_LIMIT = 8;
 // ⚙ panel controls: unique-ID suffix, label and kind, in display order.
 const SETTINGS = [
   ["slideshow_enabled", "Rotation", "switch"],
@@ -207,6 +210,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastOpenAction = null;
     this._lastRule = null;
     this._lastWrittenRule = null;
+    this._applyEchoes = [];
     this._confirmedApply = null;
     this._watched = {};       // watched entity key -> last state signature
     this._settingsSig = null; // ⚙ panel state signature at the last render
@@ -270,6 +274,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applyOk = "";
     this._lastRule = null;
     this._lastWrittenRule = null;
+    this._applyEchoes = [];
     this._confirmedApply = null;
     this._watched = {};
   }
@@ -348,15 +353,39 @@ class FrameCuratorCard extends HTMLElement {
     if (rule === this._lastRule) return;
     const firstRule = this._lastRule === null;
     this._lastRule = rule;
+    this._pruneApplyEchoes();
+    const echo = this._applyEchoes.findIndex((write) => write.rule === rule);
+    const pending = this._applying;
+    const pendingEcho = pending && pending.frame === this._frame && pending.rule === rule && !pending.echoed;
+    if (echo !== -1 || pendingEcho) {
+      if (echo !== -1) this._applyEchoes.splice(echo, 1);
+      if (pendingEcho) pending.echoed = true;
+      const confirmed = this._confirmedApply;
+      if (confirmed && confirmed.frame === this._frame && confirmed.rule !== rule) {
+        // The same text can also be a new external edit. Keep the draft and
+        // confirmed rule until a fresh index distinguishes the two cases.
+        confirmed.ignoredEcho = rule;
+        if (!pendingEcho) this._scheduleRefresh();
+      }
+      return;
+    }
+    this._applyEchoes = [];
     this._confirmedApply = null;
-    if (this._applying) this._applying.sawRuleUpdate = true;
-    if (rule === this._lastWrittenRule) return;
+    if (pending) pending.sawExternalRule = true;
+    const savedWrite = this._lastWrittenRule;
+    this._lastWrittenRule = null;
+    if (rule === savedWrite) return;
     this._builderLoaded = false;
     if (!firstRule && !EMPTY_STATES.includes(rule)) this._scheduleRefresh();
     if (this._builder || this._lightbox || this._galleryExpanded()) {
       this._ensureSelection();
       this._renderDraftControls();
     }
+  }
+
+  _pruneApplyEchoes() {
+    const now = Date.now();
+    this._applyEchoes = this._applyEchoes.filter((write) => write.frame === this._frame && write.until > now);
   }
 
   // The playlist sensor moves on every tick, rule or order change; the
@@ -801,8 +830,18 @@ class FrameCuratorCard extends HTMLElement {
 
   _setIndex(data) {
     this._index = this._prepare(data);
-    if (this._confirmedApply?.rule !== this._index.frame.rule) this._confirmedApply = null;
     this._draftFollowsIndex();
+    const confirmed = this._confirmedApply;
+    const rule = this._index.frame.rule;
+    if (confirmed && confirmed.rule !== rule) {
+      this._confirmedApply = null;
+      if (!this._applying && confirmed.frame === this._frame
+          && confirmed.ignoredEcho === rule && this._lastRule === rule) {
+        this._applyEchoes = [];
+        this._builderLoaded = false;
+        if (this._builder || this._lightbox || this._galleryExpanded()) this._ensureSelection();
+      }
+    }
     this._writeCache(data);
     this._loadedAt = Date.now();
     this._error = null;
@@ -1656,14 +1695,12 @@ class FrameCuratorCard extends HTMLElement {
     }
     const entry = this._nav.cur;
     const frame = this._frame;
-    const request = { sawRuleUpdate: false };
+    const request = { frame, rule, echoed: false, sawExternalRule: false };
     this._applying = request;
     clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
     this._paintStatus();
     this._renderDraftControls();
-    const previousWritten = this._lastWrittenRule;
-    this._lastWrittenRule = rule;
     let error = null;
     let count = null;
     try {
@@ -1680,7 +1717,6 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (this._applying !== request) return; // the card changed frames
     if (error) {
-      this._lastWrittenRule = previousWritten;
       this._applying = false;
       this._applyError = error;
       this._renderDraftControls();
@@ -1694,9 +1730,13 @@ class FrameCuratorCard extends HTMLElement {
     // set_rule is in flight, so it need not still match the submitted rule.
     await this._load();
     if (this._applying !== request) return;
-    if (!request.sawRuleUpdate && this._frame === frame && this._lastWrittenRule === rule
-        && !this._error && this._index?.frame?.rule === rule) {
-      this._confirmedApply = { frame, rule };
+    if (!request.sawExternalRule && this._frame === frame) {
+      if (!request.echoed) {
+        this._pruneApplyEchoes();
+        this._applyEchoes = this._applyEchoes.filter((write) => write.rule !== rule).slice(-(APPLY_ECHO_LIMIT - 1));
+        this._applyEchoes.push({ frame, rule, until: Date.now() + APPLY_ECHO_MS });
+      }
+      if (!this._error && this._index?.frame?.rule === rule) this._confirmedApply = { frame, rule };
     }
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
