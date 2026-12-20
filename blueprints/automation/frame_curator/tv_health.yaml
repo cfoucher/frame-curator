@@ -1,0 +1,102 @@
+blueprint:
+  name: Frame Curator - TV health
+  description: Notify when a TV reports a new problem, with an optional notice when all causes clear.
+  domain: automation
+  source_url: https://github.com/cfoucher/frame-curator/blob/main/blueprints/automation/frame_curator/tv_health.yaml
+  homeassistant:
+    min_version: "2026.11.0"
+  input:
+    source:
+      name: TV problem sensor
+      selector:
+        entity:
+          filter:
+            - integration: frame_curator
+              domain: binary_sensor
+              device_class: problem
+    notify_actions:
+      name: Notification actions
+      description: Choose your recipients and use {{ title }} and {{ message }} in the action data.
+      selector:
+        action: {}
+    notify_recovery:
+      name: Notify when all causes clear
+      default: false
+      selector:
+        boolean: {}
+    quiet_enabled:
+      name: Enable quiet hours
+      default: false
+      selector:
+        boolean: {}
+    quiet_start:
+      name: Quiet hours start (local time)
+      default: "22:00:00"
+      selector:
+        time: {}
+    quiet_end:
+      name: Quiet hours end (local time)
+      description: You can cross midnight. Equal start and end times disable quiet hours.
+      default: "07:00:00"
+      selector:
+        time: {}
+
+mode: queued
+
+triggers:
+  - trigger: state
+    id: problem
+    entity_id: !input source
+    from: "off"
+    to: "on"
+  - trigger: state
+    id: recovery
+    enabled: !input notify_recovery
+    entity_id: !input source
+    from: "on"
+    to: "off"
+
+variables:
+  quiet_start: !input quiet_start
+  quiet_end: !input quiet_end
+  title: "Frame Curator: {{ 'TV recovered' if trigger.id == 'recovery' else 'TV problem' }}"
+  message: >-
+    {% if trigger.id == 'recovery' %}
+      {{ trigger.to_state.name }}: All reported problems cleared.
+    {% else %}
+      {% set attributes = trigger.to_state.attributes %}
+      {% set labels = {
+        'art_connection': 'Art Mode connection',
+        'remote_connection': 'remote control connection',
+        'rotation': 'artwork rotation',
+        'storage': 'TV storage full',
+        'upload': 'photo upload'
+      } %}
+      {% set causes -%}
+        {% for cause in attributes.get('causes', []) if cause in labels -%}
+          {{ labels[cause] }}{{ ', ' if not loop.last }}
+        {%- else -%}
+          A problem was detected
+        {%- endfor %}
+      {%- endset %}
+      {{ trigger.to_state.name }}: {{ causes }}.
+      {%- if attributes.get('incident_since') %}
+        {{- ' Incident started ' }}{{ as_local(as_datetime(attributes.incident_since)).strftime('%Y-%m-%d %H:%M %Z') }}.
+      {%- endif %}
+      {%- if attributes.get('retry_at') %}
+        {{- ' Uploads next eligible at ' }}{{ as_local(as_datetime(attributes.retry_at)).strftime('%Y-%m-%d %H:%M %Z') }}.
+      {%- endif %}
+    {% endif %}
+
+conditions:
+  - condition: not
+    enabled: !input quiet_enabled
+    conditions:
+      - condition: and
+        conditions:
+          - "{{ today_at(quiet_start) != today_at(quiet_end) }}"
+          - condition: time
+            after: !input quiet_start
+            before: !input quiet_end
+
+actions: !input notify_actions

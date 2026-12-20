@@ -215,6 +215,52 @@ Custom model IDs remain supported. Gemini requests JSON/schema output; custom Ge
 
 Model/API references: [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini), [Haiku migration](https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide). These choices are based on documented capabilities; comparative tag quality has not been benchmarked on a live image collection.
 
+## Optional local notifications
+
+Each household can enable either blueprint on its own Home Assistant. Frame Curator does not set up notifications automatically.
+
+| Blueprint | Source entity | When it sends |
+|---|---|---|
+| [Frame Curator - TV health](https://github.com/cfoucher/frame-curator/blob/main/blueprints/automation/frame_curator/tv_health.yaml) | The frame's **TV problem** binary sensor | When the first cause opens a new incident. Turn on **Notify when all causes clear** to get a recovery notice. |
+| [Frame Curator - Photos added](https://github.com/cfoucher/frame-curator/blob/main/blueprints/automation/frame_curator/photos_added.yaml) | The library's **Photos added** event entity | Once per local sync batch with new photos, with the count. |
+
+1. In **Settings → Automations & scenes → Blueprints**, select **Import Blueprint** and paste a link from the table.
+2. Create an automation from the blueprint. Select the source entity. Under **Notification actions**, select **Add action** and choose your notification action. For TV health, create one automation per frame you want to monitor.
+3. In each action's menu, select **Edit in YAML**, then use `{{ title }}` and `{{ message }}` in the action data. Choose your own action or target. For example:
+
+   **Companion App:** Replace `notify.mobile_app_your_phone` with your phone's notification action.
+
+   ```yaml
+   action: notify.mobile_app_your_phone
+   data:
+     title: "{{ title }}"
+     message: "{{ message }}"
+   ```
+
+   **Notification group:** Replace `notify.family` with your configured group action. You can also add a separate action for each recipient.
+
+   ```yaml
+   action: notify.family
+   data:
+     title: "{{ title }}"
+     message: "{{ message }}"
+   ```
+
+   **Persistent notification:** Use this action for a notice in Home Assistant's Notifications panel.
+
+   ```yaml
+   action: persistent_notification.create
+   data:
+     title: "{{ title }}"
+     message: "{{ message }}"
+   ```
+
+**Quiet hours** are off by default. Enable them to skip notices from the start time up to the end time in Home Assistant's local time. The interval can cross midnight. Equal times disable it. Home Assistant does not replay skipped notices.
+
+**TV health stays local.** The share API does not send TV health to other households. The sensor can report trouble with uploads, artwork rotation, or command connections. Standby alone is normal. An upload timeout does not establish that storage is full. Frame Curator does not currently classify a TV error as full storage. If the alert shows a retry time, it is the earliest time another upload is eligible. The next attempt still depends on the frame's state and work schedule. Restart does not repeat a problem alert. For a restored incident, optional recovery still sends when all causes clear.
+
+**Photo counts reflect this library's sync.** Clients see additions after their next successful sync. The first sync and a library reset establish a baseline without a notice. Edits, deletions and unchanged syncs do not count. A file rename can appear as a removal and a new name, so the new name can count as an addition. Counts do not include names, previews, or other photo details.
+
 ---
 
 ## 📂 Folder structure (primary)
