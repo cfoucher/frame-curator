@@ -5,7 +5,6 @@ import pathlib
 from unittest.mock import MagicMock
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.config_flow import (
     OPTION_SECTIONS,
@@ -36,6 +35,7 @@ from custom_components.frame_curator.switch import (
 from custom_components.frame_curator.switch import (
     async_setup_entry as async_setup_switch,
 )
+from tests.ha_helpers import MockConfigEntry
 
 _COMPONENT_DIR = pathlib.Path(__file__).parent.parent / "custom_components" / "frame_curator"
 

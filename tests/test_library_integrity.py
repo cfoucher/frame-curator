@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-
 from custom_components.frame_curator import (
     async_setup,
     async_setup_entry,
@@ -13,6 +11,7 @@ from custom_components.frame_curator import (
 from custom_components.frame_curator.const import (
     DOMAIN,
 )
+from tests.ha_helpers import MockConfigEntry
 
 
 async def test_sync_library_action_reports_curator_result(hass):

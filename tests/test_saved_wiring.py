@@ -3,12 +3,13 @@
 # ruff: noqa: F811 - the imported fixtures are used by name as test arguments
 from __future__ import annotations
 
+import logging
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.const import CONF_KIND, DOMAIN, KIND_FRAME
+from tests.ha_helpers import MockConfigEntry
 
 from .test_saved_rotations import (  # noqa: F401 - fixtures
     PKG,
@@ -88,6 +89,7 @@ async def _set_rule(hass, entry, rule, **extra):
 
 
 async def test_service_saved_link_id_keep_auto_and_unknown(hass, client, ws, frames, caplog):
+    caplog.set_level(logging.INFO, logger=PKG)
     living, _hall = frames
     runtime = living.runtime_data.frame
     await ws.ok("save", name="Xmas", rule="festive")

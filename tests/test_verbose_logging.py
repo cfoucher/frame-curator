@@ -6,10 +6,10 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator.const import DOMAIN
+from tests.ha_helpers import MockConfigEntry
 
 _NAMES = (
     "custom_components.frame_curator",

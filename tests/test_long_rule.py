@@ -18,11 +18,11 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import frame_store, text
 from custom_components.frame_curator.const import CONF_KIND, DOMAIN, KIND_FRAME
 from custom_components.frame_curator.rules import picture_id
+from tests.ha_helpers import MockConfigEntry
 
 PKG = "custom_components.frame_curator"
 

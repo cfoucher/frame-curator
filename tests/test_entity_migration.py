@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import entity_migration
@@ -31,6 +30,7 @@ from custom_components.frame_curator.entity_migration import (
     async_migrate_entity_ids,
     clear_adoption_paths,
 )
+from tests.ha_helpers import MockConfigEntry
 
 from .test_adoption import OLD_ID, _make_frame_db, _pair_frame, config_dir  # noqa: F401
 

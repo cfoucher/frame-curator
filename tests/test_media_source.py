@@ -10,7 +10,6 @@ from urllib.parse import quote
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.api import ArtworkDecodeError
 from custom_components.frame_curator.compat import create_entry_coordinator
@@ -25,6 +24,7 @@ from custom_components.frame_curator.media_source import (
 from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
+from tests.ha_helpers import MockConfigEntry
 
 LOCAL = "/api/frame_curator/local"
 

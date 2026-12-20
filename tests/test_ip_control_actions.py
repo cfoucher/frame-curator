@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 import pytest
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup
 from custom_components.frame_curator.const import DOMAIN
@@ -23,6 +22,7 @@ from custom_components.frame_curator.ip_control_actions import (
 from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
+from tests.ha_helpers import MockConfigEntry
 
 _ACTIONS = "custom_components.frame_curator.ip_control_actions"
 

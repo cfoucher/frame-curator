@@ -251,10 +251,9 @@ async def test_a_joiner_gets_the_running_sequences_failure(hass, clock):
 
 
 async def test_reset_tv_connection_aborts_the_sequence_for_every_caller(hass):
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
-
     from custom_components.frame_curator import button
     from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+    from tests.ha_helpers import MockConfigEntry
 
     never = asyncio.Event()
     client = MagicMock()
@@ -339,9 +338,8 @@ async def test_the_art_lock_is_not_held_between_retries(hass, clock):
 
 def _blocked_on(hass):
     """A frame whose On sequence is stuck in its REST wake probe."""
-    from pytest_homeassistant_custom_component.common import MockConfigEntry
-
     from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+    from tests.ha_helpers import MockConfigEntry
 
     never = asyncio.Event()
     client = MagicMock()

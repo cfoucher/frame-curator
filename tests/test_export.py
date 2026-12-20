@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,12 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import event as ha_event
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
 
 from custom_components.frame_curator import async_setup
 from custom_components.frame_curator.const import (
@@ -40,6 +38,7 @@ from custom_components.frame_curator.library_db import (
     max_revision,
     prepare_library_database,
 )
+from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 NOW = datetime(2026, 12, 1, 3, 30, tzinfo=UTC)
 
@@ -443,10 +442,19 @@ def test_second_replace_live_keeps_first_backup(tmp_path):
     assert len(newest) == 3
 
 
-async def _advance(hass, freezer, seconds: float) -> None:
-    freezer.tick(timedelta(seconds=seconds))
+@pytest.fixture
+def export_clock(freezer, monkeypatch):
+    # HA binds these callables before freezegun starts. Read the frozen clock
+    # when HA schedules a job while leaving its time calculation intact.
+    monkeypatch.setattr(ha_event, "time_tracker_utcnow", lambda: datetime.now(UTC))
+    monkeypatch.setattr(ha_event, "time_tracker_timestamp", lambda: time.time())
+    return freezer
+
+
+async def _advance(hass, export_clock, seconds: float) -> None:
+    export_clock.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_restore_holds_curator_lock(hass, tmp_path):
@@ -540,10 +548,9 @@ async def test_purge_requires_confirm_and_exports_first(hass, tmp_path):
     assert ir.async_get(hass).async_get_issue(DOMAIN, "bulk_delete_blocked") is None
 
 
-async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
+async def test_fresh_primary_exports_baseline(hass, tmp_path, export_clock):
     """At start, a missing or day-old library.json is exported soon; a fresh one is not."""
     import os
-    import time
 
     db = tmp_path / "art_library.db"
     _make_db(db, "/media/FrameArt/library", count=3)
@@ -554,7 +561,7 @@ async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
     scheduler = ExportScheduler(hass, primary)
     stop = scheduler.async_start()
     await hass.async_block_till_done()
-    await _advance(hass, freezer, 31)
+    await _advance(hass, export_clock, 31)
     await hass.async_block_till_done(wait_background_tasks=True)
     stop()
     assert len(_load(latest)["rows"]) == 3
@@ -566,7 +573,7 @@ async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
     ) as write:
         stop = ExportScheduler(hass, primary).async_start()
         await hass.async_block_till_done()
-        await _advance(hass, freezer, 31)
+        await _advance(hass, export_clock, 31)
         stop()
         assert write.call_count == 0
 
@@ -575,7 +582,7 @@ async def test_fresh_primary_exports_baseline(hass, tmp_path, freezer):
         os.utime(latest, (old, old))
         stop = ExportScheduler(hass, primary).async_start()
         await hass.async_block_till_done()
-        await _advance(hass, freezer, 31)
+        await _advance(hass, export_clock, 31)
         stop()
         assert write.call_count == 1
     assert fresh
@@ -610,8 +617,8 @@ async def test_unreadable_export_refused(hass, tmp_path):
     assert ir.async_get(hass).async_get_issue(DOMAIN, "export_unreadable") is None
 
 
-async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, freezer):
-    freezer.move_to(dt_util.now().replace(hour=12, minute=0, second=0, microsecond=0))
+async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, export_clock):
+    export_clock.move_to(dt_util.now().replace(hour=12, minute=0, second=0, microsecond=0))
     primary = SimpleNamespace(db_path=str(tmp_path / "db"), export_dir=str(tmp_path / "x"))
     with patch(
         "custom_components.frame_curator.export.write_export"
@@ -619,22 +626,22 @@ async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, freezer
         scheduler = ExportScheduler(hass, primary)
         unsub = scheduler.async_start()
         scheduler.async_request()
-        await _advance(hass, freezer, 20)
+        await _advance(hass, export_clock, 20)
         scheduler.async_request()  # resets the 30 s debounce
-        await _advance(hass, freezer, 20)
+        await _advance(hass, export_clock, 20)
         assert write.call_count == 0
-        await _advance(hass, freezer, 15)
+        await _advance(hass, export_clock, 15)
         assert write.call_count == 1
         assert write.call_args.args[:2] == (primary.db_path, Path(primary.export_dir))
 
         # Nightly at 03:30 local.
         nightly = dt_util.now().replace(hour=3, minute=30, second=0, microsecond=0) + timedelta(days=1)
-        freezer.move_to(nightly)
+        export_clock.move_to(nightly)
         async_fire_time_changed(hass, nightly)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert write.call_count == 2
 
         scheduler.async_request()
         unsub()
-        await _advance(hass, freezer, 60)
+        await _advance(hass, export_clock, 60)
         assert write.call_count == 2

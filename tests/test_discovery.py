@@ -13,12 +13,12 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.selector import SelectSelector
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import discovery
 from custom_components.frame_curator.bridge import PairResult
 from custom_components.frame_curator.const import DOMAIN, RESULT_SUCCESS
 from custom_components.frame_curator.discovery import FoundTV, async_scan_tvs, unconfigured
+from tests.ha_helpers import MockConfigEntry
 
 _CF = "custom_components.frame_curator.config_flow"
 _DISC = "custom_components.frame_curator.discovery"

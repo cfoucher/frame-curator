@@ -1,5 +1,4 @@
-pytest-homeassistant-custom-component==0.13.144
-pytest-cov==5.0.0
-pytest-socket==0.7.0
-ruff==0.16.4
-samsungtvws[async,encrypted]==3.0.5
+-r requirements_test_common.txt
+homeassistant==2026.11.0
+# From this HA release's frontend manifest.
+home-assistant-frontend==20261028.4

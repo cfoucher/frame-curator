@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.bridge import PairResult
 from custom_components.frame_curator.const import DOMAIN, RESULT_SUCCESS
@@ -17,6 +16,7 @@ from custom_components.frame_curator.ip_control import (
     IPControlTransportError,
     IPControlUnavailableError,
 )
+from tests.ha_helpers import MockConfigEntry
 
 _CF = "custom_components.frame_curator.config_flow"
 

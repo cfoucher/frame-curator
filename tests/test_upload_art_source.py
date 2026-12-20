@@ -5,11 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
 from custom_components.frame_curator.api import TvAsleepError
 from custom_components.frame_curator.const import DOMAIN
+from tests.ha_helpers import MockConfigEntry
 
 _DEFAULT_CONTENT_LENGTH = object()
 
