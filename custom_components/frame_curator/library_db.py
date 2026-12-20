@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import IntEnum
 from typing import TypeGuard
 
 from .rules import normalize_tag
@@ -27,6 +28,15 @@ SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
 
 # The old selection flag in local_art.tags was not an AI tag.
 LEGACY_PLAYLIST_MARKER = "current rotation"
+
+
+class LegacyPlaylistMarker(IntEnum):
+    """Pending selection membership and provenance of the copied marker text."""
+
+    NONE = 0
+    COPIED_TAG = 1
+    REPLACED_TAG = 2
+
 
 ROW_FIELDS = (
     "name",

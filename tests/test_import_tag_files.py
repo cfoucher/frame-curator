@@ -354,13 +354,18 @@ async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch,
         assert _sidecar(actual).read_bytes() == tag_bytes
 
 
-async def test_sync_imports_distinct_files_with_case_variant_names(hass, tmp_path):
+@pytest.mark.parametrize("hard_link", [False, True], ids=["separate-files", "hard-links"])
+async def test_sync_imports_distinct_entries_with_case_variant_names(hass, tmp_path, hard_link):
     curator, api, _inbox, library = await prepare(hass, tmp_path)
     registered, incoming = library / "Art.png", library / "art.png"
     original = _image(registered)
     if incoming.exists():
         pytest.skip("requires a case-sensitive filesystem")
-    incoming_bytes = _image(incoming, "blue")
+    if hard_link:
+        incoming.hardlink_to(registered)
+        incoming_bytes = original
+    else:
+        incoming_bytes = _image(incoming, "blue")
     await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
     _sidecar(incoming).write_bytes(TAG_BYTES)
     assert (await curator.async_sync_library())["added"] == 1

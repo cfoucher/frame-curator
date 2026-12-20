@@ -55,7 +55,13 @@ from .const import (
     RESIZE_MODE_SMART,
 )
 from .database import sqlite_connection
-from .library_db import LEGACY_PLAYLIST_MARKER, combine_tags, ensure_library_schema, has_playlist_marker
+from .library_db import (
+    LEGACY_PLAYLIST_MARKER,
+    LegacyPlaylistMarker,
+    combine_tags,
+    ensure_library_schema,
+    has_playlist_marker,
+)
 from .playlist import Playlist
 from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
 
@@ -295,12 +301,12 @@ def _library_selection(library_db: str) -> _LibrarySelection:
             "SELECT name, tags, is_favorite, specified_tags, ai_tags, legacy_playlist_marker "
             "FROM local_art ORDER BY processed_at, name"
         ):
-            marked = legacy_marker and has_playlist_marker(tags)
             if name is None:
-                selection.nameless += int(marked)
+                selection.nameless += int(legacy_marker != LegacyPlaylistMarker.NONE)
                 continue
-            if marked:
+            if legacy_marker != LegacyPlaylistMarker.NONE:
                 selection.markers.append(name)
+            if legacy_marker == LegacyPlaylistMarker.COPIED_TAG and has_playlist_marker(ai):
                 tags = combine_tags(specified, _without_marker(ai))
             selection.rows.append((name, tags, favourite))
     return selection
@@ -399,7 +405,7 @@ def _migrate_selection(
     if library.nameless:
         _LOGGER.warning(
             "Frame migration: %d marked row(s) have no library name (duplicate file "
-            "names); they stay tagged and are not in the playlist",
+            "names); their selection stays pending and they are not in the playlist",
             library.nameless,
         )
     favourites = {name for name, _tags, fav in library.rows if fav} | legacy_favourites
@@ -413,7 +419,7 @@ def _migrate_selection(
         if read_back != markers:
             _LOGGER.error(
                 "Frame migration: the playlist read back %d names instead of the %d "
-                "marked rows; the marker tag was left in place",
+                "marked rows; the legacy selection remains pending",
                 len(read_back),
                 len(markers),
             )
@@ -436,23 +442,27 @@ def _migrate_selection(
                 LEGACY_PLAYLIST_MARKER,
             )
 
-    # 3. Strip the marker, in one transaction, from the rows now in the playlist.
+    # 3. Consume pending membership only after reading back the playlist.
     stripped = 0
     marked = set(markers)
     if marked:
         with sqlite_connection(library_db) as conn:
             ensure_library_schema(conn)
-            for name, tags, specified, ai in conn.execute(
-                "SELECT name, tags, specified_tags, ai_tags FROM local_art "
-                "WHERE legacy_playlist_marker = 1 AND name IS NOT NULL"
+            for name, specified, ai, legacy_marker in conn.execute(
+                "SELECT name, specified_tags, ai_tags, legacy_playlist_marker FROM local_art "
+                "WHERE legacy_playlist_marker <> 0 AND name IS NOT NULL"
             ).fetchall():
-                if name in marked and has_playlist_marker(tags):
+                if name not in marked:
+                    continue
+                if legacy_marker == LegacyPlaylistMarker.COPIED_TAG and has_playlist_marker(ai):
                     ai = _without_marker(ai)
                     stripped += conn.execute(
                         "UPDATE local_art SET tags = ?, ai_tags = ?, legacy_playlist_marker = 0 "
                         "WHERE name = ?",
                         (combine_tags(specified, ai), ai, name),
                     ).rowcount
+                else:
+                    conn.execute("UPDATE local_art SET legacy_playlist_marker = 0 WHERE name = ?", (name,))
 
     # 4. Favourites; the selection flag goes in the same transaction.
     with sqlite_connection(frame_db) as conn:

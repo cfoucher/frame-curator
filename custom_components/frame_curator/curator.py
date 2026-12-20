@@ -753,8 +753,10 @@ class ContentCurator:
         def read_leftover():
             registered = ensure_allowed_local_path(self.hass, db_path)
             version = image.lstat()
-            if registered != image and not same_file_version(version, registered.lstat()):
-                raise _ImportFileChangedError("The registered path no longer points to the same image")
+            if registered != image and (
+                has_exact_entry_name(registered) or not same_file_version(version, registered.lstat())
+            ):
+                raise _ImportFileChangedError("The registered path no longer aliases this directory entry")
             return version, _load_import_tags(self.hass, image, "Sync Library")
 
         try:
@@ -896,11 +898,11 @@ class ContentCurator:
                     continue
                 db_path = tracked_paths.get(candidate)
                 if db_path is None:
-                    # A case-insensitive share can list a different spelling
-                    # for the registered file. Spelling alone cannot prove it.
+                    # A case-insensitive share can list an alias, while a
+                    # case-sensitive disk can list two links to the same inode.
                     try:
                         for path in case_variants.get(str(candidate).casefold(), ()):
-                            if path.is_file() and candidate.samefile(path):
+                            if path.is_file() and candidate.samefile(path) and not has_exact_entry_name(path):
                                 db_path = tracked_paths[path]
                                 break
                     except OSError as err:

@@ -2484,7 +2484,8 @@ class SamsungFrameClient:
         """Record AI results for a row the AI has not already classified.
 
         An AI focus is stored only where the row has none (a manual crop or
-        an earlier focus is never replaced here). Specified tags stay intact.
+        an earlier focus is never replaced here). Specified tags and pending
+        legacy playlist membership stay intact when the AI tags change.
         """
         await self._ensure_db()
 
@@ -2502,7 +2503,8 @@ class SamsungFrameClient:
 
                 cursor = conn.execute(
                     "UPDATE local_art SET tags=?, ai_tags=?, ai_tagged_at=?, description=?, "
-                    "focus=COALESCE(focus, ?), legacy_playlist_marker=0 "
+                    "focus=COALESCE(focus, ?), legacy_playlist_marker=CASE "
+                    "WHEN legacy_playlist_marker <> 0 THEN ? ELSE 0 END "
                     "WHERE file_path=? AND ai_tagged_at IS NULL",
                     (
                         library_db.combine_tags(row["specified_tags"], tags),
@@ -2510,6 +2512,7 @@ class SamsungFrameClient:
                         datetime.now().isoformat(),
                         description,
                         crop_mod.dump_focus(focus),
+                        library_db.LegacyPlaylistMarker.REPLACED_TAG,
                         path,
                     ),
                 )

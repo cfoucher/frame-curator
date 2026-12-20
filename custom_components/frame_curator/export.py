@@ -30,6 +30,7 @@ from homeassistant.util import dt as dt_util
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
     EXPORT_ROW_FIELDS,
+    LegacyPlaylistMarker,
     changes_since,
     has_playlist_marker,
     is_iso_timestamp,
@@ -261,7 +262,8 @@ def _valid_tag_fields(row: dict, version: int) -> bool:
         and (processed_at is None or is_iso_timestamp(processed_at))
         and "ai_tagged_at" in row
         and (tagged_at is None or is_iso_timestamp(tagged_at))
-        and type(marker) is int and marker in (0, 1)
+        and type(marker) is int
+        and marker in LegacyPlaylistMarker
     )
 
 

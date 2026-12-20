@@ -98,7 +98,7 @@ def expected_markers() -> list[str]:
     return [f"art_{idx:02d}.jpg" for idx in marked]
 
 
-def build_fixture(config_dir: Path, entry_id: str) -> tuple[str, str, str]:
+def build_fixture(config_dir: Path, entry_id: str, *, with_markers: bool = True) -> tuple[str, str, str]:
     """Create the shared library DB and the frame DB; return (library_db, frame_db, library_dir)."""
     db_dir = config_dir / DB_DIR
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -112,7 +112,7 @@ def build_fixture(config_dir: Path, entry_id: str) -> tuple[str, str, str]:
             "is_favorite INTEGER DEFAULT 0)"
         )
         for idx in range(ROWS):
-            tags = _tags(idx)
+            tags = _tags(idx) if with_markers else "sel"
             processed_at = _processed_at(idx)
             conn.execute(
                 "INSERT INTO local_art (file_path, tags, description, processed_at, width, height, "
@@ -719,9 +719,7 @@ async def test_rule_copy_gives_up_after_five_attempts(hass, tmp_path, caplog):
 
 
 def test_invalid_rule_and_empty_playlist_warn(tmp_path, caplog):
-    library_db, frame_db, library_dir = build_fixture(tmp_path, "E1")
-    with closing(sqlite3.connect(library_db)) as conn, conn:
-        conn.execute("UPDATE local_art SET tags = 'sel'")
+    library_db, frame_db, library_dir = build_fixture(tmp_path, "E1", with_markers=False)
 
     with caplog.at_level("WARNING"):
         result = migrate_frame_data(
