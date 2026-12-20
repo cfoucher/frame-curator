@@ -44,6 +44,7 @@ import random
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -56,8 +57,10 @@ from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
 from .api import (
+    ArtworkDecodeError,
     SamsungFrameClient,
     TvAsleepError,
+    TvOperationAborted,
     UploadCircuitOpen,
     UploadTimeoutError,
 )
@@ -126,6 +129,13 @@ class _TvUnreachable(Exception):
 
 class _UploadUnavailable(Exception):
     """An upload timed out or the upload breaker opened."""
+
+
+@dataclass
+class _DisplayAttempt:
+    """Whether any TV operation failed during this artwork change."""
+
+    failed: bool = False
 
 
 def _tags(raw: str | None) -> set[str]:
@@ -601,6 +611,7 @@ class FrameRuntime:
         on_shown,
         resident_uploads: dict[str, str] | None = None,
         skip_displayed: bool = False,
+        attempt: _DisplayAttempt | None = None,
     ) -> bool:
         """Try one item, with no upload when given a snapshot of resident art."""
         acknowledged = False
@@ -609,6 +620,7 @@ class FrameRuntime:
             nonlocal acknowledged
             when = dt_util.utcnow()
             acknowledged = True
+            self.client.health.rotation(True)
             self._shown_now(cid)
             if on_shown is not None:
                 await on_shown(name, when)
@@ -620,14 +632,28 @@ class FrameRuntime:
         matte = self._matte()
         uploaded_by_name = await self._uploaded() if resident_uploads is None else resident_uploads
         content_id = uploaded_by_name.get(name)
+
+        def failed() -> None:
+            if attempt is None:
+                return
+            current_id = self._account.content_id
+            if current_id is not None and content_id == current_id:
+                return
+            if current_id is None and name == pl.current(self._playlist):
+                return
+            attempt.failed = True
+
         if content_id:
             if skip_displayed and content_id == self._account.content_id:
                 return False
+            select_options = {**options, "on_failed": failed} if reports_selection and attempt is not None else options
             try:
-                if await self.client.async_select_content(content_id, matte, **options):
+                if await self.client.async_select_content(content_id, matte, **select_options):
                     if not acknowledged:
                         await selected(content_id)
                     return True
+                if not reports_selection:
+                    failed()
             except frame_store.StaleGeneration:
                 if acknowledged:
                     return True  # Only post-display upload tracking was refused.
@@ -637,6 +663,8 @@ class FrameRuntime:
             except Exception as err:  # noqa: BLE001
                 if acknowledged:
                     raise
+                if not reports_selection and not isinstance(err, TvOperationAborted):
+                    failed()
                 if _tv_gone(err):
                     raise _TvUnreachable(repr(err)) from err
                 _LOGGER.debug("Frame %s: select %s failed: %s", self.entry.title, name, err)
@@ -651,10 +679,11 @@ class FrameRuntime:
         data = await self._read(path)
         if data is None:
             return False
+        upload_started = False
         try:
-            uploaded = await self.client.async_upload_image(
-                data, matte=matte, source_file=str(path), **options, **await self._upload_kwargs(name)
-            )
+            upload_options = await self._upload_kwargs(name)
+            upload_started = True
+            uploaded = await self.client.async_upload_image(data, matte=matte, source_file=str(path), **options, **upload_options)
         except frame_store.StaleGeneration:
             if acknowledged:
                 return True
@@ -669,6 +698,7 @@ class FrameRuntime:
         except UploadTimeoutError as err:
             if acknowledged:
                 raise
+            failed()
             # The TV may have saved it. A fallback moves the cursor and
             # immediately schedules a fill that can include this same photo.
             self._skip_next_fill.add(name)
@@ -684,6 +714,8 @@ class FrameRuntime:
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
             if acknowledged:
                 raise
+            if upload_started and not isinstance(err, (ArtworkDecodeError, TvOperationAborted)):
+                failed()
             if _tv_gone(err):
                 raise _TvUnreachable(repr(err)) from err
             _LOGGER.log(
@@ -691,10 +723,13 @@ class FrameRuntime:
             )
             return False
         if not uploaded:
+            failed()
             return False
         # The client returns the new content ID; anything else is unknown.
         if not reports_selection:
             await selected(uploaded if isinstance(uploaded, str) else None)
+        if not acknowledged:
+            failed()
         return acknowledged
 
     async def _display_from(self, start: Playlist, before: Playlist) -> str | None:
@@ -707,6 +742,7 @@ class FrameRuntime:
         first = pl.current(start)
         if first is None:
             return None
+        attempt = _DisplayAttempt() if len(start.names) > 1 else None
         finish = partial(self._finish_display, before=before, start=start)
         cursor_name = pl.current(before)
 
@@ -721,7 +757,7 @@ class FrameRuntime:
                 if self._uploads_paused():
                     raise _UploadUnavailable
                 if await self._display(
-                    first, fetch=True, on_shown=finish, skip_displayed=len(start.names) > 1
+                    first, fetch=True, on_shown=finish, skip_displayed=len(start.names) > 1, attempt=attempt
                 ):
                     return first
                 uploaded = await self._uploaded()
@@ -732,7 +768,7 @@ class FrameRuntime:
                         continue
                     available = name in uploaded or await self._cached_path(name, fetch=False) is not None
                     if available and await self._display(
-                        name, fetch=False, on_shown=finish, skip_displayed=True
+                        name, fetch=False, on_shown=finish, skip_displayed=True, attempt=attempt
                     ):
                         shown = name
                         break
@@ -750,6 +786,7 @@ class FrameRuntime:
                         on_shown=finish,
                         resident_uploads=uploaded,
                         skip_displayed=True,
+                        attempt=attempt,
                     ):
                         shown = name
                         break
@@ -762,6 +799,8 @@ class FrameRuntime:
                 self.entry.title,
                 err,
             )
+            if attempt is not None and attempt.failed and not isinstance(err.__cause__, TvOperationAborted):
+                self.client.health.rotation(False)
             return None
         if shown is not None and shown != first:
             # A success ends any quiet episode, so it always warns.
@@ -769,6 +808,8 @@ class FrameRuntime:
                 "Frame %s: %s is not available; showing %s instead", self.entry.title, first, shown
             )
         elif shown is None:
+            if attempt is not None and attempt.failed:
+                self.client.health.rotation(False)
             if resident_only:
                 _LOGGER.log(
                     self._display_log_level,
@@ -786,13 +827,22 @@ class FrameRuntime:
         return shown
 
     async def _display_one(self, name: str, *, record: bool) -> bool:
-        """``display`` for Previous and Show now: no skipping, never raises for the TV."""
+        """Show one item for Previous and Show now, with no fallback."""
+        attempt = _DisplayAttempt() if len(self._playlist.names) > 1 else None
         try:
-            shown = await self.display(name, on_shown=partial(self._finish_display, record=record))
+            shown = await self._display(
+                name, fetch=True, on_shown=partial(self._finish_display, record=record), attempt=attempt
+            )
+        except _UploadUnavailable:
+            shown = False
         except _TvUnreachable as err:
             _LOGGER.warning("Frame %s: the TV stopped answering: %s", self.entry.title, err)
+            if attempt is not None and attempt.failed and not isinstance(err.__cause__, TvOperationAborted):
+                self.client.health.rotation(False)
             return False
         if not shown:
+            if attempt is not None and attempt.failed:
+                self.client.health.rotation(False)
             _LOGGER.warning("Frame %s: cannot show %s", self.entry.title, name)
         return shown
 

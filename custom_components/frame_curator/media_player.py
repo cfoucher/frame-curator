@@ -19,6 +19,7 @@ from homeassistant.util import dt as dt_util
 from .cache import check_name
 from .compat import create_entry_coordinator
 from .const import CONF_DUID, DOMAIN
+from .health import ART_POLL_SECONDS
 from .runtime import SamsungFrameConfigEntry
 from .tv_entity import TvBackedEntity, tv_ready
 
@@ -65,12 +66,14 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         if not tv_ready(client):
             # 2.1.0: asleep since startup; the entity is unavailable and the
             # poll makes no TV call until the handshake finishes.
+            client.health.power(None)
             return {"status": None, "content_id": None, "fresh": True}
         try:
             data = await client.async_get_state()
         except Exception as err:
             # The TV drops one short-lived socket now and then; one failed poll
             # keeps the previous data so the entity does not flap unavailable.
+            client.health.power(None)
             failures += 1
             if failures > 1 or coordinator.data is None:
                 raise UpdateFailed(str(err)) from err
@@ -79,7 +82,11 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             )
             return {**coordinator.data, "fresh": False}
         failures = 0
-        return {**(data or {}), "fresh": True}
+        data = data or {}
+        fresh = data.get("fresh", True)
+        art_on = data.get("status") in ("on", "true", "1")
+        client.health.power(True if fresh and art_on else None)
+        return {**data, "fresh": fresh}
 
     coordinator = create_entry_coordinator(
         hass,
@@ -87,7 +94,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         entry,
         name="frame_curator_art_mode",
         update_method=async_update_data,
-        update_interval=dt_util.dt.timedelta(seconds=30),
+        update_interval=dt_util.dt.timedelta(seconds=ART_POLL_SECONDS),
     )
     runtime.coordinator = coordinator
     return coordinator
