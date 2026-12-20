@@ -1159,17 +1159,16 @@ async def test_a_cancelled_update_still_brings_every_follower_along(hass, client
     # The dashboard goes away (its websocket handler is cancelled) while Hall
     # follows and Den waits its turn. The store already holds the new rule,
     # so both must still follow; a retry could not repair them.
-    import asyncio
-
     (living, hall, den), xmas = await _linked_pair(hass, client, ws, titles=("Living", "Hall", "Den"))
     try:
         a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
         await a.set_rule("festive, sea", link="keep")
-        entered, release = asyncio.Event(), asyncio.Event()
+        entered = asyncio.get_running_loop().create_future()
+        release = asyncio.Event()
         real_follow = b.follow_saved
 
         async def slow_follow(*args, **kwargs):
-            entered.set()
+            entered.set_result(asyncio.current_task())
             await release.wait()
             return await real_follow(*args, **kwargs)
 
@@ -1177,16 +1176,18 @@ async def test_a_cancelled_update_still_brings_every_follower_along(hass, client
         await ws._ws.send_json(
             {"id": 703, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
         )
-        await asyncio.wait_for(entered.wait(), 5)
-        handlers = [t for t in asyncio.all_tasks() if t.get_name() == "websocket_api.async:websocket_update"]
-        assert len(handlers) == 1
-        handlers[0].cancel()
-        await asyncio.sleep(0.05)
-        release.set()
-        for _ in range(200):
-            if c.rule() == "festive, sea" and b.rule() == "festive, sea":
-                break
-            await asyncio.sleep(0.01)
+        change = await asyncio.wait_for(entered, 5)
+        try:
+            handlers = [t for t in asyncio.all_tasks() if t.get_name() == "websocket_api.async:websocket_update"]
+            assert len(handlers) == 1
+            handlers[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(handlers[0], 5)
+            assert change is not None and not change.done()
+        finally:
+            release.set()
+        # The rules can already be visible while the change still holds the lock.
+        await asyncio.wait_for(change, 5)
 
         assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
         for frame in (b, c):
