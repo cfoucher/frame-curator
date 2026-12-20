@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.5.1 (unreleased)
+
+### Fixed
+
+- If an upload times out, Frame Curator can continue the rotation with
+  playlist photos already on the TV. It keeps those photos available while
+  it tries to fill the playlist window.
+- After two consecutive upload timeouts, Frame Curator pauses uploads to
+  that TV for 15 minutes. Further timeouts double the pause up to six hours.
+- Frame Curator exports baseline JPEGs without inherited metadata and sends
+  the image in 64 KiB chunks.
+
 ## 3.5.0 (2026-12-16)
 
 Frames remember which saved rotation they are on.
