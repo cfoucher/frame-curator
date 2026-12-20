@@ -15,10 +15,11 @@ Version scheme: semantic versioning from `2.0.0` onwards (`MAJOR.MINOR.PATCH`).
 The four-part upstream-derived numbers (`1.11.7.2` and earlier) ended with 1.x.
 Bump MAJOR for a change that needs a migration or removes an action, entity or
 option; MINOR for a new feature; PATCH for a fix. `hacs.json` `homeassistant`
-holds the minimum Home Assistant version (`2026.11.0` for 2.x). The CI job
-"pinned test harness" still runs on Home Assistant 2024.7
-(`requirements_test_minimum.lock`); it is not the runtime floor, and raising
-it is a follow-up.
+holds the minimum Home Assistant version. CI runs the full Python suite against
+that version (`requirements_test_minimum.lock`) and the pinned latest stable
+release (`requirements_test.lock`). Update the minimum test input and lock if
+the runtime floor changes. See [Contributing](../../CONTRIBUTING.md) for the
+lock commands.
 
 ## 2.0.0: primary/client libraries and per-frame playlists
 

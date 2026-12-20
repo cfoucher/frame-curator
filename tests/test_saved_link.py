@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator.const import CONF_KIND, DOMAIN, KIND_FRAME
+from tests.ha_helpers import MockConfigEntry
 
 from .test_saved_rotations import (  # noqa: F401 - fixtures
     PKG,

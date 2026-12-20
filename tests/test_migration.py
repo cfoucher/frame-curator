@@ -1,12 +1,11 @@
 """Tests for async_migrate_entry (config entry v2 -> v3 -> v4)."""
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-
 from custom_components.frame_curator import async_migrate_entry
 from custom_components.frame_curator.const import (
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
     DOMAIN,
 )
+from tests.ha_helpers import MockConfigEntry
 
 
 async def test_migrate_v2_to_v3_cleans_legacy_keys(hass):

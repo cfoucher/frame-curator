@@ -13,7 +13,6 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup, sensor
 from custom_components.frame_curator.cache import FrameCache
@@ -32,6 +31,7 @@ from custom_components.frame_curator.library_runtime import LibraryRuntime
 from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from custom_components.frame_curator.sync import LibrarySync
+from tests.ha_helpers import MockConfigEntry
 
 FRAME_PLATFORMS = ["number", "switch", "select", "text", "image", "sensor", "button"]
 
@@ -224,7 +224,7 @@ async def test_library_images_sensor_reports_library_count(hass, tmp_path):
     assert images.translation_key == "images"
     assert images.entity_category is None
     assert images.state_class == SensorStateClass.MEASUREMENT
-    assert images.device_info["identifiers"] == {(DOMAIN, LIBRARY_UNIQUE_ID)}
+    assert images.device_info.identifiers == {(DOMAIN, LIBRARY_UNIQUE_ID)}
     assert images.device_info == sync_sensor.device_info
 
     await _forward_sensors(hass, entry)

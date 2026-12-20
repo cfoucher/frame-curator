@@ -14,7 +14,6 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import _async_read_image_bytes
 from custom_components.frame_curator.const import (
@@ -31,6 +30,7 @@ from custom_components.frame_curator.file_access import (
     resolve_upload_source,
 )
 from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
+from tests.ha_helpers import MockConfigEntry
 
 
 @pytest.fixture

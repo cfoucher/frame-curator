@@ -13,7 +13,6 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.const import (
     CONF_CLIENT_KEYS,
@@ -48,6 +47,7 @@ from custom_components.frame_curator.share_auth import (
     keys_to_options,
     new_key,
 )
+from tests.ha_helpers import MockConfigEntry
 
 pytestmark = pytest.mark.no_library
 

@@ -14,7 +14,6 @@ import io
 
 import pytest
 from PIL import Image
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.api import (
     ART_OPERATION_TIMEOUT_SECONDS,
@@ -23,6 +22,7 @@ from custom_components.frame_curator.api import (
 )
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.image import _shrink_jpeg
+from tests.ha_helpers import MockConfigEntry
 
 
 @pytest.fixture

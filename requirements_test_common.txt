@@ -1,0 +1,18 @@
+# Standalone test tools and integration dependencies for both HA targets.
+pillow
+pytest==9.0.3
+pytest-asyncio==1.4.0
+pytest-cov==7.1.0
+pytest-freezer==0.4.9
+pytest-socket==0.8.1
+pytest-xdist==3.8.0
+ruff==0.16.4
+samsungtvws[async,encrypted]==3.0.5
+
+# HA checks these manifest requirements at runtime. Keep them aligned with
+# both releases, or move them to the per-release input when the pins diverge.
+aiodhcpwatcher==1.2.7
+aiodiscover==3.3.2
+async-upnp-client==0.49.0
+cached-ipaddress==1.1.2
+wakeonlan==3.3.0

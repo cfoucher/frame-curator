@@ -16,7 +16,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from PIL import Image
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.exceptions import ConnectionFailure
 from websocket import WebSocketConnectionClosedException, WebSocketTimeoutException
 
@@ -46,6 +45,7 @@ from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from custom_components.frame_curator.seen_time import SeenTimeAccount
 from custom_components.frame_curator.share_client import SourceError
 from custom_components.frame_curator.windows import WindowConfig
+from tests.ha_helpers import MockConfigEntry
 
 ROWS = [
     # name, tags, processed_at

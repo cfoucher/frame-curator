@@ -10,39 +10,52 @@ Thanks for your interest in improving **Frame Curator**!
   exists. The Samsung Art Mode API is undocumented and varies by model/firmware,
   so prefer *adding* a guarded path over removing one.
 - This is a config-entry-only integration (no YAML). Its runtime minimum is
-  **Home Assistant 2026.11.0** (`hacs.json`). The minimum test harness is still
-  pinned to Home Assistant 2024.7; upgrading it to the runtime floor is a follow-up.
+  **Home Assistant 2026.11.0** (`hacs.json`). CI tests that release and the
+  latest stable release pinned in `requirements_test.txt`.
 
 ## Dev setup & checks
-```bash
-# from the repo root
-pip install -r requirements_test.lock  # current HA 2026.8 / Python 3.14 stack
-ruff check custom_components tests
-pytest --cov=custom_components.frame_curator --cov-fail-under=68
-```
-
-`requirements_test.txt` contains the direct test tools. The generated
-`requirements_test.lock` pins the current stable test stack. The parallel
-`requirements_test_minimum.lock` pins an older Home Assistant 2024.7 / Python
-3.12 test harness. It is not the runtime floor (2026.11.0 since 2.0.0); raising
-it to match is a follow-up. Regenerate them intentionally with:
+Both test targets require Python 3.14.2 or later. Use a fresh Python 3.14
+environment for each lock. For the latest stable target:
 
 ```bash
-uv pip compile --python-version 3.14.2 requirements_test.txt -o requirements_test.lock
-uv pip compile --python-version 3.12 requirements_test_minimum.txt -o requirements_test_minimum.lock
+# Run from the repository root.
+test_env="$(mktemp -d)"
+python3.14 -m venv "$test_env"
+"$test_env/bin/python" -m pip install -r requirements_test.lock
+"$test_env/bin/ruff" check custom_components tests
+"$test_env/bin/python" -m pytest --cov=custom_components.frame_curator --cov-fail-under=68
 ```
 
-CI runs Ruff once and pytest against both compatibility lines, plus **hassfest**
-and **HACS** validation. Pytest permits only loopback and Unix-domain
-socket connections, so tests cannot contact a real TV or an internet endpoint.
+Repeat with a fresh environment and `requirements_test_minimum.lock` for the
+runtime floor. The two `.txt` inputs pin each HA release and its frontend
+dependency. `requirements_test_common.txt` lists the shared test tools and
+integration dependencies. When changing HA releases, check the requirements in
+their frontend, discovery, and Wake on LAN manifests before regenerating:
+
+```bash
+uv pip compile --python-platform linux --python-version 3.14.2 requirements_test.txt -o requirements_test.lock
+uv pip compile --python-platform linux --python-version 3.14.2 requirements_test_minimum.txt -o requirements_test_minimum.lock
+```
+
+CI runs Ruff and the Node tests once. It runs the full Python suite for both HA
+releases. The **Validate** workflow runs **hassfest** and **HACS** checks.
+Feature branches run CI through their pull requests. Direct `main` pushes also
+run CI.
+
+The fixtures in `tests/ha_fixtures.py` start real HA instances with temporary
+config directories and loopback HTTP and WebSocket listeners. The tests
+simulate external services and block external DNS and socket connections.
+If HA tries to install a missing integration dependency during a test, the
+fixture fails and names the requirement to add to the lock.
 
 ### Pull requests and auto-merge
 
 `main` accepts changes only through a pull request that is up to date with
 `main`. Each pull request needs one approval (normally from Pullfrog) and six
-passing checks: Ruff, Card, both Pytest jobs, hassfest, and HACS. The Auto-merge
-workflow uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and
-SHA-only GitHub Actions updates. Major updates wait for a manual merge.
+passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,
+`Pytest (latest stable HA)`, `hassfest`, and `HACS`. The Auto-merge workflow
+uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and SHA-only
+GitHub Actions updates. Major updates wait for a manual merge.
 
 ### Coverage gate
 

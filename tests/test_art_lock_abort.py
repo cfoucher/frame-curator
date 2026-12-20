@@ -15,13 +15,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import api as api_module
 from custom_components.frame_curator import async_unload_entry, button
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from tests.ha_helpers import MockConfigEntry
 
 
 class _BlockingConnection:
@@ -429,7 +429,7 @@ def _websocket_server():
     return server.getsockname()[1], seen
 
 
-async def test_abort_reaches_a_connection_that_is_still_opening(hass, caplog, socket_enabled):
+async def test_abort_reaches_a_connection_that_is_still_opening(hass, caplog):
     """Abort during samsungtvws open(): the socket is closed, the worker ends.
 
     ``open()`` runs create_connection and a startup recv loop and assigns
@@ -458,6 +458,26 @@ async def test_abort_reaches_a_connection_that_is_still_opening(hass, caplog, so
     assert elapsed < 2.5
     assert "did not stop" not in caplog.text
     assert seen["closed"].wait(3)
+
+
+def test_abort_closes_other_sockets_if_one_close_fails():
+    from custom_components.frame_curator import io_abort
+
+    broken = MagicMock(spec=socket.socket)
+    broken.shutdown.side_effect = OSError("already shut down")
+    broken.close.side_effect = OSError("already closed")
+    abort = io_abort.IoAbort()
+    left, right = socket.socketpair()
+    with left, right:
+        right.settimeout(1)
+        abort.track(broken)
+        abort.track(left)
+
+        abort.abort()
+
+        assert right.recv(1) == b""
+    broken.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+    broken.close.assert_called_once()
 
 
 def test_sdk_hook_installs_on_the_real_samsungtvws(monkeypatch):

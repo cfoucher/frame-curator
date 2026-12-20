@@ -7,7 +7,6 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.frame_curator import share_auth
 from custom_components.frame_curator.share_auth import (
@@ -18,6 +17,7 @@ from custom_components.frame_curator.share_auth import (
     new_key,
     verify,
 )
+from tests.ha_helpers import async_fire_time_changed
 
 
 def test_new_key_shape():

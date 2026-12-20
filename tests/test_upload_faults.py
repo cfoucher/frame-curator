@@ -367,6 +367,22 @@ async def test_aborted_upload_does_not_count_as_timeout(hass):
         assert client.uploads_paused is False
 
 
+async def test_upload_does_not_start_if_the_prime_operation_was_aborted(hass):
+    art = _UploadArt()
+    client = _client(hass)
+    abort = api.TvOperationAborted("connection reset")
+    with (
+        patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}),
+        patch.object(client, "_async_run_blocking_contained", side_effect=abort) as run,
+        pytest.raises(api.TvOperationAborted) as caught,
+    ):
+        await client.async_upload_image(_jpeg())
+
+    assert caught.value is abort
+    assert run.await_count == 1
+    assert art.upload_calls == 0
+
+
 async def test_upload_worker_timeout_during_reset_does_not_count(hass, monkeypatch):
     art = _UploadArt(upload_error=TimeoutError("upload interrupted"))
     client = _client(hass)

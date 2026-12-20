@@ -13,7 +13,6 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
     ServiceValidationError,
 )
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import (
     _install_log_safety,
@@ -30,6 +29,7 @@ from custom_components.frame_curator.api import (
     SamsungFrameClient,
 )
 from custom_components.frame_curator.const import DOMAIN
+from tests.ha_helpers import MockConfigEntry
 
 
 @pytest.fixture(autouse=True)
@@ -726,8 +726,7 @@ async def test_transport_probe_timeout_cancels_pending_connection(hass):
     assert cancelled.is_set()
 
 
-@pytest.mark.enable_socket
-async def test_transport_probe_uses_and_closes_a_real_connection(hass, socket_enabled):
+async def test_transport_probe_uses_and_closes_a_real_connection(hass):
     """A TCP-only probe sends no application data and closes its socket."""
     received = asyncio.get_running_loop().create_future()
 
