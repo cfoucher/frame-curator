@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .library_runtime import LibraryRuntime, PrimaryState
+    from .prepared_artwork import PreparedArtwork, PreparedArtworkAuthority, _PreparedRows
 
 _MAX_ROWS = 10_000
 _MAX_DIRECTORY_ENTRIES = 20_000
@@ -135,10 +136,25 @@ class VerifiedArtwork:
         self._primary = primary
         self._generation = object()
         self._owner: asyncio.Task | None = None
+        self._prepared: PreparedArtwork | None = None
 
     @property
     def entry_id(self) -> str:
         return self._entry.entry_id
+
+    def enable_prepared_artwork(self, authority: PreparedArtworkAuthority) -> PreparedArtwork:
+        """Opt into prepared reads on the HA loop with a trusted writer authority."""
+        from .prepared_artwork import PreparedArtwork
+
+        if not self._current():
+            raise RuntimeError("Prepared artwork requires a loaded Primary")
+        if not callable(getattr(authority, "try_read", None)):
+            raise TypeError("Prepared artwork requires a writer exclusion authority")
+        if self._prepared is None:
+            self._prepared = PreparedArtwork(self, authority)
+        elif self._prepared._authority is not authority:
+            raise RuntimeError("Prepared artwork already has a writer authority")
+        return self._prepared
 
     def _current(self) -> bool:
         # A settings update can schedule reload without changing entry state yet.
@@ -215,11 +231,7 @@ class GuardedArtwork:
 
     async def async_lookup_many(self, identities: tuple[_Identity, ...]) -> dict[_Identity, IdentityRead] | None:
         """Read all exact-byte identities in one bounded scan, or return no evidence."""
-        if not self._external_writers_excluded or type(identities) is not tuple or len(identities) > _MAX_LOOKUP_IDENTITIES:
-            return None
-        if any(type(key) is not tuple or len(key) != 2 or not _valid_content(*key) for key in identities):
-            return None
-        if len(set(identities)) != len(identities):
+        if not self._external_writers_excluded or not _valid_identities(identities):
             return None
         if not identities:
             return {} if self._active() else None
@@ -312,7 +324,19 @@ def _safe_name(name: object) -> bool:
 def _valid_content(sha256: object, size: object) -> bool:
     return (
         type(sha256) is str and _SHA256.fullmatch(sha256) is not None
-        and type(size) is int and 0 < size <= DEFAULT_MAX_IMAGE_BYTES
+        and _valid_size(size)
+    )
+
+
+def _valid_size(size: object) -> bool:
+    return type(size) is int and 0 < size <= DEFAULT_MAX_IMAGE_BYTES
+
+
+def _valid_identities(identities: object) -> bool:
+    return (
+        type(identities) is tuple and len(identities) <= _MAX_LOOKUP_IDENTITIES
+        and all(type(key) is tuple and len(key) == 2 and _valid_content(*key) for key in identities)
+        and len(set(identities)) == len(identities)
     )
 
 
@@ -323,14 +347,19 @@ def _file_version(version: os.stat_result) -> tuple[int, int, int, int, int]:
 class _Inventory:
     """Bounded view of the exact directory entries under a pinned root."""
 
-    def __init__(self, fd: int, root: Path, version: os.stat_result, names: set[str]):
+    def __init__(
+        self, fd: int, root: Path, version: os.stat_result, names: set[str], check: Callable[[], None] | None,
+    ):
         self.fd = fd
         self.root = root
         self.version = version
         self.names = names
         self.hash_bytes = 0
+        self._check = check
 
     def stat(self, name: str) -> os.stat_result:
+        if self._check is not None:
+            self._check()
         if name not in self.names:
             raise _Incomplete("Registered file has no exact directory entry")
         version = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
@@ -348,6 +377,8 @@ class _Inventory:
                 raise _Incomplete("Registered file changed before read")
             remaining = version.st_size
             while remaining:
+                if self._check is not None:
+                    self._check()
                 data = handle.read(min(_HASH_CHUNK, remaining))
                 if not data:
                     raise _Incomplete("Registered file became shorter")
@@ -361,7 +392,7 @@ class _Inventory:
 
 
 @contextmanager
-def _inventory(cap: VerifiedArtwork) -> Iterator[_Inventory]:
+def _inventory(cap: VerifiedArtwork, *, check: Callable[[], None] | None = None) -> Iterator[_Inventory]:
     path = Path(cap._primary.library_dir)
     root = ensure_allowed_local_path(cap._hass, path)
     if path != root:
@@ -374,8 +405,10 @@ def _inventory(cap: VerifiedArtwork) -> Iterator[_Inventory]:
             for position, entry in enumerate(entries):
                 if position >= _MAX_DIRECTORY_ENTRIES:
                     raise _Incomplete("Directory scan exceeded its entry bound")
+                if check is not None:
+                    check()
                 names.add(entry.name)
-        yield _Inventory(fd, root, version, names)
+        yield _Inventory(fd, root, version, names, check)
         if ensure_allowed_local_path(cap._hass, path) != root:
             raise _Incomplete("Library root changed during read")
         if not same_file_version(version, root.lstat()):
@@ -385,11 +418,11 @@ def _inventory(cap: VerifiedArtwork) -> Iterator[_Inventory]:
 
 
 @contextmanager
-def _locked_db(cap: VerifiedArtwork) -> Iterator[sqlite3.Connection]:
+def _locked_db(cap: VerifiedArtwork, *, timeout: float = 5) -> Iterator[sqlite3.Connection]:
     # Do not create a new DB if the authoritative one is unavailable. BEGIN
     # IMMEDIATE also excludes DB-only writers and a participating local unlink.
     uri = Path(cap._primary.db_path).absolute().as_uri() + "?mode=rw"
-    with sqlite_connection(uri, uri=True) as conn:
+    with sqlite_connection(uri, uri=True, timeout=timeout) as conn:
         conn.row_factory = sqlite3.Row
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_ROW_BYTES)
         conn.execute("BEGIN IMMEDIATE")
@@ -471,19 +504,23 @@ def _read_exact(cap: VerifiedArtwork, name: str) -> IdentityRead:
 
 def _lookup_many(
     cap: VerifiedArtwork, conn: sqlite3.Connection, epoch: str, inventory: _Inventory, identities: tuple[_Identity, ...],
+    *, prepared: _PreparedRows | None = None,
 ) -> dict[_Identity, IdentityRead]:
     requested = set(identities)
     sizes = {size for _, size in requested}
     # No entry means absent. A None entry means multiple registered files.
     matches: dict[_Identity, tuple[str | None, str, os.stat_result] | None] = {}
     scanned: list[tuple[str, os.stat_result]] = []
-    for row in _rows(conn, _IDENTITY_FIELDS):
+    for index, row in enumerate(_rows(conn, _IDENTITY_FIELDS)):
         name = _file_name(inventory, row)
         version = inventory.stat(name)
         scanned.append((name, version))
+        if prepared is not None:
+            prepared.record(row, name, version)
         if version.st_size not in sizes:
             continue
-        key = (inventory.digest(name, version), version.st_size)
+        digest = inventory.digest(name, version) if prepared is None else prepared.digest(index)
+        key = (digest, version.st_size)
         if key in requested:
             matches[key] = None if key in matches else (row["name"], name, version)
 

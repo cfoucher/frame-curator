@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import sqlite3
 import threading
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -41,6 +42,33 @@ pytestmark = pytest.mark.no_library
 CONTENTS = b"synthetic artwork"
 DIGEST = hashlib.sha256(CONTENTS).hexdigest()
 NAME = "Art.jpg"
+
+
+class _TestAuthority:
+    """Fixture authority. Simulate admission, revocation, and a writer generation."""
+
+    def __init__(self):
+        self.reading = False
+        self.visible_generation = 1
+        self.available = True
+
+    def try_read(self):
+        if not self.available or self.reading:
+            return None
+        self.reading = True
+        return self
+
+    def generation(self):
+        return self.visible_generation if self.reading and self.available else None
+
+    def release(self):
+        assert self.reading
+        self.reading = False
+
+
+async def _prepared_lookup(prepared, identities):
+    async with prepared.async_read_guard() as guard:
+        return None if guard is None else await guard.async_lookup_many(identities)
 
 
 @pytest.fixture
@@ -130,6 +158,306 @@ async def test_exact_name_and_complete_byte_lookup(hass, primary):
 
 def _identity(contents):
     return hashlib.sha256(contents).hexdigest(), len(contents)
+
+
+async def test_prepared_387_mib_uses_bounded_slices_and_never_hashes_on_lookup(hass, primary, monkeypatch):
+    entry, state = primary
+    cap = _cap(hass, entry)
+    authority = _TestAuthority()
+    prepared = cap.enable_prepared_artwork(authority)
+    # 72 equal-size, different files. Duplicate one through an unnamed row.
+    size = 387 * 1024 * 1024 // 72
+    identities = []
+    for index in range(72):
+        contents = index.to_bytes(1) * size
+        identities.append(_identity(contents))
+        _add_row(state, f"art-{index:02}.jpg", contents=contents)
+    _add_row(state, "duplicate.jpg", contents=b"\0" * size)
+    with sqlite_connection(state.db_path) as conn:
+        conn.execute("UPDATE local_art SET name=NULL WHERE name='duplicate.jpg'")
+    _add_row(state, "skipped.jpg", contents=b"skipped")
+    queries = (*identities, ("a" * 64, size))
+
+    original = verified_artwork._Inventory.digest
+    charged = []
+
+    def _record(inventory, name, version):
+        value = original(inventory, name, version)
+        charged.append(version.st_size)
+        return value
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _record)
+    assert await _prepared_lookup(prepared, queries) is None
+    assert not charged
+    async with cap.async_guard(external_writers_excluded=True) as guard:
+        assert await guard.async_lookup_many(queries) is None
+    charged.clear()
+
+    started = time.monotonic()
+    slices = []
+    for _ in range(16):
+        before = len(charged)
+        status = await prepared.async_prepare_slice(1, (size,))
+        slices.append(sum(charged[before:]))
+        assert status in ("pending", "ready")
+        assert not authority.reading
+        if status == "ready":
+            break
+    elapsed = time.monotonic() - started
+    assert status == "ready"
+    assert len(slices) == 4
+    assert max(slices) <= 128 * 1024 * 1024
+    assert sum(slices) == 73 * size
+
+    started = time.monotonic()
+    latencies = []
+    for _ in range(12):
+        start = time.monotonic()
+        results = await _prepared_lookup(prepared, queries)
+        latencies.append(time.monotonic() - start)
+        assert results[queries[0]].status == "ambiguous"
+        assert results[queries[1]].artwork.name == "art-01.jpg"
+        assert results[queries[-1]].status == "absent"
+        assert {result.rows_examined for result in results.values()} == {74}
+    assert time.monotonic() - started < 5
+    assert sum(charged) == sum(slices)
+    print(f"prepared 387 MiB: warmup {elapsed:.3f}s, slice bytes {slices}, "
+          f"lookup {min(latencies) * 1000:.1f}–{max(latencies) * 1000:.1f}ms, 0 artwork bytes per lookup")
+
+
+@pytest.mark.parametrize("loss", ["same-generation", "generation", "epoch", "revision", "missing", "skipped", "provenance"])
+async def test_prepared_read_invalidates_view_on_loss(hass, primary, monkeypatch, loss):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    path = _add_row(state)
+    skipped = _add_row(state, "skipped.jpg", contents=b"x")
+    sizes = (len(CONTENTS),)
+    identities = (_identity(CONTENTS),)
+    assert await prepared.async_prepare_slice(1, sizes) == "ready"
+    assert (await _prepared_lookup(prepared, identities))[identities[0]].status == "unique"
+
+    if loss == "same-generation":
+        authority.available = False
+        assert await _prepared_lookup(prepared, identities) is None
+        authority.available = True
+        assert await prepared.async_prepare_slice(2, sizes) == "unknown"
+        authority.visible_generation += 1
+        assert await prepared.async_prepare_slice(3, sizes) == "ready"
+        return
+    if loss == "generation":
+        authority.visible_generation += 1
+    elif loss == "missing":
+        path.unlink()
+    elif loss == "skipped":
+        skipped.write_bytes(CONTENTS)
+    else:
+        query = {
+            "epoch": "UPDATE library_meta SET value='replacement' WHERE key='epoch'",
+            "revision": "UPDATE local_art SET revision=revision + 1 WHERE name='skipped.jpg'",
+            "provenance": f"UPDATE local_art SET ai_tags=x'AA' WHERE name='{NAME}'",
+        }[loss]
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute(query)
+
+    def _unexpected(*_args):
+        pytest.fail("A prepared read must not hash artwork")
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _unexpected)
+    assert await _prepared_lookup(prepared, identities) is None
+    if loss == "generation":
+        authority.visible_generation -= 1
+        assert await _prepared_lookup(prepared, identities) is None
+    elif loss == "provenance":
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET ai_tags='' WHERE name=?", (NAME,))
+        assert await _prepared_lookup(prepared, identities) is None
+    elif loss == "skipped":
+        monkeypatch.undo()
+        authority.visible_generation += 1
+        assert await prepared.async_prepare_slice(2, sizes) == "ready"
+        assert (await _prepared_lookup(prepared, identities))[identities[0]].status == "ambiguous"
+
+
+async def test_prepared_slice_budget_and_generation_cover_retries(hass, primary, monkeypatch):
+    from custom_components.frame_curator import prepared_artwork
+
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    _add_row(state, "other.jpg", contents=b"x" * len(CONTENTS))
+    monkeypatch.setattr(verified_artwork, "_MAX_HASH_BYTES", len(CONTENTS))
+    monkeypatch.setattr(prepared_artwork, "_MAX_SLICES", 1)
+    original = verified_artwork._Inventory.digest
+    charged = []
+
+    def _record(inventory, name, version):
+        charged.append(name)
+        return original(inventory, name, version)
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _record)
+    sizes = (len(CONTENTS),)
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+    assert charged == [NAME]
+
+    monkeypatch.setattr(prepared_artwork, "_MAX_SLICES", 2)
+    assert await prepared.async_prepare_slice(2, sizes) == "pending"
+    assert await prepared.async_prepare_slice(3, sizes) == "busy"
+    authority.visible_generation += 1
+    assert await prepared.async_prepare_slice(2, sizes) == "unknown"
+    assert charged == [NAME, NAME]
+    assert await prepared.async_prepare_slice(3, sizes) == "pending"
+    assert await prepared.async_prepare_slice(3, sizes) == "ready"
+
+
+async def test_prepared_read_is_scoped_and_rechecks_before_return(hass, primary, monkeypatch):
+    entry, state = primary
+    authority = _TestAuthority()
+    cap = _cap(hass, entry)
+    prepared = cap.enable_prepared_artwork(authority)
+    _add_row(state)
+    assert await prepared.async_prepare_slice(1, (len(CONTENTS),)) == "ready"
+    identities = (_identity(CONTENTS),)
+    async with curator_lock(hass):
+        assert await _prepared_lookup(prepared, identities) is None
+    async with prepared.async_read_guard() as guard:
+        assert authority.reading and guard.still_trusted()
+        assert await asyncio.create_task(guard.async_lookup_many(identities)) is None
+        assert await guard.async_lookup_many((_identity(b"uncached size"),)) is None
+        original = verified_artwork._Inventory.stat
+
+        def _withdraw(inventory, name):
+            authority.available = False
+            return original(inventory, name)
+
+        monkeypatch.setattr(verified_artwork._Inventory, "stat", _withdraw)
+        assert await guard.async_lookup_many(identities) is None
+        assert not guard.still_trusted()
+    authority.available = True
+    assert not authority.reading and not guard.still_trusted()
+    assert await _prepared_lookup(prepared, identities) is None
+    assert cap.enable_prepared_artwork(authority) is prepared
+    with pytest.raises(RuntimeError):
+        cap.enable_prepared_artwork(_TestAuthority())
+
+
+async def test_prepared_cancellation_keeps_exclusion_and_discards_demand(hass, primary, monkeypatch):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    first_digest = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    original = verified_artwork._Inventory.digest
+    calls = []
+
+    def _pause(inventory, name, version):
+        calls.append(name)
+        loop.call_soon_threadsafe(first_digest.set)
+        assert release.wait(5)
+        return original(inventory, name, version)
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _pause)
+    job = asyncio.create_task(prepared.async_prepare_slice(1, sizes))
+    try:
+        await asyncio.wait_for(first_digest.wait(), 5)
+        job.cancel()
+        await asyncio.sleep(0)
+        assert not job.done()
+        assert authority.reading and curator_lock(hass).locked()
+        assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+    assert not authority.reading and not curator_lock(hass).locked()
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+    assert calls == [NAME]
+
+
+async def test_prepared_deadline_counts_initial_contention_and_retries(hass, primary, monkeypatch):
+    from custom_components.frame_curator import prepared_artwork
+
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    clock = [1.0]
+    monkeypatch.setattr(prepared_artwork, "monotonic", lambda: clock[0])
+    async with curator_lock(hass):
+        assert await prepared.async_prepare_slice(1, sizes) == "busy"
+    clock[0] = 31.0
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+    assert await prepared.async_prepare_slice(2, sizes) == "ready"
+
+    async with prepared.async_read_guard() as guard:
+        assert await guard.async_lookup_many((_identity(CONTENTS),)) is not None
+        clock[0] = 35.0
+        assert not guard.still_trusted()
+        assert await guard.async_lookup_many((_identity(CONTENTS),)) is None
+
+
+async def test_prepared_busy_or_cold_read_never_holds_a_lease(hass, primary):
+    entry, _ = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    async with prepared.async_read_guard() as guard:
+        assert guard is None
+        assert not authority.reading
+
+
+async def test_prepared_requires_a_lease_authority_to_opt_in(hass, primary):
+    entry, _ = primary
+    cap = _cap(hass, entry)
+    with pytest.raises(TypeError):
+        cap.enable_prepared_artwork(True)
+    assert cap.enable_prepared_artwork(_TestAuthority()) is not None
+
+
+async def test_prepared_evidence_is_bounded_and_does_not_trust_db_replacement(hass, primary, monkeypatch):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    query = (_identity(CONTENTS),)
+    assert await prepared.async_prepare_slice(1, sizes) == "ready"
+    with monkeypatch.context() as patch_bounds:
+        patch_bounds.setattr(verified_artwork, "_MAX_IDENTITY_EVIDENCE_BYTES", 1)
+        assert await _prepared_lookup(prepared, query) is None
+    authority.visible_generation += 1
+    assert await prepared.async_prepare_slice(2, sizes) == "ready"
+    db_path = Path(state.db_path)
+    duplicate = db_path.with_name("replacement.db")
+    with sqlite_connection(db_path) as original, sqlite_connection(duplicate) as new:
+        original.backup(new)
+    duplicate.replace(db_path)
+    assert await _prepared_lookup(prepared, query) is None
+
+
+async def test_prepared_final_check_revokes_a_previously_successful_read(hass, primary):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    query = (_identity(CONTENTS),)
+    assert await prepared.async_prepare_slice(1, sizes) == "ready"
+    async with prepared.async_read_guard() as guard:
+        assert await guard.async_lookup_many(query) is not None
+        authority.available = False
+        assert not guard.still_trusted()
+        authority.available = True
+        assert not guard.still_trusted()
+    assert await _prepared_lookup(prepared, query) is None
 
 
 async def test_batch_lookup_matches_single_lookups(hass, primary):
