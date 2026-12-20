@@ -204,6 +204,7 @@ class FrameCuratorCard extends HTMLElement {
     this._visible = 60;
     this._loadedAt = 0;
     this._indexReads = 0;
+    this._successfulIndexRead = 0;
     this._applying = false;
     this._applyError = "";
     this._applyOk = "";
@@ -701,6 +702,9 @@ class FrameCuratorCard extends HTMLElement {
     try {
       do {
         this._loadAgain = false;
+        // Consume a ready library refresh when its pass starts, even if
+        // frame discovery fails. Detach can skip a queued pass entirely.
+        if (this._refreshKind === "library_sync" && this._refreshTimer === null) this._refreshKind = null;
         await this._loadOnce();
       } while (this._loadAgain && !this._detached);
     } finally {
@@ -738,14 +742,12 @@ class FrameCuratorCard extends HTMLElement {
       if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
       const awaitingBeforeFetch = this._ruleAwaitingIndex;
-      // A ready library refresh can join an index read that has not started.
-      if (this._refreshKind === "library_sync" && this._refreshTimer === null && !this._detached) {
-        this._refreshKind = null;
-      }
+      const read = ++this._indexReads;
       const data = await this._fetchIndex(frame.entry_id);
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
       this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
+      this._successfulIndexRead = read;
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
@@ -865,7 +867,6 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   async _fetchIndex(entryId) {
-    this._indexReads += 1;
     const data = await this._withTimeout(
       this._hass.callWS({ type: `${DOMAIN}/index`, entry_id: entryId }),
       20000,
@@ -4158,27 +4159,30 @@ class FrameCuratorCard extends HTMLElement {
     const frame = this._frameEntity();
     const entryId = this._frame?.entry_id;
     const readsAtTap = this._indexReads;
+    let freshIndex = false;
     if (gallery || !this._index) {
+      let joinedLoad;
       do {
-        const libraryRefresh = this._refreshKind === "library_sync";
-        if (gallery && (!this._loading || libraryRefresh)) {
-          this._cancelScheduledRefresh({ keepKind: libraryRefresh });
-        }
+        joinedLoad = this._loading;
+        // Leave a pending timer in charge while we wait. Back can cancel the
+        // gallery, but must not cancel the scheduled library refresh.
+        if (gallery && !joinedLoad) this._cancelScheduledRefresh();
         try {
-          await (this._loading ? this._loadPromise : this._load());
+          await (joinedLoad ? this._loadPromise : this._load());
         } catch (err) {
           /* reported by the card */
         }
         if (request !== this._lastOpenAction || this._detached || !this._canOpenFromAction()
             || (entryId && entryId !== this._frame?.entry_id)
             || (this._index && frame && frame !== this._frameEntity())) return;
-        // Only a read sent after the tap can confirm the tag's current items.
-        // Share existing work if it already sent such a read. A library sync
-        // during a read needs another pass, but playlist ticks keep their debounce.
-      } while (gallery && !this._error && (this._loading || this._refreshKind === "library_sync"
-        || (this._frame && this._indexReads === readsAtTap)));
+        freshIndex = this._successfulIndexRead > readsAtTap && this._successfulIndexRead === this._indexReads;
+        // A pre-tap read cannot decide the result, even if it failed. Keep
+        // waiting if a fresh read succeeded but a library sync still needs a pass.
+      } while (gallery && (this._loading
+        || (joinedLoad && this._frame && this._indexReads === readsAtTap)
+        || (freshIndex && this._refreshKind === "library_sync")));
     }
-    if (!this._index || (gallery && this._error)) {
+    if (!this._index || (gallery && !freshIndex)) {
       this._toast("The Art Library is not loaded yet");
       return;
     }

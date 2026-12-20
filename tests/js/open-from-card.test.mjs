@@ -286,6 +286,38 @@ test("a gallery does not use an index response already on the wire at tap time",
   ]);
 });
 
+for (const outcome of ["fails", "returns the wrong entry"]) {
+  test(`a gallery reads again when the pre-tap index request ${outcome}`, async () => {
+    const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+    const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+    const started = Promise.withResolvers();
+    const prior = Promise.withResolvers();
+    const callWS = hass.callWS;
+    const reads = [];
+    hass.callWS = async (message) => {
+      if (message.type !== "frame_curator/index") return callWS(message);
+      reads.push(message.entry_id);
+      if (reads.length === 1) {
+        started.resolve();
+        return prior.promise;
+      }
+      return makeIndex("entryA", { items: [{ id: "e.jpg", tags: ["collection-name"] }] });
+    };
+
+    const loading = c._load();
+    await started.promise;
+    win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+    if (outcome === "fails") prior.reject(new Error("Earlier index failed"));
+    else prior.resolve(makeIndex("entryB", { items: ITEMS }));
+    await loading;
+    await flush();
+
+    assert.deepEqual(reads, ["entryA", "entryA"], "one new read follows the tap");
+    assert.deepEqual(gridIds(c), ["e.jpg"]);
+    assert.equal(c._status, "");
+  });
+}
+
 test("rapid external gallery taps share one unsent index read and open only the newest tag", async () => {
   const hass = hassFor();
   const { win, made: [c] } = await cards(hass, [{}]);
@@ -318,7 +350,7 @@ test("a native tag chip uses the mounted index until manual Refresh", async () =
   assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
 });
 
-for (const failure of ["unavailable", "for the wrong entry"]) {
+for (const failure of ["unavailable", "for the wrong entry", "rejected without a message"]) {
   test(`a warm gallery retains native history if the index is ${failure}`, async () => {
     const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
     const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
@@ -331,6 +363,7 @@ for (const failure of ["unavailable", "for the wrong entry"]) {
     hass.callWS = async (message) => {
       if (message.type !== "frame_curator/index") return callWS(message);
       if (failure === "unavailable") throw new Error("Library unavailable");
+      if (failure === "rejected without a message") return Promise.reject("");
       return makeIndex("entryB", { items: ITEMS });
     };
 
@@ -1350,6 +1383,49 @@ function refreshClock() {
       }
     },
   };
+}
+
+for (const timing of ["before the held read finishes", "after the held read finishes"]) {
+  test(`Back cancels the gallery but the library timer fires ${timing}`, async () => {
+    const hass = hassFor();
+    addPlaylistSensor(hass);
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    button(c, "tag", { tag: "collection-name" });
+    button(c, "gallery-add");
+    tile(c, "a.jpg");
+    const held = delayNextWS(hass, "frame_curator/index");
+    const loading = c._load();
+    await held.requested;
+    const indexReads = () => hass.calls.ws.filter(({ type }) => type === "frame_curator/index").length;
+    const sync = () => {
+      hass.states[librarySyncRegistry().entityId].attributes.items += 1;
+      c.hass = hass;
+    };
+
+    sync();
+    win.fire(gallery("rotation"));
+    button(c, "nav-back");
+    if (timing.startsWith("before")) clock.runTimers();
+    held.release();
+    await loading;
+    if (timing.startsWith("after")) clock.runTimers();
+    await flush();
+    const afterBack = indexReads();
+
+    sync();
+    clock.runTimers();
+    await flush();
+    const afterNextSync = indexReads();
+
+    updateCachedCount(c, hass);
+    clock.runTimers();
+    await flush();
+    assert.deepEqual([afterBack, afterNextSync, indexReads()], [3, 4, 5]);
+    assert.equal(c._view, "collection-name");
+    assert.equal(c._draftText(), "winter, collection-name");
+    assert.deepEqual(hass.calls.services, []);
+  });
 }
 
 for (const timing of ["debounced", "queued behind an active load"]) {
