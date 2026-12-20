@@ -126,6 +126,31 @@ def test_major_update_type_waits_even_with_minor_versions():
     assert dam.eligible(BRANCH, [commit(message)])[0] is False
 
 
+@pytest.mark.parametrize(
+    ("original", "escaped"),
+    [
+        ("dependency-name: actions/setup-python", r'dependency-name: "actions/setup-\u0070ython"'),
+        ("dependency-version: 7.1.0", r'dependency-version: "7.1.\u0030"'),
+        ("update-type: version-update:semver-minor", r'update-type: "version-update:semver-\u006dajor"'),
+    ],
+)
+def test_backslash_in_dependency_metadata_waits(original, escaped):
+    message = SINGLE_MINOR.replace(original, escaped)
+    ok, reason = dam.eligible(BRANCH, [commit(message)])
+    assert not ok
+    assert "backslash" in reason.lower()
+
+
+def test_unknown_update_type_waits():
+    message = SINGLE_MINOR.replace("version-update:semver-minor", "version-update:unknown")
+    assert dam.eligible(BRANCH, [commit(message)])[0] is False
+
+
+def test_patch_update_type_is_eligible():
+    message = SINGLE_MINOR.replace("7.1.0", "7.0.1").replace("version-update:semver-minor", "version-update:semver-patch")
+    assert dam.eligible(BRANCH, [commit(message)])[0] is True
+
+
 def test_group_with_one_major_waits():
     assert dam.eligible(BRANCH, [commit(GROUP_WITH_MAJOR)])[0] is False
 

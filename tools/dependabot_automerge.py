@@ -32,16 +32,20 @@ def parse_updates(message: str) -> dict[str, tuple[str, str]]:
 
 def listed_dependencies(message: str) -> list[tuple[str, str | None]]:
     """Read the dependency names and optional update types from Dependabot's YAML."""
-    return [(dependency["dependency-name"], dependency.get("update-type")) for dependency in _parse_dependencies(message)]
+    dependencies, _ = _parse_dependencies(message)
+    return [(dependency["dependency-name"], dependency.get("update-type")) for dependency in dependencies]
 
 
-def _parse_dependencies(message: str) -> list[dict[str, str]]:
+def _parse_dependencies(message: str) -> tuple[list[dict[str, str]], str]:
+    invalid = [], "Expected one valid updated-dependencies block"
     headers = list(_DEPENDENCY_HEADER.finditer(message))
     if len(headers) != 1:
-        return []
+        return invalid
     block = _DEPENDENCY_BLOCK.match(message, headers[0].end())
     if block is None:
-        return []
+        return invalid
+    if "\\" in block[1]:
+        return [], "Backslashes are not allowed in updated-dependencies metadata"
 
     dependencies: list[dict[str, str]] = []
     for line in block[1].splitlines():
@@ -54,18 +58,18 @@ def _parse_dependencies(message: str) -> list[dict[str, str]]:
 
         field = _DEPENDENCY_FIELD.fullmatch(line)
         if field is None or not dependencies:
-            return []
+            return invalid
         key, value = field.groups()
         dependency = dependencies[-1]
         if key in dependency:
-            return []
+            return invalid
         if key in {"dependency-version", "update-type"}:
             scalar = _DEPENDENCY_VALUE.fullmatch(value)
             if scalar is None:
-                return []
+                return invalid
             value = scalar[2]
         dependency[key] = value
-    return dependencies
+    return (dependencies, "") if dependencies else invalid
 
 
 def classify_update(old: str, new: str) -> str:
@@ -131,13 +135,14 @@ def eligible(head_ref: str, commits: list[dict]) -> tuple[bool, str]:
     message = _commit_message(first)
     if message is None:
         return False, "Missing Dependabot commit message"
-    dependencies = _parse_dependencies(message)
+    dependencies, reason = _parse_dependencies(message)
     if not dependencies:
-        return False, "Expected one valid updated-dependencies block"
+        return False, reason
     for dependency in dependencies:
-        if dependency.get("update-type") == "version-update:semver-major":
+        update_type = dependency.get("update-type")
+        if update_type is not None and update_type not in {"version-update:semver-patch", "version-update:semver-minor"}:
             name = dependency["dependency-name"]
-            return False, f"{name}: semver-major update"
+            return False, f"{name}: unsupported update type {update_type}"
 
     updates = parse_updates(message)
     if updates.keys() != {dependency["dependency-name"] for dependency in dependencies}:
