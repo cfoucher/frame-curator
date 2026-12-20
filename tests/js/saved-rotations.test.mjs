@@ -158,6 +158,21 @@ async function openBuilder(options) {
   return mounted;
 }
 
+function holdNextIndex(hass) {
+  const original = hass.callWS;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  hass.callWS = async (request) => {
+    if (request.type !== `${DOMAIN}/index`) return original(request);
+    hass.callWS = original;
+    const index = await original(request);
+    started.resolve();
+    await release.promise;
+    return index;
+  };
+  return { started: started.promise, release: release.resolve };
+}
+
 test("the builder lists the saved rotations, each with Switch to, Rename and Delete", async () => {
   const { card: c, hass } = await openBuilder({ saved: [{ name: "Winter only", rule: "winter" }, { name: "beach", rule: "sea" }] });
   assert.equal(savedWs(hass, "list").length, 1);
@@ -541,6 +556,88 @@ for (const confirmed of ["summer", "sea"]) {
     assert.equal(c._draftText(), confirmed);
   });
 }
+
+test("confirming Winter after Summer keeps a tag added to the displayed Winter draft", async () => {
+  const { card: c, hass, emit } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }, { name: "Winter", rule: "winter" }], delayedEntity: true,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  emit("summer");
+  const index = holdNextIndex(hass);
+  act(c, "saved-switch", { name: "Winter" });
+  emit("winter");
+  await index.started;
+  assert.equal(c._draftText(), "winter", "the switch shows Winter before the index reply");
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(c._draftText(), "winter+snow");
+  index.release();
+  await flush();
+  assert.equal(c._index.frame.rule, "winter");
+  assert.equal(c._draftText(), "winter+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "winter");
+});
+
+for (const edit of ["before the service reply", "during the index read"]) {
+  test(`confirming a Switch after an external update keeps edits made ${edit}`, async () => {
+    const service = Promise.withResolvers();
+    const { card: c, hass, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => service.promise,
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("sea");
+    emit("sea");
+    await c._load();
+    if (edit === "before the service reply") act(c, "b-inc", { tag: "snow" });
+    emit("summer");
+    changeIndex("summer");
+    const index = holdNextIndex(hass);
+    service.resolve({ response: { count: 2 } });
+    await index.started;
+    if (edit === "during the index read") {
+      act(c, "g-add");
+      assert.equal(c._draftText(), "sea", "a blank group does not change the serialized text");
+    }
+    index.release();
+    await flush();
+    assert.equal(c._index.frame.rule, "summer");
+    if (edit === "during the index read") {
+      assert.equal(c._draftText(), "sea");
+      assert.equal(c._groups.length, 2, "the new blank group survives confirmation");
+    } else {
+      assert.equal(c._draftText(), "sea+snow");
+    }
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "summer");
+  });
+}
+
+test("a Switch echo during the index read needs a fresh read without replacing later draft edits", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, hass, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  const index = holdNextIndex(hass);
+  service.resolve({ response: { count: 2 } });
+  await index.started;
+  act(c, "b-inc", { tag: "snow" });
+  changeIndex("summer");
+  emit("summer");
+  c._refreshDelay = 1;
+  index.release();
+  await flush();
+  assert.equal(c._index.frame.rule, "summer", "the reply started before the echo still showed sea");
+  assert.equal(c._draftText(), "sea+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+});
 
 test("an Apply rejection re-enables the Switch buttons rendered by an intervening settings update", async () => {
   let reply;

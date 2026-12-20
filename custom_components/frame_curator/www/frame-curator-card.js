@@ -188,6 +188,7 @@ class FrameCuratorCard extends HTMLElement {
     // 3.4.0: the builder's draft is the rule text (`_items`, see _loadDraft);
     // the groups and the picture exceptions (pids, no "#") are views of it.
     this._items = null;
+    this._loadedDraftItems = null;
     this._groups = [emptyRuleGroup()];
     this._groupAt = [0];
     this._group = 0;
@@ -1321,6 +1322,8 @@ class FrameCuratorCard extends HTMLElement {
     this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
     this._group = 0;
     this._syncDraft();
+    // Edits replace the items array, even when a blank group adds no rule text.
+    this._loadedDraftItems = this._items;
     this._builderLoaded = true;
   }
 
@@ -2118,17 +2121,22 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     // The builder can show the new rule before the entity catches up.
-    if (!request.sawExternalRule) this._loadDraft(item.rule);
-    const appliedBeforeFetch = this._appliedRuleOverride;
-    await this._load();
-    if (this._applying !== request) return;
-    const applied = this._appliedRuleOverride;
-    const deferred = this._isDeferredRuleEcho(applied, request.rule);
-    // Accept the deferred notification only against an index read that
-    // started after it. If it arrived during this read, fetch again.
-    const reconciled = deferred && applied === appliedBeforeFetch && !this._error && this._index?.frame?.rule === request.rule;
-    if (reconciled) this._loadDraft(request.rule);
-    else if (deferred && applied !== appliedBeforeFetch) this._scheduleRefresh();
+    const loadedSwitchDraft = !request.sawExternalRule;
+    if (loadedSwitchDraft) this._loadDraft(item.rule);
+    let appliedBeforeFetch;
+    let applied;
+    // An echo that arrives during the read needs another read. Keep the
+    // Switch pending so ordinary index refreshes cannot reload the draft.
+    do {
+      appliedBeforeFetch = this._appliedRuleOverride;
+      await this._load();
+      if (this._applying !== request) return;
+      applied = this._appliedRuleOverride;
+    } while (applied !== appliedBeforeFetch && this._isDeferredRuleEcho(applied, request.rule));
+    const reconciled = this._isDeferredRuleEcho(applied, request.rule) && !this._error && this._index?.frame?.rule === request.rule;
+    if (reconciled && !loadedSwitchDraft && this._items === this._loadedDraftItems) {
+      this._loadDraft(request.rule);
+    }
     this._rememberRuleWrite(request, reconciled);
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
