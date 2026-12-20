@@ -656,6 +656,11 @@ async def test_sync_submission_failure_preserves_committed_promotion_export(hass
     error = RuntimeError("executor submission fault")
     original_add = verified_artwork._add_specified
     original_submit = hass.async_add_executor_job
+    export_observations = []
+    expected_exports = (
+        [(hass.loop, True, {**original_row, "specified_tags": "first,sea"})]
+        if case in {"promotion", "cancelled-promotion"} else []
+    )
 
     def paused_add(*args):
         claimed.set()
@@ -663,9 +668,11 @@ async def test_sync_submission_failure_preserves_committed_promotion_export(hass
         return original_add(*args)
 
     def request_export():
-        assert asyncio.get_running_loop() is hass.loop
-        assert lock.locked()
-        assert _row(state)["specified_tags"] == "first,sea"
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        export_observations.append((loop, lock.locked(), _row(state)))
 
     async def write():
         async with capability.async_guard(external_writers_excluded=True) as guard:
@@ -713,14 +720,16 @@ async def test_sync_submission_failure_preserves_committed_promotion_export(hass
                     with pytest.raises(RuntimeError) as caught:
                         await waiting
                     assert caught.value is error
-                assert export.call_count == int(case in {"promotion", "cancelled-promotion"})
+                assert export_observations == expected_exports
+                assert export.call_count == len(expected_exports)
                 sync.assert_not_called()
             finally:
                 release.set()
                 await asyncio.gather(waiting, return_exceptions=True)
                 if queued is not None:
                     await asyncio.wrap_future(queued)
-            assert export.call_count == int(case in {"promotion", "cancelled-promotion"})
+            assert export_observations == expected_exports
+            assert export.call_count == len(expected_exports)
     assert claimed.is_set() is (case != "preclaim")
     assert _row(state) == {**original_row, "specified_tags": "first" if case == "preclaim" else "first,sea"}
 
