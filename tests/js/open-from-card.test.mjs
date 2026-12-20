@@ -534,6 +534,7 @@ async function twoApplies(initialRule, globals) {
   let indexRule = initialRule;
   const hass = hassFor({
     frames: [FRAME_A, FRAME_B],
+    items: [...ITEMS, { id: "summer.jpg", title: "Summer", tags: ["summer"] }],
     service: ({ data }) => {
       indexRule = data.rule;
       return { response: { count: 1 } };
@@ -591,6 +592,37 @@ for (const [label, initial, updates] of [
     changeIndex("winter, summer");
     emit("winter, summer");
     assert.equal(c._draftText(), "winter, summer", "a later external edit can use a previously applied rule");
+    assert.equal(hass.calls.services.length, 2);
+  });
+}
+
+for (const [label, first, late] of [
+  ["in write order", "winter, summer", "winter"],
+  ["in reverse order", "winter", "winter, summer"],
+]) {
+  test(`an external edit between Apply echoes ${label} survives the late echo`, async () => {
+    const { c, hass, emit, changeIndex } = await twoApplies("all");
+    emit(first);
+    changeIndex("snow");
+    emit("snow");
+    await c._load();
+    assert.equal(c._index.frame.rule, "snow");
+    assert.equal(c._draftText(), "snow");
+
+    button(c, "tag", { tag: "summer" });
+    button(c, "gallery-add");
+    assert.equal(c._draftText(), "snow, summer");
+    emit(late);
+    assert.equal(c._draftText(), "snow, summer", "the late echo leaves newer edits intact");
+    await c._load();
+    assert.equal(c._draftText(), "snow, summer", "the index still confirms snow");
+    button(c, "discard-draft");
+    assert.equal(c._draftText(), "snow");
+
+    changeIndex(late);
+    emit(late);
+    await c._load();
+    assert.equal(c._draftText(), late, "a fresh index can confirm a genuine edit to the same value");
     assert.equal(hass.calls.services.length, 2);
   });
 }

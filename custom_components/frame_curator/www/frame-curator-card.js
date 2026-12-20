@@ -211,7 +211,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastRule = null;
     this._lastWrittenRule = null;
     this._applyEchoes = [];
-    this._confirmedApply = null;
+    this._appliedRuleOverride = null;
     this._watched = {};       // watched entity key -> last state signature
     this._settingsSig = null; // ⚙ panel state signature at the last render
     this._settingsStale = false; // a re-render waits for the edited control
@@ -275,7 +275,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastRule = null;
     this._lastWrittenRule = null;
     this._applyEchoes = [];
-    this._confirmedApply = null;
+    this._appliedRuleOverride = null;
     this._watched = {};
   }
 
@@ -360,17 +360,21 @@ class FrameCuratorCard extends HTMLElement {
     if (echo !== -1 || pendingEcho) {
       if (echo !== -1) this._applyEchoes.splice(echo, 1);
       if (pendingEcho) pending.echoed = true;
-      const confirmed = this._confirmedApply;
-      if (confirmed && confirmed.frame === this._frame && confirmed.rule !== rule) {
+      const applied = this._appliedRuleOverride;
+      if (applied && applied.frame === this._frame && applied.rule !== rule) {
         // The same text can also be a new external edit. Keep the draft and
-        // confirmed rule until a fresh index distinguishes the two cases.
-        confirmed.ignoredEcho = rule;
+        // applied rule until an index request started after this event confirms it.
+        this._appliedRuleOverride = { ...applied, ignoredEcho: rule };
         if (!pendingEcho) this._scheduleRefresh();
       }
       return;
     }
-    this._applyEchoes = [];
-    this._confirmedApply = null;
+    // An external edit supersedes the applied rule, but outstanding echoes
+    // from earlier writes can still arrive after this event.
+    this._appliedRuleOverride = null;
+    if ((this._applyEchoes.length || pending) && this._appliedRule() === rule) {
+      this._appliedRuleOverride = { frame: this._frame, rule };
+    }
     if (pending) pending.sawExternalRule = true;
     const savedWrite = this._lastWrittenRule;
     this._lastWrittenRule = null;
@@ -683,10 +687,11 @@ class FrameCuratorCard extends HTMLElement {
         }
       }
       await this._resolveEntities();
+      const appliedBeforeFetch = this._appliedRuleOverride;
       const data = await this._fetchIndex();
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
-      this._setIndex(data);
+      this._setIndex(data, appliedBeforeFetch);
     } catch (err) {
       this._error = this._errorText(err);
       // The pinned frame's entry is gone (removed, or re-added under a new
@@ -828,18 +833,18 @@ class FrameCuratorCard extends HTMLElement {
     return data;
   }
 
-  _setIndex(data) {
+  _setIndex(data, appliedBeforeFetch) {
     this._index = this._prepare(data);
     this._draftFollowsIndex();
-    const confirmed = this._confirmedApply;
+    const applied = this._appliedRuleOverride;
     const rule = this._index.frame.rule;
-    if (confirmed && confirmed.rule !== rule) {
-      this._confirmedApply = null;
-      if (!this._applying && confirmed.frame === this._frame
-          && confirmed.ignoredEcho === rule && this._lastRule === rule) {
-        this._applyEchoes = [];
+    if (applied && applied === appliedBeforeFetch && applied.rule !== rule) {
+      if (!this._applying && applied.frame === this._frame && applied.ignoredEcho === rule && this._lastRule === rule) {
+        this._appliedRuleOverride = null;
         this._builderLoaded = false;
         if (this._builder || this._lightbox || this._galleryExpanded()) this._ensureSelection();
+      } else if (applied.indexConfirmed && applied.ignoredEcho === undefined) {
+        this._appliedRuleOverride = null;
       }
     }
     this._writeCache(data);
@@ -1260,11 +1265,11 @@ class FrameCuratorCard extends HTMLElement {
     const state = id && this._hass ? this._hass.states[id] : null;
     const rule = state ? this._entityRule(state) : "";
     const indexRule = this._index?.frame?.rule;
-    // The index can confirm our own write before the entity update arrives.
-    // A new entity value takes precedence again as soon as we see it.
-    const confirmed = this._confirmedApply;
-    if (confirmed && confirmed.frame === this._frame && confirmed.rule === indexRule && rule === this._lastRule) {
-      return indexRule;
+    // Discard uses the latest accepted rule even if the entity still shows
+    // an older write. A genuine entity update replaces this value.
+    const applied = this._appliedRuleOverride;
+    if (applied && applied.frame === this._frame && rule === this._lastRule) {
+      return applied.rule;
     }
     // full_rule is the stored rule itself: trusted as it is, even when the
     // rule happens to end in "…". Only a bare state (an entity from before
@@ -1730,13 +1735,15 @@ class FrameCuratorCard extends HTMLElement {
     // set_rule is in flight, so it need not still match the submitted rule.
     await this._load();
     if (this._applying !== request) return;
-    if (!request.sawExternalRule && this._frame === frame) {
+    if (this._frame === frame) {
       if (!request.echoed) {
         this._pruneApplyEchoes();
         this._applyEchoes = this._applyEchoes.filter((write) => write.rule !== rule).slice(-(APPLY_ECHO_LIMIT - 1));
         this._applyEchoes.push({ frame, rule, until: Date.now() + APPLY_ECHO_MS });
       }
-      if (!this._error && this._index?.frame?.rule === rule) this._confirmedApply = { frame, rule };
+      if (!request.sawExternalRule && !this._error && this._index?.frame?.rule === rule) {
+        this._appliedRuleOverride = { frame, rule, indexConfirmed: true };
+      }
     }
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
