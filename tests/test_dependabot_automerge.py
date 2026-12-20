@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _PATH = Path(__file__).resolve().parents[1] / "tools" / "dependabot_automerge.py"
 _spec = importlib.util.spec_from_file_location("dependabot_automerge", _PATH)
 dam = importlib.util.module_from_spec(_spec)
@@ -102,6 +104,8 @@ def test_classify_update():
     assert dam.classify_update("7.0.0", "9e9565e68f5a70d874202871f4c4064d23814235") == "unknown"
     assert dam.classify_update("7.0.0", "7.0.0") == "unknown"
     assert dam.classify_update("main", "master") == "unknown"
+    assert dam.classify_update("7.0.0", "7.1.0.1") == "unknown"
+    assert dam.classify_update("7.01.0", "7.1.1") == "unknown"
 
 
 def test_grouped_minor_and_sha_is_eligible():
@@ -134,6 +138,29 @@ def test_listed_dependency_without_from_to_waits():
     assert dam.eligible(BRANCH, [commit(MISSING_FROM_TO)])[0] is False
 
 
+def test_body_dependency_omitted_from_metadata_waits():
+    message = UPSTREAM_58.replace("\n---\n", "\nUpdates `actions/checkout` from 6 to 7\n\n---\n")
+    assert dam.eligible(BRANCH, [commit(message)])[0] is False
+
+
+def test_second_updated_dependencies_block_waits():
+    message = UPSTREAM_58.replace(
+        "\n...\n",
+        "\n...\n\n---\nupdated-dependencies:\n- dependency-name: actions/setup-python\n  dependency-version: 7.1.0\n...\n",
+    )
+    assert dam.eligible(BRANCH, [commit(message)])[0] is False
+
+
+def test_metadata_version_conflicting_with_body_waits():
+    message = SINGLE_MINOR.replace("dependency-version: 7.1.0", "dependency-version: 8.0.0")
+    assert dam.eligible(BRANCH, [commit(message)])[0] is False
+
+
+def test_quoted_metadata_version_with_v_prefix_is_eligible():
+    message = SINGLE_MINOR.replace("dependency-version: 7.1.0", "dependency-version: 'v7.1.0'")
+    assert dam.eligible(BRANCH, [commit(message)])[0] is True
+
+
 def test_no_updated_dependencies_block_waits():
     message = "Bump something\n\nSigned-off-by: dependabot[bot]"
     assert dam.eligible(BRANCH, [commit(message)])[0] is False
@@ -158,6 +185,32 @@ def test_merge_commits_after_dependabot_are_allowed():
 
 def test_extra_non_merge_commit_waits():
     assert dam.eligible(BRANCH, [commit(UPSTREAM_58), commit("tweak", "cfoucher", 1)])[0] is False
+
+
+@pytest.mark.parametrize(
+    "parents",
+    [
+        [None, None],
+        [{"sha": "a" * 40}, {}],
+        [{"sha": "a" * 40}, {"sha": "a" * 40}],
+        [{"sha": "a" * 40}, {"sha": "A" * 40}],
+        [{"sha": "a" * 40}, {"sha": "z" * 40}],
+        [{"sha": "a" * 40}, {"sha": "b" * 39}],
+    ],
+)
+def test_malformed_merge_parents_wait(parents):
+    merge = commit("Merge branch 'main'", "cfoucher-bot[bot]", 2)
+    merge["parents"] = parents
+    assert dam.eligible(BRANCH, [commit(UPSTREAM_58), merge])[0] is False
+
+
+def test_potentially_truncated_commit_history_waits():
+    merge = commit("Merge branch 'main'", "cfoucher-bot[bot]", 2)
+    assert dam.eligible(BRANCH, [commit(UPSTREAM_58), *([merge] * 98)])[0] is True
+    for count in (100, 101):
+        commits = [commit(UPSTREAM_58), *([merge] * (count - 1))]
+        ok, reason = dam.eligible(BRANCH, commits)
+        assert not ok and "truncated" in reason
 
 
 def test_first_commit_not_from_dependabot_waits():
@@ -193,3 +246,25 @@ def test_cli_exit_codes(tmp_path):
         assert len(lines) == 1
         assert lines[0].strip()
         assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "commits",
+    [
+        {},
+        [None],
+        [{"author": {"login": "dependabot[bot]"}}],
+        [{"author": {"login": "dependabot[bot]"}, "commit": {}}],
+        [commit(UPSTREAM_58), {"parents": commit("Merge branch 'main'", parents=2)["parents"]}],
+    ],
+    ids=["not-list", "not-dict", "missing-commit", "missing-message", "missing-merge-commit"],
+)
+def test_cli_malformed_commit_history_is_ineligible(tmp_path, commits):
+    path = tmp_path / "commits.json"
+    path.write_text(json.dumps(commits), encoding="utf-8")
+    result = subprocess.run([sys.executable, _PATH, BRANCH, path], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    lines = result.stdout.splitlines()
+    assert len(lines) == 1
+    assert lines[0].strip()
+    assert result.stderr == ""
