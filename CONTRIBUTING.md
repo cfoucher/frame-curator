@@ -33,9 +33,16 @@ uv pip compile --python-version 3.12 requirements_test_minimum.txt -o requiremen
 ```
 
 CI runs Ruff once and pytest against both compatibility lines, plus **hassfest**
-and **HACS** validation. Feature branches run through their pull request only;
-direct `main` pushes still run CI. Pytest permits only loopback and Unix-domain
+and **HACS** validation. Pytest permits only loopback and Unix-domain
 socket connections, so tests cannot contact a real TV or an internet endpoint.
+
+### Pull requests and auto-merge
+
+`main` accepts changes only through a pull request that is up to date with
+`main`. Each pull request needs one approval (normally from Pullfrog) and six
+passing checks: Ruff, Card, both Pytest jobs, hassfest, and HACS. The Auto-merge
+workflow uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and
+SHA-only GitHub Actions updates. Major updates wait for a manual merge.
 
 ### Coverage gate
 
