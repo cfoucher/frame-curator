@@ -87,6 +87,14 @@ def classify_update(old: str, new: str) -> str:
         return "unknown"
     old_parts = old_version.split(".")
     new_parts = new_version.split(".")
+    try:
+        old_numeric = tuple(map(int, (old_parts + ["0", "0"])[:3]))
+        new_numeric = tuple(map(int, (new_parts + ["0", "0"])[:3]))
+    except ValueError:  # Python limits the length of integers parsed from text.
+        return "unknown"
+    if new_numeric <= old_numeric:
+        return "unknown"
+
     if old_parts[0] != new_parts[0]:
         return "major"
     if len(old_parts) < 2 or len(new_parts) < 2 or old_parts[1] != new_parts[1]:

@@ -108,12 +108,26 @@ def test_classify_update():
     assert dam.classify_update("7.01.0", "7.1.1") == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("v7.1.0", "7.1.0"), ("7.1.1", "7.1.0"), ("7.2.0", "7.1.0"), ("7", "7.0.0")],
+)
+def test_non_increasing_version_is_unknown(old, new):
+    assert dam.classify_update(old, new) == "unknown"
+
+
 def test_grouped_minor_and_sha_is_eligible():
     assert dam.eligible(BRANCH, [commit(UPSTREAM_58)])[0] is True
 
 
 def test_single_minor_is_eligible():
     assert dam.eligible(BRANCH, [commit(SINGLE_MINOR)])[0] is True
+
+
+def test_downgrade_without_update_type_waits():
+    message = SINGLE_MINOR.replace("from 7.0.0 to", "from 7.2.0 to").replace("  update-type: version-update:semver-minor\n", "")
+    ok, reason = dam.eligible(BRANCH, [commit(message)])
+    assert not ok and "unknown" in reason
 
 
 def test_major_waits():
