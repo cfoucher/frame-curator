@@ -1321,18 +1321,19 @@ async def _async_setup_frame_runtime(
         async def _save_seen_on_stop(_event) -> None:
             await frame.async_save_seen()
 
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-        entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
-    except BaseException:
         try:
+            await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+            entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
+        except BaseException:
             await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+            raise
+    except BaseException:
+        library.unregister_frame(entry.entry_id)
+        try:
+            await frame.async_shutdown()
+            await client.async_disconnect()
         finally:
-            library.unregister_frame(entry.entry_id)
-            try:
-                await frame.async_shutdown()
-                await client.async_disconnect()
-            finally:
-                entry.runtime_data = None
+            entry.runtime_data = None
         raise
     # The cache window follows this frame from now on.
     library.sync.request_run()

@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
+import custom_components.frame_curator as integration
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.binary_sensor import FrameProblemSensor
 from custom_components.frame_curator.const import CONF_DUID, CONF_KIND, DOMAIN, KIND_FRAME
@@ -315,6 +316,65 @@ async def test_cancelled_setup_unloads_problem_sensor_before_retry(hass, connect
     entry.runtime_data.client.health.upload("success")
     assert hass.states.get(entity_id).state == "off"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_migration_failure_does_not_unload_platforms(hass, connections, monkeypatch, caplog):
+    first = _tv(hass, "Lounge")
+    second = _tv(hass, "Bedroom")
+    assert await hass.config_entries.async_setup(first.entry_id)
+
+    async def fail_migration(*_args):
+        raise RuntimeError("entity migration failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(integration, "async_migrate_entity_ids", fail_migration)
+        assert not await hass.config_entries.async_setup(second.entry_id)
+
+    assert "entity migration failed" in caplog.text
+    assert "Config entry was never loaded!" not in caplog.text
+    assert hass.states.get(_problem_id(hass, first)).state == "off"
+    assert await hass.config_entries.async_reload(second.entry_id)
+    assert hass.states.get(_problem_id(hass, second)).state == "off"
+    for entry in (first, second):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("failures", [1, 3])
+async def test_reload_flushes_recovery_after_save_failure(hass, connections, hass_storage, monkeypatch, failures):
+    entry = _tv(hass, "Lounge")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    entity_id = _problem_id(hass, entry)
+    health = entry.runtime_data.client.health
+    health.upload("storage_full")
+    await hass.async_block_till_done()
+    key = f"{DOMAIN}.health.{entry.entry_id}"
+    assert hass_storage[key]["data"]["causes"] == ["storage"]
+
+    saves = []
+    save = Store.async_save
+
+    async def fail_save(store, data):
+        if store.key == key:
+            saves.append(data)
+            if len(saves) <= failures:
+                raise OSError("temporary write failure")
+        await save(store, data)
+
+    monkeypatch.setattr(Store, "async_save", fail_save)
+    health.upload("success")
+    await hass.async_block_till_done()
+    recovered = {"causes": [], "incident_since": None}
+    assert saves == [recovered]
+    assert hass.states.get(entity_id).state == "off"
+    assert hass_storage[key]["data"]["causes"] == ["storage"]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert hass.states.get(entity_id).state == "off"
+    assert connections[-1][1] == {**recovered, "retry_at": None}
+    assert saves == [recovered] * min(3, failures + 1)
+    assert hass_storage[key]["data"]["causes"] == ([] if failures == 1 else ["storage"])
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass_storage[key]["data"] == recovered
 
 
 async def test_failed_incident_write_does_not_prevent_entry_removal(hass, connections, hass_storage, monkeypatch):

@@ -212,10 +212,14 @@ class FrameHealthStore:
     async def async_attach(self, health: FrameHealth) -> None:
         """Restore the incident before listening to live changes."""
         await self.async_detach()
-        data = await self._store.async_load()
+        # If the flush still fails, the pending snapshot is newer than disk.
+        data = self._pending
+        if data is None:
+            data = await self._store.async_load()
         health.restore(data if isinstance(data, dict) else {})
         self._incident = self._incident_data(health)
         self._unsubscribe = health.subscribe(partial(self._async_changed, health))
+        self._cancel_final_write()
         self._unsubscribe_final_write = self._hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_FINAL_WRITE, self._async_final_write
         )
@@ -274,16 +278,23 @@ class FrameHealthStore:
     async def _async_write(self) -> None:
         # Store defers writes during STOP. Keep ownership of pending data until
         # FINAL_WRITE so removal only ever needs to drain this one writer.
-        while self._pending is not None and self._hass.state is not CoreState.stopping:
-            data, self._pending = self._pending, None
+        while (data := self._pending) is not None and self._hass.state is not CoreState.stopping:
             try:
                 await self._store.async_save(data)
             except Exception:  # noqa: BLE001 - a storage failure must not block teardown
                 _LOGGER.exception("Could not save the Frame Curator health incident")
+                if self._pending is data:
+                    return  # Leave this snapshot for the next update or flush.
+            else:
+                if self._pending is data:
+                    self._pending = None
 
     async def _async_flush(self) -> None:
+        writer = self._writer
+        if writer is not None:
+            await asyncio.shield(writer)
         self._async_start_writer()
-        if self._writer is not None:
+        if self._writer is not None and self._writer is not writer:
             await asyncio.shield(self._writer)
 
     async def _async_final_write(self, _event: Event) -> None:
