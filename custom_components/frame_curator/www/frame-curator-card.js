@@ -1313,7 +1313,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _itemMatches(parsed, item) {
-    return this._ruleMatches(parsed, item.tags.map((t) => t.toLowerCase()), !!item.fav, item.pid);
+    const tags = parsed.groups.length ? item.tags.map((tag) => tag.toLowerCase()) : [];
+    return this._ruleMatches(parsed, tags, !!item.fav, item.pid);
   }
 
   // The builder's draft as a parsed rule. A draft whose groups are all empty
@@ -1403,26 +1404,32 @@ class FrameCuratorCard extends HTMLElement {
   _modelOf(items) {
     const groups = [];
     const at = [];
+    const include = new Set();
+    const exclude = new Set();
     items.forEach((item, i) => {
-      if (!this._isGroupItem(item)) return;
-      groups.push(this._parseRule(item.text).groups[0] || emptyRuleGroup());
-      at.push(i);
+      const parsed = this._parseRule(item.text);
+      if (item.slot || parsed.groups.length) {
+        groups.push(parsed.groups[0] || emptyRuleGroup());
+        at.push(i);
+      }
+      for (const pid of parsed.include) include.add(pid);
+      for (const pid of parsed.exclude) exclude.add(pid);
     });
-    const all = this._parseRule(this._draftText(items));
-    return { groups, at, include: all.include, exclude: all.exclude };
+    return { groups, at, include, exclude };
   }
 
   // Rebuild the read-only views; there is always at least one group.
-  _syncDraft() {
+  _syncDraft(model) {
     if (!this._items) this._items = [];
-    let model = this._modelOf(this._items);
+    model ??= this._modelOf(this._items);
     if (!model.groups.length) {
       // Only a genuinely empty draft ("") lends its one item to the group, so
       // the first edit writes "sea", not ",sea". Any other text, blank comma
       // items included, stays byte-for-byte; the group is a new item.
       const only = this._items.length === 1 ? this._items[0] : null;
       if (only && only.text === "") only.slot = true; else this._items.push({ text: "", slot: true });
-      model = this._modelOf(this._items);
+      model.groups.push(emptyRuleGroup());
+      model.at.push(this._items.length - 1);
     }
     this._groups = model.groups;
     this._groupAt = model.at;
@@ -1444,12 +1451,17 @@ class FrameCuratorCard extends HTMLElement {
   // Take `items` when they read back as `expected`; otherwise keep the draft
   // and say why. True when taken.
   _takeEdit(items, expected) {
-    if (FrameCuratorCard._modelKey(this._modelOf(items)) !== FrameCuratorCard._modelKey(expected)) {
+    const model = this._modelOf(items);
+    if (FrameCuratorCard._modelKey(model) !== FrameCuratorCard._modelKey(expected)) {
       this._applyError = ERROR_EDIT_JOINS;
       return false;
     }
+    return this._acceptEdit(items, model);
+  }
+
+  _acceptEdit(items, model) {
     this._items = items;
-    this._syncDraft();
+    this._syncDraft(model);
     return true;
   }
 
@@ -1562,7 +1574,7 @@ class FrameCuratorCard extends HTMLElement {
     const items = this._items.map((x) => ({ ...x }));
     const edited = items[at];
     edited.slot = true; // still a group while it has no terms left
-    const fits = () => FrameCuratorCard._modelKey(this._modelOf(items)) === FrameCuratorCard._modelKey(expected);
+    const expectedKey = FrameCuratorCard._modelKey(expected);
     // Removing a tag takes the tag out of the group (both signs, as the
     // pre-3.4 builder did); removing favorites takes only its own sign.
     // Adding drops the opposite sign first.
@@ -1577,7 +1589,8 @@ class FrameCuratorCard extends HTMLElement {
         : [FrameCuratorCard._append(kept, want, word, first), FrameCuratorCard._prepend(kept, want, word)];
       for (const text of tries) {
         edited.text = text;
-        if (fits()) return this._takeEdit(items, expected);
+        const model = this._modelOf(items);
+        if (FrameCuratorCard._modelKey(model) === expectedKey) return this._acceptEdit(items, model);
       }
     }
     edited.text = item.text;
@@ -1628,13 +1641,17 @@ class FrameCuratorCard extends HTMLElement {
     const has = (mode === "inc" ? this._pidInc : this._pidExc).has(id);
     const expected = FrameCuratorCard._cloneModel(this._currentModel());
     const mine = mode === "inc" ? expected.include : expected.exclude;
-    if (has) mine.delete(id); else mine.add(id);
+    if (!has) {
+      mine.add(id);
+      const first = !ruleTrim(this._draftText());
+      return this._takeEdit([...this._items, { text: `${first ? "" : " "}${want}#${id}`, slot: false }], expected);
+    }
+    mine.delete(id);
     // Each button touches only its own sign (Astra round 3 ruling): Include
     // off removes +#id only, so an exclusion written next to it stays and
     // still wins; Include on keeps an existing -#id (the card warns).
-    const drop = (op) => has && op === want;
-    let items = this._items.map((item) => {
-      const spans = this._termSpans(item.text).filter((t) => drop(t.op) && exceptionId(t.text) === id);
+    const edited = this._items.map((item) => {
+      const spans = this._termSpans(item.text).filter((t) => t.op === want && exceptionId(t.text) === id);
       if (!spans.length) return { ...item };
       // The group's own terms must read the same without the picture.
       const key = this._groupKeyOf(item.text);
@@ -1643,11 +1660,7 @@ class FrameCuratorCard extends HTMLElement {
       return { text, slot: item.slot || this._isGroupItem(item) };
     });
     // An item left blank by the removal goes, with its comma.
-    items = items.filter((item, i) => item.slot || ruleTrim(item.text) || !ruleTrim(this._items[i].text));
-    if (!has) {
-      const first = !ruleTrim(this._draftText(items));
-      items.push({ text: `${first ? "" : " "}${want}#${id}`, slot: false });
-    }
+    const items = edited.filter((item, i) => item.slot || ruleTrim(item.text) || !ruleTrim(this._items[i].text));
     return this._takeEdit(items, expected);
   }
 
@@ -1718,9 +1731,28 @@ class FrameCuratorCard extends HTMLElement {
   _previewCount() {
     if (!this._index) return 0;
     const draft = this._draft();
-    const parsed = { ...draft, groups: draft.groups.filter((group) => group.inc.size || group.fav) };
-    if (!parsed.groups.length && !parsed.include.size) return 0;
-    return this._index.items.filter((item) => this._itemMatches(parsed, item)).length;
+    const groups = draft.groups.filter((group) => group.inc.size || group.fav);
+    if (!groups.length && !draft.include.size) return 0;
+    // A picture cannot match more distinct required tags than it has tags.
+    // Every picture at or above the largest requirement shares all groups.
+    let maxRequired = 0;
+    for (const group of groups) maxRequired = Math.max(maxRequired, group.inc.size);
+    const all = { ...draft, groups };
+    const byTagCount = new Map();
+    let count = 0;
+    for (const item of this._index.items) {
+      const size = item.tags.length;
+      let parsed = all;
+      if (size < maxRequired) {
+        parsed = byTagCount.get(size);
+        if (!parsed) {
+          parsed = { ...draft, groups: groups.filter((group) => group.inc.size <= size) };
+          byTagCount.set(size, parsed);
+        }
+      }
+      if ((parsed.groups.length || parsed.include.size) && this._itemMatches(parsed, item)) count += 1;
+    }
+    return count;
   }
 
   _groupLabel(group, index) {

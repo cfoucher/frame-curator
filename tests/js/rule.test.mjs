@@ -498,6 +498,119 @@ test("a large rule validates, counts and edits in well under 50 ms", () => {
   assert.ok(edit < 50, `two edits: ${edit.toFixed(1)} ms`);
 });
 
+test("preview keeps favorite and picture matches beside groups that need more tags", () => {
+  const rule = "  ART+#FFFFFFFF-deco , Faves , sea+winter, +#BBBBBBBB, -#BBBBBBBB, +#CCCCCCCC,  ";
+  const card = vectorCard({
+    rule,
+    known_tags: ["art", "deco", "art-deco", "sea", "winter"],
+    rows: [
+      { pid: "ffffffff", tags: ["DECO"], favorite: false },
+      { pid: "aaaaaaaa", tags: ["ART"], favorite: false },
+      { pid: "bbbbbbbb", tags: ["ART"], favorite: true },
+      { pid: "cccccccc", tags: [], favorite: false },
+      { pid: "dddddddd", tags: [], favorite: true },
+      { pid: "eeeeeeee", tags: ["SEA", "WINTER"], favorite: false },
+      { pid: "11111111", tags: ["SEA", "SEA"], favorite: false },
+      { pid: "22222222", tags: ["SEA"], favorite: false },
+      { pid: "33333333", tags: ["ART", "DECO"], favorite: false },
+      { pid: "44444444", tags: ["WINTER"], favorite: false },
+    ],
+  });
+  card._ensureSelection();
+  assert.equal(card._ruleText(), rule);
+  assert.equal(card._draftError(), null);
+  assert.equal(card._previewCount(), 5);
+
+  assert.equal(card._editPid("ffffffff", "inc"), true);
+  assert.equal(card._ruleText(), "  -deco+ART , Faves , sea+winter, +#BBBBBBBB, -#BBBBBBBB, +#CCCCCCCC,  ");
+  assert.equal(card._previewCount(), 4);
+  assert.equal(card._editPid("FFFFFFFF", "inc"), true);
+  assert.equal(card._ruleText(), "  -deco+ART , Faves , sea+winter, +#BBBBBBBB, -#BBBBBBBB, +#CCCCCCCC,  , +#ffffffff");
+  assert.equal(card._previewCount(), 5);
+
+  card._addGroup();
+  assert.equal(card._draftError(), "Group 4 needs at least one + tag or favorites.");
+  assert.equal(card._previewCount(), 5);
+  assert.equal(card._editTerm("tag", "winter", "inc"), true);
+  assert.equal(card._ruleText(), "  -deco+ART , Faves , sea+winter, +#BBBBBBBB, -#BBBBBBBB, +#CCCCCCCC,  , +#ffffffff, winter");
+  assert.equal(card._draftError(), null);
+  assert.equal(card._previewCount(), 6);
+});
+
+test("removing the last group term keeps its picture and slot", () => {
+  const rule = " , a+#AAAAAAAA , , -#bbbbbbbb";
+  const card = vectorCard({
+    rule,
+    known_tags: ["a", "b"],
+    rows: [
+      { pid: "aaaaaaaa", tags: [], favorite: false },
+      { pid: "bbbbbbbb", tags: ["a"], favorite: false },
+    ],
+  });
+  card._ensureSelection();
+  assert.equal(card._ruleText(), rule);
+  assert.equal(card._previewCount(), 1);
+  assert.equal(card._editTerm("tag", "a", "inc"), true);
+  assert.equal(card._ruleText(), " , +#AAAAAAAA , , -#bbbbbbbb");
+  assert.equal(card._draftError(), null);
+  assert.equal(card._previewCount(), 1);
+  assert.equal(card._editTerm("tag", "b", "inc"), true);
+  assert.equal(card._ruleText(), " , +#AAAAAAAA+b , , -#bbbbbbbb");
+  assert.equal(card._draftError(), null);
+  assert.equal(card._previewCount(), 1);
+});
+
+test("preview checks picture exclusions first without normalizing tags for ineligible groups", () => {
+  const rule = "sea+winter, +#aaaaaaaa, +#bbbbbbbb, -#BBBBBBBB, -#cccccccc";
+  const card = vectorCard({
+    rule,
+    known_tags: ["sea", "winter"],
+    rows: [
+      { pid: "AAAAAAAA", tags: ["SEA"] },
+      { pid: "BBBBBBBB", tags: [] },
+      { pid: "CCCCCCCC", tags: [] },
+      { pid: undefined, tags: ["WINTER"] },
+      { pid: "dddddddd", tags: ["SEA", "WINTER"] },
+      { pid: "eeeeeeee", tags: ["SEA", "SEA"] },
+    ],
+  });
+  for (const item of card._index.items.filter((item) => item.tags.length < 2)) {
+    item.tags.map = () => assert.fail("no group can use these tags");
+  }
+  card._ensureSelection();
+  assert.equal(card._ruleText(), rule);
+  // AAAAAAAA is explicitly included. dddddddd matches the only group.
+  assert.equal(card._previewCount(), 2);
+});
+
+test("preview reuses all eligible groups at and above the largest tag requirement", () => {
+  const rule = "sea+winter, faves";
+  const card = vectorCard({
+    rule,
+    known_tags: ["sea", "winter"],
+    rows: [
+      { pid: "aaaaaaaa", tags: [], favorite: true },
+      { pid: "bbbbbbbb", tags: ["SEA"], favorite: false },
+      { pid: "cccccccc", tags: ["SEA", "WINTER"], favorite: false },
+      { pid: "dddddddd", tags: ["SEA", "WINTER", "coast"], favorite: false },
+      { pid: "eeeeeeee", tags: ["SEA", "SEA", "coast", "rain"], favorite: false },
+    ],
+  });
+  const groups = new Map();
+  const match = card._itemMatches.bind(card);
+  card._itemMatches = (parsed, item) => {
+    groups.set(item.tags.length, parsed.groups);
+    return match(parsed, item);
+  };
+  card._ensureSelection();
+  assert.equal(card._previewCount(), 3);
+  assert.equal(groups.get(0).length, 1, "favorite-only group");
+  assert.equal(groups.get(1).length, 1);
+  assert.equal(groups.get(2).length, 2);
+  assert.equal(groups.get(3), groups.get(2));
+  assert.equal(groups.get(4), groups.get(2));
+});
+
 test("rule vectors: the builder loaded from each rule counts and validates the same", () => {
   for (const vector of VECTORS) {
     const card = vectorCard(vector);
