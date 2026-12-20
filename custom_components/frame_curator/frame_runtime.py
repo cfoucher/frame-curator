@@ -61,6 +61,7 @@ from .api import (
     UploadCircuitOpen,
     UploadTimeoutError,
 )
+from .api import is_tv_transport_error as _tv_gone
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -109,11 +110,6 @@ ERROR_RULE_CHARS = 120
 ERROR_CLOSED = "The frame is unloading; the rule was not changed."
 # How long an unload waits for rule work in progress (3.4.0).
 RULE_DRAIN_SECONDS = 10
-# Exceptions from the TV's websocket libraries that are not OSErrors, matched
-# by class name (anywhere in the MRO) because ``samsungtvws`` is imported
-# lazily: websocket-client's timeouts and closed connections, and
-# samsungtvws's channel failures.
-_TV_GONE_TYPE_NAMES = frozenset({"WebSocketException", "ConnectionFailure"})
 # The seen-time account is saved at most this often while it counts (and at
 # once on every reset, and on unload).
 SEEN_SAVE_SECONDS = 60
@@ -130,19 +126,6 @@ class _TvUnreachable(Exception):
 
 class _UploadUnavailable(Exception):
     """An upload timed out or the upload breaker opened."""
-
-
-def _tv_gone(err: BaseException) -> bool:
-    """True when a TV operation failed because the TV cannot be reached.
-
-    ``OSError`` covers timeouts and refused connections. Only TV calls are
-    classified with this: local file and decode errors are caught where
-    they happen (the API raises ``ArtworkDecodeError``, a ``ValueError``, for
-    an image Pillow cannot read, though Pillow's own error is an OSError).
-    """
-    if isinstance(err, OSError):
-        return True
-    return any(base.__name__ in _TV_GONE_TYPE_NAMES for base in type(err).__mro__)
 
 
 def _tags(raw: str | None) -> set[str]:
@@ -206,6 +189,7 @@ class FrameRuntime:
         self._fill_lock = asyncio.Lock()
         self._fill_task: asyncio.Task | None = None
         self._fill_again = False
+        self._skip_next_fill: set[str] = set()
         self._closed = False
         # Entities that follow the playlist, the rule and the TV uploads.
         self._listeners: list[Callable[[], None]] = []
@@ -685,6 +669,9 @@ class FrameRuntime:
         except UploadTimeoutError as err:
             if acknowledged:
                 raise
+            # The TV may have saved it. A fallback moves the cursor and
+            # immediately schedules a fill that can include this same photo.
+            self._skip_next_fill.add(name)
             _LOGGER.log(
                 self._display_log_level,
                 "Frame %s: upload of %s timed out: %s",
@@ -1240,6 +1227,7 @@ class FrameRuntime:
 
     async def _fill(self) -> bool:
         """Fill the TV window; return whether all its uploads succeeded."""
+        skip, self._skip_next_fill = self._skip_next_fill, set()
         if self._uploads_paused():
             _LOGGER.debug("Frame %s: fill skipped, uploads are paused", self.entry.title)
             return False
@@ -1249,6 +1237,9 @@ class FrameRuntime:
         for name in plan.upload:
             if self._closed or self._uploads_paused():
                 return False
+            if name in skip or name in self._skip_next_fill:
+                filled = False
+                continue
             path = await self._cached_path(name)
             if path is None:
                 _LOGGER.debug("Frame %s: fill skips %s (not cached)", self.entry.title, name)
@@ -1288,6 +1279,10 @@ class FrameRuntime:
         # Planned again: the cursor may have moved during the uploads.
         keep_playlist_uploads = keep_playlist_uploads or self._uploads_paused()
         plan = await self._plan(keep_playlist_uploads=keep_playlist_uploads)
+        if plan.upload and not keep_playlist_uploads:
+            # The cursor may now point at a window we have not filled yet.
+            keep_playlist_uploads = True
+            plan = await self._plan(keep_playlist_uploads=True)
         if not plan.delete:
             return
         targets = list(plan.delete)

@@ -223,8 +223,15 @@ def _discard_worker_result(worker: asyncio.Task) -> None:
 # than a substring, so an unrelated name that merely contains "timeout" cannot
 # be mistaken for one.
 _TIMEOUT_TYPE_SUFFIXES = ("TimeoutError", "TimeoutException")
-# Keep selection's transport errors aligned with frame_runtime._tv_gone.
+# Match the SDK types by name because samsungtvws is imported lazily.
 _TRANSPORT_TYPE_NAMES = frozenset({"WebSocketException", "ConnectionFailure"})
+
+
+def is_tv_transport_error(err: BaseException) -> bool:
+    """Classify TV calls only: local file and decode errors can also be OSErrors."""
+    return isinstance(err, OSError) or any(
+        base.__name__ in _TRANSPORT_TYPE_NAMES for base in type(err).__mro__
+    )
 
 
 def _is_timeout(err: BaseException | None) -> bool:
@@ -1325,9 +1332,7 @@ class SamsungFrameClient:
                     [content_id], matte=matte, require_available=True
                 )
         except Exception as err:  # noqa: BLE001
-            if isinstance(err, OSError) or any(
-                base.__name__ in _TRANSPORT_TYPE_NAMES for base in type(err).__mro__
-            ):
+            if is_tv_transport_error(err):
                 raise
             _LOGGER.debug("Select %s failed on %s: %r", content_id, self._host, err)
             return False
@@ -1446,6 +1451,9 @@ class SamsungFrameClient:
             return deleted, available
 
         async with self._art_lock:
+            # An upload ahead of this trim may have opened the breaker.
+            if self.uploads_paused:
+                return []
             deleted, available = await self._async_run_blocking_contained(
                 _delete, 2 * ART_OPERATION_TIMEOUT_SECONDS
             )

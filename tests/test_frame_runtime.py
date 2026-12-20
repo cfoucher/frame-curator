@@ -1044,6 +1044,11 @@ async def test_fill_and_trim_follow_plan(hass, frame, tv, library):
     await frame.toggle_favorite("f.jpg")
     _cache(library, "b.jpg", b"B")
 
+    def upload(*args, **kwargs):
+        _mark_uploaded(frame, "b.jpg", "MY_B")
+        return "MY_B"
+
+    tv.async_upload_image.side_effect = upload
     await frame.fill_and_trim()
 
     tv.async_reconcile_on_tv.assert_awaited_once()
@@ -1055,6 +1060,23 @@ async def test_fill_and_trim_follow_plan(hass, frame, tv, library):
     tv.async_delete_content.assert_awaited_once_with(["MY_C", "MY_X"])
     tv.async_select_content.assert_not_awaited()
     assert frame.playlist().cursor == 0
+
+
+async def test_trim_keeps_fallback_when_cursor_moves_during_fill(frame, tv, library):
+    await _set_playlist(frame, _SIX, 0)
+    frame.set_windows(WindowConfig(tv=1, ha=0, back=0))
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _mark_uploaded(frame, "c.jpg", "MY_C")
+    _cache(library, "b.jpg", b"B")
+
+    async def upload(*args, **kwargs):
+        _mark_uploaded(frame, "b.jpg", "MY_B")
+        await _set_playlist(frame, _SIX, 2)  # Now the window needs D.
+        return "MY_B"
+
+    tv.async_upload_image.side_effect = upload
+    await frame.fill_and_trim()
+    tv.async_delete_content.assert_not_awaited()
 
 
 async def test_trim_batches_deletes(hass, frame, tv, library):
@@ -1559,6 +1581,20 @@ async def test_delete_content_spares_current_and_updates_rows(hass, tmp_path):
     assert rows["MY_A"][0] == 1
     assert rows["MY_B"][0] == 0
     assert rows["MY_C"][0] == 1
+
+
+async def test_queued_trim_stops_when_upload_pause_starts(hass, tmp_path):
+    client = await _client(hass, tmp_path)
+    state = _state(current="MY_A", available=["MY_A", "MY_C"])
+    with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+        async with client._art_lock:
+            client._record_upload_timeout()
+            pending = asyncio.create_task(client.async_delete_content(["MY_C"]))
+            await asyncio.sleep(0)
+            assert not pending.done()
+            client._record_upload_timeout()
+        assert await pending == []
+    assert state["deleted"] == []
 
 
 async def test_delete_content_fails_closed_without_current(hass, tmp_path):
@@ -2114,6 +2150,20 @@ async def test_successive_ticks_keep_fallback_art_after_fill_and_trim(frame, tv,
             if call.kwargs.get("select") is False
         ] == [b"D", b"B"]
     assert _shown(frame) == ["c.jpg", "a.jpg"]
+
+
+async def test_fallback_fill_does_not_retry_uncertain_upload(frame, tv, library):
+    await _set_playlist(frame, _SIX, 0)
+    frame.set_windows(WindowConfig(tv=1, ha=0))
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    _mark_uploaded(frame, "c.jpg", "MY_C")
+    _cache(library, "b.jpg", b"B")
+    tv.async_upload_image.side_effect = UploadTimeoutError("lost acknowledgement")
+
+    assert await frame.tick() == TICK_DONE
+    await frame._fill_task
+    assert frame.account.content_id == "MY_C"
+    assert [call.args[0] for call in tv.async_upload_image.await_args_list] == [b"B"]
 
 
 async def test_fill_stops_if_circuit_opens_mid_run(hass, frame, tv, library):
