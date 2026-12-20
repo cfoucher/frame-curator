@@ -360,6 +360,7 @@ class FrameCuratorCard extends HTMLElement {
     this._pruneRuleEchoes();
     const echo = this._ruleEchoes.findIndex((write) => write.rule === rule);
     const pending = this._applying;
+    if (pending) pending.ruleUpdates += 1;
     const pendingEcho = pending && pending.frame === this._frame && pending.rule === rule && !pending.echoed;
     if (echo !== -1 || pendingEcho) {
       if (echo !== -1) this._ruleEchoes.splice(echo, 1);
@@ -393,22 +394,28 @@ class FrameCuratorCard extends HTMLElement {
     this._ruleEchoes = this._ruleEchoes.filter((write) => write.frame === this._frame && write.until > now);
   }
 
-  // Apply and Switch to both write the rule entity. Its notification can
-  // arrive after the index refresh, after another write, or after an external edit.
-  _rememberRuleWrite({ frame, rule, echoed, sawExternalRule }, reconciled = false) {
+  // Apply and Switch to both confirm their write against the frame index.
+  // Read again if a rule update arrived during the read. The confirmed rule
+  // is independent of the entity's delivery order and of the draft.
+  async _refreshRuleWrite(request) {
+    let ruleUpdates;
+    do {
+      ruleUpdates = request.ruleUpdates;
+      await this._load();
+      if (this._applying !== request) return;
+    } while (ruleUpdates !== request.ruleUpdates);
+    const { frame, rule } = request;
     if (this._frame !== frame) return;
-    if (!echoed) {
+    if (!request.echoed) {
       this._pruneRuleEchoes();
       this._ruleEchoes = this._ruleEchoes.filter((write) => write.rule !== rule).slice(-(RULE_ECHO_LIMIT - 1));
       this._ruleEchoes.push({ frame, rule, until: Date.now() + RULE_ECHO_MS });
     }
-    if ((!sawExternalRule || reconciled) && !this._error && this._index?.frame?.rule === rule) {
-      this._appliedRuleOverride = { frame, rule, indexConfirmed: true };
-    }
-  }
 
-  _isDeferredRuleEcho(applied, rule) {
-    return applied?.frame === this._frame && applied?.ignoredEcho === rule && this._lastRule === rule;
+    if (this._error || this._index?.frame?.rule !== rule) return;
+    const confirmed = { frame, rule, indexConfirmed: true };
+    this._appliedRuleOverride = confirmed;
+    return confirmed;
   }
 
   // The playlist sensor moves on every tick, rule or order change; the
@@ -858,7 +865,7 @@ class FrameCuratorCard extends HTMLElement {
     const applied = this._appliedRuleOverride;
     const rule = this._index.frame.rule;
     if (applied && applied === appliedBeforeFetch && applied.rule !== rule) {
-      if (!this._applying && this._isDeferredRuleEcho(applied, rule)) {
+      if (!this._applying && applied.frame === this._frame && applied.ignoredEcho === rule && this._lastRule === rule) {
         this._appliedRuleOverride = null;
         this._builderLoaded = false;
         if (this._builder || this._lightbox || this._galleryExpanded()) this._ensureSelection();
@@ -1721,7 +1728,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     const entry = this._nav.cur;
     const frame = this._frame;
-    const request = { frame, rule, echoed: false, sawExternalRule: false };
+    const request = { frame, rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
     this._applying = request;
     clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
@@ -1754,9 +1761,8 @@ class FrameCuratorCard extends HTMLElement {
     if (entry?.kind === "builder" && this._nav.cur === entry) this._backOrClose();
     // Keep the shared draft. The user can edit it in another view while
     // set_rule is in flight, so it need not still match the submitted rule.
-    await this._load();
+    await this._refreshRuleWrite(request);
     if (this._applying !== request) return;
-    this._rememberRuleWrite(request);
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
@@ -2098,7 +2104,7 @@ class FrameCuratorCard extends HTMLElement {
       this._render();
       return;
     }
-    const request = { frame: this._frame, rule: item.rule, echoed: false, sawExternalRule: false, switching: true };
+    const request = { frame: this._frame, rule: item.rule, echoed: false, ruleUpdates: 0, sawExternalRule: false, switching: true };
     this._applying = request;
     this._render();
     let error = null;
@@ -2123,21 +2129,11 @@ class FrameCuratorCard extends HTMLElement {
     // The builder can show the new rule before the entity catches up.
     const loadedSwitchDraft = !request.sawExternalRule;
     if (loadedSwitchDraft) this._loadDraft(item.rule);
-    let appliedBeforeFetch;
-    let applied;
-    // An echo that arrives during the read needs another read. Keep the
-    // Switch pending so ordinary index refreshes cannot reload the draft.
-    do {
-      appliedBeforeFetch = this._appliedRuleOverride;
-      await this._load();
-      if (this._applying !== request) return;
-      applied = this._appliedRuleOverride;
-    } while (applied !== appliedBeforeFetch && this._isDeferredRuleEcho(applied, request.rule));
-    const reconciled = this._isDeferredRuleEcho(applied, request.rule) && !this._error && this._index?.frame?.rule === request.rule;
-    if (reconciled && !loadedSwitchDraft && this._items === this._loadedDraftItems) {
+    const confirmed = await this._refreshRuleWrite(request);
+    if (this._applying !== request) return;
+    if (confirmed && this._appliedRuleOverride === confirmed && !loadedSwitchDraft && this._items === this._loadedDraftItems) {
       this._loadDraft(request.rule);
     }
-    this._rememberRuleWrite(request, reconciled);
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     this._render();

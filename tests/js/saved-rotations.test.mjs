@@ -639,6 +639,129 @@ test("a Switch echo during the index read needs a fresh read without replacing l
   assert.equal(c._draftText(), "summer");
 });
 
+for (const phase of ["before the index read", "during the index read", "after Switch settles"]) {
+  for (const confirmed of ["summer", "sea"]) {
+    test(`Switch leaves the dirty draft intact when its echo arrives ${phase} and the index confirms ${confirmed}`, async () => {
+      const service = Promise.withResolvers();
+      const { card: c, hass, emit, changeIndex } = await openBuilder({
+        saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+        service: () => service.promise,
+      });
+      act(c, "saved-switch", { name: "Summer" });
+      changeIndex("sea");
+      emit("sea");
+      await c._load();
+      act(c, "b-inc", { tag: "snow" });
+      act(c, "g-add");
+      const inFlight = phase === "during the index read" ? holdNextIndex(hass) : null;
+      if (!inFlight) changeIndex(confirmed);
+      if (phase === "before the index read") emit("summer");
+      service.resolve({ response: { count: 2 } });
+      if (inFlight) {
+        await inFlight.started;
+        changeIndex(confirmed);
+        emit("summer");
+        inFlight.release();
+      }
+      await flush();
+      assert.equal(c._index.frame.rule, confirmed);
+      assert.equal(c._draftText(), "sea+snow");
+      assert.equal(c._groups.length, 2);
+      if (phase === "after Switch settles") {
+        c._refreshDelay = 1;
+        emit("summer");
+        await flush(); // exercise any automatic refresh before a manual one
+      }
+      await c._load();
+      assert.equal(c._draftText(), "sea+snow");
+      assert.equal(c._groups.length, 2);
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), confirmed);
+    });
+  }
+}
+
+test("Discard before a delayed Switch echo uses the index-confirmed rule", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "g-add");
+  changeIndex("summer");
+  service.resolve({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "sea+snow");
+  assert.equal(c._groups.length, 2);
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer", "Discard must not depend on delivery of the entity echo");
+  emit("summer");
+  await c._load();
+  assert.equal(c._draftText(), "summer");
+  assert.equal(c._groups.length, 1);
+});
+
+test("Apply also confirms the applied rule without replacing edits made after an external update", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, emit, changeIndex } = await openBuilder({
+    delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "gallery-expand");
+  act(c, "clear");
+  act(c, "b-inc", { tag: "summer" });
+  act(c, "apply");
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "g-add");
+  changeIndex("summer");
+  service.resolve({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "sea+snow");
+  assert.equal(c._groups.length, 2);
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+});
+
+for (const phase of ["during the index read", "after Switch settles"]) {
+  test(`an independent external edit ${phase} supersedes a Switch and survives its late echo`, async () => {
+    const service = Promise.withResolvers();
+    const { card: c, hass, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => service.promise,
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("summer");
+    const inFlight = phase === "during the index read" ? holdNextIndex(hass) : null;
+    service.resolve({ response: { count: 2 } });
+    if (inFlight) await inFlight.started;
+    else await flush();
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "g-add");
+    changeIndex("sea");
+    emit("sea");
+    assert.equal(c._draftText(), "sea", "the genuine external edit replaces the old draft");
+    if (inFlight) inFlight.release();
+    await flush();
+    act(c, "b-inc", { tag: "snow" });
+    emit("summer");
+    await c._load();
+    assert.equal(c._draftText(), "sea+snow");
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "sea");
+  });
+}
+
 test("an Apply rejection re-enables the Switch buttons rendered by an intervening settings update", async () => {
   let reply;
   const { card: c, hass } = await openBuilder({

@@ -564,7 +564,7 @@ test("rule entity appearing late is a first sighting", () => {
 test("the card's own write does not refresh twice", () => {
   const { card, counts } = guardCard();
   card.hass = ruleHass("a");
-  card._applying = { frame: card._frame, rule: "b", echoed: false };
+  card._applying = { frame: card._frame, rule: "b", echoed: false, ruleUpdates: 0 };
   card.hass = ruleHass("b");
   assert.equal(counts.scheduled, 0);
 });
@@ -656,7 +656,7 @@ test("the card's own long write does not refresh: it compares the full rule", ()
     callService: async () => ({}),
   });
   card.hass = long("a", "a");
-  card._applying = { frame: card._frame, rule: LONG_RULE, echoed: false };
+  card._applying = { frame: card._frame, rule: LONG_RULE, echoed: false, ruleUpdates: 0 };
   card.hass = long(SHORTENED, LONG_RULE);
   assert.equal(counts.scheduled, 0);
   assert.equal(card._lastRule, LONG_RULE);
