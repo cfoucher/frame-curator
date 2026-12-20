@@ -433,6 +433,10 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
 
+**Manage rotation.** Open the gear on the card. Use **Find a tag** to filter the library rows. Select a tag name to open its pictures. Each row shows its photo count and has **+** and **−** buttons for the selected group. A photo that matches any group can join the rotation. Select a term in the group to remove it, or use **Clear group** to remove all terms in that group. The rule preview shows the draft and its photo count. **Discard all edits** restores the applied rule without a write.
+
+Open **Saved rotations**, **Playback**, or **Frame settings** to see its controls. **Playback** shows the current picture and its position, with **Previous**, **Next**, and **Shuffle**. **Frame settings** contains **Trim TV now**.
+
 **A tag gallery.** **Add to rotation** adds the tag as a separate OR group in the shared draft. It selects an equivalent group if one exists, or fills the first empty group. It keeps the other draft edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the draft unchanged.
 
 Use the arrow beside **Add to rotation** to show or hide the group controls and the rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and rotation builder share the same draft. **Discard all edits** restores the frame's applied rule, including when you made edits in another view. Only **Apply to rotation** writes the draft to the frame.

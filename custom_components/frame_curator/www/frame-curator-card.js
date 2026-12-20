@@ -132,6 +132,11 @@ class FrameCuratorCard extends HTMLElement {
   static ALL_VIEW = "\u0000all";
   static FAV_VIEW = "\u0000fav";
   static ROTATION_VIEW = "\u0000rotation";
+  static MANAGER_PANELS = [
+    ["saved", "Saved rotations"],
+    ["playback", "Playback"],
+    ["settings", "Frame settings"],
+  ];
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
   // Sorts for the All, Favorites and tag views (2.1.0): [value, label].
@@ -1688,14 +1693,14 @@ class FrameCuratorCard extends HTMLElement {
     const invalid = this._draftError();
     if (invalid) {
       this._applyError = invalid;
-      this._renderDraftControls();
+      this._renderDraftControls(true);
       return;
     }
     // 3.4.0: no length limit; set_rule stores the whole rule.
     const rule = this._ruleText();
     if (!this._hass || !this._frame) {
       this._applyError = "Not connected to Home Assistant";
-      this._renderDraftControls();
+      this._renderDraftControls(true);
       return;
     }
     const entry = this._nav.cur;
@@ -1705,7 +1710,7 @@ class FrameCuratorCard extends HTMLElement {
     clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
     this._paintStatus();
-    this._renderDraftControls();
+    this._renderDraftControls(true);
     let error = null;
     let count = null;
     try {
@@ -1724,7 +1729,7 @@ class FrameCuratorCard extends HTMLElement {
     if (error) {
       this._applying = false;
       this._applyError = error;
-      this._renderDraftControls();
+      this._renderDraftControls(true);
       this._flasher(error, 4000);
       return;
     }
@@ -1796,7 +1801,7 @@ class FrameCuratorCard extends HTMLElement {
       } finally {
         this._savedLoad = null;
       }
-      if (this._builder) this._render();
+      if (this._builder) this._paintSavedPanel();
     })();
     return this._savedLoad;
   }
@@ -1815,6 +1820,23 @@ class FrameCuratorCard extends HTMLElement {
     this._saved = list;
   }
 
+  // A refresh on Back must not replace the window or the manager's other controls.
+  _paintSavedPanel() {
+    const panel = this.shadowRoot.querySelector("#manager-saved");
+    if (!panel) {
+      this._render();
+      return;
+    }
+    const caret = this._savedFieldFocus();
+    const active = this.shadowRoot.activeElement;
+    const focused = active && panel.contains(active) ? active.dataset : null;
+    const scrollTop = panel.querySelector(".saved")?.scrollTop;
+    panel.innerHTML = this._savedHtml();
+    if (scrollTop) panel.querySelector(".saved").scrollTop = scrollTop;
+    if (focused?.act && !caret && !this._savedFocus) this._restoreManagerButton(focused);
+    this._restoreSavedFocus(caret);
+  }
+
   _savedNotes() {
     this._savedError = "";
     this._savedOk = "";
@@ -1825,6 +1847,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._savedBusy && (dialog.kind === "rename" || dialog.kind === "delete")) return;
     this._savedNotes();
     this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, ...dialog };
+    if (this._builder) this._nav.cur.pane = "saved";
     // The name field, or the confirmation's primary button, takes the focus,
     // so Enter confirms and Escape cancels from the keyboard.
     this._savedFocus = true;
@@ -2303,21 +2326,42 @@ class FrameCuratorCard extends HTMLElement {
       }
       rows.push(`<label class="setting"><span class="sl">${this._esc(label)}</span>${control}</label>`);
     }
-    const buttons = [
-      ["previous", "⏮ Previous"],
-      ["next", "Next ⏭"],
-      ["shuffle", "⤮ Shuffle"],
-      ["trim_tv", "Trim TV now"],
-    ]
+    const trim = this._pressButtons([["trim_tv", "Trim TV now"]]);
+    const title = this._frame?.title || this._frame?.media_player || "Frame";
+    return `<div class="settings">
+      <div class="settings-head">${this._esc(title)} settings</div>
+      ${rows.length ? `<div class="sgrid">${rows.join("")}</div>` : ""}
+      ${trim ? `<div class="row">${trim}</div>` : ""}
+      ${!rows.length && !trim ? `<div class="muted">No frame settings available.</div>` : ""}
+    </div>`;
+  }
+
+  _pressButtons(actions) {
+    return actions
       .filter(([key]) => this._entities[key])
       .map(([key, label]) => `<button class="pill small" data-act="press" data-key="${key}">${label}</button>`)
       .join("");
-    if (!rows.length && !buttons) return "";
-    const title = this._frame ? this._frame.title || this._frame.media_player : "Frame";
-    return `<div class="settings">
-      <div class="settings-head">${this._esc(title)} settings</div>
-      <div class="sgrid">${rows.join("")}</div>
-      ${buttons ? `<div class="row">${buttons}</div>` : ""}
+  }
+
+  _playbackHtml() {
+    const playlist = this._playlist();
+    const current = this._currentName();
+    const picture = current && this._index.items.find((item) => item.id === current);
+    const buttons = this._pressButtons([
+      ["previous", "⏮ Previous"],
+      ["next", "Next ⏭"],
+      ["shuffle", "⤮ Shuffle"],
+    ]);
+    return `<div class="playback">
+      <div class="settings-head">Playback</div>
+      <div class="now-playing">
+        ${picture?.thumb ? `<img src="${this._esc(picture.thumb)}" alt="">` : ""}
+        ${current ? `<div class="now-picture">
+          <strong>${this._esc(picture?.name || current)}</strong>
+          <div class="muted">Now showing · ${this._index.frame.cursor + 1} of ${playlist.length}</div>
+        </div>` : `<span class="muted">${playlist.length ? "No current picture." : "No pictures in this rotation."}</span>`}
+        ${buttons ? `<div class="row">${buttons}</div>` : ""}
+      </div>
     </div>`;
   }
 
@@ -2755,15 +2799,15 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The focused filter's caret before a render, or null.
-  _tagFilterFocus() {
+  _tagFilterFocus(className = "search") {
     const active = this.shadowRoot ? this.shadowRoot.activeElement : null;
-    if (!active || !active.classList || !active.classList.contains("search")) return null;
+    if (!active?.classList?.contains(className)) return null;
     return { start: active.selectionStart, end: active.selectionEnd };
   }
 
-  _restoreTagFilterFocus(caret) {
+  _restoreTagFilterFocus(caret, selector = ".head .search") {
     if (!caret) return;
-    const input = this.shadowRoot.querySelector(".head .search");
+    const input = this.shadowRoot.querySelector(selector);
     if (!input || typeof input.focus !== "function") return;
     input.focus({ preventScroll: true });
     if (typeof input.setSelectionRange === "function" && caret.start != null) {
@@ -2799,6 +2843,9 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     if (this._holdRender()) return;
     const filterFocus = this._tagFilterFocus();
+    const managerSearchFocus = this._tagFilterFocus("manager-search");
+    const managerButton = this._builder && this._shownEntry === this._nav.cur
+      ? this.shadowRoot.activeElement?.closest?.(".builder button[data-act]")?.dataset : null;
     const savedFocus = this._savedFieldFocus();
     this._captureScrolls();
     if (this._scrollView !== this._view) {
@@ -3003,14 +3050,9 @@ class FrameCuratorCard extends HTMLElement {
         .favtoggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;
           font-size: 12px; color: var(--secondary-text-color); }
         .favtoggle .bt { margin-right: 2px; }
-        .bgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 4px 12px; margin-bottom: 10px; }
         .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
-        .bgrid.scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
+        .bgrid.scroll { padding: 2px 2px 10px; overflow-anchor: none; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-        .brow .bt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        /* 3.4.1: a builder tag's name opens its grid, as a tag pill does. */
-        .brow button.bt { flex: 0 1 auto; margin-right: auto; min-width: 0; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-        .brow button.bt:hover { text-decoration: underline; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }
         .b { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--divider-color);
           background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; line-height: 1; }
@@ -3037,6 +3079,42 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-draft .ruleline { margin-top: 0; justify-content: flex-start; overflow-wrap: anywhere; }
         .rotation-draft .ruleline b { min-width: 0; }
         .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
+        .manager-head { flex-wrap: wrap; }
+        .manager-head strong { flex: 1 1 12ch; white-space: normal; }
+        .manager-tools, .manager-find, .active-terms, .now-playing {
+          display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+        .manager-tools { margin-bottom: 10px; }
+        .manager-context { flex: 1 1 16ch; overflow-wrap: anywhere; }
+        .manager-tools [aria-expanded="true"] { background: var(--primary-color); color: var(--text-primary-color); }
+        .manager-pane { margin-bottom: 10px; padding: 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .manager-group { margin-bottom: 10px; padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color); }
+        .manager-group .groups { margin-block: 8px; }
+        .manager-group .gchip, .active-terms button { min-width: 0; overflow-wrap: anywhere; }
+        .active-terms .inc { color: var(--primary-color); border-color: var(--primary-color); }
+        .active-terms .exc { color: #e0695f; border-color: #b3261e; }
+        .manager-find { justify-content: space-between; margin-bottom: 8px; }
+        .manager-search { box-sizing: border-box; width: min(100%, 275px); border: 1px solid var(--divider-color);
+          padding: 8px 12px; border-radius: 8px; color: inherit; background: var(--card-background-color); font: inherit; }
+        .taglist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); gap: 8px 12px; }
+        .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px;
+          border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
+        .taglist .brow[hidden] { display: none; }
+        .taglist .bt { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 10px;
+          border: 0; border-radius: 9px 0 0 9px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+        .taglist .bt:hover .tag-name { text-decoration: underline; }
+        .tag-name { min-width: 0; overflow-wrap: anywhere; }
+        .taglist .c { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--secondary-background-color);
+          font-variant-numeric: tabular-nums; }
+        .taglist .b { flex: none; width: 40px; height: auto; min-height: 40px; border: 0;
+          border-radius: 0; border-inline-start: 1px solid var(--divider-color); font-size: 18px; }
+        .taglist .b:last-child { border-radius: 0 9px 9px 0; }
+        .taglist button:focus-visible { outline-offset: -3px; }
+        .builder > .rotation-draft { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; flex: 0 0 auto; }
+        .builder .draft-preview { flex: 1 1 240px; min-width: 0; max-height: min(20vh, 150px); overflow: auto; }
+        .builder .draft-feedback { flex-basis: 100%; overflow-wrap: anywhere; }
+        .builder .rotation-draft .row { margin-block: 6px 0; }
+        .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
+        .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
         .ptile { cursor: grab; }
         .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ptile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
@@ -3047,19 +3125,18 @@ class FrameCuratorCard extends HTMLElement {
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
         .pad-s { padding: 8px 2px 0; }
-        .settings { border: 1px solid var(--divider-color); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
-        .settings-head { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-        .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 32px; }
-        .setting { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+        .settings-head, .saved-head .rl-label { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
+        .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 10px 24px; }
+        .setting { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
         /* 3.4.1: the label keeps its own width, so each control sits right
            after its label; the wide column gap separates it from the next. */
-        .setting .sl { flex: 0 0 auto; color: var(--secondary-text-color); }
-        .setting select, .setting input[type="number"] { max-width: 130px; }
-        .settings .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
-        .saved { border: 1px solid var(--divider-color); border-radius: 10px; padding: 6px 10px; margin: 6px 0 8px;
-          font-size: 12px; max-height: 30vh; overflow: auto; flex: 0 0 auto; }
-        .saved-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-        .srow { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+        .setting .sl { flex: 0 0 auto; max-width: 100%; color: var(--secondary-text-color); }
+        .setting select, .setting input:not([type="checkbox"]) { box-sizing: border-box; max-width: min(130px, 100%); }
+        .manager-pane .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
+        .now-playing .row { margin-block: 0; }
+        .saved { font-size: 12px; max-height: 30vh; overflow: auto; }
+        .saved-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+        .srow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 0; }
         .srow .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .srow .badge { flex: 0 0 auto; font-size: 11px; padding: 1px 8px; border-radius: 999px;
           background: var(--primary-color); color: var(--text-primary-color, #fff); }
@@ -3073,7 +3150,7 @@ class FrameCuratorCard extends HTMLElement {
         .sdialog input.saved-name { flex: 1; min-width: 140px; font: inherit; padding: 4px 6px;
           border: 1px solid var(--divider-color); border-radius: 6px;
           background: var(--card-background-color); color: var(--primary-text-color); }
-        .sdialog .row { justify-content: flex-start; margin: 6px 0 0; }
+        .sdialog .row { justify-content: flex-start; flex-wrap: wrap; margin: 6px 0 0; }
         .saved .warn, .saved .ok { margin: 4px 0; }
       </style>
       <ha-card>
@@ -3095,6 +3172,14 @@ class FrameCuratorCard extends HTMLElement {
       this.shadowRoot.addEventListener("input", (event) => {
         this._onSavedInput(event);
         const field = event.target;
+        if (this._builder && field?.classList?.contains("manager-search")) {
+          this._nav.cur.search = String(field.value ?? "");
+          const query = this._managerQuery();
+          for (const row of this.shadowRoot.querySelectorAll(".taglist .brow")) {
+            row.hidden = !row.dataset.libraryTag.toLowerCase().includes(query);
+          }
+          return;
+        }
         if (!field || !field.classList || !field.classList.contains("search")) return;
         this._tagFilter = String(field.value ?? "");
         this._applyTagFilter();
@@ -3131,8 +3216,10 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._applyTagFilter();
     this._restoreTagFilterFocus(filterFocus);
-    this._restoreSavedFocus(savedFocus);
     this._afterWindow();
+    this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
+    if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
+    this._restoreSavedFocus(savedFocus);
   }
 
   // ---- the one window (3.4.0) ----
@@ -3262,8 +3349,34 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  _renderDraftControls() {
-    if (this._viewKind() !== "tag" || !this._patchGalleryDraft()) this._render();
+  _renderDraftControls(applyOnly = false) {
+    if (this._viewKind() === "tag" && this._patchGalleryDraft()) return;
+    if (applyOnly && this._builder && this._patchManagerApply()) return;
+    this._render();
+  }
+
+  // Apply changes the buttons and feedback, but not the manager's draft.
+  // Leave the live region mounted so it can announce a rejected Apply.
+  _patchManagerApply() {
+    const draft = this.shadowRoot.querySelector(".builder .rotation-draft");
+    if (!draft) return false;
+    const apply = draft.querySelector('[data-act="apply"]');
+    const discard = draft.querySelector('[data-act="discard-draft"]');
+    const feedback = draft.querySelector(".draft-feedback");
+    apply.disabled = discard.disabled = !!this._applying;
+    apply.textContent = this._applying ? "Applying…" : "Apply to rotation";
+    const { message, tone } = this._draftFeedback(true);
+    feedback.className = `draft-feedback ${tone}`;
+    if (feedback.textContent !== message) feedback.textContent = message;
+    return true;
+  }
+
+  _restoreManagerButton(focused) {
+    const buttons = this.shadowRoot.querySelectorAll(".builder button[data-act]:not(:disabled)");
+    const same = [...buttons].find(({ dataset }) =>
+      Object.keys(focused).every((key) => dataset[key] === focused[key]) && dataset.term === focused.term);
+    const group = focused.term ? this.shadowRoot.querySelector('.builder [data-act="g-select"][aria-pressed="true"]') : null;
+    (same || group)?.focus({ preventScroll: true });
   }
 
   // ---- view history (3.4.0) ----
@@ -3480,9 +3593,9 @@ class FrameCuratorCard extends HTMLElement {
     this._backOrClose();
   }
 
-  _groupControlsHtml({ descriptive = true, light = false } = {}) {
+  _groupControlsHtml({ light = false } = {}) {
     return `<div class="groups${light ? " light-groups" : ""}">
-      ${this._groups.map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}" aria-pressed="${i === this._group}">${descriptive ? this._esc(this._groupLabel(g, i)) : `Group ${i + 1}`}</button>`).join("")}
+      ${this._groups.map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}" aria-pressed="${i === this._group}">${this._esc(this._groupLabel(g, i))}</button>`).join("")}
       <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
       ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
     </div>`;
@@ -3503,7 +3616,7 @@ class FrameCuratorCard extends HTMLElement {
     const label = this._draftText() === this._appliedRule() ? "Current rotation:" : "Draft:";
     const disabled = this._applying ? " disabled" : "";
     return `<div class="rotation-draft">
-      ${this._ruleLine(label)}
+      <div class="draft-preview">${this._ruleLine(label)}</div>
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
         <button class="pill primary" data-act="apply"${disabled}>${this._applying ? "Applying…" : "Apply to rotation"}</button>
@@ -3533,45 +3646,92 @@ class FrameCuratorCard extends HTMLElement {
       ${this._rotationDraftHtml({ feedback: false })}`;
   }
 
-  _builderHtml() {
-    const tags = this._index
-      ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag))
-      : [];
+  _managerPanelsHtml() {
+    const selected = this._nav.cur?.pane;
+    const contents = {
+      saved: this._savedHtml(),
+      playback: this._playbackHtml(),
+      settings: this._settingsHtml(),
+    };
+    const frame = this._frame?.title || this._frame?.media_player || "Frame";
+    const rotation = this._frameSaved()?.name || "Current rotation";
+    const panels = FrameCuratorCard.MANAGER_PANELS;
+    return `<div class="manager-tools">
+      <strong class="manager-context">${this._esc(frame)} · ${this._esc(rotation)}</strong>
+      ${panels.map(([key, label]) => `<button id="manager-toggle-${key}" class="pill" data-act="manager-panel" data-pane="${key}"
+        aria-controls="manager-${key}" aria-expanded="${selected === key}">${label} <span aria-hidden="true">${selected === key ? "▴" : "▾"}</span></button>`).join("")}
+      </div>
+      ${panels.map(([key]) => `<section id="manager-${key}" class="manager-pane" aria-labelledby="manager-toggle-${key}"${selected === key ? "" : " hidden"}>
+        ${contents[key]}
+      </section>`).join("")}`;
+  }
+
+  _managerQuery() {
+    return (this._nav.cur?.search || "").trim().toLowerCase();
+  }
+
+  _managerTagRowsHtml(group) {
+    const tags = this._index ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag)) : [];
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
-    const cur = this._cur();
-    const rows = tags
-      .map((t) => {
-        const inc = cur.inc.has(t.tag);
-        const exc = cur.exc.has(t.tag);
-        return `<div class="brow">
-            <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${this._esc(t.tag)}" title="Require this tag">+</button>
-            <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${this._esc(t.tag)}" title="Exclude this tag">−</button>
-            <button class="bt" data-act="open-tag" data-tag="${this._esc(t.tag)}" title="Show all art tagged ${this._esc(t.tag)}">${this._esc(t.tag)}</button>
-            <span class="c">${t.count}</span>
-          </div>`;
-      })
-      .join("");
-    return `${this._windowHead("<strong>Build current rotation</strong>")}
-          ${this._settingsHtml()}
-          ${this._ruleLine()}
-          ${this._savedHtml()}
-          ${this._groupControlsHtml({ descriptive: false })}
-          <div class="bgrid scroll">
-            <div class="brow">
-              <button class="b ${cur.fav ? "inc" : ""}" data-act="fav-inc" title="Only favorites in this group">+</button>
-              <button class="b ${cur.favExc ? "exc" : ""}" data-act="fav-exc" title="Exclude favorites from this group">−</button>
-              <button class="bt" data-act="open-favs" title="Show all favorites">favorites</button>
-              <span class="c">${favCount}</span>
-            </div>
-            ${rows}
-          </div>
-          ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
-          ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
-          <div class="row">
-            <button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply"}</button>
-            <button class="pill" data-act="clear">Clear group</button>
-          </div>
-          <div class="muted">Groups are joined with OR. Inside a group + requires a tag and − excludes it. Comma separates groups. Apply sets this Frame's rotation rule; its playlist follows the rule.</div>`;
+    const query = this._managerQuery();
+    const row = (name, count, inc, exc, favorite = false) => {
+      const tag = this._esc(name);
+      const dataTag = favorite ? "" : ` data-tag="${tag}"`;
+      const edit = favorite ? "fav" : "b";
+      const browse = favorite ? "open-favs" : "open-tag";
+      return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${name.toLowerCase().includes(query) ? "" : " hidden"}>
+        <button class="bt" data-act="${browse}"${dataTag}><span class="tag-name">${tag}</span>
+          <span class="c">${this._esc(count)}</span></button>
+        <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">+</button>
+        <button class="b ${exc ? "exc" : ""}" data-act="${edit}-exc"${dataTag} aria-label="Exclude ${tag}" aria-pressed="${exc}">−</button>
+      </div>`;
+    };
+    return row("favorites", favCount, group.fav, group.favExc, true) +
+      tags.map(({ tag, count }) => row(tag, count, group.inc.has(tag), group.exc.has(tag))).join("");
+  }
+
+  _managerGroupHtml(group) {
+    const chip = (name, sign, favorite = false) => {
+      const tag = this._esc(name);
+      const inc = sign === "inc";
+      const kind = inc ? "required" : "excluded";
+      const action = favorite ? `fav-${sign}` : `b-${sign}`;
+      const dataTag = favorite ? "" : ` data-tag="${tag}"`;
+      return `<button class="pill small ${sign}" data-act="${action}"${dataTag} data-term="true"
+        aria-label="Remove ${kind} ${favorite ? "" : "tag "}${tag}">${inc ? "+" : "−"} ${tag} ×</button>`;
+    };
+    const terms = [
+      ...[...group.inc].map((tag) => chip(tag, "inc")),
+      ...[...group.exc].map((tag) => chip(tag, "exc")),
+      ...(group.fav ? [chip("favorites", "inc", true)] : []),
+      ...(group.favExc ? [chip("favorites", "exc", true)] : []),
+    ];
+    return `<div class="manager-group">
+      <strong>Match any group</strong>
+      <span class="muted">+ Require a tag · − Exclude a tag</span>
+      ${this._groupControlsHtml()}
+      <div class="active-terms">
+        <strong>Group ${this._group + 1}</strong>
+        ${terms.join("") || `<span class="muted">Select a tag below</span>`}
+        <button class="pill small" data-act="clear">Clear group</button>
+      </div>
+    </div>`;
+  }
+
+  _builderHtml() {
+    const group = this._cur();
+    return `${this._windowHead("<strong>Manage rotation</strong>", "manager-head")}
+      <div class="bgrid scroll">
+        ${this._managerPanelsHtml()}
+        ${this._managerGroupHtml(group)}
+        <div class="manager-find">
+          <strong>Library tags</strong>
+          <input type="search" class="manager-search" placeholder="Find a tag…" aria-label="Find a tag"
+            value="${this._esc(this._nav.cur?.search || "")}">
+        </div>
+        <div class="taglist">${this._managerTagRowsHtml(group)}</div>
+      </div>
+      ${this._rotationDraftHtml()}`;
   }
 
   // The picture view's contents. 3.4.0: a tag pill's text opens that tag's
@@ -4018,7 +4178,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._windowOpen() || event.defaultPrevented) return;
     if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     // An open saved-rotations dialog takes Escape first: it cancels.
-    if (event.key === "Escape" && this._savedDialog) {
+    if (event.key === "Escape" && this._savedDialog && (!this._builder || this._nav.cur?.pane === "saved")) {
       event.preventDefault();
       this._cancelSavedDialog();
       return;
@@ -4278,6 +4438,14 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "retry") { this._load(); return; }
       if (act === "more") { this._loadNextPage(); return; }
       if (act === "builder") { this._openBuilder(); return; }
+      if (act === "manager-panel" && this._builder) {
+        const pane = button.dataset.pane;
+        const entry = this._nav.cur;
+        entry.pane = entry.pane === pane ? null : pane;
+        if (entry.pane === "saved" && this._savedDialog) this._savedFocus = true;
+        this._render();
+        return;
+      }
       if (act === "gallery-expand" || act === "gallery-add") {
         if (this._viewKind() !== "tag") return;
         this._ensureSelection();
