@@ -1,0 +1,576 @@
+"""Bounded identity and specified-tag operations for trusted in-process callers."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import stat
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from homeassistant.config_entries import ConfigEntryState
+
+from . import library_db
+from .ai import DEFAULT_MAX_IMAGE_BYTES, normalize_analysis_tags
+from .const import CONF_ROLE, KIND_LIBRARY, ROLE_PRIMARY
+from .database import sqlite_connection
+from .file_access import (
+    ensure_allowed_local_path,
+    is_library_image,
+    open_regular_local_file,
+    same_file_version,
+)
+from .library_guard import async_wait_for_library_job, curator_lock
+from .roles import entry_kind, library_runtime
+from .rules import known_tags
+from .tag_files import MAX_TAG_FILE_BYTES, MAX_TAG_FILE_ENTRIES
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
+
+    from .library_runtime import LibraryRuntime, PrimaryState
+
+_MAX_ROWS = 10_000
+_MAX_DIRECTORY_ENTRIES = 20_000
+_MAX_HASH_BYTES = 128 * 1024 * 1024
+_MAX_ROW_BYTES = 1024 * 1024
+_MAX_TAG_SCAN_BYTES = 32 * 1024 * 1024
+_HASH_CHUNK = 1024 * 1024
+_SHA256 = re.compile(r"[a-f0-9]{64}")
+
+
+class _Incomplete(OSError):
+    """The available evidence does not cover the requested decision."""
+
+
+@dataclass(frozen=True, slots=True)
+class TagMatch:
+    """An exact Primary name and the stored combined and source text."""
+
+    name: str
+    combined_tags: str | None
+    specified_tags: str
+    ai_tags: str
+
+
+@dataclass(frozen=True, slots=True)
+class _RowVersion:
+    generation: object
+    rowid: int
+    path: str
+    root: tuple[int, int]
+    file: tuple[int, int, int, int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class ArtworkEvidence(TagMatch):
+    """A current exact row and file. Keep the version opaque and in process."""
+
+    epoch: str
+    revision: int
+    sha256: str
+    size: int
+    _version: _RowVersion = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityRead:
+    """Coverage applies to registered rows, not inbox or unregistered files."""
+
+    status: Literal["unique", "absent", "ambiguous", "unknown"]
+    artwork: ArtworkEvidence | None = None
+    rows_examined: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TagMatches:
+    """An exact normalized combined-tag query, including both stored origins."""
+
+    status: Literal["complete", "unknown"]
+    tag: str | None = None
+    epoch: str | None = None
+    matches: tuple[TagMatch, ...] = ()
+    rows_examined: int | None = None
+    _generation: object | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class AddResult:
+    """Only success includes fresh evidence after the commit boundary."""
+
+    status: Literal["added", "already_specified", "conflict", "unknown"]
+    artwork: ArtworkEvidence | None = None
+
+
+def get_verified_artwork(hass: HomeAssistant, entry_id: str) -> VerifiedArtwork | None:
+    """Resolve the supported capability for an explicit loaded Primary Library ID."""
+    runtime = library_runtime(hass)
+    capability = getattr(runtime, "verified_artwork", None)
+    if isinstance(capability, VerifiedArtwork) and capability.entry_id == entry_id and capability._current():
+        return capability
+    return None
+
+
+class VerifiedArtwork:
+    """Owned by one loaded runtime. Use the guard to compose reads and a write."""
+
+    api_version = 1
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime, primary: PrimaryState):
+        self._hass = hass
+        self._entry = entry
+        self._runtime = runtime
+        self._primary = primary
+        self._generation = object()
+        self._owner: asyncio.Task | None = None
+
+    @property
+    def entry_id(self) -> str:
+        return self._entry.entry_id
+
+    def _current(self) -> bool:
+        # A settings update can schedule reload without changing entry state yet.
+        from .library_runtime import primary_paths
+
+        entry = self._entry
+        return (
+            not self._runtime.retiring
+            and self._hass.config_entries.async_get_entry(self.entry_id) is entry
+            and entry.state is ConfigEntryState.LOADED
+            and entry_kind(entry) == KIND_LIBRARY
+            and entry.data.get(CONF_ROLE) == ROLE_PRIMARY
+            and getattr(entry, "runtime_data", None) is self._runtime
+            and library_runtime(self._hass) is self._runtime
+            and self._runtime.role == ROLE_PRIMARY
+            and self._runtime.primary is self._primary
+            and primary_paths(entry.options)[:2] == (self._primary.library_dir, self._primary.inbox_dir)
+        )
+
+    @asynccontextmanager
+    async def async_guard(self, *, external_writers_excluded: bool = False):
+        """Serialize with the curator. Keep the scope on this task.
+
+        The trusted caller must verify mount availability and exclude external
+        file writers for the entire scope before opting in to file evidence or
+        writes. This capability cannot certify an external publisher or mount.
+        """
+        task = asyncio.current_task()
+        if task is self._owner:
+            raise RuntimeError("Do not nest the Library guard")
+        async with curator_lock(self._hass):
+            scope = GuardedArtwork(self, external_writers_excluded is True)
+            self._owner = task
+            try:
+                yield scope
+            finally:
+                scope._closed = True
+                self._owner = None
+
+
+class GuardedArtwork:
+    """Operations on the guarded runtime. The scope cannot be passed to a task."""
+
+    def __init__(self, capability: VerifiedArtwork, external_writers_excluded: bool):
+        self._capability = capability
+        self._external_writers_excluded = external_writers_excluded
+        self._closed = False
+
+    def _active(self) -> bool:
+        cap = self._capability
+        return not self._closed and cap._owner is asyncio.current_task() and cap._current()
+
+    async def _async_read[T](self, function, failure: T, *args) -> T:
+        if not self._active():
+            return failure
+        cap = self._capability
+        work = cap._hass.async_add_executor_job(function, cap, *args)
+        try:
+            result = await async_wait_for_library_job(work)
+        except (OSError, ValueError, sqlite3.Error):
+            return failure
+        return result if self._active() else failure
+
+    async def async_read_exact(self, name: str) -> IdentityRead:
+        """Read an exact registered name and its live file, without proving uniqueness."""
+        if not self._external_writers_excluded or not _safe_name(name):
+            return IdentityRead("unknown")
+        return await self._async_read(_read_exact, IdentityRead("unknown"), name)
+
+    async def async_find_content(self, sha256: str, size: int) -> IdentityRead:
+        """Look for exact bytes across all registered rows within the scan bounds."""
+        if not self._external_writers_excluded or not _valid_content(sha256, size):
+            return IdentityRead("unknown")
+        return await self._async_read(_find_content, IdentityRead("unknown"), sha256, size)
+
+    async def async_combined_tag_matches(self, tag: str) -> TagMatches:
+        """Read exact normalized combined-tag membership directly from the Primary."""
+        try:
+            (normalized,) = normalize_analysis_tags([tag])
+        except ValueError:
+            return TagMatches("unknown")
+        return await self._async_read(_read_matches, TagMatches("unknown"), normalized)
+
+    async def async_add_specified(
+        self, expected: ArtworkEvidence, tags: list[str] | tuple[str, ...], *,
+        expected_matches: tuple[TagMatches, ...] = (),
+    ) -> AddResult:
+        """Add approved specified tags, optionally comparing prior match sets atomically."""
+        if (task := asyncio.current_task()) is not None and task.cancelling():
+            raise asyncio.CancelledError
+        cap = self._capability
+        if not self._active() or not self._external_writers_excluded:
+            return AddResult("unknown")
+        if (
+            type(expected) is not ArtworkEvidence
+            or type(expected._version) is not _RowVersion
+            or expected._version.generation is not cap._generation
+            or not _safe_name(expected.name)
+            or not _valid_content(expected.sha256, expected.size)
+            or type(expected_matches) is not tuple
+            or len(expected_matches) > MAX_TAG_FILE_ENTRIES
+        ):
+            return AddResult("conflict")
+        for match in expected_matches:
+            if type(match) is not TagMatches or match.status != "complete":
+                return AddResult("unknown")
+            if (
+                match._generation is not cap._generation or match.epoch != expected.epoch
+                or not isinstance(match.tag, str) or not 1 <= len(match.tag) <= 80
+            ):
+                return AddResult("conflict")
+        try:
+            if not isinstance(tags, (list, tuple)) or not 1 <= len(tags) <= MAX_TAG_FILE_ENTRIES:
+                return AddResult("conflict")
+            if any(not isinstance(tag, str) for tag in tags) or sum(map(len, tags)) > MAX_TAG_FILE_BYTES:
+                return AddResult("conflict")
+            normalized = normalize_analysis_tags(list(tags))
+            # Reject overlong raw submissions, including excessive whitespace.
+            if len(json.dumps({"tags": tags}, ensure_ascii=False).encode("utf-8")) > MAX_TAG_FILE_BYTES:
+                return AddResult("conflict")
+        except ValueError:
+            return AddResult("conflict")
+
+        # The executor submission happens here, before any later await or
+        # lifecycle transition. The child also owns the export notification.
+        job = cap._hass.async_add_executor_job(_add_specified, cap, expected, normalized, expected_matches)
+
+        async def _finish() -> AddResult:
+            result, export = await job
+            if export and cap._primary.exporter is not None:
+                cap._primary.exporter.async_request()
+            return result
+
+        result = await async_wait_for_library_job(asyncio.create_task(_finish()))
+        return result if self._active() else AddResult("unknown")
+
+
+def _safe_name(name: object) -> bool:
+    return (
+        isinstance(name, str) and 0 < len(name) <= 255
+        and not any(char in name for char in ("/", "\\", "\x00"))
+        and is_library_image(name)
+    )
+
+
+def _valid_content(sha256: object, size: object) -> bool:
+    return (
+        type(sha256) is str and _SHA256.fullmatch(sha256) is not None
+        and type(size) is int and 0 < size <= DEFAULT_MAX_IMAGE_BYTES
+    )
+
+
+def _file_version(version: os.stat_result) -> tuple[int, int, int, int, int]:
+    return version.st_dev, version.st_ino, version.st_size, version.st_mtime_ns, version.st_ctime_ns
+
+
+class _Inventory:
+    """Bounded view of the exact directory entries under a pinned root."""
+
+    def __init__(self, fd: int, root: Path, version: os.stat_result, names: set[str]):
+        self.fd = fd
+        self.root = root
+        self.version = version
+        self.names = names
+        self.hash_bytes = 0
+
+    def stat(self, name: str) -> os.stat_result:
+        if name not in self.names:
+            raise _Incomplete("Registered file has no exact directory entry")
+        version = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        if not stat.S_ISREG(version.st_mode):
+            raise _Incomplete("Registered entry is not a regular file")
+        return version
+
+    def digest(self, name: str, version: os.stat_result) -> str:
+        self.hash_bytes += version.st_size
+        if version.st_size > DEFAULT_MAX_IMAGE_BYTES or self.hash_bytes > _MAX_HASH_BYTES:
+            raise _Incomplete("File scan exceeded its byte bound")
+        digest = hashlib.sha256()
+        with open_regular_local_file(Path(name), dir_fd=self.fd) as handle:
+            if not same_file_version(version, os.fstat(handle.fileno())):
+                raise _Incomplete("Registered file changed before read")
+            remaining = version.st_size
+            while remaining:
+                data = handle.read(min(_HASH_CHUNK, remaining))
+                if not data:
+                    raise _Incomplete("Registered file became shorter")
+                digest.update(data)
+                remaining -= len(data)
+            if handle.read(1) or not same_file_version(version, os.fstat(handle.fileno())):
+                raise _Incomplete("Registered file changed during read")
+        if not same_file_version(version, self.stat(name)):
+            raise _Incomplete("Registered file changed after read")
+        return digest.hexdigest()
+
+
+@contextmanager
+def _inventory(cap: VerifiedArtwork) -> Iterator[_Inventory]:
+    path = Path(cap._primary.library_dir)
+    root = ensure_allowed_local_path(cap._hass, path)
+    if path != root:
+        raise _Incomplete("Library root must be its exact canonical path")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        version = os.fstat(fd)
+        names = set()
+        with os.scandir(fd) as entries:
+            for position, entry in enumerate(entries):
+                if position >= _MAX_DIRECTORY_ENTRIES:
+                    raise _Incomplete("Directory scan exceeded its entry bound")
+                names.add(entry.name)
+        yield _Inventory(fd, root, version, names)
+        if ensure_allowed_local_path(cap._hass, path) != root:
+            raise _Incomplete("Library root changed during read")
+        if not same_file_version(version, root.lstat()):
+            raise _Incomplete("Library root changed during read")
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _locked_db(cap: VerifiedArtwork) -> Iterator[sqlite3.Connection]:
+    # Do not create a new DB if the authoritative one is unavailable. BEGIN
+    # IMMEDIATE also excludes DB-only writers and a participating local unlink.
+    uri = Path(cap._primary.db_path).absolute().as_uri() + "?mode=rw"
+    with sqlite_connection(uri, uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_ROW_BYTES)
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
+def _epoch(conn: sqlite3.Connection) -> str:
+    row = conn.execute("SELECT value FROM library_meta WHERE key='epoch'").fetchone()
+    if row is None or not isinstance(row[0], str) or not row[0]:
+        raise _Incomplete("Library epoch unavailable")
+    return row[0]
+
+
+_IDENTITY_FIELDS = "rowid, name, file_path, revision"
+_TAG_FIELDS = "name, tags, specified_tags, ai_tags"
+_ROW_FIELDS = f"{_IDENTITY_FIELDS}, tags, specified_tags, ai_tags"
+
+
+def _exact_row(conn: sqlite3.Connection, name: str) -> sqlite3.Row | None:
+    return conn.execute(f"SELECT {_ROW_FIELDS} FROM local_art WHERE name=?", (name,)).fetchone()
+
+
+def _rows(conn: sqlite3.Connection, fields: str) -> Iterator[sqlite3.Row]:
+    for position, row in enumerate(conn.execute(f"SELECT {fields} FROM local_art ORDER BY rowid")):
+        if position >= _MAX_ROWS:
+            raise _Incomplete("Registered row scan exceeded its bound")
+        yield row
+
+
+def _file_name(inventory: _Inventory, row: sqlite3.Row) -> str:
+    path = row["file_path"]
+    if not isinstance(path, str):
+        raise _Incomplete("Registered path unavailable")
+    name = Path(path).name
+    if (
+        not _safe_name(name) or path != str(inventory.root / name)
+        or row["name"] not in (None, name)
+    ):
+        raise _Incomplete("Registered row does not address an exact Library file")
+    return name
+
+
+def _origins(row: sqlite3.Row) -> TagMatch:
+    name, combined, specified, ai = row["name"], row["tags"], row["specified_tags"], row["ai_tags"]
+    if (
+        not _safe_name(name) or (combined is not None and not isinstance(combined, str))
+        or not isinstance(specified, str) or not isinstance(ai, str)
+    ):
+        raise _Incomplete("Named tag provenance unavailable")
+    return TagMatch(name, combined, specified, ai)
+
+
+def _evidence(
+    cap: VerifiedArtwork, epoch: str, row: sqlite3.Row, inventory: _Inventory, version: os.stat_result, sha256: str,
+) -> ArtworkEvidence:
+    tags = _origins(row)
+    if type(row["revision"]) is not int or version.st_size <= 0:
+        raise _Incomplete("Registered row has no usable revision or image")
+    return ArtworkEvidence(
+        tags.name, tags.combined_tags, tags.specified_tags, tags.ai_tags, epoch,
+        row["revision"], sha256, version.st_size,
+        _RowVersion(cap._generation, row["rowid"], row["file_path"],
+                    (inventory.version.st_dev, inventory.version.st_ino), _file_version(version)),
+    )
+
+
+def _read_exact(cap: VerifiedArtwork, name: str) -> IdentityRead:
+    with _locked_db(cap) as conn:
+        epoch = _epoch(conn)
+        row = _exact_row(conn, name)
+        if row is None:
+            return IdentityRead("absent", rows_examined=0)
+        with _inventory(cap) as inventory:
+            file_name = _file_name(inventory, row)
+            version = inventory.stat(file_name)
+            digest = inventory.digest(file_name, version)
+            return IdentityRead("unique", _evidence(cap, epoch, row, inventory, version, digest), 1)
+
+
+def _lookup(
+    cap: VerifiedArtwork, conn: sqlite3.Connection, epoch: str, inventory: _Inventory, sha256: str, size: int,
+) -> IdentityRead:
+    examined = count = 0
+    match = None
+    for row in _rows(conn, _IDENTITY_FIELDS):
+        examined += 1
+        name = _file_name(inventory, row)
+        version = inventory.stat(name)
+        if version.st_size == size and inventory.digest(name, version) == sha256:
+            count += 1
+            match = row["name"], name, version
+    if count > 1:
+        return IdentityRead("ambiguous", rows_examined=examined)
+    if match is None:
+        return IdentityRead("absent", rows_examined=examined)
+    row_name, name, version = match
+    row = _exact_row(conn, row_name)
+    if row is None:
+        raise _Incomplete("Matched file has no exact row name")
+    if not same_file_version(version, inventory.stat(name)):
+        raise _Incomplete("Matched file changed during the scan")
+    artwork = _evidence(cap, epoch, row, inventory, version, sha256)
+    return IdentityRead("unique", artwork, examined)
+
+
+def _find_content(cap: VerifiedArtwork, sha256: str, size: int) -> IdentityRead:
+    with _locked_db(cap) as conn, _inventory(cap) as inventory:
+        return _lookup(cap, conn, _epoch(conn), inventory, sha256, size)
+
+
+def _tag_matches(
+    cap: VerifiedArtwork, conn: sqlite3.Connection, epoch: str, tags: set[str],
+) -> dict[str, TagMatches]:
+    matches: dict[str, list[TagMatch]] = {tag: [] for tag in tags}
+    examined = text_bytes = 0
+    for row in _rows(conn, _TAG_FIELDS):
+        examined += 1
+        raw = row["tags"]
+        if raw is not None and not isinstance(raw, str):
+            raise _Incomplete("Combined tags unavailable")
+        text_bytes += len(raw.encode()) if raw is not None else 0
+        matched = tags.intersection(known_tags([raw]))
+        if matched:
+            origins = _origins(row)
+            text_bytes += len(origins.specified_tags.encode()) + len(origins.ai_tags.encode())
+            for tag in matched:
+                matches[tag].append(origins)
+        if text_bytes > _MAX_TAG_SCAN_BYTES:
+            raise _Incomplete("Combined-tag scan exceeded its byte bound")
+    return {
+        tag: TagMatches("complete", tag, epoch, tuple(sorted(items, key=lambda item: item.name)), examined, cap._generation)
+        for tag, items in matches.items()
+    }
+
+
+def _read_matches(cap: VerifiedArtwork, tag: str) -> TagMatches:
+    with _locked_db(cap) as conn:
+        return _tag_matches(cap, conn, _epoch(conn), {tag})[tag]
+
+
+def _same_row(expected: ArtworkEvidence, current: ArtworkEvidence) -> bool:
+    return (
+        expected.epoch == current.epoch and expected.name == current.name
+        and expected.revision == current.revision and expected._version == current._version
+        and expected.sha256 == current.sha256 and expected.size == current.size
+    )
+
+
+def _write_tags(conn: sqlite3.Connection, current: ArtworkEvidence, missing: list[str]) -> tuple[TagMatch, int]:
+    specified = ",".join(part for part in (current.specified_tags, *missing) if part)
+    combined = library_db.combine_tags(specified, current.ai_tags)
+    revision = current.revision
+    if combined == current.combined_tags:
+        conn.execute("UPDATE local_art SET specified_tags=? WHERE rowid=?", (specified, current._version.rowid))
+    else:
+        revision = library_db.max_revision(conn) + 1
+        conn.execute(
+            "UPDATE local_art SET specified_tags=?, tags=? WHERE rowid=?",
+            (specified, combined, current._version.rowid),
+        )
+    return TagMatch(current.name, combined, specified, current.ai_tags), revision
+
+
+def _add_specified(
+    cap: VerifiedArtwork, expected: ArtworkEvidence, tags: list[str], checks: tuple[TagMatches, ...],
+) -> tuple[AddResult, bool]:
+    export = False
+    try:
+        with _locked_db(cap) as conn:
+            epoch = _epoch(conn)
+            row = _exact_row(conn, expected.name)
+            if (
+                epoch != expected.epoch or row is None or row["revision"] != expected.revision
+                or row["rowid"] != expected._version.rowid or row["file_path"] != expected._version.path
+            ):
+                return AddResult("conflict"), False
+            with _inventory(cap) as inventory:
+                lookup = _lookup(cap, conn, epoch, inventory, expected.sha256, expected.size)
+                current = lookup.artwork
+                if current is None or not _same_row(expected, current):
+                    return AddResult("conflict"), False
+                if checks:
+                    matches = _tag_matches(cap, conn, epoch, {check.tag for check in checks})
+                    if any(matches[check.tag].matches != check.matches for check in checks):
+                        return AddResult("conflict"), False
+                specified = known_tags([current.specified_tags])
+                missing = [tag for tag in tags if tag not in specified]
+                origins = _origins(row)
+                revision = current.revision
+                if missing:
+                    origins, revision = _write_tags(conn, current, missing)
+                stored = _exact_row(conn, current.name)
+                if (
+                    stored is None or _origins(stored) != origins or stored["revision"] != revision
+                    or stored["rowid"] != row["rowid"] or stored["file_path"] != row["file_path"]
+                    or _epoch(conn) != epoch
+                    or _file_version(inventory.stat(current.name)) != current._version.file
+                ):
+                    raise _Incomplete("Pre-commit evidence changed")
+            # Even if commit raises, request an export for a possible
+            # revision-neutral write. Never undo a possible commit.
+            export = bool(missing) and revision == current.revision
+            conn.commit()
+        after = _find_content(cap, expected.sha256, expected.size).artwork
+        if (
+            after is None or after.epoch != epoch or after.revision != revision
+            or after.name != current.name or after._version != current._version
+            or not set(tags).issubset(known_tags([after.specified_tags]))
+        ):
+            return AddResult("unknown"), export
+        return AddResult("added" if missing else "already_specified", after), export
+    except (OSError, ValueError, sqlite3.Error):
+        return AddResult("unknown"), export

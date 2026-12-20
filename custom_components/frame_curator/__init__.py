@@ -844,8 +844,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             raise ServiceValidationError("The restore target must not be a live database")
         replace_live = bool(call.data.get("replace_live", False))
 
-        async def _restore():
-            return await hass.async_add_executor_job(
+        def _restore():
+            return hass.async_add_executor_job(
                 restore_export,
                 source_path,
                 target_path,
@@ -854,14 +854,18 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             )
 
         try:
-            if not replace_live:
+            if not replace_live and not target_path.is_relative_to(Path(primary.library_dir).resolve()):
                 return await _restore()
             # Under the curator lock: a concurrent Sync Library would delete
-            # restored rows whose files it had already found missing.
-            from .curator import _curator_lock
+            # restored rows whose files it had already found missing. A custom
+            # check target inside the library can also replace an artwork file.
+            from .library_guard import async_wait_for_library_job, curator_lock
 
-            async with _curator_lock(hass):
-                return await _restore()
+            async with curator_lock(hass):
+                runtime = roles.library_runtime(hass)
+                if _require_primary() is not primary or getattr(runtime, "retiring", False) is True:
+                    raise ServiceValidationError("The library primary changed before restore")
+                return await async_wait_for_library_job(_restore())
         except ValueError as err:
             # ExportFormatError and json.JSONDecodeError.
             raise ServiceValidationError(f"Cannot restore from {source}: {err}") from err

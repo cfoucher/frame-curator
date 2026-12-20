@@ -44,9 +44,9 @@ def ensure_allowed_local_path(
     return candidate
 
 
-def open_regular_local_file(path: Path) -> BinaryIO:
+def open_regular_local_file(path: Path, *, dir_fd: int | None = None) -> BinaryIO:
     """Open a trusted path without following a replaced leaf or blocking on a FIFO."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise UnsafeLocalPathError("Expected a regular file")

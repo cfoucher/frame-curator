@@ -61,6 +61,7 @@ from .discovery import async_offer_tvs
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .library_db import prepare_library_database
+from .library_guard import curator_lock
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
 from .saved_rotations import SavedRotations
@@ -69,6 +70,7 @@ from .share_auth import ClientKey, LastSeen, keys_from_options
 from .share_client import ShareClient
 from .sync import FrameSyncView, LibrarySync, RevisionWatcher
 from .thumbs import async_backfill
+from .verified_artwork import VerifiedArtwork
 from .windows import needed_set
 
 _LOGGER = logging.getLogger(__name__)
@@ -117,6 +119,8 @@ class LibraryRuntime:
     snapshot: tuple = ()
     # 3.4.0: this box's saved rotations, shared by its frames.
     saved_rotations: SavedRotations | None = None
+    verified_artwork: VerifiedArtwork | None = None
+    retiring: bool = False
 
     def register_frame(self, entry_id: str, view: FrameSyncView) -> None:
         self.frames[entry_id] = view
@@ -290,6 +294,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     if primary is not None:
         runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)
+        runtime.verified_artwork = VerifiedArtwork(hass, entry, runtime, primary)
     entry.runtime_data = runtime
     data = hass.data.setdefault(DOMAIN, {})
     data[LIBRARY_RUNTIME_KEY] = runtime
@@ -427,6 +432,12 @@ def _reload_detached_frames(
 
 async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime) -> None:
     """Stop the sync and the primary's duties and drop the runtime."""
+    runtime.retiring = True
+    if runtime.verified_artwork is not None:
+        # Refuse new capability calls and drain the current curator operation
+        # before the exporter or authoritative runtime can be replaced.
+        async with curator_lock(hass):
+            pass
     while runtime.unsubs:
         runtime.unsubs.pop()()
     await runtime.sync.async_stop()

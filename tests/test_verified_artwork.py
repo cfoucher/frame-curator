@@ -1,0 +1,493 @@
+"""Offline Primary identity, provenance, and additive write contracts."""
+
+import asyncio
+import hashlib
+import sqlite3
+import threading
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.frame_curator import library_db, verified_artwork
+from custom_components.frame_curator.const import (
+    CONF_FOCUS_BACKFILL,
+    CONF_INBOX_DIR,
+    CONF_INTERNAL_KEY,
+    CONF_KIND,
+    CONF_LIBRARY_DIR,
+    CONF_ROLE,
+    DOMAIN,
+    KIND_LIBRARY,
+    ROLE_CLIENT,
+    ROLE_PRIMARY,
+)
+from custom_components.frame_curator.database import sqlite_connection
+from custom_components.frame_curator.export import restore_export, write_export
+from custom_components.frame_curator.library_guard import curator_lock
+from custom_components.frame_curator.share_auth import new_key
+
+pytestmark = pytest.mark.no_library
+CONTENTS = b"synthetic artwork"
+DIGEST = hashlib.sha256(CONTENTS).hexdigest()
+NAME = "Art.jpg"
+
+
+@pytest.fixture
+async def primary(hass, tmp_path, aioclient_mock):
+    hass.config.config_dir = str(tmp_path)
+    assert await async_setup_component(hass, "http", {})
+    secret, _ = new_key("test", internal=True)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=4,
+        data={CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_PRIMARY, CONF_INTERNAL_KEY: secret},
+        options={
+            CONF_LIBRARY_DIR: str(tmp_path / "library"),
+            CONF_INBOX_DIR: str(tmp_path / "inbox"),
+            CONF_FOCUS_BACKFILL: False,
+        },
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get("http://127.0.0.1:8123/api/frame_curator/share/library", status=304)
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", tmp_path / "cache"):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    runtime = entry.runtime_data
+    await asyncio.gather(*list(runtime.sync._tasks))
+    return entry, runtime.primary
+
+
+def _add_row(state, name=NAME, *, contents=CONTENTS, tags="First", specified="First", ai=""):
+    path = Path(state.library_dir) / name
+    if contents is not None:
+        path.write_bytes(contents)
+    with sqlite_connection(state.db_path) as conn:
+        conn.execute(
+            "INSERT INTO local_art (file_path, tags, specified_tags, ai_tags, description, "
+            "processed_at, width, height, file_size, sha256, focus, ai_tagged_at, "
+            "legacy_playlist_marker, is_favorite) VALUES (?, ?, ?, ?, 'caption', "
+            "'2026-01-01T11:00:00', 100, 200, 500, 'stale hint', '{\"box\":[0,0,1,1]}', "
+            "'2026-01-02T11:00:00', 2, 1)",
+            (str(path), tags, specified, ai),
+        )
+    return path
+
+
+def _row(state, name=NAME):
+    with sqlite_connection(state.db_path) as conn:
+        result = conn.execute("SELECT * FROM local_art WHERE name=?", (name,))
+        return dict(zip([column[0] for column in result.description], result.fetchone(), strict=True))
+
+
+def _cap(hass, entry):
+    capability = verified_artwork.get_verified_artwork(hass, entry.entry_id)
+    assert capability is not None
+    return capability
+
+
+async def test_resolution_requires_explicit_loaded_primary_library(hass, primary):
+    entry, _ = primary
+    capability = _cap(hass, entry)
+    assert verified_artwork.get_verified_artwork(hass, "wrong entry") is None
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ROLE: ROLE_CLIENT})
+    assert verified_artwork.get_verified_artwork(hass, entry.entry_id) is None
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        assert (await guard.async_read_exact(NAME)).status == "unknown"
+
+
+async def test_exact_name_and_complete_byte_lookup(hass, primary):
+    entry, state = primary
+    capability = _cap(hass, entry)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        empty = await guard.async_find_content(DIGEST, len(CONTENTS))
+        assert (empty.status, empty.rows_examined) == ("absent", 0)
+        _add_row(state)
+        assert (await guard.async_read_exact("art.jpg")).status == "absent"
+        assert (await guard.async_read_exact("../Art.jpg")).status == "unknown"
+        exact = await guard.async_read_exact(NAME)
+        assert (exact.status, exact.artwork.name, exact.artwork.sha256, exact.artwork.size) == (
+            "unique", NAME, DIGEST, len(CONTENTS)
+        )
+        match = await guard.async_find_content(DIGEST, len(CONTENTS))
+        assert (match.status, match.artwork, match.rows_examined) == ("unique", exact.artwork, 1)
+        assert (await guard.async_find_content(DIGEST, len(CONTENTS) + 1)).status == "absent"
+        _add_row(state, "copy.jpg")
+        assert (await guard.async_find_content(DIGEST, len(CONTENTS))).status == "ambiguous"
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET name=NULL WHERE name='copy.jpg'")
+        assert (await guard.async_find_content(DIGEST, len(CONTENTS))).status == "ambiguous"
+
+
+@pytest.mark.parametrize("incomplete", ["missing", "symlink", "nameless", "bad-root", "limit", "outside-writer"])
+async def test_incomplete_coverage_cannot_prove_absence(hass, primary, monkeypatch, incomplete):
+    entry, state = primary
+    capability = _cap(hass, entry)
+    root = Path(state.library_dir)
+    if incomplete == "missing":
+        _add_row(state, contents=None)
+    elif incomplete == "symlink":
+        path = _add_row(state, contents=None)
+        target = root.parent / "target.jpg"
+        target.write_bytes(CONTENTS)
+        path.symlink_to(target)
+    elif incomplete == "nameless":
+        _add_row(state)
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET name=NULL")
+    elif incomplete == "bad-root":
+        root.rmdir()
+    elif incomplete == "limit":
+        _add_row(state)
+        monkeypatch.setattr(verified_artwork, "_MAX_ROWS", 0)
+    async with capability.async_guard(external_writers_excluded=incomplete != "outside-writer") as guard:
+        assert (await guard.async_find_content(DIGEST, len(CONTENTS))).status == "unknown"
+
+
+async def test_primary_combined_matches_include_ai_only_before_replica_sync(hass, primary, monkeypatch):
+    entry, state = primary
+    _add_row(state, tags=" Sea   View , Coast", specified="Coast", ai="Sea View")
+    _add_row(state, "second.jpg", tags="seaside view", specified="seaside view")
+    _add_row(state, "third.jpg", tags="sea view", specified="sea view", ai="blue")
+    with sqlite_connection(entry.runtime_data.replica_path) as conn:
+        assert not conn.execute("SELECT 1 FROM replica").fetchall()
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        result = await guard.async_combined_tag_matches("SEA VIEW")
+        assert result.status == "complete"
+        assert [(row.name, row.combined_tags, row.specified_tags, row.ai_tags) for row in result.matches] == [
+            (NAME, " Sea   View , Coast", "Coast", "Sea View"),
+            ("third.jpg", "sea view", "sea view", "blue"),
+        ]
+        empty = await guard.async_combined_tag_matches("no matches")
+        assert (empty.status, empty.matches) == ("complete", ())
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET name=NULL WHERE name='third.jpg'")
+        unreadable = await guard.async_combined_tag_matches("SEA VIEW")
+        assert (unreadable.status, unreadable.matches) == ("unknown", ())
+        monkeypatch.setattr(verified_artwork, "_MAX_ROWS", 1)
+        assert (await guard.async_combined_tag_matches("no matches")).status == "unknown"
+
+
+@pytest.mark.parametrize("initial,ai,combined,changed", [
+    ("First", "Sea", "First,sea", True),
+    ("First,sea", "sea", "First,sea", False),
+    ("First,Blue,sea", "Blue,sea", "First,sea,Blue", True),
+])
+async def test_add_or_promote_preserves_metadata_and_retries(
+    hass, primary, initial, ai, combined, changed
+):
+    entry, state = primary
+    path = _add_row(state, tags=initial, specified="First", ai=ai)
+    before = _row(state)
+    version = path.stat()
+    with sqlite_connection(state.db_path) as conn:
+        conn.executescript(
+            "CREATE TABLE updates (ignored INT); CREATE TRIGGER count_updates "
+            "AFTER UPDATE OF specified_tags ON local_art "
+            "BEGIN INSERT INTO updates VALUES (1); END;"
+        )
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_find_content(DIGEST, len(CONTENTS))).artwork
+        with (
+            patch.object(state.exporter, "async_request") as export,
+            patch.object(entry.runtime_data.sync, "request_run") as sync,
+        ):
+            added = await guard.async_add_specified(evidence, [" SEA ", "Sea"])
+            assert added.status == "added"
+            assert added.artwork.specified_tags == "First,sea"
+            assert added.artwork.combined_tags == combined
+            old_retry = await guard.async_add_specified(evidence, ["sea"])
+            assert old_retry.status == ("conflict" if changed else "already_specified")
+            retry = await guard.async_add_specified(added.artwork, ["sea"])
+            assert retry.status == "already_specified"
+            assert export.call_count == int(not changed)
+            sync.assert_not_called()
+    assert _row(state) == {**before, "tags": combined, "specified_tags": "First,sea",
+                           "revision": before["revision"] + int(changed)}
+    assert path.read_bytes() == CONTENTS
+    assert path.stat().st_mtime_ns == version.st_mtime_ns
+    assert path.stat().st_ino == version.st_ino
+    with sqlite_connection(state.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM updates").fetchone() == (1,)
+
+
+async def test_noop_keeps_legacy_combined_text_and_export_keeps_origins(hass, primary, tmp_path):
+    entry, state = primary
+    _add_row(state, tags=" First ,first,sea", specified=" First ", ai="sea")
+    before = _row(state)
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        assert (await guard.async_add_specified(evidence, ["first"])).status == "already_specified"
+        assert _row(state) == before
+        assert (await guard.async_add_specified(evidence, ["sea"])).status == "added"
+    export_dir = tmp_path / "export"
+    write_export(state.db_path, export_dir, datetime.now())
+    target = tmp_path / "restored.db"
+    restore_export(export_dir / "library.json", target, state.library_dir)
+    with sqlite_connection(target) as conn:
+        assert conn.execute("SELECT specified_tags, ai_tags FROM local_art").fetchone() == (" First ,sea", "sea")
+
+
+async def test_migrated_row_keeps_legacy_marker_and_ai_history(hass, primary):
+    entry, state = primary
+    path = Path(state.library_dir) / NAME
+    path.write_bytes(CONTENTS)
+    # Recreate the pre-split table, then let the normal schema upgrade
+    # classify its combined tags as preexisting AI provenance.
+    with sqlite_connection(state.db_path) as conn:
+        conn.executescript(
+            "DROP TABLE local_art; CREATE TABLE local_art (file_path TEXT PRIMARY KEY, "
+            "tags TEXT, description TEXT, processed_at TEXT);"
+        )
+        conn.execute(
+            "INSERT INTO local_art VALUES (?, 'current rotation,sea', 'legacy', '2025-01-01T12:00:00')",
+            (str(path),),
+        )
+        library_db.ensure_library_schema(conn)
+    before = _row(state)
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        result = await guard.async_add_specified(evidence, ["sea"])
+        assert result.status == "added"
+    assert before["legacy_playlist_marker"] == 1
+    assert before["ai_tagged_at"] == "2025-01-01T12:00:00"
+    assert _row(state) == {**before, "specified_tags": "sea", "tags": "sea,current rotation",
+                           "revision": before["revision"] + 1}
+
+
+@pytest.mark.parametrize("boundary", ["before-commit", "after-commit"])
+async def test_uncertain_readback_only_reconciles_against_current_state(hass, primary, monkeypatch, boundary):
+    entry, state = primary
+    _add_row(state)
+    capability = _cap(hass, entry)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        if boundary == "before-commit":
+            with sqlite_connection(state.db_path) as conn:
+                conn.executescript(
+                    "CREATE TRIGGER wrong_tags AFTER UPDATE OF specified_tags ON local_art "
+                    "BEGIN UPDATE local_art SET specified_tags='incorrect' WHERE rowid=new.rowid; END;"
+                )
+            failed = await guard.async_add_specified(evidence, ["new tag"])
+            assert _row(state)["specified_tags"] == "First"
+        else:
+            def _read_failure(*_args):
+                raise sqlite3.OperationalError("readback unavailable")
+
+            with monkeypatch.context() as patcher:
+                patcher.setattr(verified_artwork, "_find_content", _read_failure)
+                failed = await guard.async_add_specified(evidence, ["new tag"])
+            assert _row(state)["specified_tags"] == "First,new tag"
+            fresh = (await guard.async_find_content(DIGEST, len(CONTENTS))).artwork
+            retry = await guard.async_add_specified(fresh, ["new tag"])
+            assert retry.status == "already_specified"
+            assert retry.artwork.revision == fresh.revision
+        assert (failed.status, failed.artwork) == ("unknown", None)
+
+
+@pytest.mark.parametrize("change", ["replace", "rename", "revision", "epoch", "duplicate", "matches"])
+async def test_write_rechecks_prior_evidence(hass, primary, change):
+    entry, state = primary
+    path = _add_row(state)
+    capability = _cap(hass, entry)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        matches = await guard.async_combined_tag_matches("new tag")
+    if change == "replace":
+        replacement = path.with_name("replacement")
+        replacement.write_bytes(CONTENTS)
+        replacement.replace(path)
+    elif change == "rename":
+        path.rename(path.with_name("renamed.jpg"))
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET file_path=?", (str(path.with_name("renamed.jpg")),))
+    elif change == "duplicate":
+        _add_row(state, "copy.jpg")
+    elif change == "matches":
+        _add_row(state, "other.jpg", contents=b"distinct", tags="new tag", specified="", ai="new tag")
+    else:
+        with sqlite_connection(state.db_path) as conn:
+            if change == "epoch":
+                library_db.rotate_epoch(conn)
+            else:
+                conn.execute("UPDATE local_art SET sha256='refreshed hash'")
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        after = await guard.async_add_specified(evidence, ["new tag"], expected_matches=(matches,))
+        assert (after.status, after.artwork) == ("conflict", None)
+    with sqlite_connection(state.db_path) as conn:
+        assert not conn.execute("SELECT 1 FROM local_art WHERE specified_tags LIKE '%new tag%'").fetchall()
+
+
+async def test_invalid_submission_is_atomic(hass, primary):
+    entry, state = primary
+    _add_row(state)
+    before = _row(state)
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        for tags in ([], ["safe", "two,tags"], ["a" * 81], ["valid"] * 51, ["\ud800"], ["safe", 1], "single"):
+            assert (await guard.async_add_specified(evidence, tags)).status == "conflict"
+        assert (await guard.async_add_specified(replace(evidence, sha256="bad"), ["valid"])).status == "conflict"
+    assert _row(state) == before
+
+
+async def test_concurrent_revision_neutral_writer_merges_latest_provenance(hass, primary):
+    entry, state = primary
+    _add_row(state, tags="First,sea", ai="sea")
+    capability = _cap(hass, entry)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        expected = (await guard.async_read_exact(NAME)).artwork
+
+    async def _add(tags):
+        async with capability.async_guard(external_writers_excluded=True) as guard:
+            return await guard.async_add_specified(expected, tags)
+
+    results = await asyncio.gather(_add(["sea"]), _add(["sky"]))
+    assert [result.status for result in results] == ["added", "added"]
+    assert _row(state)["specified_tags"] == "First,sea,sky"
+
+
+async def test_cancellation_requested_before_dispatch_leaves_row_untouched(hass, primary):
+    entry, state = primary
+    _add_row(state)
+
+    async def _write():
+        async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+            expected = (await guard.async_read_exact(NAME)).artwork
+            asyncio.current_task().cancel()
+            return await guard.async_add_specified(expected, ["new tag"])
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.create_task(_write())
+    assert _row(state)["specified_tags"] == "First"
+
+
+async def test_cancelled_add_keeps_guard_and_unload_waits_for_writer(hass, primary, monkeypatch):
+    entry, state = primary
+    _add_row(state)
+    cap = _cap(hass, entry)
+    started = asyncio.Event()
+    release = threading.Event()
+    original = verified_artwork._add_specified
+
+    def _paused(*args):
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(verified_artwork, "_add_specified", _paused)
+
+    async def _write():
+        async with cap.async_guard(external_writers_excluded=True) as guard:
+            expected = (await guard.async_read_exact(NAME)).artwork
+            return await guard.async_add_specified(expected, ["new tag"])
+
+    writer = asyncio.create_task(_write())
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        writer.cancel()
+        await asyncio.sleep(0)
+        writer.cancel()
+        waiting_writer = asyncio.create_task(_write())
+        await asyncio.sleep(0)
+        waiting_writer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting_writer
+        unload = asyncio.create_task(hass.config_entries.async_unload(entry.entry_id))
+        await asyncio.sleep(0)
+        assert not unload.done()
+        assert not writer.done()
+        assert _row(state)["specified_tags"] == "First"
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await writer
+    assert await unload
+    assert _row(state)["specified_tags"] == "First,new tag"
+    assert verified_artwork.get_verified_artwork(hass, entry.entry_id) is None
+    async with cap.async_guard(external_writers_excluded=True) as guard:
+        assert (await guard.async_read_exact(NAME)).status == "unknown"
+
+
+async def test_guard_scope_cannot_escape_and_runtime_reload_invalidates_evidence(hass, primary):
+    entry, state = primary
+    _add_row(state)
+    capability = _cap(hass, entry)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        evidence = (await guard.async_read_exact(NAME)).artwork
+        other_task = asyncio.create_task(guard.async_read_exact(NAME))
+        assert (await other_task).status == "unknown"
+    assert (await guard.async_read_exact(NAME)).status == "unknown"
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", Path(state.library_dir).parent / "cache"):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    replacement = _cap(hass, entry)
+    assert replacement is not capability
+    async with replacement.async_guard(external_writers_excluded=True) as guard:
+        assert (await guard.async_add_specified(evidence, ["new tag"])).status == "conflict"
+    assert _row(state)["specified_tags"] == "First"
+
+
+async def test_live_restore_keeps_guard_after_service_cancellation(hass, primary, tmp_path, monkeypatch):
+    entry, state = primary
+    _add_row(state)
+    source = write_export(state.db_path, tmp_path / "restore", datetime.now())
+    cap = _cap(hass, entry)
+    async with cap.async_guard(external_writers_excluded=True) as guard:
+        old = (await guard.async_read_exact(NAME)).artwork
+
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def _paused_restore(*args):
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return restore_export(*args)
+
+    monkeypatch.setattr("custom_components.frame_curator.export.restore_export", _paused_restore)
+    restore = asyncio.create_task(hass.services.async_call(
+        DOMAIN, "library_restore", {"source": str(source), "replace_live": True},
+        blocking=True, return_response=True,
+    ))
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        restore.cancel()
+        await asyncio.sleep(0)
+        assert curator_lock(hass).locked()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await restore
+    async with cap.async_guard(external_writers_excluded=True) as guard:
+        after = (await guard.async_read_exact(NAME)).artwork
+        assert after.epoch != old.epoch
+        assert (await guard.async_add_specified(old, ["new tag"])).status == "conflict"
+
+
+async def test_restore_check_that_can_replace_an_artwork_waits_for_guard(hass, primary, tmp_path, monkeypatch):
+    _, state = primary
+    path = _add_row(state)
+    source = write_export(state.db_path, tmp_path / "restore", datetime.now())
+    resolved = asyncio.Event()
+    from custom_components import frame_curator
+
+    resolve = frame_curator.ensure_allowed_local_path
+
+    def _observe_target(hass, candidate):
+        result = resolve(hass, candidate)
+        if result == path:
+            resolved.set()
+        return result
+
+    monkeypatch.setattr(frame_curator, "ensure_allowed_local_path", _observe_target)
+    with patch.object(hass, "async_add_executor_job", wraps=hass.async_add_executor_job) as submit:
+        async with curator_lock(hass):
+            task = asyncio.create_task(hass.services.async_call(
+                DOMAIN, "library_restore", {"source": str(source), "check_db": str(path)},
+                blocking=True, return_response=True,
+            ))
+            await asyncio.wait_for(resolved.wait(), 5)
+            prematurely_dispatched = any(call.args[0] is restore_export for call in submit.call_args_list)
+        assert (await task)["rows"] == 1
+    assert not prematurely_dispatched

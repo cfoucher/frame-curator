@@ -16,7 +16,6 @@ from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import mkdtemp
-from weakref import WeakKeyDictionary
 
 from homeassistant.helpers import issue_registry as ir
 from PIL import Image
@@ -53,6 +52,8 @@ from .file_access import (
     open_regular_local_file,
     same_file_version,
 )
+from .library_guard import async_wait_for_library_job
+from .library_guard import curator_lock as _curator_lock
 from .roles import library_entry
 from .rules import known_tags
 from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
@@ -67,7 +68,6 @@ MAX_AI_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES
 MAX_AI_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
 MAX_AI_IMAGE_DIMENSION = DEFAULT_MAX_IMAGE_DIMENSION
 _OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
-_CURATOR_LOCKS: WeakKeyDictionary = WeakKeyDictionary()
 
 
 class UnsafeAIImageError(ValueError):
@@ -171,15 +171,6 @@ def _is_registered_image_alias(
     if is_alias and not same_file_version(version, registered_version):
         raise _ImportFileChangedError("The registered alias has a different file version")
     return is_alias
-
-
-def _curator_lock(hass) -> asyncio.Lock:
-    """Return the one curator-operation lock owned by this HA runtime."""
-    lock = _CURATOR_LOCKS.get(hass)
-    if lock is None:
-        lock = asyncio.Lock()
-        _CURATOR_LOCKS[hass] = lock
-    return lock
 
 
 def _analyzer_limits(analyzer) -> tuple[int, int, int]:
@@ -541,23 +532,6 @@ def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -
         _discard_empty_claim_directory(pending.library_claims)
 
 
-async def _async_wait_for_inbox_import(task: asyncio.Task[bool]) -> bool:
-    """Let the current import settle before its caller can release the curator lock."""
-    cancelled = None
-    while not task.done():
-        try:
-            # Cancelling the wait does not cancel the import. Wait again if a
-            # second cancellation arrives before registration or cleanup ends.
-            await asyncio.wait((task,))
-        except asyncio.CancelledError as err:
-            cancelled = err
-    if cancelled is not None:
-        if not task.cancelled() and (err := task.exception()) is not None:
-            _LOGGER.error("Process Inbox: Import failed after cancellation: %s", err)
-        raise cancelled
-    return task.result()
-
-
 class ContentCurator:
     def __init__(self, hass, entry, api: SamsungFrameClient):
         self.hass = hass
@@ -644,7 +618,7 @@ class ContentCurator:
             return library_dir, files
 
         try:
-            library_dir, files = await self.hass.async_add_executor_job(_list_files)
+            library_dir, files = await async_wait_for_library_job(self.hass.async_add_executor_job(_list_files))
         except Exception as e:
             _LOGGER.error("Process Inbox: Failed to scan inbox folder '%s': %s", self._inbox_dir, e)
             return {"count": 0, "error": f"Inbox scan failed: {e}"}
@@ -715,7 +689,7 @@ class ContentCurator:
                 self._async_import_inbox_pair(source_path, library_dir, image, tag_file, result, analyzer is not None, reserved_names),
                 name=f"Frame Curator inbox import: {filename}",
             )
-            if await _async_wait_for_inbox_import(operation):
+            if await async_wait_for_library_job(operation):
                 processed_count += 1
             else:
                 skipped_count += 1
@@ -817,7 +791,7 @@ class ContentCurator:
                 return
             specified = await self.api.async_get_local_art_specified_tags(db_path)
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
-                await self.hass.async_add_executor_job(consume_leftover, tag_file)
+                await async_wait_for_library_job(self.hass.async_add_executor_job(consume_leftover, tag_file))
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
         except (OSError, UnsafeLocalPathError) as err:
@@ -873,7 +847,9 @@ class ContentCurator:
             }
 
         # ── Phase 1: Remove duplicates ──────────────────────────────────
-        dupes_removed = await self.api.async_remove_duplicate_local_art()
+        dupes_removed = await async_wait_for_library_job(
+            asyncio.create_task(self.api.async_remove_duplicate_local_art())
+        )
         if dupes_removed > 0:
             _LOGGER.info("Sync Library: Removed %d duplicate DB entries.", dupes_removed)
 
@@ -913,7 +889,9 @@ class ContentCurator:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
         for path in stale_paths:
-            removed = await self.api.async_remove_local_art_by_path(path)
+            removed = await async_wait_for_library_job(
+                asyncio.create_task(self.api.async_remove_local_art_by_path(path))
+            )
             if removed:
                 stale_count += 1
                 del db_paths[path]
@@ -1031,24 +1009,30 @@ class ContentCurator:
                     description = result.get("description", "")
 
                     await self.hass.async_add_executor_job(_check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
-                    await self.api.async_add_local_art(
-                        file_path=str(path),
-                        tags=tags,
-                        description=description,
-                        width=image.width,
-                        height=image.height,
-                        file_size=image.file_size,
-                        focus=result.get("focus"),
-                        specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
-                        ai_succeeded=analyzer is not None,
-                        insert_only=True,
+                    await async_wait_for_library_job(
+                        asyncio.create_task(self.api.async_add_local_art(
+                            file_path=str(path),
+                            tags=tags,
+                            description=description,
+                            width=image.width,
+                            height=image.height,
+                            file_size=image.file_size,
+                            focus=result.get("focus"),
+                            specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
+                            ai_succeeded=analyzer is not None,
+                            insert_only=True,
+                        ))
                     )
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
-                    await self.hass.async_add_executor_job(
-                        _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library"
+                    await async_wait_for_library_job(
+                        self.hass.async_add_executor_job(
+                            _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library",
+                        )
                     )
-                    await async_index_new_file(self.hass, str(path))
+                    await async_wait_for_library_job(
+                        asyncio.create_task(async_index_new_file(self.hass, str(path)))
+                    )
                 except Exception as e:
                     skipped_count += 1
                     _LOGGER.error("Sync Library: Failed to process '%s': %s", os.path.basename(path), e)
@@ -1099,8 +1083,10 @@ class ContentCurator:
                             break
                         continue
                     tags = ",".join(result.get("tags", []))
-                    if await self.api.async_tag_local_art(
-                        path, tags, result.get("description", ""), focus=result.get("focus")
+                    if await async_wait_for_library_job(
+                        asyncio.create_task(self.api.async_tag_local_art(
+                            path, tags, result.get("description", ""), focus=result.get("focus"),
+                        ))
                     ):
                         summary["tagged"] += 1
                     else:

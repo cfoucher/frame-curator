@@ -998,6 +998,10 @@ class SamsungFrameClient:
 
             try:
                 with self._get_db(write=True) as conn:
+                    # Hold SQLite write exclusion before unlinking the shared
+                    # file, even when no owned frame transaction started it.
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
                     rows = conn.execute("SELECT file_path FROM local_art").fetchall()
                     if is_local_media_identifier(media_id):
                         tracked_path = _local_art_path_for_media_id(conn, media_id)
