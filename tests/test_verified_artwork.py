@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import sqlite3
 import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -124,6 +126,160 @@ async def test_exact_name_and_complete_byte_lookup(hass, primary):
         with sqlite_connection(state.db_path) as conn:
             conn.execute("UPDATE local_art SET name=NULL WHERE name='copy.jpg'")
         assert (await guard.async_find_content(DIGEST, len(CONTENTS))).status == "ambiguous"
+
+
+def _identity(contents):
+    return hashlib.sha256(contents).hexdigest(), len(contents)
+
+
+async def test_batch_lookup_matches_single_lookups(hass, primary):
+    entry, state = primary
+    _add_row(state)
+    _add_row(state, "copy.jpg")
+    old, new = b"old image", b"new image"
+    replaced = _add_row(state, "replaced.jpg", contents=old)
+    with sqlite_connection(state.db_path) as conn:
+        conn.execute("UPDATE local_art SET sha256=?, file_size=? WHERE name='replaced.jpg'", _identity(old))
+        conn.execute("UPDATE local_art SET name=NULL WHERE name='copy.jpg'")
+    replaced.write_bytes(new)
+    identities = (_identity(CONTENTS), _identity(old), _identity(new))
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        batch = await guard.async_lookup_many(identities)
+        assert batch == {key: await guard.async_find_content(*key) for key in identities}
+    assert [(result.status, result.rows_examined) for result in batch.values()] == [
+        ("ambiguous", 3), ("absent", 3), ("unique", 3),
+    ]
+    assert batch[_identity(new)].artwork.name == "replaced.jpg"
+
+
+@pytest.mark.parametrize("incomplete", ["missing", "nameless", "rows", "directory", "hash", "evidence", "executor"])
+async def test_batch_lookup_discards_all_results_on_incomplete_scan(hass, primary, monkeypatch, incomplete):
+    entry, state = primary
+    first_path = _add_row(state)
+    other = b"another image"
+    other_path = _add_row(state, "other.jpg", contents=None if incomplete == "missing" else other)
+    if incomplete == "nameless":
+        with sqlite_connection(state.db_path) as conn:
+            conn.execute("UPDATE local_art SET name=NULL WHERE name='other.jpg'")
+    elif incomplete == "executor":
+        def _fail(*_args):
+            raise RuntimeError("executor unavailable")
+
+        monkeypatch.setattr(hass, "async_add_executor_job", _fail)
+    elif incomplete != "missing":
+        one_row = max(len(str(path).encode()) + len(path.name) + len("First") * 2 for path in (first_path, other_path))
+        bound, limit = {
+            "rows": ("_MAX_ROWS", 1),
+            "directory": ("_MAX_DIRECTORY_ENTRIES", 1),
+            "hash": ("_MAX_HASH_BYTES", len(CONTENTS)),
+            "evidence": ("_MAX_IDENTITY_EVIDENCE_BYTES", one_row),
+        }[incomplete]
+        monkeypatch.setattr(verified_artwork, bound, limit, raising=False)
+
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        assert await guard.async_lookup_many((_identity(CONTENTS), _identity(other))) is None
+        if incomplete == "evidence":
+            assert (await guard.async_find_content(*_identity(CONTENTS))).status == "unique"
+            assert (await guard.async_find_content(*_identity(other))).status == "unique"
+
+
+async def test_batch_lookup_revalidates_a_match_after_later_files(hass, primary, monkeypatch):
+    entry, state = primary
+    first = _add_row(state)
+    other = b"another image"
+    _add_row(state, "other.jpg", contents=other)
+    original = verified_artwork._Inventory.digest
+
+    def _replace_first(inventory, name, version):
+        digest = original(inventory, name, version)
+        if name == "other.jpg":
+            first.write_bytes(b"X" * len(CONTENTS))
+        return digest
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _replace_first)
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        assert await guard.async_lookup_many((_identity(CONTENTS), _identity(other))) is None
+
+
+async def test_batch_lookup_requires_bounded_unique_tuples_and_an_active_file_guard(hass, primary, monkeypatch):
+    entry, _ = primary
+    key = _identity(CONTENTS)
+    capability = _cap(hass, entry)
+    submissions = 0
+    original = hass.async_add_executor_job
+
+    def _count(*args):
+        nonlocal submissions
+        submissions += 1
+        return original(*args)
+
+    monkeypatch.setattr(hass, "async_add_executor_job", _count)
+    async with capability.async_guard(external_writers_excluded=True) as guard:
+        assert await guard.async_lookup_many(()) == {}
+        invalid = (
+            [key], (key, key), ([*key],), ((key[0],),), (("A" * 64, key[1]),),
+            ((key[0], True),), ((key[0], 0),), ((key[0], 21 * 1024 * 1024),),
+            tuple(_identity(i.to_bytes(2)) for i in range(513)),
+        )
+        for identities in invalid:
+            assert await guard.async_lookup_many(identities) is None
+    assert await guard.async_lookup_many((key,)) is None
+    async with capability.async_guard() as unverified:
+        assert await unverified.async_lookup_many((key,)) is None
+    assert submissions == 0
+
+
+async def test_batch_lookup_scans_ten_thousand_rows_once(hass, primary, monkeypatch):
+    entry, state = primary
+    root = Path(state.library_dir)
+
+    def rows():
+        for index in range(10_000):
+            name = f"{index}.jpg"
+            path = root / name
+            path.write_bytes(index.to_bytes(5 if index == 9999 else 4))
+            yield name, str(path)
+
+    with sqlite_connection(state.db_path) as conn:
+        conn.executemany("INSERT INTO local_art (name, file_path) VALUES (?, ?)", rows())
+
+    operations = Counter()
+    opened = Counter()
+    original_db = verified_artwork._locked_db
+    original_inventory = verified_artwork._inventory
+    original_open = verified_artwork.open_regular_local_file
+
+    def trace(sql):
+        if sql.endswith("FROM local_art ORDER BY rowid"):
+            operations["row scans"] += 1
+
+    @contextmanager
+    def traced_db(cap):
+        with original_db(cap) as conn:
+            operations["transactions"] += 1
+            conn.set_trace_callback(trace)
+            yield conn
+
+    def counted_inventory(cap):
+        operations["directory scans"] += 1
+        return original_inventory(cap)
+
+    def counted_open(path, **kwargs):
+        opened[path.name] += 1
+        return original_open(path, **kwargs)
+
+    monkeypatch.setattr(verified_artwork, "_locked_db", traced_db)
+    monkeypatch.setattr(verified_artwork, "_inventory", counted_inventory)
+    monkeypatch.setattr(verified_artwork, "open_regular_local_file", counted_open)
+    identities = tuple(_identity(i.to_bytes(4)) for i in range(512))
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        batch = await guard.async_lookup_many(identities)
+
+    assert tuple(batch) == identities
+    for index, result in enumerate(batch.values()):
+        assert (result.status, result.rows_examined, result.artwork.name) == ("unique", 10_000, f"{index}.jpg")
+    assert operations == {"transactions": 1, "directory scans": 1, "row scans": 1}
+    assert opened == {f"{index}.jpg": 1 for index in range(9_999)}
 
 
 @pytest.mark.parametrize("incomplete", ["missing", "symlink", "nameless", "bad-root", "limit", "outside-writer"])

@@ -40,11 +40,15 @@ if TYPE_CHECKING:
 
 _MAX_ROWS = 10_000
 _MAX_DIRECTORY_ENTRIES = 20_000
+_MAX_LOOKUP_IDENTITIES = 512
 _MAX_HASH_BYTES = 128 * 1024 * 1024
 _MAX_ROW_BYTES = 1024 * 1024
+_MAX_IDENTITY_EVIDENCE_BYTES = 32 * 1024 * 1024
 _MAX_TAG_SCAN_BYTES = 32 * 1024 * 1024
 _HASH_CHUNK = 1024 * 1024
 _SHA256 = re.compile(r"[a-f0-9]{64}")
+
+type _Identity = tuple[str, int]
 
 
 class _Incomplete(OSError):
@@ -208,6 +212,21 @@ class GuardedArtwork:
         if not self._external_writers_excluded or not _valid_content(sha256, size):
             return IdentityRead("unknown")
         return await self._async_read(_find_content, IdentityRead("unknown"), sha256, size)
+
+    async def async_lookup_many(self, identities: tuple[_Identity, ...]) -> dict[_Identity, IdentityRead] | None:
+        """Read all exact-byte identities in one bounded scan, or return no evidence."""
+        if not self._external_writers_excluded or type(identities) is not tuple or len(identities) > _MAX_LOOKUP_IDENTITIES:
+            return None
+        if any(type(key) is not tuple or len(key) != 2 or not _valid_content(*key) for key in identities):
+            return None
+        if len(set(identities)) != len(identities):
+            return None
+        if not identities:
+            return {} if self._active() else None
+        try:
+            return await self._async_read(_find_many, None, identities)
+        except Exception:
+            return None
 
     async def async_combined_tag_matches(self, tag: str) -> TagMatches:
         """Read exact normalized combined-tag membership directly from the Primary."""
@@ -450,35 +469,56 @@ def _read_exact(cap: VerifiedArtwork, name: str) -> IdentityRead:
             return IdentityRead("unique", _evidence(cap, epoch, row, inventory, version, digest), 1)
 
 
-def _lookup(
-    cap: VerifiedArtwork, conn: sqlite3.Connection, epoch: str, inventory: _Inventory, sha256: str, size: int,
-) -> IdentityRead:
-    examined = count = 0
-    match = None
+def _lookup_many(
+    cap: VerifiedArtwork, conn: sqlite3.Connection, epoch: str, inventory: _Inventory, identities: tuple[_Identity, ...],
+) -> dict[_Identity, IdentityRead]:
+    requested = set(identities)
+    sizes = {size for _, size in requested}
+    # No entry means absent. A None entry means multiple registered files.
+    matches: dict[_Identity, tuple[str | None, str, os.stat_result] | None] = {}
+    examined = 0
     for row in _rows(conn, _IDENTITY_FIELDS):
         examined += 1
         name = _file_name(inventory, row)
         version = inventory.stat(name)
-        if version.st_size == size and inventory.digest(name, version) == sha256:
-            count += 1
-            match = row["name"], name, version
-    if count > 1:
-        return IdentityRead("ambiguous", rows_examined=examined)
-    if match is None:
-        return IdentityRead("absent", rows_examined=examined)
-    row_name, name, version = match
-    row = _exact_row(conn, row_name)
-    if row is None:
-        raise _Incomplete("Matched file has no exact row name")
-    if not same_file_version(version, inventory.stat(name)):
-        raise _Incomplete("Matched file changed during the scan")
-    artwork = _evidence(cap, epoch, row, inventory, version, sha256)
-    return IdentityRead("unique", artwork, examined)
+        if version.st_size not in sizes:
+            continue
+        key = (inventory.digest(name, version), version.st_size)
+        if key in requested:
+            matches[key] = None if key in matches else (row["name"], name, version)
+
+    results = {}
+    evidence_bytes = 0
+    for key in identities:
+        if key not in matches:
+            results[key] = IdentityRead("absent", rows_examined=examined)
+            continue
+        match = matches[key]
+        if match is None:
+            results[key] = IdentityRead("ambiguous", rows_examined=examined)
+            continue
+        row_name, name, version = match
+        row = _exact_row(conn, row_name)
+        if row is None:
+            raise _Incomplete("Matched file has no exact row name")
+        if not same_file_version(version, inventory.stat(name)):
+            raise _Incomplete("Matched file changed during the scan")
+        evidence_bytes += sum(len(value.encode()) for value in row if isinstance(value, str))
+        if evidence_bytes > _MAX_IDENTITY_EVIDENCE_BYTES:
+            raise _Incomplete("Identity evidence exceeded its byte bound")
+        artwork = _evidence(cap, epoch, row, inventory, version, key[0])
+        results[key] = IdentityRead("unique", artwork, examined)
+    return results
+
+
+def _find_many(cap: VerifiedArtwork, identities: tuple[_Identity, ...]) -> dict[_Identity, IdentityRead]:
+    with _locked_db(cap) as conn, _inventory(cap) as inventory:
+        return _lookup_many(cap, conn, _epoch(conn), inventory, identities)
 
 
 def _find_content(cap: VerifiedArtwork, sha256: str, size: int) -> IdentityRead:
-    with _locked_db(cap) as conn, _inventory(cap) as inventory:
-        return _lookup(cap, conn, _epoch(conn), inventory, sha256, size)
+    key = (sha256, size)
+    return _find_many(cap, (key,))[key]
 
 
 def _tag_matches(
@@ -549,7 +589,8 @@ def _add_specified(
             ):
                 return AddResult("conflict"), False
             with _inventory(cap) as inventory:
-                lookup = _lookup(cap, conn, epoch, inventory, expected.sha256, expected.size)
+                key = (expected.sha256, expected.size)
+                lookup = _lookup_many(cap, conn, epoch, inventory, (key,))[key]
                 current = lookup.artwork
                 if current is None or not _same_row(expected, current):
                     return AddResult("conflict"), False
