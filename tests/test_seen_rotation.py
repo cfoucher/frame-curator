@@ -25,6 +25,7 @@ from pytest_homeassistant_custom_component.common import (
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.health import FrameHealth
 from custom_components.frame_curator.playlist import Playlist
 
 PKG = "custom_components.frame_curator"
@@ -44,6 +45,7 @@ class Clock:
 
 def _client() -> MagicMock:
     client = MagicMock(name="tv")
+    client.health = FrameHealth()
     client.host = "frame.local"
     client.token = "SAVED"
     client.tv_ready = True

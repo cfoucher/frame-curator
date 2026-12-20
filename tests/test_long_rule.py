@@ -22,6 +22,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import frame_store, text
 from custom_components.frame_curator.const import CONF_KIND, DOMAIN, KIND_FRAME
+from custom_components.frame_curator.health import FrameHealth
 from custom_components.frame_curator.rules import picture_id
 
 PKG = "custom_components.frame_curator"
@@ -63,6 +64,7 @@ async def frame_entry(hass, tmp_path, library_loaded):
             )
 
     client = MagicMock(name="tv")
+    client.health = FrameHealth()
     client.host = "frame.local"
     client.token = "SAVED"
     client.tv_ready = False  # asleep: no TV reads during setup

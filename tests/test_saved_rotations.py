@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -30,6 +31,7 @@ from custom_components.frame_curator.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
+from custom_components.frame_curator.health import FrameHealth
 from custom_components.frame_curator.roles import library_runtime
 from custom_components.frame_curator.share_auth import keys_to_options, new_key
 
@@ -248,6 +250,7 @@ async def test_unloaded_library(hass, client, ws):
 
 def _tv(host: str) -> MagicMock:
     tv = MagicMock(name=f"tv {host}")
+    tv.health = FrameHealth()
     tv.host = host
     tv.token = "SAVED"
     tv.tv_ready = False  # asleep: no TV reads during setup
@@ -276,8 +279,14 @@ async def test_two_frames_on_one_box_see_one_list(hass, client, ws, hass_ws_clie
 
     try:
         # Both frames use the one library runtime, which holds the one list.
+        registry = er.async_get(hass)
         for entry in frames:
             assert entry.runtime_data.frame.library is client.runtime_data
+            entity_id = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_tv_problem")
+            assert entity_id is not None
+            problem = hass.states.get(entity_id)
+            assert problem is not None
+            assert problem.state == "off"
 
         await ws.ok("save", name="Shared", rule="sea")
         # A second card (another frame's dashboard) sees the same list.
