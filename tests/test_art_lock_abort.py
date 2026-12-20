@@ -464,6 +464,7 @@ def test_abort_closes_other_sockets_if_one_close_fails():
     from custom_components.frame_curator import io_abort
 
     broken = MagicMock(spec=socket.socket)
+    broken.shutdown.side_effect = OSError("already shut down")
     broken.close.side_effect = OSError("already closed")
     abort = io_abort.IoAbort()
     left, right = socket.socketpair()
@@ -475,6 +476,7 @@ def test_abort_closes_other_sockets_if_one_close_fails():
         abort.abort()
 
         assert right.recv(1) == b""
+    broken.shutdown.assert_called_once_with(socket.SHUT_RDWR)
     broken.close.assert_called_once()
 
 

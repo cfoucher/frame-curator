@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import pytest
-from aiohttp import ClientConnectionError, ClientSession, web
+from aiohttp import ClientSession, web
 from aiohttp.resolver import ThreadedResolver
 from aiohttp.test_utils import TestServer
 from homeassistant import bootstrap, loader
@@ -259,7 +259,7 @@ async def aioclient_mock(monkeypatch, _http_test_urls):
         source.mock_calls.append((method, url, kwargs.get("data"), kwargs.get("headers") or {}))
         endpoint = url.with_query(None)
         if method != "GET" or endpoint not in source.routes:
-            raise ClientConnectionError(f"No test HTTP response for {method} {url}")
+            raise AssertionError(f"No test HTTP response for {method} {url}")
         *_, exc = source.routes[endpoint]
         if exc is not None:
             raise exc

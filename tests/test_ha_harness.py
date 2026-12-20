@@ -3,6 +3,7 @@
 import socket
 
 import pytest
+from aiohttp import ClientSession
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
@@ -11,6 +12,20 @@ from homeassistant.setup import async_setup_component
 def test_harness_blocks_external_dns():
     with pytest.raises(RuntimeError, match="External DNS is disabled"):
         socket.getaddrinfo("source.example.invalid", 443)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [pytest.param("POST", "/registered", id="method"), pytest.param("GET", "/unregistered", id="path")],
+)
+async def test_source_fixture_rejects_unmatched_requests(aioclient_mock, method, path):
+    source = "https://source.example.invalid"
+    aioclient_mock.get(f"{source}/registered")
+
+    async with ClientSession() as session:
+        with pytest.raises(AssertionError, match="No test HTTP response"):
+            async with session.request(method, f"{source}{path}"):
+                pass
 
 
 async def test_harness_loads_the_integration_from_the_checkout(hass):
