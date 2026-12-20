@@ -148,13 +148,18 @@ def library_image_files(directory: Path) -> list[Path]:
 
 
 def _is_registered_image_alias(image: Path, registered: Path, version: os.stat_result) -> bool:
-    """Check that both spellings refer to the same file and directory entry."""
-    if not same_file_version(version, registered.lstat()):
+    """Check entry identity and raise if the same entry has an unstable version."""
+    registered_version = registered.lstat()
+    if not os.path.samestat(version, registered_version):
         return False
     if image.parent != registered.parent and not image.parent.samefile(registered.parent):
         return False
     # If the names differ, a visible registered spelling is a separate hard link.
-    return image.name == registered.name or not has_exact_entry_name(registered)
+    if image.name != registered.name and has_exact_entry_name(registered):
+        return False
+    if not same_file_version(version, registered_version):
+        raise _ImportFileChangedError("The registered alias has a different file version")
+    return True
 
 
 def _curator_lock(hass) -> asyncio.Lock:

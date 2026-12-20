@@ -362,6 +362,52 @@ async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch,
     assert actual.read_bytes() == original
 
 
+@pytest.mark.parametrize("stable_reads", [0, 1], ids=["during-scan", "during-cleanup"])
+async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monkeypatch, stable_reads):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    actual, registered = library / "art.png", library / "Art.png"
+    original = _image(actual)
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    before = _row(api)
+    sidecar = _sidecar(actual)
+    tag_bytes = b'{"tags":["winter"]}'
+    sidecar.write_bytes(tag_bytes)
+    mock_case_insensitive_lookup(monkeypatch, registered, actual)
+
+    lstat = Path.lstat
+
+    def changing_alias_version(path):
+        nonlocal stable_reads
+        version = lstat(path)
+        if path != registered:
+            return version
+        if stable_reads:
+            stable_reads -= 1
+            return version
+        return os.stat_result(tuple(version), {
+            "st_mtime_ns": version.st_mtime_ns,
+            "st_ctime_ns": version.st_ctime_ns + 1,
+        })
+
+    analyzer = AsyncMock(return_value=AI_RESULT)
+    curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
+    with monkeypatch.context() as unstable:
+        unstable.setattr(Path, "lstat", changing_alias_version)
+        result = await curator.async_sync_library()
+
+    analyzer.assert_not_awaited()
+    assert result["added"] == result["stale_removed"] == 0
+    assert sidecar.read_bytes() == tag_bytes
+    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert _row(api) == before
+
+    assert (await curator.async_sync_library())["added"] == 0
+    analyzer.assert_not_awaited()
+    assert not sidecar.exists()
+    assert _row(api) == before
+    assert actual.read_bytes() == original
+
+
 @pytest.mark.parametrize("hard_link", [False, True], ids=["separate-files", "hard-links"])
 async def test_sync_imports_distinct_entries_with_case_variant_names(hass, tmp_path, hard_link):
     curator, api, _inbox, library = await prepare(hass, tmp_path)
