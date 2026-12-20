@@ -1564,6 +1564,71 @@ for (const timing of ["before an idle tap", "before a tap during a load", "after
   });
 }
 
+for (const timing of ["pending", "elapsed during frame preparation", "newer sync after dispatch"]) {
+  const newerSync = timing === "newer sync after dispatch";
+  test(newerSync
+    ? "a library sync after the queued index request starts still refreshes the gallery"
+    : `a queued Refresh uses one post-tap read with the library timer ${timing}`, async () => {
+    const hass = hassFor();
+    const clock = refreshClock();
+    const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
+    const first = Promise.withResolvers();
+    const firstStarted = Promise.withResolvers();
+    const queued = Promise.withResolvers();
+    const queuedStarted = Promise.withResolvers();
+    const callWS = hass.callWS;
+    const reads = [];
+    const indexWithMatch = (id) => makeIndex("entryA", { items: [{ id, tags: ["new-tag"] }] });
+    hass.callWS = async (request) => {
+      if (request.type !== "frame_curator/index") return callWS(request);
+      reads.push(request.entry_id);
+      if (reads.length === 1) {
+        firstStarted.resolve();
+        return first.promise;
+      }
+      if (reads.length === 2) {
+        queuedStarted.resolve();
+        return queued.promise;
+      }
+      if (!newerSync) throw new Error("Unexpected duplicate index read");
+      return indexWithMatch("f.jpg");
+    };
+    const sync = () => {
+      hass.states[librarySyncRegistry().entityId].attributes.items += 1;
+      c.hass = hass;
+    };
+
+    button(c, "refresh");
+    await firstStarted.promise;
+    button(c, "refresh");
+    let resolving;
+    if (timing === "elapsed during frame preparation") {
+      c._entitiesFor = null;
+      resolving = delayNextWS(hass, "config/entity_registry/get_entries");
+    }
+    sync();
+    win.fire(gallery("new-tag"));
+    first.resolve(makeIndex("entryA", { items: ITEMS, tags: TAGS }));
+    if (resolving) {
+      await resolving.requested;
+      clock.runTimers();
+      resolving.release();
+    }
+    await queuedStarted.promise;
+    if (newerSync) sync();
+    queued.resolve(indexWithMatch("e.jpg"));
+    await flush();
+    clock.runTimers();
+    await flush();
+
+    assert.deepEqual(reads, newerSync ? ["entryA", "entryA", "entryA"] : ["entryA", "entryA"],
+      "only a sync after the queued read starts needs another request");
+    assert.deepEqual(gridIds(c), [newerSync ? "f.jpg" : "e.jpg"]);
+    assert.equal(c._status, "");
+    assert.deepEqual(hass.calls.services, []);
+  });
+}
+
 for (const debounce of ["pending", "elapsed"]) {
   test(`a gallery opens after one index reply with playlist debounce ${debounce}`, async () => {
     const hass = hassFor();

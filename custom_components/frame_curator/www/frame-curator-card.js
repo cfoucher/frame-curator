@@ -475,8 +475,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _scheduleRefresh(kind = "index") {
-    // A library refresh already waits for the next load instead of a timer.
-    if (this._refreshKind === "library_sync" && this._refreshTimer === null) return;
+    // An active load or the next attach can take a ready library refresh.
+    if (this._libraryRefreshReady() && (this._loading || this._detached)) return;
     // A playlist tick can reset the timer without losing another reason to load.
     if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
       this._refreshKind = kind;
@@ -491,8 +491,10 @@ class FrameCuratorCard extends HTMLElement {
         this._scheduleRefresh("playlist");
         return;
       }
-      this._cancelScheduledRefresh({ keepKind: this._detached || this._refreshKind === "library_sync" });
-      if (!this._detached) this._load();
+      const libraryRefresh = this._refreshKind === "library_sync";
+      this._cancelScheduledRefresh({ keepKind: this._detached || libraryRefresh });
+      // An active pass may still send a read that covers this sync.
+      if (!this._detached && (!this._loading || !libraryRefresh)) this._load();
     }, this._refreshDelay);
   }
 
@@ -500,6 +502,10 @@ class FrameCuratorCard extends HTMLElement {
     clearTimeout(this._refreshTimer);
     this._refreshTimer = null;
     if (!keepKind) this._refreshKind = null;
+  }
+
+  _libraryRefreshReady() {
+    return this._refreshKind === "library_sync" && this._refreshTimer === null;
   }
 
   // The status line is written in place (2.1.0): a flash must not rebuild a
@@ -700,13 +706,15 @@ class FrameCuratorCard extends HTMLElement {
   async _loadLoop() {
     this._loading = true;
     try {
+      let readsAtStart;
       do {
         this._loadAgain = false;
-        // Consume a ready library refresh when its pass starts, even if
-        // frame discovery fails. Detach can skip a queued pass entirely.
-        if (this._refreshKind === "library_sync" && this._refreshTimer === null) this._refreshKind = null;
+        readsAtStart = this._indexReads;
         await this._loadOnce();
-      } while (this._loadAgain && !this._detached);
+        // A timer that expires after a read starts needs another pass.
+        // If discovery never reached the index, wait for the next trigger.
+      } while (!this._detached && (this._loadAgain
+        || (this._indexReads !== readsAtStart && this._libraryRefreshReady())));
     } finally {
       this._loading = false;
       if (this._error || this._configError) {
@@ -742,6 +750,7 @@ class FrameCuratorCard extends HTMLElement {
       if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
       const awaitingBeforeFetch = this._ruleAwaitingIndex;
+      if (!this._detached && this._refreshKind === "library_sync") this._cancelScheduledRefresh();
       const read = ++this._indexReads;
       const data = await this._fetchIndex(frame.entry_id);
       // A config change re-pinned the card meanwhile; the next pass loads it.
@@ -4164,9 +4173,9 @@ class FrameCuratorCard extends HTMLElement {
       let joinedLoad;
       do {
         joinedLoad = this._loading;
-        // Leave a pending timer in charge while we wait. Back can cancel the
-        // gallery, but must not cancel the scheduled library refresh.
-        if (gallery && !joinedLoad) this._cancelScheduledRefresh();
+        // A library timer belongs to the next index read, even if Back
+        // cancels the gallery before that read starts.
+        if (gallery && !joinedLoad && this._refreshKind !== "library_sync") this._cancelScheduledRefresh();
         try {
           await (joinedLoad ? this._loadPromise : this._load());
         } catch (err) {
