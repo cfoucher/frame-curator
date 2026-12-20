@@ -394,16 +394,20 @@ class FrameCuratorCard extends HTMLElement {
 
   // Apply and Switch to both write the rule entity. Its notification can
   // arrive after the index refresh, after another write, or after an external edit.
-  _rememberRuleWrite({ frame, rule, echoed, sawExternalRule }) {
+  _rememberRuleWrite({ frame, rule, echoed, sawExternalRule }, reconciled = false) {
     if (this._frame !== frame) return;
     if (!echoed) {
       this._pruneRuleEchoes();
       this._ruleEchoes = this._ruleEchoes.filter((write) => write.rule !== rule).slice(-(RULE_ECHO_LIMIT - 1));
       this._ruleEchoes.push({ frame, rule, until: Date.now() + RULE_ECHO_MS });
     }
-    if (!sawExternalRule && !this._error && this._index?.frame?.rule === rule) {
+    if ((!sawExternalRule || reconciled) && !this._error && this._index?.frame?.rule === rule) {
       this._appliedRuleOverride = { frame, rule, indexConfirmed: true };
     }
+  }
+
+  _isDeferredRuleEcho(applied, rule) {
+    return applied?.frame === this._frame && applied?.ignoredEcho === rule && this._lastRule === rule;
   }
 
   // The playlist sensor moves on every tick, rule or order change; the
@@ -853,7 +857,7 @@ class FrameCuratorCard extends HTMLElement {
     const applied = this._appliedRuleOverride;
     const rule = this._index.frame.rule;
     if (applied && applied === appliedBeforeFetch && applied.rule !== rule) {
-      if (!this._applying && applied.frame === this._frame && applied.ignoredEcho === rule && this._lastRule === rule) {
+      if (!this._applying && this._isDeferredRuleEcho(applied, rule)) {
         this._appliedRuleOverride = null;
         this._builderLoaded = false;
         if (this._builder || this._lightbox || this._galleryExpanded()) this._ensureSelection();
@@ -1868,32 +1872,32 @@ class FrameCuratorCard extends HTMLElement {
   // Save current as…: the draft shown as the current rotation.
   _startSave() {
     this._ensureSelection();
-    const invalid = this._draftError();
-    if (invalid) {
-      this._savedDialog = null;
-      this._savedNotes();
-      this._savedError = `Nothing to save: ${invalid}`;
-      this._render();
-      return;
-    }
+    if (!this._validateDraftSave()) return;
     this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true });
+  }
+
+  _validateDraftSave() {
+    const invalid = this._draftError();
+    if (!invalid) return true;
+    this._savedDialog = null;
+    this._savedNotes();
+    this._savedError = `Nothing to save: ${invalid}`;
+    this._render();
+    return false;
   }
 
   // The dialog's OK: Save, Replace, Rename or Delete.
   async _confirmSaved() {
     const dialog = this._savedDialog;
     if (!dialog || dialog.busy || !this._hass) return;
-    if (dialog.fromDraft && dialog.rule !== this._ruleText()) {
-      const invalid = this._draftError();
-      if (invalid) {
-        this._savedDialog = null;
-        this._savedError = `Nothing to save: ${invalid}`;
-        this._render();
-      } else {
+    if (dialog.fromDraft) {
+      if (!this._validateDraftSave()) return;
+      const rule = this._ruleText();
+      if (dialog.rule !== rule) {
         // An overwrite confirmation applies only to the rule the user saw.
-        this._openSavedDialog({ ...dialog, kind: "save", rule: this._ruleText(), error: "Draft changed. Confirm the current draft." });
+        this._openSavedDialog({ ...dialog, kind: "save", rule, error: "Draft changed. Confirm the current draft." });
+        return;
       }
-      return;
     }
     let request;
     if (dialog.kind === "save" || dialog.kind === "rename") {
@@ -2115,9 +2119,17 @@ class FrameCuratorCard extends HTMLElement {
     }
     // The builder can show the new rule before the entity catches up.
     if (!request.sawExternalRule) this._loadDraft(item.rule);
+    const appliedBeforeFetch = this._appliedRuleOverride;
     await this._load();
     if (this._applying !== request) return;
-    this._rememberRuleWrite(request);
+    const applied = this._appliedRuleOverride;
+    const deferred = this._isDeferredRuleEcho(applied, request.rule);
+    // Accept the deferred notification only against an index read that
+    // started after it. If it arrived during this read, fetch again.
+    const reconciled = deferred && applied === appliedBeforeFetch && !this._error && this._index?.frame?.rule === request.rule;
+    if (reconciled) this._loadDraft(request.rule);
+    else if (deferred && applied !== appliedBeforeFetch) this._scheduleRefresh();
+    this._rememberRuleWrite(request, reconciled);
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     this._render();
@@ -3387,7 +3399,11 @@ class FrameCuratorCard extends HTMLElement {
     const apply = draft.querySelector('[data-act="apply"]');
     const discard = draft.querySelector('[data-act="discard-draft"]');
     const feedback = draft.querySelector(".draft-feedback");
-    apply.disabled = discard.disabled = !!this._applying;
+    const pending = !!this._applying;
+    apply.disabled = discard.disabled = pending;
+    for (const button of this.shadowRoot.querySelectorAll('#manager-saved [data-act="saved-switch"]')) {
+      button.disabled = pending || this._savedBusy;
+    }
     apply.textContent = this._applying ? "Applying…" : "Apply to rotation";
     const { message, tone } = this._draftFeedback(true);
     feedback.className = `draft-feedback ${tone}`;

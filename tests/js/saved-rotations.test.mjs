@@ -311,6 +311,27 @@ test("Replace asks again when an external rule changes the shared draft", async 
   assert.deepEqual(store.items, [{ name: "Mine", rule: "summer" }]);
 });
 
+for (const stage of ["Save", "Replace"]) {
+  test(`${stage} validates an empty group even when the draft text stays the same`, async () => {
+    const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "saved-save");
+    type(c, "Mine");
+    if (stage === "Replace") {
+      act(c, "saved-ok");
+      await flush();
+      assert.match(section(c), />Replace</);
+    }
+    act(c, "g-add");
+    assert.equal(c._draftText(), "winter+snow");
+    act(c, "saved-ok");
+    await flush();
+    assert.equal(savedWs(hass, "save").length, stage === "Replace" ? 1 : 0);
+    assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+    assert.match(section(c), /Nothing to save: Group 2/);
+  });
+}
+
 test("a new Save after gallery edits requires its own Replace confirmation", async () => {
   const { card: c, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
   act(c, "saved-save");
@@ -496,6 +517,63 @@ test("a Switch response does not replace an external rule received while the ser
   await c._load();
   act(c, "discard-draft");
   assert.equal(c._draftText(), "sea");
+});
+
+for (const confirmed of ["summer", "sea"]) {
+  test(`Switch reconciles its early echo when the index confirms ${confirmed}`, async () => {
+    let reply;
+    const { card: c, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => new Promise((resolve) => { reply = resolve; }),
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("sea");
+    emit("sea");
+    await c._load();
+    assert.equal(c._draftText(), "sea");
+    emit("summer");
+    assert.equal(c._draftText(), "sea", "wait for confirmation before accepting the echo");
+    changeIndex(confirmed);
+    reply({ response: { count: 2 } });
+    await flush();
+    assert.equal(c._index.frame.rule, confirmed);
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), confirmed);
+  });
+}
+
+test("an Apply rejection re-enables the Switch buttons rendered by an intervening settings update", async () => {
+  let reply;
+  const { card: c, hass } = await openBuilder({
+    saved: [{ name: "Mine", rule: "sea" }, { name: "Summer", rule: "summer" }],
+    service: () => new Promise((resolve) => { reply = resolve; }),
+  });
+  act(c, "manager-panel", { pane: "saved" });
+  act(c, "apply");
+  hass.states["number.living_room_frame_cache_on_tv"] = { state: "21", attributes: {} };
+  c.hass = hass;
+  assert.match(html(c), /data-set="tv_window"[^>]*value="21"/);
+  const buttons = [...section(c).matchAll(/<button[^>]*data-act="saved-switch"[^>]*>/g)]
+    .map(([tag]) => ({ disabled: tag.includes(" disabled") }));
+  assert.deepEqual(buttons.map(({ disabled }) => disabled), [true, true]);
+  const feedback = { textContent: "" };
+  const apply = { disabled: true };
+  const discard = { disabled: true };
+  const draft = { querySelector: (sel) => ({
+    '.draft-feedback': feedback,
+    '[data-act="apply"]': apply,
+    '[data-act="discard-draft"]': discard,
+  })[sel] };
+  const status = {};
+  c.shadowRoot.querySelector = (sel) => ({
+    ".builder .rotation-draft": draft,
+    ".status": status,
+  })[sel] || null;
+  c.shadowRoot.querySelectorAll = (sel) => sel === '#manager-saved [data-act="saved-switch"]' ? buttons : [];
+  reply({ response: { error: "Frame refused rule" } });
+  await flush();
+  assert.equal(feedback.textContent, "Frame refused rule");
+  assert.deepEqual([apply.disabled, discard.disabled, ...buttons.map(({ disabled }) => disabled)], [false, false, false, false]);
 });
 
 test("Save current as… saves a long draft rule whole", async () => {
