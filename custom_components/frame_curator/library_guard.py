@@ -38,17 +38,24 @@ def submit_library_job[T](hass, function, *args) -> asyncio.Future[T]:
         else:
             loop.call_soon_threadsafe(settled.set_result, result)
 
-    def settle_if_disarmed(job):
+    def settle_unstarted(job):
         nonlocal disarmed
         if job.cancelled():
-            with claim:
-                if not started:
-                    disarmed = True
-                    settled.cancel()
+            error = None
+        elif (error := job.exception()) is None:
+            return
+        with claim:
+            if started:
+                return
+            disarmed = True
+        if error is None:
+            settled.cancel()
+        else:
+            settled.set_exception(error)
 
-    # HA may cancel its tracked Future independently at shutdown. The claim
-    # prevents a wrapper whose future cancelled in the queue from acting later.
-    hass.async_add_executor_job(run).add_done_callback(settle_if_disarmed)
+    # HA can cancel its tracked Future, or the executor can fail before
+    # invoking the wrapper. Disarm unstarted work before settling either case.
+    hass.async_add_executor_job(run).add_done_callback(settle_unstarted)
     return settled
 
 
