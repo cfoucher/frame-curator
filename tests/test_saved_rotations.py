@@ -1146,46 +1146,86 @@ async def test_an_automation_change_during_a_save_keeps_the_origin_unlinked(hass
         await _unload(hass, living, hall)
 
 
-async def test_a_cancelled_update_still_brings_every_follower_along(hass, client, ws):
+async def test_a_cancelled_update_still_brings_every_follower_along(hass, client, ws, monkeypatch):
     # The dashboard goes away (its websocket handler is cancelled) while Hall
     # follows and Den waits its turn. The store already holds the new rule,
     # so both must still follow; a retry could not repair them.
-    import asyncio
+    from custom_components.frame_curator import saved_links
 
     (living, hall, den), xmas = await _linked_pair(hass, client, ws, titles=("Living", "Hall", "Den"))
+    saved = client.runtime_data.saved_rotations
+    hall_entered, release_hall = asyncio.Event(), asyncio.Event()
+    followers_done, release_owner = asyncio.Event(), asyncio.Event()
+    owner_name = f"{DOMAIN} saved rotation change"
+    handler_name = "websocket_api.async:websocket_update"
+    tasks = {}
+    create_background_task = hass.async_create_background_task
+
+    def capture_task(coro, name, *args, **kwargs):
+        task = create_background_task(coro, name, *args, **kwargs)
+        if name in (owner_name, handler_name):
+            tasks[name] = task
+        return task
+
     try:
-        a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
-        await a.set_rule("festive, sea", link="keep")
-        entered, release = asyncio.Event(), asyncio.Event()
-        real_follow = b.follow_saved
+        origin, hall_frame, den_frame = (entry.runtime_data.frame for entry in (living, hall, den))
+        new_rule = "festive, sea"
+        assert await origin.set_rule(new_rule, link="keep") is None
+        follow_hall = hall_frame.follow_saved
+        follow_all = saved_links.async_follow
 
-        async def slow_follow(*args, **kwargs):
-            entered.set()
-            await release.wait()
-            return await real_follow(*args, **kwargs)
+        async def hold_hall(*args, **kwargs):
+            hall_entered.set()
+            await release_hall.wait()
+            return await follow_hall(*args, **kwargs)
 
-        b.follow_saved = slow_follow
-        await ws._ws.send_json(
-            {"id": 703, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
-        )
-        await asyncio.wait_for(entered.wait(), 5)
-        handlers = [t for t in asyncio.all_tasks() if t.get_name() == "websocket_api.async:websocket_update"]
-        assert len(handlers) == 1
-        handlers[0].cancel()
-        await asyncio.sleep(0.05)
-        release.set()
-        for _ in range(200):
-            if c.rule() == "festive, sea" and b.rule() == "festive, sea":
-                break
-            await asyncio.sleep(0.01)
+        async def hold_after_follow(*args, **kwargs):
+            result = await follow_all(*args, **kwargs)
+            followers_done.set()
+            await release_owner.wait()
+            return result
 
-        assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
-        for frame in (b, c):
-            assert frame.rule() == "festive, sea", frame.entry.title
-            assert frame.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
-        assert not client.runtime_data.saved_rotations.follow_lock.locked()
+        monkeypatch.setattr(hass, "async_create_background_task", capture_task)
+        monkeypatch.setattr(hall_frame, "follow_saved", hold_hall)
+        monkeypatch.setattr(saved_links, "async_follow", hold_after_follow)
+        await _send(ws, 703, "update", saved_id=xmas, entry_id=living.entry_id)
+        await asyncio.wait_for(hall_entered.wait(), 5)
+        owner, handler = tasks[owner_name], tasks[handler_name]
+        handler.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(handler), 5)
+        assert handler.cancelled()
+        assert not owner.done()
+        assert hall_frame.rule() == den_frame.rule() == "festive"
+
+        release_hall.set()
+        await asyncio.wait_for(followers_done.wait(), 5)
+
+        assert saved.get(xmas)["rule"] == new_rule
+        link = {"id": xmas, "name": "Xmas", "edited": False}
+        for frame in (hall_frame, den_frame):
+            assert frame.rule() == new_rule, frame.entry.title
+            assert frame.saved_link() == link
+        # The changed rules and links are visible before the owner releases the lock.
+        assert saved.follow_lock.locked()
+
+        release_owner.set()
+        result = await asyncio.wait_for(asyncio.shield(owner), 5)
+
+        assert result["id"] == xmas
+        assert result["rotations"] == [{"id": xmas, "name": "Xmas", "rule": new_rule}]
+        assert sorted(result["followed"]) == ["Den", "Hall"]
+        assert result["failed"] == []
+        for frame in (origin, hall_frame, den_frame):
+            assert frame.saved_link() == link, frame.entry.title
+        assert not saved.follow_lock.locked()
     finally:
-        await _unload(hass, living, hall, den)
+        release_hall.set()
+        release_owner.set()
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks.values(), return_exceptions=True), 5)
+        finally:
+            await _unload(hass, living, hall, den)
 
 
 async def test_duplicate_ids_in_a_damaged_store_get_their_own_ids(hass, http, hass_storage, hass_ws_client):
