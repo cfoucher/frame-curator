@@ -8,7 +8,96 @@ from types import SimpleNamespace
 
 import pytest
 
-from custom_components.frame_curator.library_guard import async_wait_for_library_job, submit_library_job
+from custom_components.frame_curator.library_guard import async_run_library_job, async_wait_for_library_job, submit_library_job
+
+
+async def test_thread_start_failure_disarms_job_already_in_executor_queue(monkeypatch):
+    loop = asyncio.get_running_loop()
+    guard = asyncio.Lock()
+    invoked = threading.Event()
+    error = RuntimeError("cannot start the executor thread")
+    real_start = threading.Thread.start
+    attempts = 0
+
+    def start(thread):
+        nonlocal attempts
+        if thread.name.startswith("guard-submit") and attempts == 0:
+            attempts += 1
+            raise error
+        return real_start(thread)
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="guard-submit") as executor:
+        def submit(function):
+            return loop.run_in_executor(executor, function)
+
+        hass = SimpleNamespace(async_add_executor_job=submit)
+        with monkeypatch.context() as patcher:
+            patcher.setattr(threading.Thread, "start", start)
+            with pytest.raises(RuntimeError) as caught:
+                async with guard:
+                    await async_run_library_job(hass, invoked.set)
+
+        assert caught.value is error
+        assert attempts == 1
+        assert not guard.locked()
+        # The next submit starts the thread and drains the earlier queue entry.
+        assert await asyncio.wait_for(submit(lambda: "next"), 5) == "next"
+        assert not invoked.is_set()
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["submission-error", "repeated-cancellation"])
+async def test_sync_submission_error_drains_worker_that_already_claimed_job(cancel):
+    guard = asyncio.Lock()
+    claimed = threading.Event()
+    release = threading.Event()
+    completed = threading.Event()
+    dispatched = asyncio.Event()
+    error = RuntimeError("submission failed after the worker started")
+
+    def work():
+        claimed.set()
+        assert release.wait(5)
+        completed.set()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        def submit(function):
+            executor.submit(function)
+            assert claimed.wait(5)
+            dispatched.set()
+            raise error
+
+        hass = SimpleNamespace(async_add_executor_job=submit)
+
+        async def caller():
+            async with guard:
+                await async_run_library_job(hass, work)
+
+        waiting = asyncio.create_task(caller())
+        try:
+            await asyncio.wait_for(dispatched.wait(), 5)
+            if cancel:
+                waiting.cancel("first")
+                await asyncio.sleep(0)
+                waiting.cancel("second")
+                await asyncio.sleep(0)
+            assert guard.locked()
+            assert not waiting.done()
+            assert not completed.is_set()
+            release.set()
+            done, _ = await asyncio.wait((waiting,), timeout=5)
+            assert waiting in done
+            assert completed.is_set()
+            assert not guard.locked()
+            if cancel:
+                with pytest.raises(asyncio.CancelledError, match="second"):
+                    await waiting
+            else:
+                with pytest.raises(RuntimeError) as caught:
+                    await waiting
+                assert caught.value is error
+        finally:
+            release.set()
+            await asyncio.gather(waiting, return_exceptions=True)
 
 
 async def test_executor_initializer_failure_settles_job():
