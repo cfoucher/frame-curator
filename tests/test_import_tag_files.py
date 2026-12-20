@@ -329,29 +329,37 @@ async def test_sync_only_cleans_registered_leftovers_already_in_specified_tags(h
     assert len(notices) == (0 if consumed else 1)
 
 
-@pytest.mark.parametrize("matching_tags", [False, True])
-async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch, matching_tags):
+@pytest.mark.parametrize("alias_in_parent", [False, True], ids=["filename-alias", "parent-alias"])
+@pytest.mark.parametrize(
+    "tag_bytes", [None, b'{"tags":["winter"]}', TAG_BYTES], ids=["no-sidecar", "matching-sidecar", "unmatched-sidecar"],
+)
+async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch, alias_in_parent, tag_bytes):
     curator, api, _inbox, library = await prepare(hass, tmp_path)
-    registered, actual = library / "Art.png", library / "art.png"
+    actual = library / "art.png"
+    registered = tmp_path / "Library" / actual.name if alias_in_parent else library / "Art.png"
     original = _image(actual)
     await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
     before = _row(api)
-    tag_bytes = b'{"tags":["winter"]}' if matching_tags else TAG_BYTES
-    _sidecar(actual).write_bytes(tag_bytes)
+    if tag_bytes is not None:
+        _sidecar(actual).write_bytes(tag_bytes)
     mock_case_insensitive_lookup(monkeypatch, registered, actual)
+    if alias_in_parent:
+        mock_case_insensitive_lookup(monkeypatch, registered.parent, library)
+        scandir = os.scandir
+        monkeypatch.setattr(os, "scandir", lambda path: scandir(library if path == registered.parent else path))
 
     analyzer = AsyncMock(return_value=AI_RESULT)
     curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
     result = await curator.async_sync_library()
-    assert result["added"] == result["stale_removed"] == 0
+    if tag_bytes == TAG_BYTES:
+        assert _sidecar(actual).read_bytes() == tag_bytes
+    else:
+        assert not _sidecar(actual).exists()
     analyzer.assert_not_awaited()
+    assert result["added"] == result["skipped"] == result["stale_removed"] == 0
     assert await api.async_get_local_art_paths() == [str(registered)]
     assert _row(api) == before
     assert actual.read_bytes() == original
-    if matching_tags:
-        assert not _sidecar(actual).exists()
-    else:
-        assert _sidecar(actual).read_bytes() == tag_bytes
 
 
 @pytest.mark.parametrize("hard_link", [False, True], ids=["separate-files", "hard-links"])
@@ -376,6 +384,27 @@ async def test_sync_imports_distinct_entries_with_case_variant_names(hass, tmp_p
         assert [tuple(row) for row in conn.execute(
             "SELECT name, specified_tags, ai_tags FROM local_art ORDER BY name"
         )] == [("Art.png", "winter", "nature"), ("art.png", "land scape,winter", "")]
+
+
+async def test_sync_imports_hard_link_in_distinct_case_variant_directory(hass, tmp_path, monkeypatch):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    other_library = tmp_path / "Library"
+    if other_library.exists():
+        pytest.skip("requires case-sensitive directory lookup")
+    other_library.mkdir()
+    registered = other_library / "Art.png"
+    linked = other_library / "art.png"
+    original = _image(linked)
+    incoming = library / linked.name
+    incoming.hardlink_to(linked)
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    mock_case_insensitive_lookup(monkeypatch, registered, linked)
+    _sidecar(incoming).write_bytes(TAG_BYTES)
+
+    assert (await curator.async_sync_library())["added"] == 1
+    assert set(await api.async_get_local_art_paths()) == {str(registered), str(incoming)}
+    assert not _sidecar(incoming).exists()
+    assert linked.read_bytes() == incoming.read_bytes() == original
 
 
 async def test_import_with_ai_off_can_be_classified_later(import_image):
