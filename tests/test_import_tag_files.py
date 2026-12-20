@@ -4,6 +4,7 @@ import asyncio
 import errno
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -729,35 +730,40 @@ async def test_inbox_drains_cancelled_import_before_next_image(hass, tmp_path, m
     original = _image(source)
     _sidecar(source).write_bytes(TAG_BYTES)
     entered, release = asyncio.Event(), asyncio.Event()
-    add_job, save = hass.async_add_executor_job, api.async_add_local_art
+    save = api.async_add_local_art
+    release_worker = threading.Event()
 
     async def hold():
         entered.set()
         await release.wait()
 
-    def add_paused_job(job, *args):
-        if not entered.is_set():
-            if stage == "move" and job is curator_module._move_import_pair:
-                async def pause_after_move():
-                    pending = await add_job(job, *args)
-                    await hold()
-                    return pending
+    def hold_worker():
+        hass.loop.call_soon_threadsafe(entered.set)
+        assert release_worker.wait(10)
 
-                return asyncio.create_task(pause_after_move())
-            if stage == "cleanup" and job is curator_module._finish_inbox_import:
-                async def pause_before_cleanup():
-                    await hold()
-                    return await add_job(job, *args)
+    if stage == "move":
+        move = curator_module._move_import_pair
 
-                return asyncio.create_task(pause_before_cleanup())
-        return add_job(job, *args)
+        def pause_after_move(*args):
+            pending = move(*args)
+            hold_worker()
+            return pending
+
+        monkeypatch.setattr(curator_module, "_move_import_pair", pause_after_move)
+    if stage == "cleanup":
+        finish = curator_module._finish_inbox_import
+
+        def pause_before_cleanup(*args):
+            hold_worker()
+            return finish(*args)
+
+        monkeypatch.setattr(curator_module, "_finish_inbox_import", pause_before_cleanup)
 
     async def save_after_pause(**kwargs):
         if stage == "registration" and not entered.is_set():
             await hold()
         await save(**kwargs)
 
-    monkeypatch.setattr(hass, "async_add_executor_job", add_paused_job)
     with patch.object(api, "async_add_local_art", side_effect=save_after_pause):
         first = asyncio.create_task(curator.async_process_inbox())
         following = None
@@ -775,11 +781,13 @@ async def test_inbox_drains_cancelled_import_before_next_image(hass, tmp_path, m
             await asyncio.sleep(0)
             assert not following.done()
             release.set()
+            release_worker.set()
             with pytest.raises(asyncio.CancelledError):
                 await first
             assert (await following)["count"] == 1
         finally:
             release.set()
+            release_worker.set()
             await asyncio.gather(*(task for task in (first, following) if task is not None), return_exceptions=True)
 
     assert dest.read_bytes() == original

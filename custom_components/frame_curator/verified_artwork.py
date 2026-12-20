@@ -27,9 +27,9 @@ from .file_access import (
     open_regular_local_file,
     same_file_version,
 )
-from .library_guard import async_wait_for_library_job, curator_lock
+from .library_guard import async_run_library_job, async_wait_for_library_job, curator_lock, submit_library_job
 from .roles import entry_kind, library_runtime
-from .rules import known_tags
+from .rules import known_tags, normalize_tag
 from .tag_files import MAX_TAG_FILE_BYTES, MAX_TAG_FILE_ENTRIES
 
 if TYPE_CHECKING:
@@ -191,9 +191,8 @@ class GuardedArtwork:
         if not self._active():
             return failure
         cap = self._capability
-        work = cap._hass.async_add_executor_job(function, cap, *args)
         try:
-            result = await async_wait_for_library_job(work)
+            result = await async_run_library_job(cap._hass, function, cap, *args)
         except (OSError, ValueError, sqlite3.Error):
             return failure
         return result if self._active() else failure
@@ -213,6 +212,8 @@ class GuardedArtwork:
     async def async_combined_tag_matches(self, tag: str) -> TagMatches:
         """Read exact normalized combined-tag membership directly from the Primary."""
         try:
+            if not _bounded_tag_text(tag):
+                return TagMatches("unknown")
             (normalized,) = normalize_analysis_tags([tag])
         except ValueError:
             return TagMatches("unknown")
@@ -244,32 +245,41 @@ class GuardedArtwork:
             if (
                 match._generation is not cap._generation or match.epoch != expected.epoch
                 or not isinstance(match.tag, str) or not 1 <= len(match.tag) <= 80
+                or "," in match.tag or normalize_tag(match.tag) != match.tag
             ):
+                return AddResult("conflict")
+            try:
+                match.tag.encode()
+            except UnicodeError:
                 return AddResult("conflict")
         try:
             if not isinstance(tags, (list, tuple)) or not 1 <= len(tags) <= MAX_TAG_FILE_ENTRIES:
                 return AddResult("conflict")
             if any(not isinstance(tag, str) for tag in tags) or sum(map(len, tags)) > MAX_TAG_FILE_BYTES:
                 return AddResult("conflict")
-            normalized = normalize_analysis_tags(list(tags))
             # Reject overlong raw submissions, including excessive whitespace.
             if len(json.dumps({"tags": tags}, ensure_ascii=False).encode("utf-8")) > MAX_TAG_FILE_BYTES:
                 return AddResult("conflict")
+            normalized = normalize_analysis_tags(list(tags))
         except ValueError:
             return AddResult("conflict")
 
         # The executor submission happens here, before any later await or
         # lifecycle transition. The child also owns the export notification.
-        job = cap._hass.async_add_executor_job(_add_specified, cap, expected, normalized, expected_matches)
+        job = submit_library_job(cap._hass, _add_specified, cap, expected, normalized, expected_matches)
 
         async def _finish() -> AddResult:
-            result, export = await job
+            result, export = await async_wait_for_library_job(job)
             if export and cap._primary.exporter is not None:
                 cap._primary.exporter.async_request()
             return result
 
         result = await async_wait_for_library_job(asyncio.create_task(_finish()))
         return result if self._active() else AddResult("unknown")
+
+
+def _bounded_tag_text(tag: object) -> bool:
+    return isinstance(tag, str) and len(tag) <= MAX_TAG_FILE_BYTES and len(tag.encode()) <= MAX_TAG_FILE_BYTES
 
 
 def _safe_name(name: object) -> bool:
@@ -478,18 +488,19 @@ def _tag_matches(
     examined = text_bytes = 0
     for row in _rows(conn, _TAG_FIELDS):
         examined += 1
+        # Charge all selected text, even for rows that do not match. SQLite
+        # returns those origins as part of the same scan.
+        text_bytes += sum(len(value.encode()) for value in row if isinstance(value, str))
+        if text_bytes > _MAX_TAG_SCAN_BYTES:
+            raise _Incomplete("Combined-tag scan exceeded its byte bound")
         raw = row["tags"]
         if raw is not None and not isinstance(raw, str):
             raise _Incomplete("Combined tags unavailable")
-        text_bytes += len(raw.encode()) if raw is not None else 0
         matched = tags.intersection(known_tags([raw]))
         if matched:
             origins = _origins(row)
-            text_bytes += len(origins.specified_tags.encode()) + len(origins.ai_tags.encode())
             for tag in matched:
                 matches[tag].append(origins)
-        if text_bytes > _MAX_TAG_SCAN_BYTES:
-            raise _Incomplete("Combined-tag scan exceeded its byte bound")
     return {
         tag: TagMatches("complete", tag, epoch, tuple(sorted(items, key=lambda item: item.name)), examined, cap._generation)
         for tag, items in matches.items()

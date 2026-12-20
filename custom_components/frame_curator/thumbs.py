@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 from .const import DOMAIN
 from .file_access import library_unreadable_reason
 from .library_db import library_schema
+from .library_guard import async_run_library_job
 from .roles import LIBRARY_RUNTIME_KEY
 
 _LOGGER = logging.getLogger(__name__)
@@ -178,8 +179,8 @@ async def async_index_new_file(hass: HomeAssistant, file_path: str) -> None:
         return
     path = Path(file_path)
     try:
-        await hass.async_add_executor_job(
-            index_file,
+        await async_run_library_job(
+            hass, index_file,
             primary.db_path,
             str(path.parent),
             primary.thumbs_dir,

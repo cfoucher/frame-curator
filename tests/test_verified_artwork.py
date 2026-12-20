@@ -4,9 +4,11 @@ import asyncio
 import hashlib
 import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -26,9 +28,11 @@ from custom_components.frame_curator.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
+from custom_components.frame_curator.curator import ContentCurator
 from custom_components.frame_curator.database import sqlite_connection
 from custom_components.frame_curator.export import restore_export, write_export
 from custom_components.frame_curator.library_guard import curator_lock
+from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 from custom_components.frame_curator.share_auth import new_key
 
 pytestmark = pytest.mark.no_library
@@ -169,6 +173,53 @@ async def test_primary_combined_matches_include_ai_only_before_replica_sync(hass
         assert (unreadable.status, unreadable.matches) == ("unknown", ())
         monkeypatch.setattr(verified_artwork, "_MAX_ROWS", 1)
         assert (await guard.async_combined_tag_matches("no matches")).status == "unknown"
+
+
+async def test_combined_scan_bounds_unmatched_provenance(hass, primary):
+    entry, state = primary
+    origin = ",".join(f"{i:02}" + "x" * 78 for i in range(50))
+    assert 4200 * len(origin.encode()) * 2 > 32 * 1024 * 1024
+    with sqlite_connection(state.db_path) as conn:
+        conn.executemany(
+            "INSERT INTO local_art (name, file_path, tags, specified_tags, ai_tags) VALUES (?, ?, ?, ?, ?)",
+            ((f"{i}.jpg", f"{state.library_dir}/{i}.jpg", origin, origin, origin) for i in range(4200)),
+        )
+    async with _cap(hass, entry).async_guard() as guard:
+        result = await guard.async_combined_tag_matches("absent")
+    assert (result.status, result.matches, result.rows_examined) == ("unknown", (), None)
+
+
+async def test_raw_utf8_bounds_apply_before_normalization(hass, primary, monkeypatch):
+    entry, state = primary
+    _add_row(state)
+    original = verified_artwork.normalize_analysis_tags
+    received = []
+
+    def _record(tags):
+        received.extend(tags)
+        return original(tags)
+
+    monkeypatch.setattr(verified_artwork, "normalize_analysis_tags", _record)
+    overlong = "\u00a0" * 35_000 + "sea"
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        artwork = (await guard.async_read_exact(NAME)).artwork
+        assert (await guard.async_combined_tag_matches(overlong)).status == "unknown"
+        assert (await guard.async_add_specified(artwork, [overlong])).status == "conflict"
+    assert received == []
+    assert _row(state)["specified_tags"] == "First"
+
+
+async def test_forged_match_key_cannot_hide_a_new_ai_only_match(hass, primary):
+    entry, state = primary
+    _add_row(state)
+    async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
+        artwork = (await guard.async_read_exact(NAME)).artwork
+        preview = await guard.async_combined_tag_matches("sea")
+        assert preview.matches == ()
+        _add_row(state, "other.jpg", contents=b"distinct", tags="sea", specified="", ai="sea")
+        result = await guard.async_add_specified(artwork, ["sea"], expected_matches=(replace(preview, tag="SEA"),))
+        assert (result.status, result.artwork) == ("conflict", None)
+    assert _row(state)["specified_tags"] == "First"
 
 
 @pytest.mark.parametrize("initial,ai,combined,changed", [
@@ -411,6 +462,146 @@ async def test_cancelled_add_keeps_guard_and_unload_waits_for_writer(hass, prima
         assert (await guard.async_read_exact(NAME)).status == "unknown"
 
 
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+@pytest.mark.parametrize("change", ["retire", "replace"])
+async def test_queued_curator_rechecks_original_primary(hass, primary, monkeypatch, action, change):
+    entry, _ = primary
+    runtime = entry.runtime_data
+    curator = ContentCurator(hass, entry, SimpleNamespace())
+    reached_body = False
+
+    async def _body(*_args):
+        nonlocal reached_body
+        reached_body = True
+        return {"error": "old operation ran"}
+
+    def _analyzer():
+        nonlocal reached_body
+        reached_body = True
+        return None, "", "old operation ran"
+
+    if action == "tag_untagged":
+        monkeypatch.setattr(curator, "_build_analyzer", _analyzer)
+    else:
+        monkeypatch.setattr(curator, f"_async_{action}_locked", _body)
+
+    async with curator_lock(hass):
+        task = asyncio.create_task(getattr(curator, f"async_{action}")())
+        await asyncio.sleep(0)
+        assert not task.done()
+        if change == "retire":
+            runtime.retiring = True
+        else:
+            entry.runtime_data = replace(runtime)
+            hass.data[DOMAIN][LIBRARY_RUNTIME_KEY] = entry.runtime_data
+    try:
+        assert (await task)["error"]
+        assert not reached_body
+    finally:
+        runtime.retiring = False
+        entry.runtime_data = runtime
+        hass.data[DOMAIN][LIBRARY_RUNTIME_KEY] = runtime
+
+
+async def test_executor_future_cancellation_cannot_release_running_writer(hass, primary, monkeypatch):
+    entry, state = primary
+    _add_row(state)
+    capability = _cap(hass, entry)
+    original = verified_artwork._add_specified
+    submit = hass.async_add_executor_job
+    started = asyncio.Event()
+    release = threading.Event()
+    jobs = []
+
+    def _paused(*args):
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return original(*args)
+
+    def _capture(*args):
+        job = submit(*args)
+        jobs.append(job)
+        return job
+
+    monkeypatch.setattr(verified_artwork, "_add_specified", _paused)
+
+    async def _write():
+        async with capability.async_guard(external_writers_excluded=True) as guard:
+            artwork = (await guard.async_read_exact(NAME)).artwork
+            with monkeypatch.context() as patcher:
+                patcher.setattr(hass, "async_add_executor_job", _capture)
+                return await guard.async_add_specified(artwork, ["new tag"])
+
+    writer = asyncio.create_task(_write())
+    await asyncio.wait_for(started.wait(), 5)
+    entered = asyncio.Event()
+
+    async def _next():
+        async with capability.async_guard():
+            entered.set()
+
+    try:
+        assert jobs[0].cancel()
+        successor = asyncio.create_task(_next())
+        for _ in range(8):
+            await asyncio.sleep(0)
+        assert not entered.is_set()
+        assert not writer.done()
+    finally:
+        release.set()
+        outcome = await asyncio.gather(writer, successor, return_exceptions=True)
+    assert outcome[0].status == "added"
+    assert _row(state)["specified_tags"] == "First,new tag"
+
+
+async def test_executor_future_cancellation_disarms_a_queued_writer(hass, primary, monkeypatch):
+    entry, state = primary
+    _add_row(state)
+    capability = _cap(hass, entry)
+    original = verified_artwork._add_specified
+    attempted = threading.Event()
+    release = threading.Event()
+    submitted = asyncio.Event()
+    jobs = []
+
+    def _observe(*args):
+        attempted.set()
+        return original(*args)
+
+    monkeypatch.setattr(verified_artwork, "_add_specified", _observe)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        blocker = hass.loop.run_in_executor(executor, release.wait, 5)
+
+        def _queue(function, *args):
+            queued = hass.loop.run_in_executor(executor, function, *args)
+            exposed = asyncio.shield(queued)
+            jobs.extend([queued, exposed])
+            submitted.set()
+            return exposed
+
+        async def _write():
+            async with capability.async_guard(external_writers_excluded=True) as guard:
+                artwork = (await guard.async_read_exact(NAME)).artwork
+                with monkeypatch.context() as patcher:
+                    patcher.setattr(hass, "async_add_executor_job", _queue)
+                    return await guard.async_add_specified(artwork, ["new tag"])
+
+        writer = asyncio.create_task(_write())
+        try:
+            await asyncio.wait_for(submitted.wait(), 5)
+            assert jobs[1].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(writer, 5)
+            assert not curator_lock(hass).locked()
+        finally:
+            release.set()
+            await blocker
+            if jobs:
+                await jobs[0]
+    assert not attempted.is_set()
+    assert _row(state)["specified_tags"] == "First"
+
+
 async def test_guard_scope_cannot_escape_and_runtime_reload_invalidates_evidence(hass, primary):
     entry, state = primary
     _add_row(state)
@@ -465,9 +656,14 @@ async def test_live_restore_keeps_guard_after_service_cancellation(hass, primary
         assert (await guard.async_add_specified(old, ["new tag"])).status == "conflict"
 
 
-async def test_restore_check_that_can_replace_an_artwork_waits_for_guard(hass, primary, tmp_path, monkeypatch):
+@pytest.mark.parametrize("location,name", [
+    ("library", NAME), ("inbox", NAME), ("inbox", f"{NAME}.tags.json"), ("outside", "check.db"),
+])
+async def test_restore_check_guards_media_targets(hass, primary, tmp_path, monkeypatch, location, name):
     _, state = primary
-    path = _add_row(state)
+    _add_row(state)
+    root = {"library": Path(state.library_dir), "inbox": Path(state.inbox_dir), "outside": tmp_path}[location]
+    path = root / name
     source = write_export(state.db_path, tmp_path / "restore", datetime.now())
     resolved = asyncio.Event()
     from custom_components import frame_curator
@@ -488,6 +684,8 @@ async def test_restore_check_that_can_replace_an_artwork_waits_for_guard(hass, p
                 blocking=True, return_response=True,
             ))
             await asyncio.wait_for(resolved.wait(), 5)
-            prematurely_dispatched = any(call.args[0] is restore_export for call in submit.call_args_list)
+            dispatched = any(
+                getattr(call.args[0], "__wrapped__", call.args[0]) is restore_export for call in submit.call_args_list
+            )
         assert (await task)["rows"] == 1
-    assert not prematurely_dispatched
+    assert dispatched is (location == "outside")

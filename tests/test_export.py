@@ -449,7 +449,7 @@ def _install_primary(hass, tmp_path, count: int = 3):
     export_dir = config / "FrameArt" / ".export"
     runtime = hass.data[DOMAIN]["library_runtime"]
     runtime.primary = SimpleNamespace(
-        db_path=str(db), library_dir=library_dir, export_dir=str(export_dir)
+        db_path=str(db), library_dir=library_dir, inbox_dir=str(config / "FrameArt" / "inbox"), export_dir=str(export_dir)
     )
     return db, export_dir, library_dir
 

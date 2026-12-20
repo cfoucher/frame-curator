@@ -17,6 +17,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import mkdtemp
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import issue_registry as ir
 from PIL import Image
 
@@ -38,9 +39,11 @@ from .const import (
     CONF_AI_PROVIDER,
     CONF_INBOX_DIR,
     CONF_LIBRARY_DIR,
+    CONF_ROLE,
     DEFAULT_INBOX_DIR,
     DEFAULT_LIBRARY_DIR,
     DOMAIN,
+    ROLE_PRIMARY,
 )
 from .file_access import (
     LIBRARY_IMAGE_SUFFIXES,
@@ -52,9 +55,9 @@ from .file_access import (
     open_regular_local_file,
     same_file_version,
 )
-from .library_guard import async_wait_for_library_job
+from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
-from .roles import library_entry
+from .roles import library_entry, library_runtime
 from .rules import known_tags
 from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
 from .thumbs import async_index_new_file
@@ -68,6 +71,7 @@ MAX_AI_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES
 MAX_AI_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
 MAX_AI_IMAGE_DIMENSION = DEFAULT_MAX_IMAGE_DIMENSION
 _OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
+_PRIMARY_CHANGED = "The library primary changed before this operation"
 
 
 class UnsafeAIImageError(ValueError):
@@ -537,9 +541,33 @@ class ContentCurator:
         self.hass = hass
         self.entry = entry
         self.api = api
+        self._library_entry = library_entry(hass)
+        self._library_runtime = library_runtime(hass)
+        self._primary = getattr(self._library_runtime, "primary", None)
         options = self._options()
         self._inbox_dir = options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR
         self._library_dir = options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR
+
+    def _primary_is_current(self) -> bool:
+        """Revalidate the Primary and its folders after the curator lock admits work."""
+        entry = library_entry(self.hass)
+        runtime = library_runtime(self.hass)
+        if entry is not self._library_entry or runtime is not self._library_runtime:
+            return False
+        if entry is None:
+            # Before the Library entry existed, the frame supplied the paths.
+            return True
+        return (
+            entry.state is ConfigEntryState.LOADED
+            and entry.data.get(CONF_ROLE) == ROLE_PRIMARY
+            and getattr(entry, "runtime_data", None) is runtime
+            and self._primary is not None
+            and runtime.primary is self._primary
+            and not runtime.retiring
+            and (self._inbox_dir, self._library_dir) == (self._primary.inbox_dir, self._primary.library_dir)
+            and self._inbox_dir == (entry.options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR)
+            and self._library_dir == (entry.options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR)
+        )
 
     def _options(self):
         """AI and folder options: the library entry's, else the frame's own.
@@ -591,6 +619,8 @@ class ContentCurator:
     async def async_process_inbox(self):
         """Serialize and process all images in the inbox."""
         async with _curator_lock(self.hass):
+            if not self._primary_is_current():
+                return {"count": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
             return await self._async_process_inbox_locked()
 
     async def _async_process_inbox_locked(self):
@@ -618,7 +648,7 @@ class ContentCurator:
             return library_dir, files
 
         try:
-            library_dir, files = await async_wait_for_library_job(self.hass.async_add_executor_job(_list_files))
+            library_dir, files = await async_run_library_job(self.hass, _list_files)
         except Exception as e:
             _LOGGER.error("Process Inbox: Failed to scan inbox folder '%s': %s", self._inbox_dir, e)
             return {"count": 0, "error": f"Inbox scan failed: {e}"}
@@ -707,8 +737,8 @@ class ContentCurator:
         """Move and register one validated image, then resolve its file claims."""
         try:
             tags = ",".join(result.get("tags", []))
-            pending = await self.hass.async_add_executor_job(
-                _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
+            pending = await async_run_library_job(
+                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
             )
         except Exception as err:
             _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
@@ -720,7 +750,7 @@ class ContentCurator:
                     _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
                 )
             except (OSError, UnsafeLocalPathError) as err:
-                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+                await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
                 _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", source.name, err)
                 return False
 
@@ -737,17 +767,17 @@ class ContentCurator:
                 insert_only=True,
             )
         except LocalArtConflictError as err:
-            await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+            await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
             _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", source.name, err)
             reserved_names.add(pending.dest.name.casefold())
             return False
         except asyncio.CancelledError:
             # The registration can cancel before or after commit. Leave a
             # single recoverable library pair for Sync Library in both cases.
-            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, False)
             raise
         except Exception as err:
-            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, False)
             _LOGGER.error(
                 "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
                 pending.dest,
@@ -756,13 +786,15 @@ class ContentCurator:
             return False
 
         reserved_names.add(pending.dest.name.casefold())
-        await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, True)
+        await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, True)
         await async_index_new_file(self.hass, str(pending.dest))
         return True
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
         async with _curator_lock(self.hass):
+            if not self._primary_is_current():
+                return {"added": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
             return await self._async_sync_library_locked(confirm_bulk_delete)
 
     def _library_readable(self) -> str | None:
@@ -791,7 +823,7 @@ class ContentCurator:
                 return
             specified = await self.api.async_get_local_art_specified_tags(db_path)
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
-                await async_wait_for_library_job(self.hass.async_add_executor_job(consume_leftover, tag_file))
+                await async_run_library_job(self.hass, consume_leftover, tag_file)
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
         except (OSError, UnsafeLocalPathError) as err:
@@ -1025,10 +1057,8 @@ class ContentCurator:
                     )
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
-                    await async_wait_for_library_job(
-                        self.hass.async_add_executor_job(
-                            _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library",
-                        )
+                    await async_run_library_job(
+                        self.hass, _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library",
                     )
                     await async_wait_for_library_job(
                         asyncio.create_task(async_index_new_file(self.hass, str(path)))
@@ -1064,6 +1094,8 @@ class ContentCurator:
     async def async_tag_untagged(self):
         """Classify registered images the AI has not seen; never move files."""
         async with _curator_lock(self.hass):
+            if not self._primary_is_current():
+                return {"tagged": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
             analyzer, api_key, error = self._build_analyzer()
             summary = {"tagged": 0, "skipped": 0}
             if error or analyzer is None:

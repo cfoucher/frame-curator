@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from functools import wraps
+from threading import Lock
 from weakref import WeakKeyDictionary
 
 _LOGGER = logging.getLogger(__name__)
@@ -13,6 +15,46 @@ def curator_lock(hass) -> asyncio.Lock:
     if (lock := _CURATOR_LOCKS.get(hass)) is None:
         lock = _CURATOR_LOCKS[hass] = asyncio.Lock()
     return lock
+
+
+def submit_library_job[T](hass, function, *args) -> asyncio.Future[T]:
+    """Resolve from the thread's actual exit, or disarm work still in the queue."""
+    loop = asyncio.get_running_loop()
+    settled = loop.create_future()
+    claim = Lock()
+    started = disarmed = False
+
+    @wraps(function)
+    def run():
+        nonlocal started
+        with claim:
+            if disarmed:
+                return
+            started = True
+        try:
+            result = function(*args)
+        except BaseException as err:
+            loop.call_soon_threadsafe(settled.set_exception, err)
+        else:
+            loop.call_soon_threadsafe(settled.set_result, result)
+
+    def settle_if_disarmed(job):
+        nonlocal disarmed
+        if job.cancelled():
+            with claim:
+                if not started:
+                    disarmed = True
+                    settled.cancel()
+
+    # HA may cancel its tracked Future independently at shutdown. The claim
+    # prevents a wrapper whose future cancelled in the queue from acting later.
+    hass.async_add_executor_job(run).add_done_callback(settle_if_disarmed)
+    return settled
+
+
+async def async_run_library_job[T](hass, function, *args) -> T:
+    """Submit a blocking action and keep ownership until the worker settles."""
+    return await async_wait_for_library_job(submit_library_job(hass, function, *args))
 
 
 async def async_wait_for_library_job[T](job: asyncio.Future[T]) -> T:
