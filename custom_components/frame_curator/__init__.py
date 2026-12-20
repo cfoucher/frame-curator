@@ -49,6 +49,7 @@ from .file_access import (
 )
 from .frame_runtime import FrameRuntime, windows_from_options
 from .frame_store import StaleGeneration
+from .health import async_remove_frame_health, frame_health_store
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
@@ -82,7 +83,7 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     return True
 
 
-PLATFORMS = ["media_player", "number", "switch", "select", "text", "image", "sensor", "button"]
+PLATFORMS = ["media_player", "number", "switch", "select", "text", "image", "sensor", "button", "binary_sensor"]
 
 # Frame entities the playlist superseded: (platform, unique ID suffix).
 SUPERSEDED_ENTITIES = (
@@ -1171,8 +1172,6 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         )
         return loop_state["task"]
 
-    connect_task = _start_loop()
-
     def _stop_connect_loop() -> None:
         probe["stopped"] = True
         task = loop_state["task"]
@@ -1192,22 +1191,26 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         wake.clear()
         _start_loop()
 
-    await asyncio.wait({connect_task}, timeout=TV_PROBE_SECONDS)
-    probe["active"] = False
-    if connect_task.done() and not connect_task.cancelled() and connect_task.result() == _CONNECT_AUTH:
-        # A rejection during the probe: HA starts the reauth flow.
-        raise ConfigEntryAuthFailed(f"{entry.data.get('host')} rejected the saved authentication")
-    if not client.tv_ready:
-        _LOGGER.info(
-            "Frame %s: TV not answering; set up without it and retrying in the background",
-            entry.data.get("host"),
-        )
+    health_store = frame_health_store(hass, entry.entry_id)
+    await health_store.async_attach(client.health)
     try:
+        connect_task = _start_loop()
+        await asyncio.wait({connect_task}, timeout=TV_PROBE_SECONDS)
+        probe["active"] = False
+        if connect_task.done() and not connect_task.cancelled() and connect_task.result() == _CONNECT_AUTH:
+            # A rejection during the probe: HA starts the reauth flow.
+            raise ConfigEntryAuthFailed(f"{entry.data.get('host')} rejected the saved authentication")
+        if not client.tv_ready:
+            _LOGGER.info(
+                "Frame %s: TV not answering; set up without it and retrying in the background",
+                entry.data.get("host"),
+            )
         ok = await _async_setup_frame_runtime(
             hass, entry, client, library, entry_db_path, local_db_path, name_dirs
         )
     except BaseException:
         _stop_connect_loop()
+        await health_store.async_detach()
         raise
     entry.runtime_data.stop_tv_connect = _stop_connect_loop
     entry.runtime_data.kick_tv_connect = _kick_connect_loop
@@ -1320,7 +1323,7 @@ async def _async_setup_frame_runtime(
 
         entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except Exception:
+    except BaseException:
         library.unregister_frame(entry.entry_id)
         try:
             await frame.async_shutdown()
@@ -1398,14 +1401,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         # ... and once the entities are gone, refuse new operations too.
-        await _async_reset_tv(runtime.client, close=True)
         try:
+            await _async_reset_tv(runtime.client, close=True)
             frame = runtime.frame
             if frame is not None:
                 frame.library.unregister_frame(entry.entry_id)
                 await frame.async_shutdown()
             await runtime.client.async_disconnect()
         finally:
-            entry.runtime_data = None
+            await frame_health_store(hass, entry.entry_id).async_detach()
+        entry.runtime_data = None
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the local incident data for a deleted TV entry."""
+    if roles.entry_kind(entry) != KIND_LIBRARY:
+        await async_remove_frame_health(hass, entry.entry_id)

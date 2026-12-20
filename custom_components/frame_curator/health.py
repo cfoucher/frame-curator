@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from time import monotonic
 from typing import Any
+
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import CoreState, Event, HomeAssistant, callback
+from homeassistant.helpers.storage import Store
+
+from .const import DOMAIN
 
 ART_POLL_SECONDS = 30
 _CONNECTION_SECONDS = 900
 _CHANNEL_CAUSES = {"art": "art_connection", "remote": "remote_connection"}
 _CAUSES = frozenset({"upload", "rotation", "storage", *_CHANNEL_CAUSES.values()})
 _LOGGER = logging.getLogger(__name__)
+_HEALTH_STORES = f"{DOMAIN}.health"
 
 
 def _as_utc(value: Any) -> datetime | None:
@@ -159,3 +168,117 @@ class FrameHealth:
                 listener()
             except Exception:
                 _LOGGER.exception("TV health listener failed")
+
+
+@callback
+def frame_health_store(hass: HomeAssistant, entry_id: str) -> FrameHealthStore:
+    """Keep the same writer across reloads, including after a cancelled unload."""
+    stores = hass.data.setdefault(_HEALTH_STORES, {})
+    if entry_id not in stores:
+        stores[entry_id] = FrameHealthStore(hass, entry_id)
+    return stores[entry_id]
+
+
+async def async_remove_frame_health(hass: HomeAssistant, entry_id: str) -> None:
+    """Remove the incident after any in-flight write completes."""
+    store = frame_health_store(hass, entry_id)
+
+    async def remove() -> None:
+        await store.async_remove()
+        hass.data[_HEALTH_STORES].pop(entry_id)
+
+    task = hass.async_create_task(remove(), f"remove frame health {entry_id}")
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Keep HA's entry lock until the unlink finishes, even if the caller
+        # cancels. A reload must not restore data that is about to be deleted.
+        await asyncio.shield(task)
+        raise
+
+
+class FrameHealthStore:
+    """Persist a TV incident independently of its entity and upload breaker."""
+
+    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
+        self._hass = hass
+        self._store = Store[dict[str, Any]](hass, 1, f"{_HEALTH_STORES}.{entry_id}", atomic_writes=True)
+        self._incident: dict[str, Any] | None = None
+        self._pending: dict[str, Any] | None = None
+        self._writer: asyncio.Task[None] | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._unsubscribe_final_write: Callable[[], None] | None = None
+
+    async def async_attach(self, health: FrameHealth) -> None:
+        """Restore the incident before listening to live changes."""
+        await self.async_detach()
+        data = await self._store.async_load()
+        health.restore(data if isinstance(data, dict) else {})
+        self._incident = self._incident_data(health)
+        self._unsubscribe = health.subscribe(partial(self._async_changed, health))
+        self._unsubscribe_final_write = self._hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_FINAL_WRITE, self._async_final_write
+        )
+
+    async def async_detach(self) -> None:
+        """Stop listening and flush the last incident on unload."""
+        self._detach()
+        await self._async_flush()
+        if self._pending is None:
+            self._cancel_final_write()
+
+    async def async_remove(self) -> None:
+        """Discard pending data and wait for any write before deleting."""
+        self._detach()
+        self._cancel_final_write()
+        self._pending = None
+        await self._async_flush()
+        await self._store.async_remove()
+
+    def _detach(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+
+    def _cancel_final_write(self) -> None:
+        if self._unsubscribe_final_write is not None:
+            self._unsubscribe_final_write()
+            self._unsubscribe_final_write = None
+
+    @staticmethod
+    def _incident_data(health: FrameHealth) -> dict[str, Any]:
+        data = health.snapshot()
+        del data["retry_at"]
+        return data
+
+    @callback
+    def _async_changed(self, health: FrameHealth) -> None:
+        incident = self._incident_data(health)
+        if incident != self._incident:
+            self._incident = self._pending = incident
+            self._async_start_writer()
+
+    @callback
+    def _async_start_writer(self) -> None:
+        if (
+            self._pending is not None
+            and self._hass.state is not CoreState.stopping
+            and (self._writer is None or self._writer.done())
+        ):
+            self._writer = self._hass.async_create_task(self._async_write(), f"save {self._store.key}")
+
+    async def _async_write(self) -> None:
+        # Store defers writes during STOP. Keep ownership of pending data until
+        # FINAL_WRITE so removal only ever needs to drain this one writer.
+        while self._pending is not None and self._hass.state is not CoreState.stopping:
+            data, self._pending = self._pending, None
+            await self._store.async_save(data)
+
+    async def _async_flush(self) -> None:
+        self._async_start_writer()
+        if self._writer is not None:
+            await asyncio.shield(self._writer)
+
+    async def _async_final_write(self, _event: Event) -> None:
+        self._unsubscribe_final_write = None
+        await self.async_detach()
