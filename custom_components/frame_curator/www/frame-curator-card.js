@@ -218,6 +218,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastRule = null;
     this._ruleEchoes = [];
     this._appliedRuleOverride = null;
+    this._ruleAwaitingIndex = null;
     this._watched = {};       // watched entity key -> last state signature
     this._settingsSig = null; // ⚙ panel state signature at the last render
     this._settingsStale = false; // a re-render waits for the edited control
@@ -273,6 +274,7 @@ class FrameCuratorCard extends HTMLElement {
     this._settingsSig = null;
     this._settingsStale = false;
     this._savedBusy = false;
+    this._savedLoad = null;
     this._savedFocus = false;
     this._items = null;
     this._loadedDraftItems = null;
@@ -288,6 +290,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastRule = null;
     this._ruleEchoes = [];
     this._appliedRuleOverride = null;
+    this._ruleAwaitingIndex = null;
     this._watched = {};
   }
 
@@ -387,6 +390,7 @@ class FrameCuratorCard extends HTMLElement {
     // An external edit supersedes the applied rule, but outstanding echoes
     // from earlier writes can still arrive after this event.
     this._appliedRuleOverride = null;
+    this._ruleAwaitingIndex = null;
     if ((this._ruleEchoes.length || pending) && this._appliedRule() === rule) {
       this._appliedRuleOverride = { rule };
     }
@@ -408,6 +412,7 @@ class FrameCuratorCard extends HTMLElement {
   // Read again if a rule update arrived during the read. The confirmed rule
   // is independent of the entity's delivery order and of the draft.
   async _refreshRuleWrite(request) {
+    this._ruleAwaitingIndex = null;
     let ruleUpdates;
     do {
       ruleUpdates = request.ruleUpdates;
@@ -422,7 +427,13 @@ class FrameCuratorCard extends HTMLElement {
       this._ruleEchoes.push({ rule, until: Date.now() + RULE_ECHO_MS });
     }
 
-    if (!this._frame || this._error || this._index?.frame?.rule !== rule) return;
+    if (!this._frame || this._error) {
+      // The service succeeded, but the next successful index read must
+      // confirm it. An echo alone does not establish the applied rule.
+      this._ruleAwaitingIndex = { rule };
+      return;
+    }
+    if (this._index?.frame?.rule !== rule) return;
     const confirmed = { rule, indexConfirmed: true };
     this._appliedRuleOverride = confirmed;
     return confirmed;
@@ -728,10 +739,11 @@ class FrameCuratorCard extends HTMLElement {
       await this._resolveEntities();
       if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
+      const awaitingBeforeFetch = this._ruleAwaitingIndex;
       const data = await this._fetchIndex();
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
-      this._setIndex(data, appliedBeforeFetch);
+      this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
@@ -879,11 +891,15 @@ class FrameCuratorCard extends HTMLElement {
     return data;
   }
 
-  _setIndex(data, appliedBeforeFetch) {
+  _setIndex(data, appliedBeforeFetch, awaitingBeforeFetch) {
     this._index = this._prepare(data);
     this._draftFollowsIndex();
-    const applied = this._appliedRuleOverride;
     const rule = this._index.frame.rule;
+    if (awaitingBeforeFetch && awaitingBeforeFetch === this._ruleAwaitingIndex) {
+      this._ruleAwaitingIndex = null;
+      if (awaitingBeforeFetch.rule === rule) this._appliedRuleOverride = { rule, indexConfirmed: true };
+    }
+    const applied = this._appliedRuleOverride;
     if (applied && applied === appliedBeforeFetch && applied.rule !== rule) {
       if (!this._applying && applied.ignoredEcho === rule && this._lastRule === rule) {
         this._appliedRuleOverride = null;
@@ -1824,7 +1840,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // Fetch the list (each time the builder opens: another frame may have
-  // changed it). One request at a time.
+  // changed it). Reuse only a request for the current frame scope.
   _loadSaved() {
     if (!this._hass || this._savedLoad) return this._savedLoad;
     const scope = this._frameScope;
@@ -1834,13 +1850,13 @@ class FrameCuratorCard extends HTMLElement {
         const list = await this._savedWs("list");
         // A message already shown (the not_found that asked for this
         // reload) stays.
-        this._takeSaved(seq, Array.isArray(list) ? list : []);
+        if (scope === this._frameScope) this._takeSaved(seq, Array.isArray(list) ? list : []);
       } catch (err) {
         if (scope === this._frameScope) this._savedError = this._savedErrorText(err);
       } finally {
-        this._savedLoad = null;
+        if (scope === this._frameScope) this._savedLoad = null;
       }
-      if (this._builder) this._paintSavedPanel();
+      if (scope === this._frameScope && this._builder) this._paintSavedPanel();
     })();
     return this._savedLoad;
   }

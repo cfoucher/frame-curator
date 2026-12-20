@@ -537,38 +537,62 @@ test("a late favorite rollback cannot change the replacement entry's favorites",
   assert.equal(c._status, "");
 });
 
-test("a successful Apply can still echo after the same entry recovers from not_found", async () => {
-  const ruleId = "text.living_room_frame_rotation_rule";
-  const items = [{ id: "b.jpg", pid: "bbbbbbbb", tags: ["winter", "collection-name"] }];
-  const hass = hassFor({ items, service: () => ({ response: { count: 1 } }) });
-  hass.states[ruleId] = { state: "winter", attributes: { full_rule: "winter" } };
-  const { made: [c] } = await cards(hass, [{}]);
-  button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+for (const [name, discard] of [
+  ["a successful Apply can still echo after the same entry recovers from not_found", false],
+  ["Discard restores the recovered Apply before its entity echo", true],
+]) {
+  test(name, async () => {
+    const ruleId = "text.living_room_frame_rotation_rule";
+    const items = [{ id: "b.jpg", pid: "bbbbbbbb", tags: ["winter", "collection-name"] }];
+    const hass = hassFor({ items, service: () => ({ response: { count: 1 } }) });
+    hass.states[ruleId] = { state: "winter", attributes: { full_rule: "winter" } };
+    const { made: [c] } = await cards(hass, [{}]);
+    button(c, "tag", { tag: "collection-name" });
+    button(c, "gallery-add");
 
-  let unavailable = true;
-  const callWS = hass.callWS;
-  hass.callWS = async (msg) => {
-    if (msg.type !== "frame_curator/index") return callWS(msg);
-    if (unavailable) throw { code: "not_found", message: "No loaded frame with that entry_id" };
-    return makeIndex(FRAME_A.entry_id, { items, frame: { rule: "winter, collection-name" } });
-  };
-  button(c, "apply");
-  await flush();
-  assert.equal(c._frame, null);
+    let unavailable = true;
+    const callWS = hass.callWS;
+    hass.callWS = async (msg) => {
+      if (msg.type !== "frame_curator/index") return callWS(msg);
+      if (unavailable) throw { code: "not_found", message: "No loaded frame with that entry_id" };
+      return makeIndex(FRAME_A.entry_id, { items, frame: { rule: "winter, collection-name" } });
+    };
+    const addException = () => {
+      tile(c, "b.jpg");
+      button(c, "pic-exclude");
+      button(c, "nav-back");
+    };
 
-  unavailable = false;
-  await c._load();
-  tile(c, "b.jpg");
-  button(c, "pic-exclude");
-  button(c, "nav-back");
-  assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb");
+    const failedRead = discard ? delayNextWS(hass, "frame_curator/index") : null;
+    button(c, "apply");
+    if (failedRead) {
+      await failedRead.requested;
+      addException();
+      failedRead.release();
+    }
+    await flush();
+    assert.equal(c._frame, null);
 
-  hass.states[ruleId] = { state: "winter, collection-name", attributes: { full_rule: "winter, collection-name" } };
-  c.hass = hass;
-  await c._load();
-  assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb");
-});
+    unavailable = false;
+    await c._load();
+    if (!discard) addException();
+    assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb",
+      "the recovered index leaves the newer draft alone");
+
+    if (discard) {
+      assert.equal(c._index.frame.rule, "winter, collection-name");
+      assert.equal(hass.states[ruleId].state, "winter");
+      button(c, "discard-draft");
+      assert.equal(c._draftText(), "winter, collection-name");
+      assert.equal(hass.calls.services.length, 1, "Discard does not write");
+    } else {
+      hass.states[ruleId] = { state: "winter, collection-name", attributes: { full_rule: "winter, collection-name" } };
+      c.hass = hass;
+      await c._load();
+      assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb");
+    }
+  });
+}
 
 for (const [outcome, response, feedback] of [
   ["success", { count: 2 }, "Applied: 2 artworks in the rotation"],

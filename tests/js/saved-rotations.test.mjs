@@ -951,6 +951,47 @@ test("a list that cannot be loaded says why", async () => {
   assert.match(section(c), /The Art Library is not ready yet/);
 });
 
+for (const outcome of ["rejects", "returns an old list"]) {
+  test(`the replacement entry loads Saved when the first request ${outcome}`, async () => {
+    const oldList = Promise.withResolvers();
+    const currentList = Promise.withResolvers();
+    const frames = [FRAME_A];
+    const indexes = { entryA: makeIndex("entryA"), entryA2: makeIndex("entryA2") };
+    const hass = makeHass({ frames, indexes });
+    const callWS = hass.callWS;
+    let lists = 0;
+    hass.callWS = (msg) => {
+      if (msg.type !== `${DOMAIN}/saved_rotations/list`) return callWS(msg);
+      lists += 1;
+      return lists === 1 ? oldList.promise : currentList.promise;
+    };
+    const { card: c } = await mountCard(hass, { frame: FRAME_A.media_player });
+    act(c, "builder");
+    act(c, "manager-panel", { pane: "saved" });
+    assert.equal(lists, 1);
+    assert.match(section(c), /Loading…/);
+
+    delete indexes.entryA;
+    frames[0] = { ...FRAME_A, entry_id: "entryA2" };
+    await c._load();
+    await c._load();
+    assert.equal(c._index.frame.entry_id, "entryA2");
+    act(c, "builder");
+    act(c, "manager-panel", { pane: "saved" });
+    if (outcome === "rejects") oldList.reject(new Error("Old request failed"));
+    else oldList.resolve([{ id: "old", name: "Old list", rule: "sea" }]);
+    await flush();
+
+    assert.equal(lists, 2, "the replacement issues its own request");
+    assert.match(section(c), /Loading…/);
+    assert.doesNotMatch(section(c), /Old request failed|Old list/);
+    currentList.resolve([{ id: "current", name: "Current list", rule: "winter" }]);
+    await flush();
+    assert.match(section(c), /data-name="Current list"/);
+    assert.doesNotMatch(section(c), /Loading…|Old request failed|Old list/);
+  });
+}
+
 // A shadow root whose dialog OK button can take the focus.
 function focusableOk(c) {
   const focused = [];
