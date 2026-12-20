@@ -161,12 +161,7 @@ async def test_batch_lookup_discards_all_results_on_incomplete_scan(hass, primar
     if incomplete == "nameless":
         with sqlite_connection(state.db_path) as conn:
             conn.execute("UPDATE local_art SET name=NULL WHERE name='other.jpg'")
-    elif incomplete == "executor":
-        def _fail(*_args):
-            raise RuntimeError("executor unavailable")
-
-        monkeypatch.setattr(hass, "async_add_executor_job", _fail)
-    elif incomplete != "missing":
+    elif incomplete not in {"missing", "executor"}:
         one_row = max(len(str(path).encode()) + len(path.name) + len("First") * 2 for path in (first_path, other_path))
         bound, limit = {
             "rows": ("_MAX_ROWS", 1),
@@ -176,8 +171,14 @@ async def test_batch_lookup_discards_all_results_on_incomplete_scan(hass, primar
         }[incomplete]
         monkeypatch.setattr(verified_artwork, bound, limit, raising=False)
 
+    identities = (_identity(CONTENTS), _identity(other))
     async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
-        assert await guard.async_lookup_many((_identity(CONTENTS), _identity(other))) is None
+        if incomplete == "executor":
+            # Allow the real HA fixture to flush storage after the probe.
+            with patch.object(hass, "async_add_executor_job", side_effect=RuntimeError("executor unavailable")):
+                assert await guard.async_lookup_many(identities) is None
+            return
+        assert await guard.async_lookup_many(identities) is None
         if incomplete == "evidence":
             assert (await guard.async_find_content(*_identity(CONTENTS))).status == "unique"
             assert (await guard.async_find_content(*_identity(other))).status == "unique"
