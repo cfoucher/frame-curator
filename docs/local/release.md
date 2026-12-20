@@ -5,9 +5,11 @@ Remotes: `origin` is `cfoucher/frame-curator`. `upstream` is
 read-only remote: fetch it to cherry-pick individual fixes when they are useful.
 There is no rebase routine, and nothing is pushed to `upstream`.
 
-Branch model: `main` is the default branch and carries all work. Releases are
-tagged from `main`. The `manifest.json` version must match the tag exactly
-(tag `vX.Y.Z` for version `X.Y.Z`).
+Branch model: `main` is the default branch and carries all work. Submit the
+release commit (`manifest.json` version and `CHANGELOG.md`) through a pull
+request. Tag its merge commit after the pull request lands. The ruleset covers
+branches only. The `manifest.json` version must match the tag exactly (tag
+`vX.Y.Z` for version `X.Y.Z`).
 
 Version scheme: semantic versioning from `2.0.0` onwards (`MAJOR.MINOR.PATCH`).
 The four-part upstream-derived numbers (`1.11.7.2` and earlier) ended with 1.x.
@@ -351,21 +353,22 @@ After installing, verify:
 
 ## Steps
 
-1. Bump `version` in
+1. Create a release branch from `main`. Bump `version` in
    `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
    and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
    with the same summary the GitHub release will carry.
 2. Commit the bump:
    `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
    `git commit -m "chore(release): X.Y.Z"`
-3. Tag the release commit:
-   `git tag -a vX.Y.Z -m "X.Y.Z"`
-4. Push the branch and the tag (a branch push does not push tags):
-   `git push origin main`
+3. Push the release branch and open a pull request to `main`. Merge the pull
+   request when it has the required approval and checks.
+4. Fetch `main`, then tag and push the pull request's merge commit:
+   `git fetch origin main`
+   `git tag -a vX.Y.Z <merge-commit-sha> -m "X.Y.Z"`
    `git push origin vX.Y.Z`
-5. Wait for CI on the tagged commit
-   (`gh run list --repo cfoucher/frame-curator --limit 2`; the run titled
-   `chore(release): X.Y.Z` must be green), then publish the GitHub release:
+5. Check that the `Tests` and `Validate` workflows pass on the tagged commit
+   (`gh run list --repo cfoucher/frame-curator --branch main --commit <merge-commit-sha>`).
+   Then publish the GitHub release:
    `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
    Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
    double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes

@@ -1,3 +1,5 @@
+# Major and SHA-only updates arrive as separate pull requests.
+# The Auto-merge workflow merges minor, patch and SHA-only updates. Major updates wait.
 version: 2
 
 updates:
@@ -9,3 +11,4 @@ updates:
       github-actions:
         patterns:
           - "*"
+        update-types: [minor, patch]

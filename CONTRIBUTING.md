@@ -48,6 +48,15 @@ simulate external services and block external DNS and socket connections.
 If HA tries to install a missing integration dependency during a test, the
 fixture fails and names the requirement to add to the lock.
 
+### Pull requests and auto-merge
+
+`main` accepts changes only through a pull request that is up to date with
+`main`. Each pull request needs one approval (normally from Pullfrog) and six
+passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,
+`Pytest (latest stable HA)`, `hassfest`, and `HACS`. The Auto-merge workflow
+uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and SHA-only
+GitHub Actions updates. Major updates wait for a manual merge.
+
 ### Coverage gate
 
 The initial measured floor is **68%** and must not be lowered to make a change

@@ -1,0 +1,136 @@
+# Enable or withdraw auto-merge for Dependabot's Actions updates and keep branches up to date.
+# Run on a schedule from main so the App key never reaches a pull_request run.
+# A pull_request run would execute the PR's own workflow code.
+# The main ruleset requires an approval (normally from Pullfrog) and passing checks.
+name: Auto-merge
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  follow-up:
+    name: Scheduled follow-up
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: dependabot-follow-up
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.CFOUCHER_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CFOUCHER_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Turn auto-merge on or off for Dependabot's Actions updates
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          eligible_heads="$RUNNER_TEMP/dependabot-eligible-heads"
+          : > "$eligible_heads"
+          prs=$(gh pr list --author app/dependabot --state open --base main \
+            --json number,headRefName,headRefOid,isDraft,autoMergeRequest)
+          rows=$(jq -r --arg app "$APP_SLUG" '
+            .[]
+            | select((.headRefName | startswith("dependabot/github_actions/")) and (.isDraft | not))
+            | [.number, .headRefName, .headRefOid, (.autoMergeRequest != null),
+                (.autoMergeRequest.enabledBy.login | IN($app, "\($app)[bot]", "app/\($app)")),
+                (.autoMergeRequest.enabledAt // "")]
+            | @tsv
+          ' <<< "$prs")
+
+          while IFS=$'\t' read -r n ref head auto_merge enabled_by_app enabled_at; do
+            [[ -n "$n" ]] || continue
+            if ! gh api "repos/$GH_REPO/pulls/$n/commits?per_page=100" > "$RUNNER_TEMP/commits.json"; then
+              echo "::warning::Could not read commits for PR #$n"
+              continue
+            fi
+
+            status=0
+            reason=$(python3 tools/dependabot_automerge.py "$ref" "$RUNNER_TEMP/commits.json") || status=$?
+            if [[ "$status" == 0 ]]; then
+              if ! jq -e --arg head "$head" 'last.sha == $head' "$RUNNER_TEMP/commits.json" > /dev/null; then
+                echo "::warning::Commit history does not match the listed head of PR #$n"
+                continue
+              fi
+              printf '%s %s\n' "$n" "$head" >> "$eligible_heads"
+              [[ "$auto_merge" == false ]] || continue
+              if gh pr merge --auto --merge --match-head-commit "$head" "$n"; then
+                printf '#%s: auto-merge on (%s)\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::Could not enable auto-merge for PR #$n"
+              fi
+              continue
+            fi
+
+            if [[ "$status" != 1 ]]; then
+              echo "::warning::Classifier failed for PR #$n with exit status $status"
+              reason="classifier error (exit status $status)"
+            fi
+
+            if [[ "$enabled_by_app" == true ]]; then
+              # Recheck just before withdrawal. GitHub has no atomic owner or head guard for this operation.
+              if ! current=$(gh pr view "$n" --json headRefOid,autoMergeRequest); then
+                echo "::warning::Could not recheck auto-merge for PR #$n. Skipped withdrawal."
+                continue
+              fi
+              if [[ -z "$enabled_at" ]] || ! jq -e \
+                --arg app "$APP_SLUG" --arg head "$head" --arg enabled_at "$enabled_at" '
+                  .headRefOid == $head
+                  and .autoMergeRequest.enabledAt == $enabled_at
+                  and (.autoMergeRequest.enabledBy.login | IN($app, "\($app)[bot]", "app/\($app)"))
+                ' <<< "$current" > /dev/null; then
+                printf '#%s: skipped withdrawal (auto-merge request or head changed)\n' "$n" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              if gh pr merge --disable-auto "$n"; then
+                printf '#%s: auto-merge withdrawn (%s)\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::Could not withdraw auto-merge for PR #$n"
+              fi
+            else
+              printf '#%s waits for you: %s\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done <<< "$rows"
+      - name: Bring auto-merging Dependabot pull requests up to date
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          eligible_heads="$RUNNER_TEMP/dependabot-eligible-heads"
+          prs=$(gh pr list --author app/dependabot --state open --base main \
+            --json number,headRefOid,autoMergeRequest,mergeStateStatus)
+          rows=$(jq -r --arg app "$APP_SLUG" '
+            .[]
+            | select(.autoMergeRequest != null and .mergeStateStatus == "BEHIND")
+            | .autoMergeRequest.enabledBy.login as $login
+            | select($login != null)
+            | [.number, .headRefOid, ($login | IN($app, "\($app)[bot]", "app/\($app)"))]
+            | @tsv
+          ' <<< "$prs")
+
+          while IFS=$'\t' read -r n head enabled_by_app; do
+            [[ -n "$n" ]] || continue
+            # Only advance an App-owned request if this exact head passed classification in this run.
+            if [[ "$enabled_by_app" == true ]] && ! grep -Fxq -- "$n $head" "$eligible_heads"; then
+              continue
+            fi
+            if gh api -X PUT "repos/$GH_REPO/pulls/$n/update-branch" -f expected_head_sha="$head"; then
+              printf '#%s: branch update requested\n' "$n" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not update the branch for PR #$n. Use Update branch on the pull request."
+            fi
+          done <<< "$rows"
