@@ -422,6 +422,123 @@ async def test_prepared_requires_a_lease_authority_to_opt_in(hass, primary):
     assert cap.enable_prepared_artwork(_TestAuthority()) is not None
 
 
+@pytest.mark.parametrize("operation", ["slice", "lookup"])
+async def test_prepared_admission_does_not_wait_for_curator_handoff(hass, primary, operation):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    query = (_identity(CONTENTS),)
+    assert await prepared.async_prepare_slice(1, sizes) == "ready"
+    lock = curator_lock(hass)
+    queued = asyncio.Event()
+    acquired = asyncio.Event()
+
+    async def writer():
+        queued.set()
+        async with lock:
+            assert not authority.reading
+            acquired.set()
+
+    async with lock:
+        job = asyncio.create_task(writer())
+        await queued.wait()
+    try:
+        assert not lock.locked()
+        assert not acquired.is_set()
+        if operation == "slice":
+            assert await prepared.async_prepare_slice(2, sizes) == "busy"
+        else:
+            assert await _prepared_lookup(prepared, query) is None
+        assert not acquired.is_set()
+        assert not authority.reading
+    finally:
+        await job
+    assert acquired.is_set()
+    if operation == "slice":
+        assert await prepared.async_prepare_slice(2, sizes) == "ready"
+    else:
+        assert (await _prepared_lookup(prepared, query))[query[0]].status == "unique"
+
+
+@pytest.mark.parametrize("invalid_sizes", [(), (len(CONTENTS), len(CONTENTS)), (False,), [len(CONTENTS)], (1,)])
+async def test_prepared_invalid_retry_consumes_admitted_demand(hass, primary, monkeypatch, invalid_sizes):
+    entry, state = primary
+    prepared = _cap(hass, entry).enable_prepared_artwork(_TestAuthority())
+    _add_row(state)
+    _add_row(state, "other.jpg", contents=b"x" * len(CONTENTS))
+    monkeypatch.setattr(verified_artwork, "_MAX_HASH_BYTES", len(CONTENTS))
+    sizes = (len(CONTENTS),)
+
+    assert await prepared.async_prepare_slice(1, sizes) == "pending"
+    assert await prepared.async_prepare_slice(1, invalid_sizes) == "unknown"
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+
+
+async def test_prepared_invalid_concurrent_retry_prevents_publication(hass, primary, monkeypatch):
+    entry, state = primary
+    prepared = _cap(hass, entry).enable_prepared_artwork(_TestAuthority())
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    started = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    original = verified_artwork._Inventory.digest
+
+    def _pause(inventory, name, version):
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        return original(inventory, name, version)
+
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _pause)
+    job = asyncio.create_task(prepared.async_prepare_slice(1, sizes))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        assert await prepared.async_prepare_slice(1, ()) == "unknown"
+        assert await prepared.async_prepare_slice(2, sizes) == "busy"
+    finally:
+        release.set()
+        await job
+    assert job.result() == "unknown"
+    assert await prepared.async_prepare_slice(1, sizes) == "unknown"
+    assert await _prepared_lookup(prepared, (_identity(CONTENTS),)) is None
+    assert await prepared.async_prepare_slice(2, sizes) == "ready"
+
+
+@pytest.mark.parametrize("operation", ["slice", "lookup"])
+async def test_prepared_worker_deadline_does_not_revoke_generation(hass, primary, monkeypatch, operation):
+    from custom_components.frame_curator import prepared_artwork
+
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    sizes = (len(CONTENTS),)
+    query = (_identity(CONTENTS),)
+    clock = [1.0]
+    monkeypatch.setattr(prepared_artwork, "monotonic", lambda: clock[0])
+    assert await prepared.async_prepare_slice(1, sizes) == "ready"
+    original = verified_artwork._Inventory.stat
+
+    def _expire(inventory, name):
+        clock[0] = 32.0
+        return original(inventory, name)
+
+    with monkeypatch.context() as patch_clock:
+        patch_clock.setattr(verified_artwork._Inventory, "stat", _expire)
+        if operation == "slice":
+            assert await prepared.async_prepare_slice(2, sizes) == "unknown"
+        else:
+            assert await _prepared_lookup(prepared, query) is None
+    if operation == "slice":
+        assert await prepared.async_prepare_slice(2, sizes) == "unknown"
+    assert (await _prepared_lookup(prepared, query))[query[0]].status == "unique"
+    assert await prepared.async_prepare_slice(3, sizes) == "ready"
+    assert authority.visible_generation == 1
+
+
 async def test_prepared_rechecks_lease_with_both_guards_before_submission(hass, primary, monkeypatch):
     entry, state = primary
     authority = _TestAuthority()

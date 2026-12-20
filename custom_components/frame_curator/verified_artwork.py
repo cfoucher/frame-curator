@@ -182,17 +182,34 @@ class VerifiedArtwork:
         file writers for the entire scope before opting in to file evidence or
         writes. This capability cannot certify an external publisher or mount.
         """
-        task = asyncio.current_task()
-        if task is self._owner:
+        if asyncio.current_task() is self._owner:
             raise RuntimeError("Do not nest the Library guard")
         async with curator_lock(self._hass):
-            scope = GuardedArtwork(self, external_writers_excluded is True)
-            self._owner = task
-            try:
+            with self._guarded(external_writers_excluded is True) as scope:
                 yield scope
-            finally:
-                scope._closed = True
-                self._owner = None
+
+    @asynccontextmanager
+    async def _async_try_guard(self):
+        """Try the same curator guard after the caller acquires its external lease."""
+        lock = curator_lock(self._hass)
+        if not await lock.try_acquire():
+            yield None
+            return
+        try:
+            with self._guarded(True) as scope:
+                yield scope
+        finally:
+            lock.release()
+
+    @contextmanager
+    def _guarded(self, external_writers_excluded: bool) -> Iterator[GuardedArtwork]:
+        scope = GuardedArtwork(self, external_writers_excluded)
+        self._owner = asyncio.current_task()
+        try:
+            yield scope
+        finally:
+            scope._closed = True
+            self._owner = None
 
 
 class GuardedArtwork:

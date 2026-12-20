@@ -11,10 +11,34 @@ _LOGGER = logging.getLogger(__name__)
 _CURATOR_LOCKS = WeakKeyDictionary()
 
 
-def curator_lock(hass) -> asyncio.Lock:
+class _CuratorLock(asyncio.Lock):
+    """Track pending acquisitions through the handoff between tasks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._acquiring = 0
+
+    async def acquire(self) -> bool:
+        self._acquiring += 1
+        try:
+            return await super().acquire()
+        finally:
+            self._acquiring -= 1
+
+    def available(self) -> bool:
+        return not self.locked() and self._acquiring == 0
+
+    async def try_acquire(self) -> bool:
+        """Acquire without suspension, or leave the lock to a queued waiter."""
+        if not self.available():
+            return False
+        return await super().acquire()
+
+
+def curator_lock(hass) -> _CuratorLock:
     """Return the one curator-operation lock owned by this HA instance."""
     if (lock := _CURATOR_LOCKS.get(hass)) is None:
-        lock = _CURATOR_LOCKS[hass] = asyncio.Lock()
+        lock = _CURATOR_LOCKS[hass] = _CuratorLock()
     return lock
 
 

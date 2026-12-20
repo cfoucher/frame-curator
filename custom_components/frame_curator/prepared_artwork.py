@@ -28,6 +28,10 @@ _DIGEST_SLOT = 33  # A presence byte and the raw SHA-256 digest.
 type PreparationStatus = Literal["pending", "ready", "busy", "unknown"]
 
 
+class _DeadlineExpired(Exception):
+    """The work window expired without a loss of inventory or lease trust."""
+
+
 class PreparedArtworkAuthority(Protocol):
     """Authority for the exact Primary and every writer, including the curator.
 
@@ -154,33 +158,40 @@ class PreparedArtwork:
         new ID only for a new demand. Retry ``pending`` or ``busy`` with backoff.
         ``unknown`` ends an admitted demand. Nothing schedules work internally.
         """
+        if type(demand) is not int or not 0 < demand <= _MAX_COUNTER or demand < self._demand:
+            return "unknown"
+        requested_sizes = (
+            frozenset(sizes)
+            if type(sizes) is tuple and 1 <= len(sizes) <= va._MAX_LOOKUP_IDENTITIES and all(map(va._valid_size, sizes))
+            else frozenset()
+        )
+        retry = demand == self._demand
         if (
-            type(demand) is not int or not 0 < demand <= _MAX_COUNTER or demand < self._demand
-            or type(sizes) is not tuple or not 1 <= len(sizes) <= va._MAX_LOOKUP_IDENTITIES
-            or not all(va._valid_size(size) for size in sizes) or len(set(sizes)) != len(sizes)
+            not requested_sizes or len(requested_sizes) != len(sizes)
+            or (retry and self._stage is not None and self._stage.sizes != requested_sizes)
         ):
+            if retry:
+                self._stage = None
             return "unknown"
         if self._running:
             return "busy"
         if self._stage is not None and monotonic() >= self._stage.deadline:
             self._stage = None
-        if demand > self._demand:
+        if not retry:
             if self._stage is not None:
                 return "busy"
             self._demand = demand
             self._stage = _Stage(
-                frozenset(sizes), monotonic() + _PREPARE_SECONDS, bytearray(_DIGEST_SLOT * va._MAX_ROWS),
+                requested_sizes, monotonic() + _PREPARE_SECONDS, bytearray(_DIGEST_SLOT * va._MAX_ROWS),
             )
         stage = self._stage
         if stage is None:
             return "unknown"
-        if stage.sizes != frozenset(sizes):
-            self._stage = None
-            return "unknown"
         if (task := asyncio.current_task()) is not None and task.cancelling():
             self._stage = None
             raise asyncio.CancelledError
-        if curator_lock(self._cap._hass).locked():
+        # Avoid consulting the external authority when a curator writer is ahead.
+        if not curator_lock(self._cap._hass).available():
             return "busy"
 
         self._running = True
@@ -189,14 +200,18 @@ class PreparedArtwork:
                 if admission is None or self._stage is not stage:
                     return "unknown"
                 lease, generation = admission
-                stage.generation = generation
-                async with self._cap.async_guard(external_writers_excluded=True) as guard:
+                async with self._cap._async_try_guard() as guard:
+                    if guard is None:
+                        return "busy"
                     if not self._same_generation(lease, generation):
                         return "unknown"
+                    stage.generation = generation
                     stage.slices += 1  # Charge before submitting, even if the executor never starts.
                     result = await guard._async_read(_prepare_slice, None, stage)
                     if result is None or not self._same_generation(lease, generation):
                         self._invalidate()
+                        return "unknown"
+                    if self._stage is not stage:
                         return "unknown"
                     if monotonic() >= stage.deadline:
                         self._stage = None
@@ -212,6 +227,9 @@ class PreparedArtwork:
             if complete:
                 return "ready"
             return "pending" if self._stage is stage else "unknown"
+        except _DeadlineExpired:
+            self._stage = None
+            return "unknown"
         except asyncio.CancelledError:
             # The guard waits for the executor to stop before the lease releases.
             self._stage = None
@@ -231,15 +249,16 @@ class PreparedArtwork:
         reads neither wait for warmup nor fall back to live artwork hashing.
         """
         deadline = monotonic() + _READ_SECONDS
-        if not curator_lock(self._cap._hass).locked():
+        if curator_lock(self._cap._hass).available():
             async with AsyncExitStack() as stack:
                 admission = stack.enter_context(self._lease())
                 if admission is not None and self._view is not None:
-                    guard = await stack.enter_async_context(self._cap.async_guard(external_writers_excluded=True))
-                    scope = GuardedPreparedArtwork(self, guard, *admission, deadline)
-                    if scope.still_trusted():
-                        yield scope
-                        return
+                    guard = await stack.enter_async_context(self._cap._async_try_guard())
+                    if guard is not None:
+                        scope = GuardedPreparedArtwork(self, guard, *admission, deadline)
+                        if scope.still_trusted():
+                            yield scope
+                            return
         yield None
 
 
@@ -279,6 +298,9 @@ class GuardedPreparedArtwork:
             return {}
         try:
             result = await self._guard._async_read(_find_prepared, None, self._deadline, view, identities)
+        except _DeadlineExpired:
+            prepared._same_generation(self._lease, self._generation)
+            return None
         except Exception:
             result = None
         if result is None:
@@ -325,7 +347,7 @@ def _prepared_inputs(
 ) -> Iterator[tuple[sqlite3.Connection, va._Inventory, str, _PreparedRows]]:
     def _check_deadline() -> None:
         if monotonic() >= deadline:
-            raise va._Incomplete("Prepared artwork work exceeded its time bound")
+            raise _DeadlineExpired
 
     _check_deadline()
     path = Path(cap._primary.db_path)
