@@ -203,6 +203,7 @@ class FrameCuratorCard extends HTMLElement {
     this._scrollView = null;
     this._visible = 60;
     this._loadedAt = 0;
+    this._indexReads = 0;
     this._applying = false;
     this._applyError = "";
     this._applyOk = "";
@@ -700,9 +701,6 @@ class FrameCuratorCard extends HTMLElement {
     try {
       do {
         this._loadAgain = false;
-        // Consume a ready library refresh only when its load starts. Detach
-        // can skip a queued pass, so keep its reason until the next pass runs.
-        if (this._refreshKind === "library_sync" && this._refreshTimer === null) this._refreshKind = null;
         await this._loadOnce();
       } while (this._loadAgain && !this._detached);
     } finally {
@@ -740,7 +738,11 @@ class FrameCuratorCard extends HTMLElement {
       if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
       const awaitingBeforeFetch = this._ruleAwaitingIndex;
-      const data = await this._fetchIndex();
+      // A ready library refresh can join an index read that has not started.
+      if (this._refreshKind === "library_sync" && this._refreshTimer === null && !this._detached) {
+        this._refreshKind = null;
+      }
+      const data = await this._fetchIndex(frame.entry_id);
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
       this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
@@ -862,15 +864,17 @@ class FrameCuratorCard extends HTMLElement {
     this._watchFreshness(this._hass);
   }
 
-  async _fetchIndex() {
+  async _fetchIndex(entryId) {
+    this._indexReads += 1;
     const data = await this._withTimeout(
-      this._hass.callWS({ type: `${DOMAIN}/index`, entry_id: this._frame.entry_id }),
+      this._hass.callWS({ type: `${DOMAIN}/index`, entry_id: entryId }),
       20000,
       "index timeout",
     );
     if (!data || !Array.isArray(data.items)) {
       throw new Error("index payload has no items");
     }
+    if (data.frame?.entry_id !== entryId) throw new Error("index payload does not match the requested frame");
     return data;
   }
 
@@ -4153,23 +4157,28 @@ class FrameCuratorCard extends HTMLElement {
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
     const entryId = this._frame?.entry_id;
-    let needIndex = !this._index;
-    // A library sync can add or remove tags. Let playlist updates keep their
-    // debounce, so frequent cache counts cannot prolong the gallery open.
-    while (needIndex || (gallery && (this._loading || this._refreshKind === "library_sync"))) {
-      const queuedLibraryRefresh = gallery && this._refreshKind === "library_sync";
-      if (queuedLibraryRefresh) this._cancelScheduledRefresh({ keepKind: true });
-      try {
-        await (this._loading && !queuedLibraryRefresh ? this._loadPromise : this._load());
-      } catch (err) {
-        /* reported by the card */
-      }
-      if (request !== this._lastOpenAction || this._detached || !this._canOpenFromAction()
-          || (entryId && entryId !== this._frame?.entry_id)
-          || (this._index && frame && frame !== this._frameEntity())) return;
-      needIndex = false;
+    const readsAtTap = this._indexReads;
+    if (gallery || !this._index) {
+      do {
+        const libraryRefresh = this._refreshKind === "library_sync";
+        if (gallery && (!this._loading || libraryRefresh)) {
+          this._cancelScheduledRefresh({ keepKind: libraryRefresh });
+        }
+        try {
+          await (this._loading ? this._loadPromise : this._load());
+        } catch (err) {
+          /* reported by the card */
+        }
+        if (request !== this._lastOpenAction || this._detached || !this._canOpenFromAction()
+            || (entryId && entryId !== this._frame?.entry_id)
+            || (this._index && frame && frame !== this._frameEntity())) return;
+        // Only a read sent after the tap can confirm the tag's current items.
+        // Share existing work if it already sent such a read. A library sync
+        // during a read needs another pass, but playlist ticks keep their debounce.
+      } while (gallery && !this._error && (this._loading || this._refreshKind === "library_sync"
+        || (this._frame && this._indexReads === readsAtTap)));
     }
-    if (!this._index) {
+    if (!this._index || (gallery && this._error)) {
       this._toast("The Art Library is not loaded yet");
       return;
     }

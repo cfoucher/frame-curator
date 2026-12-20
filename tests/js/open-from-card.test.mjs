@@ -228,6 +228,124 @@ test("gallery opens the native tag grid with fresh history and leaves the draft 
   assert.equal(c._nav.cur, null);
 });
 
+for (const [change, matches] of [
+  ["a removed match", ["a.jpg"]],
+  ["an added match", ["a.jpg", "b.jpg", "d.jpg"]],
+]) {
+  test(`a warm external gallery reads the target index for ${change}`, async () => {
+    const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+    const { win, made: [c, other] } = await cards(hass, [
+      { frame: FRAME_A.media_player }, { frame: FRAME_B.media_player },
+    ]);
+    button(c, "tag", { tag: "collection-name" });
+    tile(c, "a.jpg");
+    const previous = c._nav.cur;
+    const before = hass.calls.ws.length;
+    const { release } = delayNextWS(hass, "frame_curator/index");
+    const items = ITEMS.map((item) => ({
+      ...item,
+      tags: [...item.tags.filter((tag) => tag !== "collection-name"),
+        ...(matches.includes(item.id) ? ["collection-name"] : [])],
+    }));
+    win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+    await flush();
+    const duringLoad = c._nav.cur;
+    release(makeIndex("entryA", { items }));
+    await flush();
+
+    assert.equal(duringLoad, previous, "the action waits for the server reply");
+    assert.deepEqual(gridIds(c), matches);
+    assert.equal(other._nav.cur, null);
+    assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+    assert.deepEqual(hass.calls.services, []);
+  });
+}
+
+test("a gallery does not use an index response already on the wire at tap time", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  const before = hass.calls.ws.length;
+  const callWS = hass.callWS;
+  const items = [{ id: "e.jpg", title: "e", tags: ["collection-name"] }];
+  hass.callWS = async (message) => {
+    const result = await callWS(message);
+    return message.type === "frame_curator/index" ? makeIndex("entryA", { items }) : result;
+  };
+  const first = delayNextWS(hass, "frame_curator/index");
+  const refreshing = c._load();
+  await first.requested;
+  win.fire(gallery("collection-name"));
+  first.release(makeIndex("entryA", { items: ITEMS }));
+  await refreshing;
+  await flush();
+
+  assert.deepEqual(gridIds(c), ["e.jpg"]);
+  assert.deepEqual(hass.calls.ws.slice(before), [
+    { type: "frame_curator/index", entry_id: "entryA" },
+    { type: "frame_curator/index", entry_id: "entryA" },
+  ]);
+});
+
+test("rapid external gallery taps share one unsent index read and open only the newest tag", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  const before = hass.calls.ws.length;
+  win.fire(gallery("collection-name"));
+  win.fire(gallery("rotation"));
+  await flush();
+  assert.deepEqual(gridIds(c), ["c.jpg"]);
+  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+});
+
+test("a native tag chip uses the mounted index until manual Refresh", async () => {
+  const hass = hassFor();
+  const { made: [c] } = await cards(hass, [{}]);
+  const before = hass.calls.ws.length;
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    const result = await callWS(message);
+    return message.type === "frame_curator/index"
+      ? makeIndex("entryA", { items: [ITEMS[0]] })
+      : result;
+  };
+
+  button(c, "tag", { tag: "collection-name" });
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  assert.deepEqual(hass.calls.ws.slice(before), []);
+  button(c, "refresh");
+  await flush();
+  assert.deepEqual(gridIds(c), ["a.jpg"]);
+  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+});
+
+for (const failure of ["unavailable", "for the wrong entry"]) {
+  test(`a warm gallery retains native history if the index is ${failure}`, async () => {
+    const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+    const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+    button(c, "tag", { tag: "collection-name" });
+    button(c, "gallery-add");
+    tile(c, "a.jpg");
+    const previous = c._nav.cur;
+    const index = c._index;
+    const callWS = hass.callWS;
+    hass.callWS = async (message) => {
+      if (message.type !== "frame_curator/index") return callWS(message);
+      if (failure === "unavailable") throw new Error("Library unavailable");
+      return makeIndex("entryB", { items: ITEMS });
+    };
+
+    win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+    await flush();
+    assert.equal(c._nav.cur, previous);
+    assert.equal(c._index, index, "do not replace the current index on failure");
+    assert.equal(c._status, "The Art Library is not loaded yet");
+    button(c, "nav-back");
+    assert.equal(c._view, "collection-name");
+    assert.equal(c._draftText(), "winter, collection-name");
+    assert.deepEqual(hass.calls.services, []);
+  });
+}
+
 test("gallery treats ordinary tag names like all, fav and rotation as tags", async () => {
   const { win, made: [c] } = await cards(hassFor(), [{}]);
   for (const [tag, id] of [["all", "a.jpg"], ["fav", "b.jpg"], ["rotation", "c.jpg"]]) {
@@ -1081,16 +1199,15 @@ test("a gallery tap waiting on an index cannot open after its frame disappears",
   assert.equal(c._nav.cur, null);
 });
 
-test("a cold gallery joins an active index load without asking for another fetch", async () => {
+test("a cold gallery joins an active load before it sends the index request", async () => {
   const hass = hassFor();
   const { win, made: [c] } = await cards(hass, [{}]);
   const before = hass.calls.ws.length;
   c._index = null;
   const { requested, release } = delayNextWS(hass, "frame_curator/index");
   const load = c._load();
-  await requested;
-
   win.fire(gallery("collection-name"));
+  await requested;
   release();
   await load;
 
@@ -1124,9 +1241,8 @@ for (const tag of ["collection-name", "new-tag"]) {
     const { win, made: [c] } = await cards(hass, [{}]);
     const { requested, release } = delayNextWS(hass, "frame_curator/index");
     const load = c._load();
-    await requested;
-
     win.fire(gallery(tag));
+    await requested;
     const viewDuringLoad = c._nav.cur;
     const statusDuringLoad = c._status;
     const items = ITEMS.map((item) => ({
@@ -1178,6 +1294,7 @@ for (const [description, move, expected] of nativeMoves) {
     const { win, made: [c] } = await cards(hass, [{}]);
     button(c, "tag", { tag: "collection-name" });
     tile(c, "a.jpg");
+    const before = hass.calls.ws.length;
     const { requested, release } = delayNextWS(hass, "frame_curator/index");
     const load = c._load();
     await requested;
@@ -1191,6 +1308,8 @@ for (const [description, move, expected] of nativeMoves) {
 
     assert.equal(duringLoad, expected, "the native action takes effect before the refresh ends");
     assert.equal(where(), expected, "the late gallery cannot replace the native action");
+    assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }],
+      "the canceled gallery does not start another read");
   });
 }
 
@@ -1274,7 +1393,7 @@ for (const timing of ["debounced", "queued behind an active load"]) {
     await flush();
     assert.deepEqual(gridIds(c), ["e.jpg"]);
     assert.equal(c._status, "");
-    assert.equal(indexCalls(), loading ? 2 : 1, "the library refresh fetches once");
+    assert.equal(indexCalls(), loading ? 3 : 2, "the library refresh and later tap each fetch once");
   });
 }
 
