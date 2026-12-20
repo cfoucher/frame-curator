@@ -993,6 +993,98 @@ async def test_cancelled_add_keeps_guard_and_unload_waits_for_writer(hass, prima
         assert (await guard.async_read_exact(NAME)).status == "unknown"
 
 
+@pytest.mark.parametrize("case", ["promotion", "cancelled-promotion", "noop", "preclaim"])
+async def test_sync_submission_failure_preserves_committed_promotion_export(hass, primary, monkeypatch, case):
+    entry, state = primary
+    specified = "first,sea" if case == "noop" else "first"
+    _add_row(state, tags="first,sea", specified=specified, ai="sea")
+    original_row = _row(state)
+    capability = _cap(hass, entry)
+    lock = curator_lock(hass)
+    claimed = threading.Event()
+    release = threading.Event()
+    submitted = asyncio.Event()
+    error = RuntimeError("executor submission fault")
+    original_add = verified_artwork._add_specified
+    original_submit = hass.async_add_executor_job
+    export_observations = []
+    expected_exports = (
+        [(hass.loop, True, {**original_row, "specified_tags": "first,sea"})]
+        if case in {"promotion", "cancelled-promotion"} else []
+    )
+
+    def paused_add(*args):
+        claimed.set()
+        assert release.wait(5)
+        return original_add(*args)
+
+    def request_export():
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        export_observations.append((loop, lock.locked(), _row(state)))
+
+    async def write():
+        async with capability.async_guard(external_writers_excluded=True) as guard:
+            artwork = (await guard.async_read_exact(NAME)).artwork
+            return await guard.async_add_specified(artwork, ["sea"])
+
+    monkeypatch.setattr(verified_artwork, "_add_specified", paused_add)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        if case == "preclaim":
+            executor.submit(release.wait, 5)
+        queued = None
+
+        def fail_submission(function, *args):
+            nonlocal queued
+            if getattr(function, "__wrapped__", None) is not paused_add:
+                return original_submit(function, *args)
+            queued = executor.submit(function, *args)
+            if case != "preclaim":
+                assert claimed.wait(5)
+            submitted.set()
+            raise error
+
+        monkeypatch.setattr(hass, "async_add_executor_job", fail_submission)
+        with (
+            patch.object(state.exporter, "async_request", side_effect=request_export) as export,
+            patch.object(entry.runtime_data.sync, "request_run") as sync,
+        ):
+            waiting = asyncio.create_task(write())
+            try:
+                await asyncio.wait_for(submitted.wait(), 5)
+                if case != "preclaim":
+                    if case == "cancelled-promotion":
+                        waiting.cancel("first")
+                        await asyncio.sleep(0)
+                        waiting.cancel("second")
+                        await asyncio.sleep(0)
+                    assert lock.locked()
+                    assert not waiting.done()
+                    export.assert_not_called()
+                    release.set()
+                if case == "cancelled-promotion":
+                    with pytest.raises(asyncio.CancelledError, match="second"):
+                        await waiting
+                else:
+                    with pytest.raises(RuntimeError) as caught:
+                        await waiting
+                    assert caught.value is error
+                assert export_observations == expected_exports
+                assert export.call_count == len(expected_exports)
+                sync.assert_not_called()
+            finally:
+                release.set()
+                await asyncio.gather(waiting, return_exceptions=True)
+                if queued is not None:
+                    await asyncio.wrap_future(queued)
+            assert export_observations == expected_exports
+            assert export.call_count == len(expected_exports)
+    assert claimed.is_set() is (case != "preclaim")
+    assert _row(state) == {**original_row, "specified_tags": "first" if case == "preclaim" else "first,sea"}
+
+
 @pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
 @pytest.mark.parametrize("change", ["retire", "replace"])
 async def test_queued_curator_rechecks_original_primary(hass, primary, monkeypatch, action, change):

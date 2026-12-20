@@ -295,17 +295,17 @@ class GuardedArtwork:
         except ValueError:
             return AddResult("conflict")
 
-        # The executor submission happens here, before any later await or
-        # lifecycle transition. The child also owns the export notification.
-        job = submit_library_job(cap._hass, _add_specified, cap, expected, normalized, expected_matches)
-
-        async def _finish() -> AddResult:
-            result, export = await async_wait_for_library_job(job)
+        def _request_export(outcome: tuple[AddResult, bool]) -> None:
+            _, export = outcome
             if export and cap._primary.exporter is not None:
                 cap._primary.exporter.async_request()
-            return result
 
-        result = await async_wait_for_library_job(asyncio.create_task(_finish()))
+        # Keep the export request tied to the actual worker result, even when
+        # reporting a submission error or caller cancellation.
+        job = submit_library_job(
+            cap._hass, _add_specified, cap, expected, normalized, expected_matches, on_result=_request_export,
+        )
+        result, _ = await async_wait_for_library_job(job)
         return result if self._active() else AddResult("unknown")
 
 
