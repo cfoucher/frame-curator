@@ -23,21 +23,28 @@ from pathlib import Path
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.util import dt as dt_util
 
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
-    ROW_FIELDS,
+    EXPORT_ROW_FIELDS,
+    LegacyPlaylistMarker,
     changes_since,
+    ensure_library_schema,
+    has_playlist_marker,
+    is_iso_timestamp,
+    legacy_ai_tagged_at,
     prepare_library_database,
     rotate_epoch,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-EXPORT_FORMAT = 1
+_LEGACY_EXPORT_FORMAT = 1
+EXPORT_FORMAT = 2
 EXPORT_FILE = "library.json"
 EXPORT_KEEP = 30
 EXPORT_DEBOUNCE_S = 30
@@ -54,8 +61,8 @@ EXPORT_STALE_AFTER_S = 24 * 3600
 _DATED = re.compile(r"^library-\d{8}\.json$")
 _SUSPECT = re.compile(r"^library-suspect-\d{14}\.json$")
 # Compared by the restore diff. ``revision`` is reassigned by the triggers.
-_DIFF_FIELDS = tuple(f for f in ROW_FIELDS if f not in ("name", "revision"))
-_INSERT_FIELDS = tuple(f for f in ROW_FIELDS if f != "revision")
+_DIFF_FIELDS = tuple(f for f in EXPORT_ROW_FIELDS if f not in ("name", "revision"))
+_INSERT_FIELDS = tuple(f for f in EXPORT_ROW_FIELDS if f != "revision")
 
 
 class ExportFormatError(ValueError):
@@ -92,22 +99,29 @@ class ExportUnreadable(Exception):
 
 def _write_atomic(path: Path, payload: bytes) -> None:
     part = path.with_name(f"{path.name}.part")
-    with open(part, "wb") as handle:
+    with open(part, "w+b") as handle:
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
+        handle.seek(0)
+        if handle.read() != payload:
+            raise OSError(f"Export staging for {path.name} failed readback")
     os.replace(part, path)
 
 
-def _snapshot(db_path: str) -> dict[str, Any]:
+def _snapshot(db_path: str | Path) -> dict[str, Any]:
     """Read epoch, revision and rows in one read transaction."""
     # mode=rw: a missing DB is an error, not a new empty file.
     uri = Path(db_path).resolve().as_uri() + "?mode=rw"
-    conn = sqlite3.connect(uri, uri=True, isolation_level=None)
-    with closing(conn):
+    with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as conn:
+        return _snapshot_connection(conn)
+
+
+def _snapshot_connection(conn: sqlite3.Connection) -> dict[str, Any]:
+    with conn:
         conn.execute("BEGIN")
         try:
-            change = changes_since(conn, None, None)
+            change = changes_since(conn, None, None, for_export=True)
         finally:
             conn.execute("ROLLBACK")
     return {"epoch": change.epoch, "revision": change.revision, "rows": change.rows}
@@ -177,39 +191,43 @@ def write_export(
     fewer rows.
     """
     export_dir = Path(export_dir)
-    snapshot = _snapshot(db_path)
-    document = {
-        "format": EXPORT_FORMAT,
-        "generated": now.isoformat(),
-        "epoch": snapshot["epoch"],
-        "revision": snapshot["revision"],
-        "rows": snapshot["rows"],
-    }
-    payload = json.dumps(document, ensure_ascii=False, indent=1).encode("utf-8")
-    export_dir.mkdir(parents=True, exist_ok=True)
+    return _write_exports(export_dir, _snapshot(db_path), now, accept_shrink, create_dir=True)
+
+
+def _write_exports(
+    export_dir, snapshot, now, accept_shrink, *,
+    baseline_counts=_baseline_counts, existing_counts=_existing_counts, write_atomic=_write_atomic,
+    prune=_prune, create_dir=False, suspect_name=None, prepared_payload=None,
+):
+    """Apply the same shrink policy to both legacy and descriptor-bound output."""
+    payload = _prepare_export(snapshot, now) if prepared_payload is None else prepared_payload
+    if create_dir:
+        export_dir.mkdir(parents=True, exist_ok=True)
     latest = export_dir / EXPORT_FILE
     rows, tagged = _counts(snapshot["rows"])
 
     try:
-        previous = _baseline_counts(latest)
+        previous = baseline_counts(latest)
     except _BaselineUnreadable as err:
         if not accept_shrink:
-            side = export_dir / now.strftime("library-suspect-%Y%m%d%H%M%S.json")
-            _write_atomic(side, payload)
-            _prune(export_dir, _SUSPECT)
+            side = export_dir / (suspect_name or now.strftime("library-suspect-%Y%m%d%H%M%S.json"))
+            write_atomic(side, payload)
+            if prune is not None:
+                prune(export_dir, _SUSPECT)
             raise ExportUnreadable(str(err), side) from err
         previous = None
     if previous is not None and not accept_shrink and (
         _shrank(previous[0], rows) or _shrank(previous[1], tagged)
     ):
-        side = export_dir / now.strftime("library-suspect-%Y%m%d%H%M%S.json")
-        _write_atomic(side, payload)
-        _prune(export_dir, _SUSPECT)
+        side = export_dir / (suspect_name or now.strftime("library-suspect-%Y%m%d%H%M%S.json"))
+        write_atomic(side, payload)
+        if prune is not None:
+            prune(export_dir, _SUSPECT)
         raise ExportShrunk(previous[0], rows, previous[1], tagged, side)
 
-    _write_atomic(latest, payload)
     dated = export_dir / now.strftime("library-%Y%m%d.json")
-    kept = _existing_counts(dated)
+    write_atomic(latest, payload)
+    kept = existing_counts(dated)
     if kept is not None and kept[0] > rows:
         _LOGGER.warning(
             "Export: kept %s (%d rows) rather than replace it with %d rows",
@@ -218,17 +236,84 @@ def write_export(
             rows,
         )
     else:
-        _write_atomic(dated, payload)
-    _prune(export_dir, _DATED)
+        write_atomic(dated, payload)
+    if prune is not None:
+        prune(export_dir, _DATED)
     return latest
+
+
+def _prepare_export(snapshot, now):
+    """Validate the exact payload against restore before touching either copy."""
+    # Legacy processing times can be cleared in the backup without DB writes.
+    rows = [
+        row if is_iso_timestamp(row["processed_at"]) else {**row, "processed_at": None}
+        for row in snapshot["rows"]
+    ]
+    document = {
+        "format": EXPORT_FORMAT,
+        "generated": now.isoformat(),
+        "epoch": snapshot["epoch"],
+        "revision": snapshot["revision"],
+        "rows": rows,
+    }
+    try:
+        payload = json.dumps(document, ensure_ascii=False, indent=1, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as err:
+        raise ExportFormatError(f"Cannot encode the library export: {err}") from err
+    rows = _restore_rows(_validate_export(json.loads(payload), EXPORT_FILE))
+    try:
+        with closing(sqlite3.connect(":memory:")) as conn, conn:
+            ensure_library_schema(conn)
+            _fill(conn, rows, "")
+    except sqlite3.Error as err:
+        raise ExportFormatError(f"The library export cannot rebuild the restore database: {err}") from err
+    return payload
+
+
+def _valid_text(value: object, *, nullable: bool = False) -> bool:
+    if value is None:
+        return nullable
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _valid_tag_fields(row: dict, version: int) -> bool:
+    if "tags" not in row or not all(
+        _valid_text(row.get(field), nullable=True) for field in ("tags", "description")
+    ):
+        return False
+    processed_at = row.get("processed_at")
+    if version == _LEGACY_EXPORT_FORMAT:
+        # SQLite's TIMESTAMP affinity may have stored legacy values as numbers.
+        return _valid_text(processed_at, nullable=True) or type(processed_at) in (int, float)
+    tagged_at = row.get("ai_tagged_at")
+    marker = row.get("legacy_playlist_marker", 0)
+    return (
+        _valid_text(row.get("specified_tags"))
+        and _valid_text(row.get("ai_tags"))
+        and (processed_at is None or is_iso_timestamp(processed_at))
+        and "ai_tagged_at" in row
+        and (tagged_at is None or is_iso_timestamp(tagged_at))
+        and type(marker) is int
+        and marker in LegacyPlaylistMarker
+    )
 
 
 def read_export(source: Path) -> dict[str, Any]:
     """Blocking: load and check an export file."""
     with open(source, encoding="utf-8") as handle:
-        document = json.load(handle)
-    if not isinstance(document, dict) or document.get("format") != EXPORT_FORMAT:
-        raise ExportFormatError(f"{source} is not a format {EXPORT_FORMAT} library export")
+        return _validate_export(json.load(handle), source)
+
+
+def _validate_export(document, source):
+    version = document.get("format") if isinstance(document, dict) else None
+    if type(version) is not int or version not in (_LEGACY_EXPORT_FORMAT, EXPORT_FORMAT):
+        raise ExportFormatError(f"{source} is not a format 1 or 2 library export")
     rows = document.get("rows")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
@@ -242,6 +327,9 @@ def read_export(source: Path) -> dict[str, Any]:
     names = [row["name"] for row in rows]
     if len(set(names)) != len(names):
         raise ExportFormatError(f"{source} names a file twice")
+    for row in rows:
+        if not _valid_tag_fields(row, version):
+            raise ExportFormatError(f"{source} has malformed tag fields for {row['name']!r}")
     return document
 
 
@@ -293,11 +381,6 @@ def _fill(conn: sqlite3.Connection, rows: list[dict], library_dir: str) -> None:
         )
 
 
-def _all_rows(path: Path) -> list[dict]:
-    with closing(sqlite3.connect(path)) as conn:
-        return changes_since(conn, None, None).rows
-
-
 def _rotate_backup(backup: Path) -> None:
     """Move an earlier ``.pre-restore`` aside; never overwrite a backup."""
     if not backup.exists():
@@ -310,6 +393,33 @@ def _rotate_backup(backup: Path) -> None:
         counter += 1
     os.rename(backup, rotated)
     _LOGGER.info("Library restore: kept the earlier backup as %s", rotated.name)
+
+
+def _restore_rows(document: dict) -> list[dict]:
+    rows = document["rows"]
+    if document["format"] == _LEGACY_EXPORT_FORMAT:
+        # Match the schema upgrade while keeping the original combined tags.
+        restored_at = datetime.now().isoformat()
+        for row in rows:
+            tags = row["tags"]
+            processed_at = row.get("processed_at")
+            row.update(
+                processed_at=processed_at if is_iso_timestamp(processed_at) else None,
+                specified_tags="",
+                ai_tags=tags or "",
+                legacy_playlist_marker=int(has_playlist_marker(tags)),
+                ai_tagged_at=legacy_ai_tagged_at(
+                    tags, row.get("description"), processed_at, restored_at
+                ),
+            )
+    else:
+        for row in rows:
+            row.setdefault("legacy_playlist_marker", 0)
+    return rows
+
+
+def _restore_result(rows, target_rows):
+    return {"rows": len(rows), "target_rows": len(target_rows), "sample_diff": sample_diff(rows, target_rows)}
 
 
 def restore_export(
@@ -327,8 +437,7 @@ def restore_export(
     revision) and the epoch rotates so every replica resyncs fully.
     """
     source, target = Path(source), Path(target)
-    document = read_export(source)
-    rows = document["rows"]
+    rows = _restore_rows(read_export(source))
 
     target.parent.mkdir(parents=True, exist_ok=True)
     building = target.with_name(f"{target.name}.part")
@@ -337,12 +446,8 @@ def restore_export(
     with closing(sqlite3.connect(building)) as conn, conn:
         _fill(conn, rows, library_dir)
     os.replace(building, target)
-    target_rows = _all_rows(target)
-    result = {
-        "rows": len(rows),
-        "target_rows": len(target_rows),
-        "sample_diff": sample_diff(rows, target_rows),
-    }
+    target_rows = _snapshot(target)["rows"]
+    result = _restore_result(rows, target_rows)
 
     if live_db is not None:
         live_db = Path(live_db)
@@ -395,15 +500,20 @@ class ExportScheduler:
         )
         # A fresh primary (or one whose export stopped) gets a baseline soon,
         # not at the next 03:30.
-        baseline = self.hass.async_create_task(
-            self._async_request_if_stale(), f"{DOMAIN} export baseline check"
-        )
+        baseline = None
+        if getattr(self._primary, "writer", None) is not None:
+            self.async_request()
+        else:
+            baseline = self.hass.async_create_task(
+                self._async_request_if_stale(), f"{DOMAIN} export baseline check"
+            )
 
         @callback
         def _stop() -> None:
             self._stopped = True
             cancel_daily()
-            baseline.cancel()
+            if baseline is not None:
+                baseline.cancel()
             if self._pending is not None:
                 self._pending()
                 self._pending = None
@@ -431,7 +541,13 @@ class ExportScheduler:
         self._pending = None
         if self._stopped:
             return
-        self.hass.async_create_background_task(self.async_export(), f"{DOMAIN} library export")
+        self.hass.async_create_background_task(self._async_scheduled_export(), f"{DOMAIN} library export")
+
+    async def _async_scheduled_export(self) -> None:
+        try:
+            await self.async_export()
+        except HomeAssistantError as err:
+            _LOGGER.warning("Scheduled library export did not complete: %s", err)
 
     async def async_export(self, accept_shrink: bool = False) -> Path | None:
         """Write the export now; return its path, or None when it was not written.
@@ -439,16 +555,20 @@ class ExportScheduler:
         A failure or a refused shrink is logged and raised as a repair issue;
         the next normal export clears both.
         """
+        from .primary_writer import refuse_uncovered_write
+
         async with self._lock:
             primary = self._primary
             try:
-                path = await self.hass.async_add_executor_job(
-                    write_export,
-                    primary.db_path,
-                    Path(primary.export_dir),
-                    dt_util.now(),
-                    accept_shrink,
-                )
+                if writer := getattr(primary, "writer", None):
+                    from .primary_recovery import async_export_enrolled
+
+                    path = await async_export_enrolled(writer, dt_util.now(), accept_shrink)
+                else:
+                    refuse_uncovered_write(self.hass, "Library export without active admission")
+                    path = await self.hass.async_add_executor_job(
+                        write_export, primary.db_path, Path(primary.export_dir), dt_util.now(), accept_shrink,
+                    )
             except ExportShrunk as err:
                 _LOGGER.error("Library export refused: %s", err)
                 ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_FAILED)
@@ -485,7 +605,7 @@ class ExportScheduler:
                     },
                 )
                 return None
-            except (OSError, sqlite3.Error) as err:
+            except (ExportFormatError, OSError, sqlite3.Error) as err:
                 _LOGGER.error("Library export to %s failed: %s", primary.export_dir, err)
                 ir.async_create_issue(
                     self.hass,

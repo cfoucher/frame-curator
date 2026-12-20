@@ -62,6 +62,7 @@ from .api import (
     UploadTimeoutError,
 )
 from .api import is_tv_transport_error as _tv_gone
+from .async_settlement import COORDINATED_WORK, async_settle, async_thread_job
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -73,7 +74,8 @@ from .const import (
     DOMAIN,
     resolve_matte,
 )
-from .database import sqlite_connection
+from .database import sqlite_connection, sqlite_readonly
+from .enrolled_frames import frame_storage_for
 from .playlist import Playlist
 from .rules import (
     ERROR_EMPTY,
@@ -126,6 +128,10 @@ class _TvUnreachable(Exception):
 
 class _UploadUnavailable(Exception):
     """An upload timed out or the upload breaker opened."""
+
+
+class _NoMatchingArt(str):
+    """Keep the user-facing text and distinguish no matches from a failed refresh."""
 
 
 def _tags(raw: str | None) -> set[str]:
@@ -285,16 +291,22 @@ class FrameRuntime:
 
         The rule is read under the writer lock: a first set_rule in progress
         (the stored rule still empty) is waited for, not skipped.
+        An empty rule or one with no matches leaves the playlist unchanged.
         """
         error = await self._apply_rule(None, store=False)
         if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
+        if error == ERROR_EMPTY or isinstance(error, _NoMatchingArt):
+            return None
         return error
 
     # -- persistence ----------------------------------------------------------
 
     async def _db(self, func, *args):
         def _run():
+            storage = frame_storage_for(self.library)
+            if storage is not None:
+                storage.validate_frame(self.db_path)
             with sqlite_connection(self.db_path) as conn:
                 return func(conn, *args)
 
@@ -306,12 +318,12 @@ class FrameRuntime:
         A queued caller can cancel without starting. Once admitted, the task
         owns the lock through publication even if its caller stops waiting.
         """
-        if self._closed and not allow_closed:
+        if (self._closed or getattr(self.library, "retiring", False) is True) and not allow_closed:
             raise frame_store.StaleGeneration(ERROR_CLOSED)
         await self._save_lock.acquire()
 
         async def run():
-            if self._closed and not allow_closed:
+            if (self._closed or getattr(self.library, "retiring", False) is True) and not allow_closed:
                 raise frame_store.StaleGeneration(ERROR_CLOSED)
             return await operation(*args)
 
@@ -319,6 +331,8 @@ class FrameRuntime:
         # cancel HA-tracked jobs at shutdown, even when the caller shields one.
         task = asyncio.create_task(run(), name=f"frame write {self.entry.entry_id}")
         task.add_done_callback(self._writer_finished)
+        if COORDINATED_WORK.get():
+            return await async_settle(task)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -366,7 +380,7 @@ class FrameRuntime:
             seen,
         ) = await self._db(_load)
         if isinstance(self.client, SamsungFrameClient):
-            self.client.set_frame_writer(partial(self._run_writer, asyncio.to_thread), self._generation)
+            self.client.set_frame_writer(partial(self._run_writer, async_thread_job), self._generation)
         # The saved seen time resumes; the first poll starts a new session.
         self._account = SeenTimeAccount(*seen)
         self._seen_saved = seen
@@ -374,6 +388,8 @@ class FrameRuntime:
     async def async_load(self) -> None:
         """Create the frame tables, claim the DB's next generation, read the state."""
         await self._run_writer(self._load_frame)
+        if frame_storage_for(self.library) is not None:
+            return  # The admitted library owns replica initialization.
 
         def _replica_schema() -> None:
             # Once here, not on every crop lookup (the library creates it too).
@@ -384,6 +400,13 @@ class FrameRuntime:
             await self.hass.async_add_executor_job(_replica_schema)
         except (sqlite3.Error, OSError, TypeError) as err:
             _LOGGER.debug("Frame %s: replica schema check failed: %s", self.entry.title, err)
+
+    def _read_replica(self):
+        storage = frame_storage_for(self.library)
+        if storage is not None:
+            storage.validate_replica()
+            return sqlite_readonly(self.library.replica_path)
+        return sqlite_connection(self.library.replica_path)
 
     def auto_shuffle(self) -> bool:
         """Whether a wrapping forward step reshuffles the playlist first."""
@@ -492,7 +515,7 @@ class FrameRuntime:
 
         def _read():
             # The schema exists since async_load; this runs on every display.
-            with sqlite_connection(self.library.replica_path) as conn:
+            with self._read_replica() as conn:
                 return list(replica.rows_by_name(conn, wanted).values())
 
         result: dict[str, tuple[crop_mod.Placement, str, bool]] = {}
@@ -559,8 +582,9 @@ class FrameRuntime:
             return None
 
         def _row():
-            with sqlite_connection(self.library.replica_path) as conn:
-                replica.ensure_replica_schema(conn)
+            with self._read_replica() as conn:
+                if frame_storage_for(self.library) is None:
+                    replica.ensure_replica_schema(conn)
                 return replica.row(conn, name)
 
         item = await self.hass.async_add_executor_job(_row)
@@ -1176,8 +1200,10 @@ class FrameRuntime:
 
     def request_fill(self) -> None:
         """Run fill and trim in the background; requests during a run coalesce."""
-        if self._closed:
+        if self._closed or getattr(self.library, "retiring", False) is True:
             return
+        if frame_storage_for(self.library) is not None and self.library.frames.get(self.entry.entry_id) is not self:
+            return  # Initial reconciliation is still private to setup.
         if self._fill_task is not None and not self._fill_task.done():
             self._fill_again = True
             return
@@ -1327,8 +1353,9 @@ class FrameRuntime:
         """Names matching ``rule`` in processed order, or an error text."""
 
         def _read():
-            with sqlite_connection(self.library.replica_path) as conn:
-                replica.ensure_replica_schema(conn)
+            with self._read_replica() as conn:
+                if frame_storage_for(self.library) is None:
+                    replica.ensure_replica_schema(conn)
                 return replica.all_rows(conn), replica.names_by_processed_at(conn)
 
         rows, order = await self.hass.async_add_executor_job(_read)
@@ -1350,7 +1377,7 @@ class FrameRuntime:
             )
         }
         if not matching:
-            return [], ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS))
+            return [], _NoMatchingArt(ERROR_NO_MATCH.format(rule=shorten(rule, ERROR_RULE_CHARS)))
         return [name for name in order if name in matching], None
 
     LINK_AUTO = "auto"
@@ -1448,6 +1475,8 @@ class FrameRuntime:
         try:
             return await self._run_writer(follow)
         except frame_store.StaleGeneration:
+            if frame_storage_for(self.library) is not None and self._saved_id == saved_id and self._rule == old_rule:
+                return self.FOLLOW_FAILED, "The frame was unloaded"
             return self.FOLLOW_SKIPPED, None
         except sqlite3.Error as err:
             return self.FOLLOW_FAILED, f"Cannot save the rotation rule: {err}"

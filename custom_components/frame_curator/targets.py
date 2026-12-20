@@ -22,6 +22,11 @@ class FrameActionTarget:
     runtime: SamsungFrameRuntimeData
 
 
+def _available(runtime):
+    frame = getattr(runtime, "frame", None)
+    return runtime is not None and getattr(getattr(frame, "library", None), "retiring", False) is not True
+
+
 def loaded_frame_targets(hass: HomeAssistant) -> list[FrameActionTarget]:
     """Return every config entry that currently owns a loaded Frame runtime."""
     return [
@@ -70,7 +75,7 @@ async def async_resolve_action_targets(
     """Resolve an action target or raise a clear validation error."""
     entity_ids = await async_extract_entity_ids(hass, call)
     if not entity_ids:
-        loaded = loaded_frame_targets(hass)
+        loaded = [target for target in loaded_frame_targets(hass) if _available(target.runtime)]
         if len(loaded) == 1:
             return loaded
         if not loaded:
@@ -97,7 +102,7 @@ async def async_resolve_action_targets(
             entry is None
             or entry.domain != DOMAIN
             or entry_kind(entry) != KIND_FRAME
-            or runtime is None
+            or not _available(runtime)
         ):
             invalid.append(entity_id)
             continue

@@ -5,6 +5,38 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 4.0.0 (unreleased)
+
+### Added
+
+- **Tags from a file beside the image.** Process Inbox and Sync Library accept
+  `<image file name>.tags.json`. Frame Curator keeps specified tags separate
+  from AI tags and preserves them if you classify an image later.
+- **A shared rotation draft.** Edit the same draft from Manage rotation, a tag
+  gallery or a picture. Preview the matches before you apply the draft.
+  Use Discard all edits to return to the applied rule.
+- **Optional shared Inbox coordination.** An external publisher can coordinate
+  with Process Inbox and Sync Library through an explicitly configured gate.
+  Primary writer enrollment is a separate opt-in. Frame mode under writer
+  enrollment needs its own opt-in too. A normal upgrade enables none of them.
+
+### Changed
+
+- Frame Curator migrates the primary's SQLite library to store tag origins and
+  AI classification history. Rules, filters and clients still use combined
+  tags.
+- New library exports use format 2 and preserve tag origins and AI
+  classification history. Version 4 can restore format 1, but 3.5.1 cannot
+  restore format 2. Neither format contains image files or per-frame state.
+
+### Upgrade and rollback
+
+- **Before the first 4.0.0 start**, save the pre-upgrade SQLite databases,
+  Home Assistant configuration, media, and a verified format 1 export from
+  3.5.1. Store the export outside the active export folder.
+- To roll back, stop Home Assistant and restore the pre-upgrade backup as a
+  set before starting 3.5.1. See [Upgrading from 3.5.1 to 4.0](README.md#upgrading-from-351-to-40).
+
 ## 3.5.1 (2026-12-20)
 
 ### Fixed

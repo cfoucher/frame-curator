@@ -1,8 +1,4 @@
-// 3.4.1: the rotation builder. A tag's name opens the grid of its pictures
-// (as a tag pill does in the picture view), favorites opens the favorites
-// grid, and Back returns to the builder. Layout guards: a setting's control
-// sits right after its own label, and the Saved rotations section keeps its
-// height instead of being squeezed by the tag list below it.
+// The rotation manager uses the same draft and actions as the tag galleries.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -21,12 +17,18 @@ const TAGS = [
   { tag: "winter", count: 1 },
 ];
 
-async function builder() {
+async function builder({ frame = {}, service, index } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const data = makeIndex("entryA", {
+    items: ITEMS, tags: TAGS,
+    frame: { playlist: ["a.jpg"], cursor: 0, favorites: ["c.jpg"], ...frame },
+  });
   const hass = makeHass({
     display: a.display,
     full: a.full,
-    indexes: { entryA: makeIndex("entryA", { items: ITEMS, tags: TAGS, frame: { playlist: ["a.jpg"], cursor: 0, favorites: ["c.jpg"] } }) },
+    states: { [a.ids.tv_window]: { state: "20", attributes: { min: 1, max: 200, step: 1 } } },
+    indexes: { entryA: index ? () => index(data) : data },
+    service,
   });
   const { card } = await mountCard(hass);
   act(card, "builder");
@@ -45,6 +47,8 @@ function act(c, name, dataset = {}) {
 }
 
 const html = (c) => c.shadowRoot.innerHTML;
+const pane = (c, key) => html(c).match(new RegExp(`<section id="manager-${key}"[\\s\\S]*?</section>`))?.[0] ?? "";
+const tab = (c, key) => html(c).match(new RegExp(`<button[^>]*data-act="manager-panel" data-pane="${key}"[^>]*>`))?.[0] ?? "";
 const css = (c) => (html(c).match(/<style>([\s\S]*?)<\/style>/) || ["", ""])[1];
 const rule = (c, selector) => {
   const m = css(c).match(new RegExp(`(?:^|[}\\s])${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
@@ -54,7 +58,7 @@ const rule = (c, selector) => {
 test("each builder tag name is a button that opens that tag's grid", async () => {
   const c = await builder();
   assert.equal(c._nav.cur.kind, "builder");
-  assert.match(html(c), /<button class="bt"[^>]*data-act="open-tag" data-tag="antique-etchings"[^>]*>antique-etchings<\/button>/);
+  assert.match(html(c), /<button class="bt"[^>]*data-act="open-tag" data-tag="antique-etchings"[^>]*><span[^>]*>antique-etchings<\/span>\s*<span class="c">1<\/span><\/button>/);
   act(c, "open-tag", { tag: "antique-etchings" });
   assert.deepEqual([c._nav.cur.kind, c._view], ["grid", "antique-etchings"]);
   act(c, "nav-back");
@@ -63,7 +67,7 @@ test("each builder tag name is a button that opens that tag's grid", async () =>
 
 test("the builder's favorites name opens the favorites grid, and Back returns", async () => {
   const c = await builder();
-  assert.match(html(c), /<button class="bt"[^>]*data-act="open-favs"[^>]*>favorites<\/button>/);
+  assert.match(html(c), /<button class="bt"[^>]*data-act="open-favs"[^>]*><span[^>]*>favorites<\/span>\s*<span class="c">1<\/span><\/button>/);
   act(c, "open-favs");
   assert.deepEqual([c._nav.cur.kind, c._view], ["grid", c.constructor.FAV_VIEW]);
   act(c, "nav-back");
@@ -77,11 +81,131 @@ test("a setting's label does not stretch, so its control sits next to it", async
   assert.doesNotMatch(sl, /flex:\s*1\b/);
 });
 
-test("the Saved rotations section does not shrink in the window's column", async () => {
+test("manager panels open one at a time and the active button collapses its panel", async () => {
   const c = await builder();
-  const saved = rule(c, ".saved");
-  assert.ok(saved, ".saved rule exists");
-  assert.match(saved, /flex:\s*0 0 auto/);
+  const panes = ["saved", "playback", "settings"];
+  for (const open of [null, ...panes, null]) {
+    if (open || tab(c, "settings").includes('aria-expanded="true"')) {
+      act(c, "manager-panel", { pane: open || "settings" });
+    }
+    for (const key of panes) {
+      assert.match(tab(c, key), new RegExp(`aria-controls="manager-${key}"`));
+      assert.match(tab(c, key), new RegExp(`aria-expanded="${open === key}"`));
+      const section = pane(c, key);
+      assert.ok(section);
+      assert.equal(/\shidden\b/.test(section.split(">")[0]), open !== key);
+    }
+  }
+});
+
+test("row buttons name their exact tag and expose which terms are active", async () => {
+  const c = await builder();
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "b-exc", { tag: "antique-etchings" });
+  assert.match(html(c), /data-act="b-inc" data-tag="sea"[^>]*aria-label="Require sea" aria-pressed="true"/);
+  assert.match(html(c), /data-act="b-exc" data-tag="sea"[^>]*aria-label="Exclude sea" aria-pressed="false"/);
+  assert.match(html(c), /data-act="b-exc" data-tag="antique-etchings"[^>]*aria-label="Exclude antique-etchings" aria-pressed="true"/);
+  assert.match(html(c), /data-act="fav-inc"[^>]*aria-label="Require favorites" aria-pressed="false"/);
+});
+
+test("tag search updates visible rows in place and keeps their name and count", async () => {
+  const c = await builder();
+  const rows = ["favorites", "antique-etchings", "sea", "winter"].map((tag) => ({
+    dataset: { libraryTag: tag }, hidden: false,
+  }));
+  c.shadowRoot.querySelectorAll = (selector) => selector === ".taglist .brow" ? rows : [];
+  const field = { value: "  SEA ", classList: { contains: (name) => name === "manager-search" } };
+  c.shadowRoot.dispatch("input", { target: field });
+  assert.deepEqual(rows.map((row) => row.hidden), [true, true, false, true]);
+  act(c, "b-inc", { tag: "sea" });
+  assert.match(html(c), /class="manager-search"[^>]*value="  SEA "/);
+  assert.match(html(c), /data-library-tag="winter"[^>]* hidden/);
+  assert.match(html(c), /data-library-tag="sea"[^>]*>\s*<button[^>]*><span[^>]*>sea<\/span>\s*<span class="c">2<\/span>/);
+});
+
+test("active term chips remove only their own term and Clear group keeps the other group", async () => {
+  const c = await builder();
+  c._loadDraft("sea-winter+favorites, winter");
+  act(c, "g-select", { i: "0" });
+  assert.match(html(c), /data-act="g-select" data-i="0" aria-pressed="true">1 sea\+2</);
+  const active = html(c).match(/<div class="active-terms">[\s\S]*?<\/div>/)?.[0] ?? "";
+  assert.match(active, /data-act="b-inc" data-tag="sea"[^>]*aria-label="Remove required tag sea"/);
+  assert.match(active, /data-act="b-exc" data-tag="winter"[^>]*aria-label="Remove excluded tag winter"/);
+  assert.match(active, /data-act="fav-inc"[^>]*aria-label="Remove required favorites"/);
+  act(c, "b-exc", { tag: "winter" });
+  assert.equal(c._draftText(), "sea+favorites, winter");
+  act(c, "clear");
+  assert.equal(c._draftText(), " winter", "Clear preserves the remaining group's original text");
+});
+
+test("the saved dialog gains focus and keeps its name and caret on a settings refresh", async () => {
+  const c = await builder();
+  act(c, "manager-panel", { pane: "saved" });
+  const focus = [];
+  const field = {
+    value: "", classList: { contains: (name) => name === "saved-name" },
+    focus(options) { focus.push(options); c.shadowRoot.activeElement = this; },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+  };
+  c.shadowRoot.querySelector = (selector) => selector === ".saved-name" ? field : null;
+  act(c, "saved-save");
+  assert.match(pane(c, "saved"), /class="saved-name"/);
+  assert.deepEqual(focus, [{ preventScroll: true }]);
+  field.value = "My rotation";
+  field.setSelectionRange(4, 7);
+  c.shadowRoot.dispatch("input", { target: field });
+  c._hass.states["number.living_room_frame_cache_on_tv"].state = "30";
+  c.hass = c._hass;
+  assert.match(tab(c, "saved"), /aria-expanded="true"/);
+  assert.match(pane(c, "saved"), /value="My rotation"/);
+  assert.deepEqual([field.selectionStart, field.selectionEnd, focus.length], [4, 7, 2]);
+});
+
+test("settings refresh keeps the selected panel and trim stays out of Playback", async () => {
+  const c = await builder();
+  act(c, "manager-panel", { pane: "settings" });
+  assert.match(pane(c, "settings"), /data-set="tv_window"[^>]*value="20"/);
+  c._hass.states["number.living_room_frame_cache_on_tv"].state = "30";
+  c.hass = c._hass;
+  assert.match(tab(c, "settings"), /aria-expanded="true"/);
+  assert.match(pane(c, "settings"), /data-set="tv_window"[^>]*value="30"/);
+  assert.match(pane(c, "settings"), /data-key="trim_tv"/);
+  assert.doesNotMatch(pane(c, "playback"), /data-key="trim_tv"|data-set=/);
+});
+
+test("Playback shows the current picture and position after an index refresh", async () => {
+  let cursor = 0;
+  const c = await builder({ frame: { playlist: ["a.jpg", "b.jpg"] }, index(data) {
+    return { ...data, frame: { ...data.frame, cursor } };
+  } });
+  act(c, "manager-panel", { pane: "playback" });
+  assert.match(pane(c, "playback"), /<img[^>]*src="\/thumb\/a.jpg"[^>]*>[\s\S]*Now showing · 1 of 2/);
+  cursor = 1;
+  await c._load();
+  assert.match(tab(c, "playback"), /aria-expanded="true"/);
+  assert.match(pane(c, "playback"), /<img[^>]*src="\/thumb\/b.jpg"[^>]*>[\s\S]*Now showing · 2 of 2/);
+  for (const key of ["previous", "next", "shuffle"]) assert.match(pane(c, "playback"), new RegExp(`data-key="${key}"`));
+});
+
+test("Playback explains an empty playlist without inventing a position", async () => {
+  const c = await builder({ frame: { playlist: [], cursor: -1 } });
+  act(c, "manager-panel", { pane: "playback" });
+  assert.match(pane(c, "playback"), /No pictures in this rotation/);
+  assert.doesNotMatch(pane(c, "playback"), /Now showing|<img/);
+});
+
+test("failed Apply leaves the manager open with its draft and actionable error", async () => {
+  const c = await builder({ service: () => ({ response: { error: "Frame refused rule" } }) });
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "apply");
+  await flush();
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(c._draftText(), "winter+sea");
+  assert.match(html(c), /class="draft-feedback warn" role="status">Frame refused rule/);
+  assert.match(html(c), /data-act="apply">Apply to rotation/);
+  assert.deepEqual(c._hass.calls.services.map(({ service, data }) => [service, data]), [
+    ["set_rule", { rule: "winter+sea", saved_link: "keep" }],
+  ]);
 });
 
 test("Back from a tag's grid restores the builder's tag list scroll", async () => {
@@ -96,11 +220,11 @@ test("Back from a tag's grid restores the builder's tag list scroll", async () =
   assert.equal(list.scrollTop, 480);
 });
 
-test("a builder tag button only covers its name, not the row's empty width", async () => {
+test("the tag name and count leave room for two full-height buttons", async () => {
   const c = await builder();
-  const bt = rule(c, ".brow button.bt");
-  assert.ok(bt, ".brow button.bt rule exists");
-  assert.match(bt, /flex:\s*0 1 auto/);
+  assert.match(rule(c, ".taglist"), /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*\d+px\),\s*1fr\)\)/);
+  assert.match(rule(c, ".taglist .brow"), /align-items:\s*stretch/);
+  assert.match(rule(c, ".taglist .b"), /flex:\s*none/);
 });
 
 test("a builder opened again after × starts at the top of the tag list", async () => {

@@ -22,22 +22,37 @@ from contextlib import closing
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from aiohttp import hdrs, web
+from aiohttp.web_fileresponse import _FileResponseResult
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
-from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type
+from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type, same_file_version
 from .library_db import changes_since, current_epoch, library_schema, max_revision
-from .share_auth import ClientKey, LastSeen, verify
+from .library_guard import async_run_library_job
+from .primary_metadata import MediaChanged, media_row_matches, metadata_connection, open_media_file, read_media_row
+from .primary_share import async_published_read, require_observed_publication
+from .primary_writer import WriterBlocked, enrolled_writes_required
+from .share_auth import ClientKey, LastSeen, keys_from_options, verify
+from .share_digest_cache import LibraryDigestCache, close_proofs, known_digests, prepare_library_digests
 from .thumbs import (
     RENDER_CONCURRENCY,
+    async_enrolled_digest,
+    async_enrolled_thumbnail,
     ensure_thumb,
     file_sha256,
+    read_enrolled_thumbnail,
     store_sha256,
     thumb_etag,
+    verified_media_digest,
 )
+
+if TYPE_CHECKING:
+    from .library_runtime import PrimaryState
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +89,14 @@ class ShareContext:
     thumbs_dir: str
     keys: list[ClientKey]
     last_seen: LastSeen | None = None
+    enrolled: bool = False
+    primary: PrimaryState | None = None
+
+    @property
+    def digest_cache(self) -> LibraryDigestCache:
+        if self.primary is None:
+            raise WriterBlocked("The enrolled Primary is unavailable")
+        return self.primary.digest_cache
 
 
 def get_share_context(hass: HomeAssistant) -> ShareContext | None:
@@ -128,13 +151,72 @@ class _ShareView(HomeAssistantView):
         context = get_share_context(self.hass)
         if context is None:
             return None, _not_found()
+        if not context.enrolled and enrolled_writes_required(self.hass):
+            return None, web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
         # The header value is never logged.
         key = verify(request.headers.get(hdrs.AUTHORIZATION), context.keys)
         if key is None:
             return None, _unauthorized()
+        if context.enrolled:
+            try:
+                self._require_reply_authority(request, context)
+            except HomeAssistantError:
+                if context.primary is not None:
+                    context.digest_cache.revoke_authority()
+                return None, web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
         if context.last_seen is not None:
             context.last_seen.touch(key.key_id)
         return context, None
+
+    def _require_reply_authority(self, request, context):
+        if get_share_context(self.hass) is not context or context.primary is None:
+            raise WriterBlocked("The Share authority changed")
+        writer = context.primary.writer
+        if writer is None:
+            raise WriterBlocked("The enrolled Primary is unavailable")
+        # Authorization and publication are separate. The authorized original
+        # can still be served without a digest if publication is uncertain.
+        writer._require_current(require_fence=False)
+        keys = keys_from_options(writer._entry.options)
+        if keys != context.keys or verify(request.headers.get(hdrs.AUTHORIZATION), keys) is None:
+            raise WriterBlocked("The Share authority changed")
+
+    async def _published_reply(self, request, context, read, validate, reply, *, expected_publication=None):
+        self._require_reply_authority(request, context)
+        async with async_published_read(
+            self.hass, context.primary, expected_publication=expected_publication,
+        ) as snapshot:
+            result = await snapshot.read(read, validate)
+            self._require_reply_authority(request, context)
+            response = reply(result)
+
+            def check_headers():
+                self._require_reply_authority(request, context)
+                context.primary.writer._require_current()
+                require_observed_publication(self.hass, snapshot.publication)
+
+            if isinstance(response, _EnrolledOriginalResponse):
+                response.check_authority = check_headers
+                return response
+            response = _GuardedShareResponse(
+                check_headers, status=response.status, headers=response.headers, body=response.body,
+            )
+            # Prepare buffered headers within the lease. The framework sends
+            # the body after handler return, with no lease held for download.
+            await response.prepare(request)
+            return response
+
+
+class _GuardedShareResponse(web.Response):
+    """Recheck Share authority after aiohttp's async response-prepare hooks."""
+
+    def __init__(self, check_authority, **kwargs):
+        super().__init__(**kwargs)
+        self._check_authority = check_authority
+
+    async def _write_headers(self) -> None:
+        self._check_authority()
+        await super()._write_headers()
 
 
 class ShareLibraryView(_ShareView):
@@ -160,6 +242,7 @@ class ShareLibraryView(_ShareView):
 
         def _read() -> tuple[str, dict | None]:
             with closing(_connect_ro(context.db_path)) as conn:
+                conn.execute("BEGIN")
                 etag = f'"{current_epoch(conn)}-{max_revision(conn)}"'
                 if _etag_matches(if_none_match, etag):
                     return etag, None
@@ -167,17 +250,119 @@ class ShareLibraryView(_ShareView):
             etag = f'"{change_set.epoch}-{change_set.revision}"'
             return etag, dataclasses.asdict(change_set)
 
+        def _reply(result):
+            etag, body = result
+            if body is None:
+                return web.Response(status=HTTPStatus.NOT_MODIFIED, headers={hdrs.ETAG: etag})
+            return self.json(body, headers={hdrs.ETAG: etag})
+
         try:
-            etag, body = await self.hass.async_add_executor_job(_read)
-        except sqlite3.Error as err:
+            if context.enrolled:
+                return await self._enrolled_response(request, context, since, epoch, if_none_match)
+            return _reply(await self.hass.async_add_executor_job(_read))
+        except (HomeAssistantError, OSError, ValueError, sqlite3.Error) as err:
             _LOGGER.warning("Share API: cannot read the library database: %s", err)
             return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
 
-        if body is None:
-            return web.Response(
-                status=HTTPStatus.NOT_MODIFIED, headers={hdrs.ETAG: etag}
-            )
-        return self.json(body, headers={hdrs.ETAG: etag})
+    async def _enrolled_response(self, request, context, since, epoch, if_none_match):
+        if context.primary is None:
+            raise WriterBlocked("The enrolled Primary is unavailable")
+        cache = context.digest_cache
+        async with cache.lock:
+            staged = {}
+            authority = cache.authority
+            try:
+                self._require_reply_authority(request, context)
+
+                def _epoch():
+                    with metadata_connection(context.db_path) as conn:
+                        return current_epoch(conn)
+
+                def _check_epoch(value):
+                    if _epoch() != value:
+                        raise WriterBlocked("The published library epoch changed")
+
+                async with async_published_read(self.hass, context.primary) as snapshot:
+                    published_epoch = await snapshot.read(_epoch, _check_epoch)
+                    publication = snapshot.publication
+                self._require_reply_authority(request, context)
+                cache.observe_publication(publication, published_epoch)
+                proven = await async_run_library_job(
+                    self.hass, prepare_library_digests, context.primary, published_epoch, cache, staged,
+                )
+                return await self._reply_from_proofs(
+                    request, context, since, epoch, if_none_match, publication, published_epoch, proven, staged,
+                    authority,
+                )
+            except BaseException:
+                cache.clear()
+                raise
+            finally:
+                close_proofs(staged)
+                if cache.authority != authority:
+                    cache.clear()
+
+    async def _reply_from_proofs(
+        self, request, context, since, epoch, if_none_match, publication, published_epoch, proven, staged, authority,
+    ):
+        cache = context.digest_cache
+
+        def _read():
+            with metadata_connection(context.db_path) as conn:
+                conn.execute("BEGIN")
+                point = current_epoch(conn), max_revision(conn)
+                if point[0] != published_epoch:
+                    raise WriterBlocked("The published library epoch changed")
+                known = known_digests(conn)
+                confirmed = {
+                    name: media for name, media in proven.items()
+                    if known.get(name) == media.row["sha256"] and media_row_matches(conn, media)
+                }
+                uncertain = known.keys() - confirmed.keys()
+                etag = None if uncertain else f'"{point[0]}-{point[1]}"'
+                if etag and _etag_matches(if_none_match, etag):
+                    return point, confirmed, etag, None
+                if uncertain or if_none_match is None:
+                    # Clear stale digests even at the same revision. A
+                    # client that received a redacted snapshot has no ETag
+                    # and needs a full snapshot to recover restored digests.
+                    changes = changes_since(conn, None, None)
+                else:
+                    changes = changes_since(conn, since, epoch)
+                for row in changes.rows:
+                    if row["name"] in uncertain:
+                        row["sha256"] = None
+                return point, confirmed, etag, dataclasses.asdict(changes)
+
+        def _validate(result):
+            point, confirmed, _, _ = result
+            with metadata_connection(context.db_path) as conn:
+                conn.execute("BEGIN")
+                if (current_epoch(conn), max_revision(conn)) != point:
+                    raise WriterBlocked("The published library or its digest evidence changed")
+                for name, media in confirmed.items():
+                    proof = staged.get(name) or cache.proofs.get(name)
+                    if not media_row_matches(conn, media) or (proof is not None and not proof.matches(media)):
+                        raise WriterBlocked("The file or its digest proof changed")
+
+        def _check_authority():
+            self._require_reply_authority(request, context)
+            require_observed_publication(self.hass, publication)
+            if cache.authority != authority:
+                raise WriterBlocked("The Share digest authority changed")
+
+        def _reply(result):
+            _, confirmed, etag, body = result
+            _check_authority()
+            cache.keep_confirmed(confirmed, staged)
+            headers = {hdrs.ETAG: etag} if etag else {}
+            if body is None:
+                return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
+            return self.json(body, headers=headers)
+
+        return await self._published_reply(
+            request, context, _read, _validate, _reply, expected_publication=publication,
+        )
 
 
 class _FixedETagFileResponse(web.FileResponse):
@@ -211,6 +396,46 @@ class _FixedETagFileResponse(web.FileResponse):
     @etag.setter
     def etag(self, value) -> None:  # noqa: ARG002 - aiohttp sets mtime-size
         web.FileResponse.etag.fset(self, self._fixed_etag)
+
+
+class _EnrolledOriginalResponse(_FixedETagFileResponse):
+    """Stream only the checked source version, without stat-based conditionals."""
+
+    def __init__(self, media, digest, check_authority):
+        super().__init__(media.path, digest, image_content_type(media.name))
+        self._media = media
+        self.check_authority = check_authority
+
+    async def _write_headers(self) -> None:
+        try:
+            self.check_authority()
+        except HomeAssistantError as err:
+            # FileResponse prepares outside the view. Abort before sending
+            # any headers or source bytes if authority changed in the gap.
+            raise ConnectionResetError("Share authority changed before original headers") from err
+        await super()._write_headers()
+
+    def _make_response(self, request, accept_encoding):  # noqa: ARG002
+        media = self._media
+        try:
+            file = open_media_file(media.path, media.mount_id)
+        except (HomeAssistantError, ValueError) as err:
+            raise OSError("The enrolled original is no longer available") from err
+        try:
+            version = os.fstat(file.fileno())
+            if not same_file_version(media.version, version):
+                raise OSError("The enrolled original changed before streaming")
+        except BaseException:
+            file.close()
+            raise
+        return _FileResponseResult.SEND_FILE, file, version, None
+
+
+def _validate_media(primary, media):
+    with metadata_connection(primary.db_path) as conn:
+        conn.execute("BEGIN")
+        if not media_row_matches(conn, media):
+            raise MediaChanged("The published image row or file changed")
 
 
 def _file_under(base_dir: str, name: str) -> Path | None:
@@ -249,6 +474,9 @@ class _ShareFileView(_ShareView):
         """The unquoted ETag for a file whose image hash is ``sha256``."""
         return sha256
 
+    async def _enrolled_response(self, request, context, name):
+        return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+
     async def get(self, request: web.Request, name: str) -> web.StreamResponse:
         context, denied = self._authorize(request)
         if denied is not None:
@@ -262,6 +490,15 @@ class _ShareFileView(_ShareView):
             or Path(name).suffix.lower() not in LIBRARY_IMAGE_SUFFIXES
         ):
             return _not_found()
+
+        if context.enrolled:
+            if context.primary is None:
+                return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+            try:
+                return await self._enrolled_response(request, context, name)
+            except sqlite3.Error as err:
+                _LOGGER.warning("Share API: cannot read the enrolled library database: %s", err)
+                return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
 
         def _locate() -> tuple[Path, str | None] | object | None:
             with closing(_connect_ro(context.db_path)) as conn:
@@ -317,6 +554,57 @@ class ShareImageView(_ShareFileView):
     def _file(self, context: ShareContext, name: str) -> Path | None:
         return _file_under(context.library_dir, name)
 
+    async def _enrolled_response(self, request, context, name):
+        executor = self.hass.async_add_executor_job
+        try:
+            media = await executor(read_media_row, context.primary, name)
+        except MediaChanged:
+            return await self._unconditional_original(request, context, name)
+        if media is None:
+            return _not_found()
+        sha256 = None
+        if media.row["sha256"] is not None:
+            sha256 = await executor(verified_media_digest, media)
+        else:
+            try:
+                committed = await async_enrolled_digest(self.hass, context.primary, media, defer_if_busy=True)
+                if committed is not None:
+                    fresh = await executor(read_media_row, context.primary, name)
+                    if (fresh is not None and fresh.file_key == media.file_key and fresh.epoch == media.epoch
+                            and fresh.row["rowid"] == media.row["rowid"] and fresh.row["sha256"] == committed):
+                        media, sha256 = fresh, committed
+            except (HomeAssistantError, OSError, ValueError, sqlite3.Error):
+                _LOGGER.debug("Share API: optional enrolled digest was not stored for %s", name)
+        if sha256:
+            def _reply(snapshot):
+                etag = f'"{sha256}"'
+                if _etag_matches(request.headers.get(hdrs.IF_NONE_MATCH), etag):
+                    return web.Response(status=HTTPStatus.NOT_MODIFIED, headers={hdrs.ETAG: etag})
+                return _EnrolledOriginalResponse(
+                    snapshot, sha256, lambda: self._require_reply_authority(request, context),
+                )
+
+            try:
+                return await self._published_reply(
+                    request, context, lambda: media, lambda row: _validate_media(context.primary, row), _reply,
+                )
+            except (HomeAssistantError, OSError, ValueError, sqlite3.Error):
+                pass
+        return await self._unconditional_original(request, context, name)
+
+    async def _unconditional_original(self, request, context, name):
+        try:
+            media = await self.hass.async_add_executor_job(read_media_row, context.primary, name)
+        except MediaChanged:
+            return _not_found()
+        try:
+            self._require_reply_authority(request, context)
+        except HomeAssistantError:
+            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+        if media is None:
+            return _not_found()
+        return _EnrolledOriginalResponse(media, None, lambda: self._require_reply_authority(request, context))
+
     def _hash(
         self, context: ShareContext, name: str, path: Path, sha256: str | None
     ) -> str | None:
@@ -354,6 +642,54 @@ class ShareThumbView(_ShareFileView):
             return None
         return _NEEDS_RENDER
 
+    async def _enrolled_response(self, request, context, name):
+        executor = self.hass.async_add_executor_job
+        try:
+            media = await executor(read_media_row, context.primary, name)
+        except MediaChanged:
+            return _render_busy()
+        if media is None:
+            return _not_found()
+        slots = _loop_render_slots()
+        try:
+            async with asyncio.timeout(RENDER_WAIT_SECONDS):
+                await slots.acquire()
+        except TimeoutError:
+            return _render_busy()
+        try:
+            if request.query.get("published_only") == "1":
+                data = await executor(read_enrolled_thumbnail, context.primary, media)
+            else:
+                data = await async_enrolled_thumbnail(self.hass, context.primary, media, defer_if_busy=True)
+        except (HomeAssistantError, OSError, ValueError):
+            return _render_busy()
+        finally:
+            slots.release()
+        if data is None:
+            return _render_busy()
+        digest = await executor(verified_media_digest, media)
+
+        def _validate(published):
+            if published != data:
+                raise MediaChanged("The published thumbnail changed")
+            _validate_media(context.primary, media)
+
+        def _reply(published):
+            headers = {}
+            if digest:
+                etag = f'"{thumb_etag(digest)}"'
+                headers[hdrs.ETAG] = etag
+                if _etag_matches(request.headers.get(hdrs.IF_NONE_MATCH), etag):
+                    return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
+            return web.Response(body=published, content_type=_THUMB_CONTENT_TYPE, headers=headers)
+
+        try:
+            return await self._published_reply(
+                request, context, lambda: read_enrolled_thumbnail(context.primary, media), _validate, _reply,
+            )
+        except (HomeAssistantError, OSError, ValueError):
+            return _render_busy()
+
     async def _render(self, context: ShareContext, name: str) -> web.Response | None:
         # Wait for a render slot on the event loop, not in an executor thread:
         # a thread blocked on the render semaphore would idle a shared worker.
@@ -362,10 +698,7 @@ class ShareThumbView(_ShareFileView):
             async with asyncio.timeout(RENDER_WAIT_SECONDS):
                 await slots.acquire()
         except TimeoutError:
-            return web.Response(
-                status=HTTPStatus.SERVICE_UNAVAILABLE,
-                headers={hdrs.RETRY_AFTER: str(RENDER_RETRY_AFTER)},
-            )
+            return _render_busy()
         try:
             await self.hass.async_add_executor_job(
                 ensure_thumb, Path(context.library_dir), Path(context.thumbs_dir), name
@@ -379,3 +712,10 @@ class ShareThumbView(_ShareFileView):
 
     def _content_type(self, name: str) -> str:
         return _THUMB_CONTENT_TYPE
+
+
+def _render_busy():
+    return web.Response(
+        status=HTTPStatus.SERVICE_UNAVAILABLE,
+        headers={hdrs.RETRY_AFTER: str(RENDER_RETRY_AFTER)},
+    )

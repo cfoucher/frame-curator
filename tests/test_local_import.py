@@ -1,5 +1,6 @@
 """Local import and explicit later tagging using the real library database."""
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,41 +43,83 @@ async def prepare(hass, tmp_path):
 
 
 @pytest.mark.parametrize("source", ["inbox", "library"])
-async def test_local_import_then_tag_preserves_favorites_and_existing_tags(hass, tmp_path, source):
+@pytest.mark.parametrize("ai_enabled", [False, True])
+async def test_import_tracks_ai_success(hass, tmp_path, source, ai_enabled):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     image = (inbox if source == "inbox" else library) / "art.png"
     Image.new("RGB", (4, 3)).save(image)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": [], "description": ""}))
+    if ai_enabled:
+        curator._build_analyzer = lambda: (analyzer, "key", None)
     with patch("custom_components.frame_curator.curator.create_analyzer") as create:
         result = await (curator.async_process_inbox() if source == "inbox" else curator.async_sync_library())
         create.assert_not_called()
     assert result.get("count", result.get("added")) == 1
     path = str((library / "art.png").resolve())
-    assert await api.async_get_untagged_local_art_paths() == [path]
+    assert await api.async_get_untagged_local_art_paths() == ([] if ai_enabled else [path])
     assert (library / "art.png").exists()
     assert not (inbox / "art.png").exists()
     with api._get_db() as conn:
+        row = dict(conn.execute("SELECT * FROM local_art").fetchone())
+    assert row["tags"] == row["specified_tags"] == row["ai_tags"] == ""
+    assert row["ai_tagged_at"] == (row["processed_at"] if ai_enabled else None)
+
+
+async def test_ai_after_specified(hass, tmp_path):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    image = library / "art.png"
+    Image.new("RGB", (4, 3)).save(image)
+    path = str(image)
+    focus = {"crop": [0.1, 0.2, 0.7, 0.8], "source": "manual"}
+    await api.async_add_local_art(
+        path, "", "", 4, 3, image.stat().st_size, focus=focus, specified_tags="winter"
+    )
+    with api._get_db() as conn:
         conn.execute("UPDATE local_art SET is_favorite=1 WHERE file_path=?", (path,))
         before = dict(conn.execute("SELECT * FROM local_art").fetchone())
+    assert before["tags"] == before["specified_tags"] == "winter"
+    assert before["ai_tags"] == ""
+    assert before["ai_tagged_at"] is None
+    assert before["focus"] is not None
 
     # A normal sync must not classify registered images, even with AI enabled.
-    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["nature"], "description": "Trees"}))
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={
+        "tags": ["trees", "winter"], "description": "Trees",
+        "focus": {"box": [0.2, 0.2, 0.8, 0.9], "source": "ai"},
+    }))
     curator._build_analyzer = lambda: (analyzer, "key", None)
     await curator.async_sync_library()
     analyzer.analyze_image.assert_not_awaited()
     assert await curator.async_tag_untagged() == {"tagged": 1, "skipped": 0}
-    assert await curator.async_tag_untagged() == {"tagged": 0, "skipped": 0}
-    analyzer.analyze_image.assert_awaited_once()
     with api._get_db() as conn:
         after = dict(conn.execute("SELECT * FROM local_art").fetchone())
     # Tagging is a library change, so the revision trigger bumps it.
     assert after["revision"] > before["revision"]
+    datetime.fromisoformat(after["ai_tagged_at"])
     assert after == {
         **before,
-        "tags": "nature",
+        "tags": "winter,trees",
+        "ai_tags": "trees,winter",
+        "ai_tagged_at": after["ai_tagged_at"],
         "description": "Trees",
         "revision": after["revision"],
     }
+    assert await curator.async_tag_untagged() == {"tagged": 0, "skipped": 0}
+    analyzer.analyze_image.assert_awaited_once()
     assert not await api.async_tag_local_art(path, "replacement", "changed")
+    with api._get_db() as conn:
+        assert dict(conn.execute("SELECT * FROM local_art").fetchone()) == after
+
+
+async def test_later_ai_success_without_tags_records_history(hass, tmp_path):
+    curator, api, inbox, _library = await prepare(hass, tmp_path)
+    Image.new("RGB", (2, 2)).save(inbox / "art.png")
+    await curator.async_process_inbox()
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": [], "description": "Snow"}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert await curator.async_tag_untagged() == {"tagged": 1, "skipped": 0}
+    assert await api.async_get_untagged_local_art_paths() == []
 
 
 @pytest.mark.parametrize("provider", ["none", "gemini", "openai", "anthropic", "unknown"])
@@ -99,13 +142,32 @@ async def test_later_tagging_failure_keeps_files_and_allows_retry(hass, tmp_path
     curator, api, inbox, library = await prepare(hass, tmp_path)
     Image.new("RGB", (2, 2)).save(inbox / "art.png")
     await curator.async_process_inbox()
+    with api._get_db() as conn:
+        before = dict(conn.execute("SELECT * FROM local_art").fetchone())
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"error": "Rate limited", "batch_fatal": True}))
     curator._build_analyzer = lambda: (analyzer, "key", None)
     assert await curator.async_tag_untagged() == {"tagged": 0, "skipped": 1, "error": "Rate limited"}
     assert (library / "art.png").exists()
     assert len(await api.async_get_untagged_local_art_paths()) == 1
+    with api._get_db() as conn:
+        assert dict(conn.execute("SELECT * FROM local_art").fetchone()) == before
     analyzer.analyze_image.return_value = {"tags": ["blue"]}
     assert (await curator.async_tag_untagged())["tagged"] == 1
+
+
+@pytest.mark.parametrize("source", ["inbox", "library"])
+async def test_import_provider_failure_leaves_file_unregistered(hass, tmp_path, source):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    image = (inbox if source == "inbox" else library) / "art.png"
+    Image.new("RGB", (2, 2)).save(image)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"error": "Rate limited", "batch_fatal": True}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    result = await (curator.async_process_inbox() if source == "inbox" else curator.async_sync_library())
+
+    assert result["error"] == "Rate limited"
+    assert image.exists()
+    assert await api.async_get_local_art_paths() == []
 
 
 async def test_inbox_import_preserves_a_same_named_library_file(hass, tmp_path):

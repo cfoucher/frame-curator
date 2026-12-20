@@ -8,17 +8,22 @@ This module handles:
 """
 
 import asyncio
+import errno
 import logging
 import os
-import shutil
-from dataclasses import dataclass
+import stat
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
-from weakref import WeakKeyDictionary
+from tempfile import mkdtemp
 
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from PIL import Image
 
+from . import library_db
 from .ai import (
     DEFAULT_MAX_IMAGE_BYTES,
     DEFAULT_MAX_IMAGE_DIMENSION,
@@ -28,27 +33,41 @@ from .ai import (
     detect_image_mime,
     get_provider_spec,
 )
-from .api import SamsungFrameClient
+from .api import LocalArtConflictError, SamsungFrameClient
+from .async_settlement import async_executor_job
 from .const import (
     AI_PROVIDER_NONE,
     BULK_DELETE_MAX_FRACTION,
     BULK_DELETE_MAX_ROWS,
     CONF_AI_MODEL,
     CONF_AI_PROVIDER,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_LIBRARY_DIR,
+    CONF_ROLE,
     DEFAULT_INBOX_DIR,
     DEFAULT_LIBRARY_DIR,
     DOMAIN,
+    ROLE_PRIMARY,
 )
 from .file_access import (
     LIBRARY_IMAGE_SUFFIXES,
     LIBRARY_PILLOW_FORMATS,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
+    has_exact_entry_name,
     library_unreadable_reason,
+    open_regular_local_file,
+    same_file_version,
 )
-from .roles import library_entry
+from .inbox_coordination import CoordinationBlocked, require_local_fence
+from .library_guard import async_run_library_job, async_wait_for_library_job
+from .library_guard import curator_lock as _curator_lock
+from .primary_metadata import async_commit_row, metadata_connection, read_media_row
+from .primary_writer import WriterBlocked, WriterUncertain, enrolled_writes_required, refuse_uncovered_write
+from .roles import library_entry, library_runtime
+from .rules import known_tags
+from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
 from .thumbs import async_index_new_file
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,11 +78,27 @@ ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
 MAX_AI_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES
 MAX_AI_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
 MAX_AI_IMAGE_DIMENSION = DEFAULT_MAX_IMAGE_DIMENSION
-_CURATOR_LOCKS: WeakKeyDictionary = WeakKeyDictionary()
+_OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
+_PRIMARY_CHANGED = "The library primary changed before this operation"
+
+
+def _untagged_names(db_path):
+    with metadata_connection(db_path) as conn:
+        return [row[0] for row in conn.execute(
+            "SELECT name FROM local_art WHERE ai_tagged_at IS NULL AND name IS NOT NULL ORDER BY rowid"
+        )]
+
+
+def _tag_media(conn, media, *args):
+    return library_db.tag_local_art(conn, str(media.path), *args, provenance_only_when_unchanged=True)
 
 
 class UnsafeAIImageError(ValueError):
     """Raised when an image is unsafe to submit to an AI provider."""
+
+
+class _ImportFileChangedError(OSError):
+    """An import path no longer holds the version this operation inspected."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +109,8 @@ class ValidatedAIImage:
     width: int
     height: int
     file_size: int
+    original: bytes
+    version: os.stat_result
 
 
 def _read_and_validate_ai_image(
@@ -85,11 +122,13 @@ def _read_and_validate_ai_image(
 ) -> ValidatedAIImage:
     """Read and validate an AI input while running in HA's executor."""
     trusted_path = ensure_allowed_local_path(hass, path)
-    if trusted_path.stat().st_size > max_bytes:
-        raise UnsafeAIImageError("Image exceeds the input size limit")
-
-    with trusted_path.open("rb") as file_handle:
+    with open_regular_local_file(trusted_path) as file_handle:
+        version = os.fstat(file_handle.fileno())
+        if version.st_size > max_bytes:
+            raise UnsafeAIImageError("Image exceeds the input size limit")
         data = file_handle.read(max_bytes + 1)
+        if not same_file_version(version, trusted_path.lstat()):
+            raise UnsafeAIImageError("Image changed while it was read")
     if len(data) > max_bytes:
         raise UnsafeAIImageError("Image exceeds the input size limit")
 
@@ -108,7 +147,7 @@ def _read_and_validate_ai_image(
 
     payload = data if provider_reads else _ai_jpeg(data)
     # The width, height and size recorded are the original file's.
-    return ValidatedAIImage(payload, width, height, len(data))
+    return ValidatedAIImage(payload, width, height, len(data), data, version)
 
 
 def _ai_jpeg(data: bytes) -> bytes:
@@ -131,13 +170,30 @@ def library_image_files(directory: Path) -> list[Path]:
     )
 
 
-def _curator_lock(hass) -> asyncio.Lock:
-    """Return the one curator-operation lock owned by this HA runtime."""
-    lock = _CURATOR_LOCKS.get(hass)
-    if lock is None:
-        lock = asyncio.Lock()
-        _CURATOR_LOCKS[hass] = lock
-    return lock
+def _is_registered_image_alias(
+    image: Path, registered: Path, version: os.stat_result, registered_version: os.stat_result | None = None,
+) -> bool:
+    """Compare entries and reject an unstable lookup even if the inodes differ."""
+    if registered_version is None:
+        try:
+            registered_version = registered.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+    is_alias = os.path.samestat(version, registered_version) and (
+        image.parent == registered.parent or image.parent.samefile(registered.parent)
+    )
+    if is_alias and image.name != registered.name:
+        if not has_exact_entry_name(image):
+            raise _ImportFileChangedError(f"The scanned spelling is no longer visible: {image.name}")
+        # Two visible spellings of the same inode are separate hard links.
+        is_alias = not has_exact_entry_name(registered)
+    if not same_file_version(registered_version, registered.lstat()):
+        raise _ImportFileChangedError(f"File changed: {registered.name}")
+    if not same_file_version(version, image.lstat()):
+        raise _ImportFileChangedError(f"File changed: {image.name}")
+    if is_alias and not same_file_version(version, registered_version):
+        raise _ImportFileChangedError("The registered alias has a different file version")
+    return is_alias
 
 
 def _analyzer_limits(analyzer) -> tuple[int, int, int]:
@@ -149,14 +205,515 @@ def _analyzer_limits(analyzer) -> tuple[int, int, int]:
     )
 
 
+def _load_import_tags(hass, image: Path, operation: str) -> TagFile | None:
+    try:
+        return read_tag_file_snapshot(hass, image)
+    except InvalidTagFile as err:
+        _LOGGER.warning("%s: Ignoring invalid tag file for '%s': %s", operation, image.name, err)
+        return None
+
+
+def _require_current_file(hass, path: Path, expected: os.stat_result) -> None:
+    if (
+        ensure_allowed_local_path(hass, path.parent) != path.parent
+        or not same_file_version(expected, path.lstat())
+        or (path.name.endswith(".tags.json") and not has_exact_entry_name(path))
+    ):
+        raise _ImportFileChangedError(f"File changed: {path.name}")
+
+
+def _check_import_pair(hass, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
+    _require_current_file(hass, image, version)
+    if tag_file is not None:
+        _require_current_file(hass, tag_file_path(image), tag_file.version)
+
+
+def _read_import_pair(
+    hass, path: Path, operation: str, *limits: int
+) -> tuple[ValidatedAIImage, TagFile | None]:
+    """Blocking: validate the image before taking a snapshot of its tag file."""
+    image = _read_and_validate_ai_image(hass, path, *limits)
+    tag_file = _load_import_tags(hass, path, operation)
+    _check_import_pair(hass, path, image.version, tag_file)
+    return image, tag_file
+
+
+def _check_sync_import_pair(
+    hass, path: Path, version: os.stat_result, tag_file: TagFile | None, case_variants: tuple[Path, ...],
+) -> None:
+    """Confirm that the pair is current and has no registered alias."""
+    if any(_is_registered_image_alias(path, registered, version) for registered in case_variants):
+        raise _ImportFileChangedError("Image now aliases a registered directory entry")
+    _check_import_pair(hass, path, version, tag_file)
+
+
+def _read_sync_import_pair(
+    hass, path: Path, scanned_version: os.stat_result, case_variants: tuple[Path, ...], *limits: int,
+) -> tuple[ValidatedAIImage, TagFile | None]:
+    """Match the opened image to the one selected by the scan."""
+    image, tag_file = _read_import_pair(hass, path, "Sync Library", *limits)
+    if not same_file_version(scanned_version, image.version):
+        raise _ImportFileChangedError(f"File changed since the scan: {path.name}")
+    if case_variants:
+        _check_sync_import_pair(hass, path, image.version, tag_file, case_variants)
+    return image, tag_file
+
+
+def _consume_tag_file(
+    hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str, *, directory: Path | None = None
+) -> None:
+    if tag_file is None:
+        return
+    try:
+        _require_current_file(hass, image, version)
+        _remove_import_file(hass, tag_file_path(image), tag_file.version, directory=directory, companion=(image, version))
+    except OSError as err:
+        _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
+    except UnsafeLocalPathError:
+        _LOGGER.warning("%s: Kept tag file for '%s': path left the allowed directories", operation, image.name)
+
+
+def _discard_private_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as err:
+        _LOGGER.warning("Could not clear private import file '%s': %s", path, err)
+
+
+def _discard_empty_claim_directory(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError as err:
+        if err.errno not in {errno.ENOTEMPTY, errno.EEXIST}:
+            _LOGGER.warning("Could not remove import claim directory '%s': %s", path, err)
+
+
+def _restore_claim(claimed: Path, path: Path) -> bool:
+    """Restore without overwriting a newer file. Keep the claim if we cannot."""
+    try:
+        os.link(claimed, path, follow_symlinks=False)
+    except OSError as err:
+        _LOGGER.warning("Could not restore '%s' without overwriting another file. Check '%s': %s", path, claimed, err)
+        return False
+    _discard_private_file(claimed)
+    return True
+
+
+def _claim_import_file(hass, path: Path, expected: os.stat_result, claimed: Path) -> None:
+    """Claim the public name and confirm the file identity after the rename."""
+    _require_current_file(hass, path, expected)
+    if os.path.lexists(claimed):
+        raise FileExistsError(f"Claim already exists: {claimed}")
+    path.rename(claimed)
+    try:
+        # The rename can advance ctime. Match inode, size and mtime.
+        if not same_file_version(expected, claimed.lstat(), ignore_ctime=True):
+            raise _ImportFileChangedError(f"File changed: {path.name}")
+    except OSError:
+        _restore_claim(claimed, path)
+        raise
+
+
+def _remove_import_file(
+    hass, path: Path, expected: os.stat_result, *,
+    directory: Path | None = None,
+    claim_name: str | None = None,
+    companion: tuple[Path, os.stat_result] | None = None,
+) -> None:
+    """Claim the public name, then delete only the version this import owns."""
+    owns_directory = directory is None
+    if directory is None:
+        directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
+    claimed = directory / (claim_name or path.name)
+    try:
+        _claim_import_file(hass, path, expected, claimed)
+        try:
+            if companion is not None:
+                _require_current_file(hass, *companion)
+            claimed.unlink()
+        except (OSError, UnsafeLocalPathError):
+            _restore_claim(claimed, path)
+            raise
+    finally:
+        if owns_directory:
+            _discard_empty_claim_directory(directory)
+
+
+def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
+    """Copy metadata when the destination share permits it."""
+    try:
+        os.fchmod(fd, stat.S_IMODE(source.st_mode) & 0o777)
+    except OSError as err:
+        if err.errno not in _OPTIONAL_METADATA_ERRORS:
+            raise
+    try:
+        os.utime(fd, ns=(source.st_atime_ns, source.st_mtime_ns))
+    except OSError as err:
+        if err.errno not in _OPTIONAL_METADATA_ERRORS:
+            raise
+
+
+def _write_exclusive(
+    path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, os.stat_result]
+) -> None:
+    """Reserve a name without overwriting any entry, and write the validated bytes."""
+    try:
+        with path.open("xb", buffering=0) as handle:
+            try:
+                if handle.write(data) != len(data):
+                    raise OSError(f"Incomplete write: {path.name}")
+                if source_version is not None:
+                    _copy_import_metadata(handle.fileno(), source_version)
+            finally:
+                created[path] = os.fstat(handle.fileno())
+    finally:
+        if (written := created.get(path)) is not None:
+            try:
+                closed = path.lstat()
+            except OSError:
+                pass  # The caller's identity check or rollback will handle it.
+            else:
+                if same_file_version(written, closed, ignore_ctime=True):
+                    created[path] = closed
+
+
+def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory: Path) -> bool:
+    """Remove only our own outputs, image first so a surviving image keeps its tags."""
+    complete = True
+    for path, version in reversed(created.items()):
+        try:
+            _remove_import_file(hass, path, version, directory=directory)
+        except FileNotFoundError:
+            # A lookup can fail after the rename. Absence at the public name
+            # alone does not prove the claimed file was removed.
+            complete = False
+        except _ImportFileChangedError as err:
+            # A replacement image is not ours. Do not leave our sidecar next
+            # to it, but still check that the sidecar itself is ours.
+            _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
+            complete = False
+        except (OSError, UnsafeLocalPathError) as err:
+            _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
+            return False
+    return complete
+
+
+def _impossible_sidecar_name(path: Path, error: OSError) -> bool:
+    """Distinguish a rejected sidecar component from a failed regular lookup."""
+    if error.errno != errno.ENAMETOOLONG or not path.name.endswith(".tags.json"):
+        return False
+    limit = os.pathconf(path.parent, "PC_NAME_MAX")
+    return 0 < limit < len(os.fsencode(path.name))
+
+
+def _sync_import_file(hass, path: Path, version: os.stat_result) -> None:
+    """Sync the exact version the import owns."""
+    _require_current_file(hass, path, version)
+    with open_regular_local_file(path) as handle:
+        if not same_file_version(version, os.fstat(handle.fileno())):
+            raise _ImportFileChangedError(f"File changed before sync: {path.name}")
+        os.fsync(handle.fileno())
+
+
+def _copy_import_pair(
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+    reserved_names: set[str], library_claims: Path,
+) -> tuple[Path, dict[Path, os.stat_result]]:
+    """Copy into a free library name, including names reserved in the database."""
+    name_limit = os.pathconf(library, "PC_NAME_MAX")
+    stem_limit = name_limit - len(os.fsencode(source.suffix))
+    if tag_file is not None:
+        stem_limit -= len(os.fsencode(tag_file_path(source).name)) - len(os.fsencode(source.name))
+    number = 0
+    while True:
+        suffix = f"_{number}" if number else ""
+        stem = source.stem
+        while name_limit > 0 and len(os.fsencode(stem)) + len(suffix) > stem_limit:
+            stem = stem[:-1]
+            if not stem:
+                raise OSError("No room for a unique library name")
+        dest = library / f"{stem}{suffix}{source.suffix}"
+        dest_tag = tag_file_path(dest)
+        number += 1
+        # lexists includes dangling symlinks. Exclusive creates close the gap
+        # between this fast collision check and claiming the two names.
+        if dest.name.casefold() in reserved_names or os.path.lexists(dest):
+            continue
+        try:
+            dest_tag.lstat()
+        except FileNotFoundError:
+            reserve_sidecar = True
+        except OSError as err:
+            # Some mounts accept names whose byte length exceeds NAME_MAX.
+            # Skip the placeholder only if the lookup rejects this component
+            # and there are no source tags to write.
+            if tag_file is not None or not _impossible_sidecar_name(dest_tag, err):
+                raise
+            reserve_sidecar = False
+        else:
+            continue
+        if ensure_allowed_local_path(hass, library) != library:
+            raise OSError("Library directory changed")
+        created: dict[Path, os.stat_result] = {}
+        try:
+            if reserve_sidecar:
+                _write_exclusive(
+                    dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
+                )
+            _write_exclusive(dest, image.original, image.version, created)
+        except FileExistsError as err:
+            if not _rollback_import_files(hass, created, library_claims):
+                raise OSError(f"Could not confirm rollback of the outputs for {dest.name}") from err
+            continue
+        except OSError:
+            _rollback_import_files(hass, created, library_claims)
+            raise
+        return dest, created
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingInboxImport:
+    source: Path
+    source_claims: Path
+    library_claims: Path
+    dest: Path
+    created: dict[Path, os.stat_result]
+    source_tag: TagFile | None
+
+    @property
+    def version(self) -> os.stat_result:
+        return self.created[self.dest]
+
+    @property
+    def dest_tag(self) -> TagFile | None:
+        if self.source_tag is None:
+            return None
+        return replace(self.source_tag, version=self.created[tag_file_path(self.dest)])
+
+
+def _move_import_pair(
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None, reserved_names: set[str],
+    coordinated: bool, *, recheck_source=None,
+) -> _PendingInboxImport:
+    """Prepare both recovery directories before writing either destination."""
+    _check_import_pair(hass, source, image.version, tag_file)
+    if ensure_allowed_local_path(hass, library) != library:
+        raise OSError("Library directory changed")
+    source_claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
+    private_tag = tag_file_path(source_claims / source.name)
+    library_claims = None
+    try:
+        library_claims = Path(mkdtemp(prefix=".frame-curator-", dir=library))
+        if tag_file is not None:
+            # Keep the validated tags with the held image if the public
+            # sidecar changes before recovery from a registration conflict.
+            if private_tag.write_bytes(tag_file.data) != len(tag_file.data):
+                raise OSError(f"Incomplete write: {private_tag.name}")
+        dest, created = _copy_import_pair(hass, source, library, image, tag_file, reserved_names, library_claims)
+        pending = _PendingInboxImport(source, source_claims, library_claims, dest, created, tag_file)
+        try:
+            _check_import_pair(hass, dest, pending.version, pending.dest_tag)
+            dest_tag = tag_file_path(dest)
+            if tag_file is None and dest_tag in created:
+                _remove_import_file(hass, dest_tag, created[dest_tag], directory=library_claims)
+                del created[dest_tag]
+            if coordinated:
+                # Keep the public source pair until the destination bytes
+                # and names have reached their storage sync boundary.
+                for path, version in created.items():
+                    _sync_import_file(hass, path, version)
+                fd = os.open(library, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                _check_import_pair(hass, dest, pending.version, pending.dest_tag)
+            _check_import_pair(hass, source, image.version, tag_file)
+            if recheck_source is not None:
+                recheck_source()
+            _claim_import_file(hass, source, image.version, source_claims / source.name)
+        except (OSError, UnsafeLocalPathError):
+            _rollback_import_files(hass, created, library_claims)
+            raise
+        return pending
+    except (OSError, UnsafeLocalPathError):
+        if tag_file is not None:
+            _discard_private_file(private_tag)
+        _discard_empty_claim_directory(source_claims)
+        if library_claims is not None:
+            _discard_empty_claim_directory(library_claims)
+        raise
+
+
+def _remove_inbox_source_tag(hass, pending: _PendingInboxImport) -> None:
+    """Clear only the original sidecar. Keep any newer public file."""
+    if pending.source_tag is None:
+        return
+    try:
+        _remove_import_file(
+            hass, tag_file_path(pending.source), pending.source_tag.version,
+            directory=pending.source_claims, claim_name=".claimed-source-tag",
+        )
+    except FileNotFoundError:
+        pass
+    except (OSError, UnsafeLocalPathError) as err:
+        _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", pending.source.name, err)
+
+
+def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
+    """A rejected registration must leave no new bytes at the registered name."""
+    source = pending.source
+    private_image = pending.source_claims / source.name
+    restored = False
+    try:
+        try:
+            if pending.source_tag is not None:
+                _require_current_file(hass, tag_file_path(source), pending.source_tag.version)
+        except (OSError, UnsafeLocalPathError) as err:
+            _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+        else:
+            restored = _restore_claim(private_image, source)
+        if restored and pending.source_tag is not None:
+            _discard_private_file(tag_file_path(private_image))
+        if not restored:
+            # The private copy already has the validated tags. Do not let the
+            # public copy pair with an unrelated image of the same name.
+            _remove_inbox_source_tag(hass, pending)
+        _rollback_import_files(hass, pending.created, pending.library_claims)
+    finally:
+        _discard_empty_claim_directory(pending.source_claims)
+        _discard_empty_claim_directory(pending.library_claims)
+
+
+def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -> None:
+    """Release the inbox pair once the library copy is safe, even if save failed."""
+    source = pending.source
+    private_image = pending.source_claims / source.name
+    try:
+        _check_import_pair(hass, pending.dest, pending.version, pending.dest_tag)
+        _discard_private_file(private_image)
+        if pending.source_tag is not None:
+            _discard_private_file(tag_file_path(private_image))
+        if registered:
+            _consume_tag_file(
+                hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox", directory=pending.library_claims
+            )
+    except (OSError, UnsafeLocalPathError) as err:
+        _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+    finally:
+        _remove_inbox_source_tag(hass, pending)
+        _discard_empty_claim_directory(pending.source_claims)
+        _discard_empty_claim_directory(pending.library_claims)
+
+
+@dataclass(frozen=True, slots=True)
+class _CommitEvidence:
+    """The exact file and specified tags that this operation registered."""
+
+    image: Path
+    db_key: str
+    version: os.stat_result
+    specified: frozenset[str]
+
+
+@dataclass(slots=True)
+class _CoordinationEvidence:
+    """Verify the changes that a coordinated operation attempted."""
+
+    certain: bool = True
+    roots: dict[Path, os.stat_result] = field(default_factory=dict)
+    committed: list[_CommitEvidence] = field(default_factory=list)
+    absent: set[Path] = field(default_factory=set)
+    removed: set[str] = field(default_factory=set)
+    expected_paths: set[str] | None = None
+
+    def record_commit(self, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
+        self.committed.append(_CommitEvidence(
+            image, str(image), version, frozenset(known_tags(tag_file.tags)) if tag_file else frozenset(),
+        ))
+        self.absent.add(tag_file_path(image))
+        if self.expected_paths is not None:
+            self.expected_paths.add(str(image))
+
+    def check_roots(self, hass, configured_roots, sync: bool) -> None:
+        current = {}
+        for folder in configured_roots:
+            root = ensure_allowed_local_path(hass, folder)
+            with os.scandir(root) as entries:
+                if any(entry.name.startswith(".frame-curator-") for entry in entries):
+                    raise OSError("An unresolved import claim remains")
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                current[root] = os.fstat(fd)
+                if sync:
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+        if len({(info.st_dev, info.st_ino) for info in current.values()}) != len(configured_roots):
+            raise OSError("The Inbox and Library coincide")
+        if self.roots and (
+            current.keys() != self.roots.keys()
+            or any(not os.path.samestat(info, self.roots[root]) for root, info in current.items())
+        ):
+            raise OSError("A media folder changed")
+        self.roots = current
+
+    def check_files(self, hass, configured_roots) -> None:
+        for entry in self.committed:
+            _sync_import_file(hass, entry.image, entry.version)
+        for path in self.absent:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as err:
+                if _impossible_sidecar_name(path, err):
+                    continue
+                raise
+            raise OSError("An imported name still has a file that should be absent")
+        for raw_path in self.removed:
+            path = ensure_allowed_local_path(hass, raw_path)
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            raise OSError("A removed row still has a file")
+        self.check_roots(hass, configured_roots, sync=True)
+
+
 class ContentCurator:
-    def __init__(self, hass, entry, api: SamsungFrameClient):
+    def __init__(self, hass, entry, api: SamsungFrameClient | None):
         self.hass = hass
         self.entry = entry
         self.api = api
+        self._library_entry = library_entry(hass)
+        self._library_runtime = library_runtime(hass)
+        self._primary = getattr(self._library_runtime, "primary", None)
         options = self._options()
         self._inbox_dir = options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR
         self._library_dir = options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR
+        self._evidence: _CoordinationEvidence | None = None
+
+    def _primary_is_current(self) -> bool:
+        """Revalidate the Primary and its folders after the curator lock admits work."""
+        entry = library_entry(self.hass)
+        runtime = library_runtime(self.hass)
+        if entry is not self._library_entry or runtime is not self._library_runtime:
+            return False
+        if entry is None:
+            # Before the Library entry existed, the frame supplied the paths.
+            return True
+        return (
+            entry.state is ConfigEntryState.LOADED
+            and entry.data.get(CONF_ROLE) == ROLE_PRIMARY
+            and getattr(entry, "runtime_data", None) is runtime
+            and self._primary is not None
+            and runtime.primary is self._primary
+            and not runtime.retiring
+            and (self._inbox_dir, self._library_dir) == (self._primary.inbox_dir, self._primary.library_dir)
+            and self._inbox_dir == (entry.options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR)
+            and self._library_dir == (entry.options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR)
+        )
 
     def _options(self):
         """AI and folder options: the library entry's, else the frame's own.
@@ -207,8 +764,117 @@ class ContentCurator:
 
     async def async_process_inbox(self):
         """Serialize and process all images in the inbox."""
-        async with _curator_lock(self.hass):
-            return await self._async_process_inbox_locked()
+        if enrolled_writes_required(self.hass):
+            return await self._enrolled_imports().async_process()
+        stale = {"count": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
+        return await self._async_with_inbox_coordination("Process Inbox", stale, self._async_process_inbox_locked)
+
+    async def async_process_reserved_inbox(self, inventory):
+        """Run the optional, exact-inventory importer for an enrolled caller."""
+        from .reserved_inbox import async_process_reserved_inbox
+
+        return await async_process_reserved_inbox(self, inventory)
+
+    async def async_handoff_inbox(
+        self, operation_id, expected_generation, inbox, library, additions, *, library_limit, publish, authorize,
+    ):
+        """Publish and transfer one exact Inbox batch through the enrolled writer."""
+        from .inbox_handoff import async_handoff_inbox
+
+        return await async_handoff_inbox(
+            self, operation_id, expected_generation, inbox, library, additions,
+            library_limit=library_limit, publish=publish, authorize=authorize,
+        )
+
+    async def async_inbox_handoff_receipt(self, operation_id):
+        """Read historical evidence without repeating an operation."""
+        from .inbox_handoff import async_inbox_handoff_receipt
+
+        return await async_inbox_handoff_receipt(self, operation_id)
+
+    def _enrolled_imports(self):
+        from .primary_imports import EnrolledImports
+
+        writer = getattr(self._primary, "writer", None)
+        if (writer is None or not self._primary_is_current()
+                or (self.api is not None and self.api.local_db_path != self._primary.db_path)):
+            raise WriterBlocked("Primary import runtime is no longer current")
+        return EnrolledImports(self, writer)
+
+    async def _async_with_inbox_coordination(self, action, stale, work, *args):
+        refuse_uncovered_write(self.hass, action)
+        require_local_fence(self.hass)
+        lock = _curator_lock(self.hass)
+        if lock.locked():
+            _, gate, options = self._coordination_settings()
+            if gate is not None or CONF_INBOX_COORDINATION_DIR in options:
+                raise CoordinationBlocked("busy")
+        async with lock:
+            refuse_uncovered_write(self.hass, action)
+            # A request queued before opt-in still sees the current gate.
+            if not self._primary_is_current():
+                _, gate, options = self._coordination_settings()
+                if gate is not None or CONF_INBOX_COORDINATION_DIR in options:
+                    raise CoordinationBlocked("unavailable")
+                return stale
+            return await self._async_run_inbox_work(action, work, *args)
+
+    def _coordination_settings(self):
+        primary = getattr(library_runtime(self.hass), "primary", None)
+        gate = getattr(primary, "inbox_coordination", None)
+        return primary, gate, self._options()
+
+    async def _async_run_inbox_work(self, action, work, *args):
+        require_local_fence(self.hass)
+        primary, gate, options = self._coordination_settings()
+        if CONF_INBOX_COORDINATION_DIR not in options and gate is None:
+            return await work(*args)
+        if self.hass.is_stopping:
+            raise CoordinationBlocked("shutting-down")
+        if (gate is None or CONF_INBOX_COORDINATION_DIR not in options
+                or gate.path != options[CONF_INBOX_COORDINATION_DIR]
+                or self.api.local_db_path != primary.db_path
+                or (self._inbox_dir, self._library_dir) != (primary.inbox_dir, primary.library_dir)):
+            raise CoordinationBlocked("unavailable")
+
+        roots = (self._inbox_dir, self._library_dir)
+        evidence = _CoordinationEvidence()
+
+        async def guarded_work():
+            await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+            return await work(*args)
+
+        async def verify():
+            if not evidence.certain:
+                return False
+            if evidence.expected_paths is not None:
+                actual = Counter(await self.api.async_get_local_art_paths())
+                if actual != dict.fromkeys(evidence.expected_paths, 1):
+                    return False
+            for entry in evidence.committed:
+                specified = await self.api.async_get_local_art_specified_tags(entry.db_key)
+                if specified is None or known_tags([specified]) != entry.specified:
+                    return False
+            await async_executor_job(self.hass, evidence.check_files, self.hass, roots)
+            return True
+
+        self._evidence = evidence
+        try:
+            return await gate.async_run(roots, guarded_work, verify, action)
+        finally:
+            self._evidence = None
+
+    def _mark_unconfirmed(self):
+        if self._evidence is not None:
+            self._evidence.certain = False
+
+    async def _async_require_committed_tags(self, path, tag_file):
+        """Keep the sidecar until a fresh read confirms its exact row."""
+        if self._evidence is not None:
+            expected = known_tags(tag_file.tags) if tag_file is not None else set()
+            observed = await self.api.async_get_local_art_specified_tags(str(path))
+            if observed is None or known_tags([observed]) != expected:
+                raise OSError("The registered row did not confirm the specified tags")
 
     async def _async_process_inbox_locked(self):
         """Process all images in the inbox."""
@@ -230,13 +896,14 @@ class ContentCurator:
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Process Inbox: Skipping out-of-root image")
                     continue
-                if candidate.is_file():
+                if (self._evidence is None or candidate.parent == inbox_dir) and candidate.is_file():
                     files.append(candidate)
             return library_dir, files
 
         try:
-            library_dir, files = await self.hass.async_add_executor_job(_list_files)
+            library_dir, files = await async_run_library_job(self.hass, _list_files)
         except Exception as e:
+            self._mark_unconfirmed()
             _LOGGER.error("Process Inbox: Failed to scan inbox folder '%s': %s", self._inbox_dir, e)
             return {"count": 0, "error": f"Inbox scan failed: {e}"}
 
@@ -244,25 +911,26 @@ class ContentCurator:
             _LOGGER.info("Process Inbox: Inbox folder '%s' is empty. Nothing to process.", self._inbox_dir)
             return {"count": 0}
 
+        try:
+            reserved_names = await self.api.async_get_reserved_local_art_names()
+        except Exception as err:
+            _LOGGER.error("Process Inbox: Could not read registered library names: %s", err)
+            return {"count": 0, "error": "Could not read registered library names. Nothing was moved."}
+
         _LOGGER.info("Process Inbox: Found %d images in '%s'. Processing images...", len(files), self._inbox_dir)
 
         processed_count = 0
         skipped_count = 0
         batch_error = None
-        max_bytes, max_pixels, max_dimension = _analyzer_limits(analyzer)
+        limits = _analyzer_limits(analyzer)
 
         for source_path in files:
             filename = source_path.name
 
             # 1. Analyze (Atomic: Stop here if fails)
             try:
-                image = await self.hass.async_add_executor_job(
-                    _read_and_validate_ai_image,
-                    self.hass,
-                    source_path,
-                    max_bytes,
-                    max_pixels,
-                    max_dimension,
+                image, tag_file = await async_executor_job(
+                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox", *limits
                 )
                 result = await analyzer.analyze_image(
                     image.data,
@@ -295,60 +963,19 @@ class ContentCurator:
                     skipped_count += 1
                     continue
 
-                tags = ",".join(result.get("tags", []))
-                description = result.get("description", "")
-                focus = result.get("focus")
-
-                _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
-
-                # 2. Move to Library (Executor)
-                def _move(source: Path, original_filename: str):
-                    trusted_source = ensure_allowed_local_path(self.hass, source)
-                    # Ensure unique filename in library
-                    dest_filename = original_filename
-                    counter = 1
-                    dest_path = ensure_allowed_local_path(self.hass, library_dir / dest_filename)
-                    while dest_path.exists():
-                        name, ext = os.path.splitext(original_filename)
-                        dest_filename = f"{name}_{counter}{ext}"
-                        counter += 1
-                        dest_path = ensure_allowed_local_path(self.hass, library_dir / dest_filename)
-
-                    shutil.move(str(trusted_source), str(dest_path))
-                    return str(dest_path)
-
-                # Move only after validation and any requested analysis succeed.
-                dest_path = await self.hass.async_add_executor_job(
-                    _move,
-                    source_path,
-                    filename,
-                )
-
             except Exception as e:
-                _LOGGER.error("Process Inbox: Failed to analyze/move '%s': %s", filename, e)
+                _LOGGER.error("Process Inbox: Failed to analyze '%s': %s", filename, e)
                 skipped_count += 1
                 continue
 
-            # 4. Update Database (Now file is moved, record it)
-            try:
-                await self.api.async_add_local_art(
-                    file_path=dest_path,
-                    tags=tags,
-                    description=description,
-                    width=image.width,
-                    height=image.height,
-                    file_size=image.file_size,
-                    focus=focus,
-                )
+            _LOGGER.info("Process Inbox: validated '%s' (cloud tagging=%s)", filename, analyzer is not None)
+            operation = asyncio.create_task(
+                self._async_import_inbox_pair(source_path, library_dir, image, tag_file, result, analyzer is not None, reserved_names),
+                name=f"Frame Curator inbox import: {filename}",
+            )
+            if await async_wait_for_library_job(operation):
                 processed_count += 1
-                await async_index_new_file(self.hass, dest_path)
-
-            except Exception as e:
-                _LOGGER.error(
-                    "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
-                    dest_path,
-                    e,
-                )
+            else:
                 skipped_count += 1
 
         _LOGGER.info("Process Inbox: Finished. Processed: %d, Skipped: %d, Total: %d", processed_count, skipped_count, len(files))
@@ -357,14 +984,122 @@ class ContentCurator:
             summary["error"] = batch_error
         return summary
 
+    async def _async_import_inbox_pair(
+        self, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+        result: dict, ai_succeeded: bool, reserved_names: set[str],
+    ) -> bool:
+        """Move and register one validated image, then resolve its file claims."""
+        try:
+            tags = ",".join(result.get("tags", []))
+            pending = await async_run_library_job(
+                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names,
+                self._evidence is not None,
+            )
+        except Exception as err:
+            self._mark_unconfirmed()
+            _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
+            return False
+
+        try:
+            try:
+                await async_executor_job(
+                    self.hass, _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
+                )
+            except (OSError, UnsafeLocalPathError) as err:
+                self._mark_unconfirmed()
+                await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
+                _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", source.name, err)
+                return False
+
+            await self.api.async_add_local_art(
+                file_path=str(pending.dest),
+                tags=tags,
+                description=result.get("description", ""),
+                width=image.width,
+                height=image.height,
+                file_size=image.file_size,
+                focus=result.get("focus"),
+                specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
+                ai_succeeded=ai_succeeded,
+                insert_only=True,
+            )
+            await self._async_require_committed_tags(pending.dest, tag_file)
+        except LocalArtConflictError as err:
+            self._mark_unconfirmed()
+            await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
+            _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", source.name, err)
+            reserved_names.add(pending.dest.name.casefold())
+            return False
+        except asyncio.CancelledError:
+            # The registration can cancel before or after commit. Leave a
+            # single recoverable library pair for Sync Library in both cases.
+            await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, False)
+            raise
+        except Exception as err:
+            self._mark_unconfirmed()
+            await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, False)
+            recovery = (
+                "Reconcile the files and database before retrying."
+                if self._evidence is not None else "Run 'Sync Library' to recover this image."
+            )
+            _LOGGER.error(
+                "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. %s",
+                pending.dest,
+                err,
+                recovery,
+            )
+            return False
+
+        reserved_names.add(pending.dest.name.casefold())
+        await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, True)
+        if self._evidence is not None:
+            self._evidence.record_commit(pending.dest, pending.version, tag_file)
+            self._evidence.absent.update((source, tag_file_path(source)))
+        await async_index_new_file(self.hass, str(pending.dest))
+        return True
+
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
-        async with _curator_lock(self.hass):
-            return await self._async_sync_library_locked(confirm_bulk_delete)
+        if enrolled_writes_required(self.hass):
+            return await self._enrolled_imports().async_sync(confirm_bulk_delete)
+        stale = {"added": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
+        return await self._async_with_inbox_coordination("Sync Library", stale, self._async_sync_library_locked, confirm_bulk_delete)
 
     def _library_readable(self) -> str | None:
         """Blocking: return why the library directory cannot be trusted, or None."""
         return library_unreadable_reason(self.hass, self._library_dir)
+
+    async def _async_clean_registered_tag_file(self, image: Path, db_path: str, version: os.stat_result) -> None:
+        """Finish an interrupted cleanup only when the row already has the tags."""
+        def require_registered_image():
+            registered = ensure_allowed_local_path(self.hass, db_path)
+            _require_current_file(self.hass, image, version)
+            if registered != image and not _is_registered_image_alias(image, registered, version):
+                raise _ImportFileChangedError("The registered path no longer aliases this directory entry")
+
+        def read_leftover():
+            require_registered_image()
+            return _load_import_tags(self.hass, image, "Sync Library")
+
+        def consume_leftover(tag_file):
+            require_registered_image()
+            _consume_tag_file(self.hass, image, version, tag_file, "Sync Library")
+
+        try:
+            tag_file = await async_executor_job(self.hass, read_leftover)
+            if tag_file is None:
+                return
+            specified = await self.api.async_get_local_art_specified_tags(db_path)
+            if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
+                await async_run_library_job(self.hass, consume_leftover, tag_file)
+                if self._evidence is not None:
+                    self._evidence.committed.append(_CommitEvidence(image, db_path, version, frozenset(known_tags([specified]))))
+                    self._evidence.absent.add(tag_file_path(image))
+            else:
+                _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
+        except (OSError, UnsafeLocalPathError) as err:
+            self._mark_unconfirmed()
+            _LOGGER.warning("Sync Library: Kept tag file for '%s': %s", image.name, err)
 
     def _issue(self, issue_id: str, placeholders: dict[str, str] | None) -> None:
         """Raise (placeholders given) or clear a repair issue."""
@@ -386,7 +1121,7 @@ class ContentCurator:
         _LOGGER.info("Sync Library: Starting full sync...")
 
         # ── Guard: never act on a library folder we cannot see ─────────
-        unreadable = await self.hass.async_add_executor_job(self._library_readable)
+        unreadable = await async_executor_job(self.hass, self._library_readable)
         if unreadable is not None:
             _LOGGER.error(
                 "Sync Library: Skipped; library folder %s is unusable: %s",
@@ -403,13 +1138,26 @@ class ContentCurator:
             }
         self._issue(ISSUE_LIBRARY_UNREADABLE, None)
 
+        try:
+            db_paths = dict.fromkeys(await self.api.async_get_local_art_paths())
+        except Exception as err:
+            _LOGGER.error("Sync Library: Could not read registered image paths: %s", err)
+            return {
+                "added": 0,
+                "skipped": 0,
+                "stale_removed": 0,
+                "duplicates_removed": 0,
+                "error": "Could not read registered image paths. Nothing was changed.",
+            }
+
         # ── Phase 1: Remove duplicates ──────────────────────────────────
-        dupes_removed = await self.api.async_remove_duplicate_local_art()
+        if self._evidence is not None:
+            self._evidence.expected_paths = set(db_paths)
+        dupes_removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_duplicate_local_art()))
         if dupes_removed > 0:
             _LOGGER.info("Sync Library: Removed %d duplicate DB entries.", dupes_removed)
 
         # ── Phase 2: Remove stale entries (in DB but not on disk) ───────
-        db_paths = await self.api.async_get_local_art_paths()
         stale_count = 0
 
         def _check_stale():
@@ -425,7 +1173,7 @@ class ContentCurator:
                     stale.append(raw_path)
             return stale
 
-        stale_paths = await self.hass.async_add_executor_job(_check_stale)
+        stale_paths = await async_executor_job(self.hass, _check_stale)
         stale_blocked = 0
         total = len(db_paths)
         if stale_paths and not confirm_bulk_delete and (
@@ -445,15 +1193,19 @@ class ContentCurator:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
         for path in stale_paths:
-            removed = await self.api.async_remove_local_art_by_path(path)
+            removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_local_art_by_path(path)))
             if removed:
                 stale_count += 1
+                del db_paths[path]
+                if self._evidence is not None:
+                    self._evidence.expected_paths.remove(path)
+                    self._evidence.removed.add(path)
                 _LOGGER.info("Sync Library: Removed stale entry (file missing): %s", os.path.basename(path))
+            else:
+                self._mark_unconfirmed()
 
         if stale_count > 0:
             _LOGGER.info("Sync Library: Cleaned up %d stale DB entries.", stale_count)
-            # Refresh db_paths after cleanup
-            db_paths = await self.api.async_get_local_art_paths()
 
         # ── Phase 3: Add untracked files (on disk but not in DB) ────────
         analyzer, api_key, analyzer_err = self._build_analyzer()
@@ -461,29 +1213,60 @@ class ContentCurator:
         def _get_disk_files():
             library_dir = ensure_allowed_local_path(self.hass, self._library_dir)
             if not library_dir.is_dir():
-                return []
-            tracked_paths = set()
+                return [], {}
+            tracked_paths = {}
+            case_variants = {}
             for raw_path in db_paths:
                 try:
-                    tracked_paths.add(str(ensure_allowed_local_path(self.hass, raw_path)))
+                    path = ensure_allowed_local_path(self.hass, raw_path)
                 except UnsafeLocalPathError:
                     continue
+                tracked_paths[path] = raw_path
+                case_variants.setdefault(str(path).casefold(), []).append(path)
             missing = []
+            leftovers = {}
+            observed_registered = {}
             for entry in library_image_files(library_dir):
                 try:
                     candidate = ensure_allowed_local_path(self.hass, entry)
+                    version = candidate.lstat()
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Sync Library: Skipping out-of-root image")
                     continue
-                if candidate.is_file() and str(candidate) not in tracked_paths:
-                    missing.append(candidate)
-            return missing
+                except OSError as err:
+                    _LOGGER.warning("Sync Library: Could not inspect '%s': %s", entry.name, err)
+                    continue
+                if self._evidence is not None and candidate.parent != library_dir:
+                    continue
+                if not stat.S_ISREG(version.st_mode):
+                    continue
+                db_path = tracked_paths.get(candidate)
+                variants = tuple(case_variants.get(str(candidate).casefold(), ()))
+                if db_path is None:
+                    try:
+                        for path in variants:
+                            if _is_registered_image_alias(candidate, path, version, observed_registered.get(path)):
+                                db_path = tracked_paths[path]
+                                break
+                    except OSError as err:
+                        _LOGGER.warning("Sync Library: Could not compare '%s' with registered paths: %s", candidate.name, err)
+                        continue
+                else:
+                    observed_registered[candidate] = version
+                if db_path is None:
+                    missing.append((candidate, version, variants))
+                elif os.path.lexists(tag_file_path(candidate)):
+                    leftovers[candidate] = (db_path, version)
+            return missing, leftovers
 
         try:
-            missing_files = await self.hass.async_add_executor_job(_get_disk_files)
+            missing_files, leftovers = await async_executor_job(self.hass, _get_disk_files)
         except UnsafeLocalPathError as err:
+            self._mark_unconfirmed()
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
-            missing_files = []
+            missing_files, leftovers = [], {}
+        for image_path, (db_path, version) in leftovers.items():
+            await self._async_clean_registered_tag_file(image_path, db_path, version)
         added_count = 0
         skipped_count = 0
         batch_error = None
@@ -497,17 +1280,13 @@ class ContentCurator:
             )
         elif missing_files:
             _LOGGER.info("Sync Library: Found %d untracked images. Processing images...", len(missing_files))
-            max_bytes, max_pixels, max_dimension = _analyzer_limits(analyzer)
+            limits = _analyzer_limits(analyzer)
 
-            for path in missing_files:
+            for path, version, variants in missing_files:
+                registration_attempted = False
                 try:
-                    image = await self.hass.async_add_executor_job(
-                        _read_and_validate_ai_image,
-                        self.hass,
-                        path,
-                        max_bytes,
-                        max_pixels,
-                        max_dimension,
+                    image, tag_file = await async_executor_job(
+                        self.hass, _read_sync_import_pair, self.hass, path, version, variants, *limits
                     )
 
                     result = await analyzer.analyze_image(
@@ -540,7 +1319,9 @@ class ContentCurator:
                     tags = ",".join(result.get("tags", []))
                     description = result.get("description", "")
 
-                    await self.api.async_add_local_art(
+                    await async_executor_job(self.hass, _check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
+                    registration_attempted = True
+                    await async_wait_for_library_job(asyncio.create_task(self.api.async_add_local_art(
                         file_path=str(path),
                         tags=tags,
                         description=description,
@@ -548,11 +1329,22 @@ class ContentCurator:
                         height=image.height,
                         file_size=image.file_size,
                         focus=result.get("focus"),
-                    )
+                        specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
+                        ai_succeeded=analyzer is not None,
+                        insert_only=True,
+                    )))
+                    await self._async_require_committed_tags(path, tag_file)
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
-                    await async_index_new_file(self.hass, str(path))
+                    await async_run_library_job(
+                        self.hass, _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library"
+                    )
+                    if self._evidence is not None:
+                        self._evidence.record_commit(path, image.version, tag_file)
+                    await async_wait_for_library_job(asyncio.create_task(async_index_new_file(self.hass, str(path))))
                 except Exception as e:
+                    if registration_attempted:
+                        self._mark_unconfirmed()
                     skipped_count += 1
                     _LOGGER.error("Sync Library: Failed to process '%s': %s", os.path.basename(path), e)
 
@@ -581,35 +1373,84 @@ class ContentCurator:
         return summary
 
     async def async_tag_untagged(self):
-        """Explicitly classify registered images without tags; never move files."""
+        """Classify registered images the AI has not seen; never move files."""
+        if enrolled_writes_required(self.hass):
+            primary = self._primary
+            if primary is not None and primary.writer is not None and self._primary_is_current():
+                return await self._async_tag_rows(primary)
+            refuse_uncovered_write(self.hass, "Tag Untagged")
         async with _curator_lock(self.hass):
-            analyzer, api_key, error = self._build_analyzer()
-            summary = {"tagged": 0, "skipped": 0}
-            if error or analyzer is None:
-                summary["error"] = error or "Select an AI provider and configure its API key before tagging."
-                return summary
-            limits = _analyzer_limits(analyzer)
-            for path in await self.api.async_get_untagged_local_art_paths():
-                try:
-                    image = await self.hass.async_add_executor_job(
-                        _read_and_validate_ai_image, self.hass, Path(path), *limits,
-                    )
-                    result = await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
-                    if "error" in result:
-                        summary["skipped"] += 1
-                        if result.get("batch_fatal"):
-                            summary["error"] = str(result["error"])
-                            break
-                        continue
-                    tags = ",".join(result.get("tags", []))
-                    if tags and await self.api.async_tag_local_art(
-                        path, tags, result.get("description", ""), focus=result.get("focus")
-                    ):
-                        summary["tagged"] += 1
-                    else:
-                        summary["skipped"] += 1
-                except Exception:  # noqa: BLE001
-                    # Do not expose provider payloads or credentials in errors.
-                    _LOGGER.warning("Tag Untagged: could not process a library image")
-                    summary["skipped"] += 1
+            refuse_uncovered_write(self.hass, "Tag Untagged")
+            if not self._primary_is_current():
+                return {"tagged": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
+            return await self._async_tag_rows(None)
+
+    async def _async_tag_rows(self, primary):
+        provider = self._configured_provider()
+        analyzer, api_key, error = self._build_analyzer()
+        summary = {"tagged": 0, "skipped": 0}
+        if error or analyzer is None:
+            summary["error"] = error or "Select an AI provider and configure its API key before tagging."
             return summary
+        limits = _analyzer_limits(analyzer)
+        executor = self.hass.async_add_executor_job
+
+        def current():
+            if primary is not None:
+                try:
+                    primary.writer._require_current()
+                except ServiceValidationError:
+                    return False
+            return self._primary_is_current() and provider == self._configured_provider()
+
+        rows = (
+            await executor(_untagged_names, primary.db_path) if primary is not None
+            else await self.api.async_get_untagged_local_art_paths()
+        )
+        for item in rows:
+            try:
+                if primary is None:
+                    path = Path(item)
+                else:
+                    if not current():
+                        summary["error"] = _PRIMARY_CHANGED
+                        break
+                    media = await executor(read_media_row, primary, item)
+                    if media is None or media.row["ai_tagged_at"] is not None:
+                        summary["skipped"] += 1
+                        continue
+                    path = media.path
+                image = await executor(_read_and_validate_ai_image, self.hass, path, *limits)
+                if primary is not None:
+                    if not current():
+                        summary["error"] = _PRIMARY_CHANGED
+                        break
+                    if not same_file_version(image.version, media.version):
+                        summary["skipped"] += 1
+                        continue
+                result = await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
+                if "error" in result:
+                    summary["skipped"] += 1
+                    if result.get("batch_fatal"):
+                        summary["error"] = str(result["error"])
+                        break
+                    continue
+                tags = ",".join(result.get("tags", []))
+                description, focus = result.get("description", ""), result.get("focus")
+                if primary is not None:
+                    tagged = await async_commit_row(
+                        primary, media, _tag_media, tags, description, focus,
+                        current=current,
+                    )
+                else:
+                    tagged = await async_wait_for_library_job(asyncio.create_task(self.api.async_tag_local_art(
+                        item, tags, description, focus=focus,
+                    )))
+                summary["tagged" if tagged else "skipped"] += 1
+            except WriterUncertain:
+                raise
+            except Exception:  # noqa: BLE001
+                # Do not expose provider payloads or credentials in errors.
+                _LOGGER.warning("Tag Untagged: could not process a library image")
+                summary["skipped"] += 1
+        return summary
