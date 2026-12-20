@@ -25,11 +25,13 @@ uploads it no longer needs, and reads image files from the local frame cache
 * Display selects the item by content ID when it is already on the TV, and
   otherwise uploads it from the cache, fetching the file first when needed.
   A tick or Next whose item cannot be shown skips forward to the next item
-  that is on the TV or cached, at most the TV window's length; a TV that
-  stops answering ends the walk with the cursor unchanged.
+  that is on the TV or cached, at most the TV window's length. A timeout
+  or pause on uploads limits the rest of that walk to art already on the
+  TV anywhere in the playlist. A TV that stops answering ends the walk.
 * After a display, fill and trim run in the background while Art Mode is
   on: missing window items are uploaded without being selected, then
-  tracked uploads outside the window are deleted in one TV call.
+  tracked uploads outside the window are trimmed. If fill is incomplete
+  or uploads are paused, resident playlist items stay as fallbacks.
 * Every playlist change asks the library sync for a run, so the cache
   window follows the cursor.
 """
@@ -53,7 +55,13 @@ from homeassistant.util import dt as dt_util
 from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
-from .api import SamsungFrameClient, TvAsleepError
+from .api import (
+    SamsungFrameClient,
+    TvAsleepError,
+    UploadCircuitOpen,
+    UploadTimeoutError,
+)
+from .api import is_tv_transport_error as _tv_gone
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -102,11 +110,6 @@ ERROR_RULE_CHARS = 120
 ERROR_CLOSED = "The frame is unloading; the rule was not changed."
 # How long an unload waits for rule work in progress (3.4.0).
 RULE_DRAIN_SECONDS = 10
-# Exceptions from the TV's websocket libraries that are not OSErrors, matched
-# by class name (anywhere in the MRO) because ``samsungtvws`` is imported
-# lazily: websocket-client's timeouts and closed connections, and
-# samsungtvws's channel failures.
-_TV_GONE_TYPE_NAMES = frozenset({"WebSocketException", "ConnectionFailure"})
 # The seen-time account is saved at most this often while it counts (and at
 # once on every reset, and on unload).
 SEEN_SAVE_SECONDS = 60
@@ -121,17 +124,8 @@ class _TvUnreachable(Exception):
     """Raised by ``display`` when a TV call failed because the TV is gone."""
 
 
-def _tv_gone(err: BaseException) -> bool:
-    """True when a TV operation failed because the TV cannot be reached.
-
-    ``OSError`` covers timeouts and refused connections. Only TV calls are
-    classified with this: local file and decode errors are caught where
-    they happen (the API raises ``ArtworkDecodeError``, a ``ValueError``, for
-    an image Pillow cannot read, though Pillow's own error is an OSError).
-    """
-    if isinstance(err, OSError):
-        return True
-    return any(base.__name__ in _TV_GONE_TYPE_NAMES for base in type(err).__mro__)
+class _UploadUnavailable(Exception):
+    """An upload timed out or the upload breaker opened."""
 
 
 def _tags(raw: str | None) -> set[str]:
@@ -195,6 +189,7 @@ class FrameRuntime:
         self._fill_lock = asyncio.Lock()
         self._fill_task: asyncio.Task | None = None
         self._fill_again = False
+        self._skip_next_fill: set[str] = set()
         self._closed = False
         # Entities that follow the playlist, the rule and the TV uploads.
         self._listeners: list[Callable[[], None]] = []
@@ -462,6 +457,10 @@ class FrameRuntime:
         """
         return bool(getattr(self.client, "tv_ready", True))
 
+    def _uploads_paused(self) -> bool:
+        """True when the TV client's upload breaker is open."""
+        return getattr(self.client, "uploads_paused", False) is True
+
     async def _art_status(self) -> str | None:
         """'on', another known status, or None when the TV did not answer."""
         try:
@@ -589,6 +588,21 @@ class FrameRuntime:
         because the TV cannot be reached, so callers stop instead of trying
         others.
         """
+        try:
+            return await self._display(name, fetch=fetch, on_shown=on_shown)
+        except _UploadUnavailable:
+            return False
+
+    async def _display(
+        self,
+        name: str,
+        *,
+        fetch: bool,
+        on_shown,
+        resident_uploads: dict[str, str] | None = None,
+        skip_displayed: bool = False,
+    ) -> bool:
+        """Try one item, with no upload when given a snapshot of resident art."""
         acknowledged = False
 
         async def selected(cid):
@@ -604,8 +618,11 @@ class FrameRuntime:
         reports_selection = isinstance(self.client, SamsungFrameClient)
         options = {"on_selected": selected} if reports_selection else {}
         matte = self._matte()
-        content_id = (await self._uploaded()).get(name)
+        uploaded_by_name = await self._uploaded() if resident_uploads is None else resident_uploads
+        content_id = uploaded_by_name.get(name)
         if content_id:
+            if skip_displayed and content_id == self._account.content_id:
+                return False
             try:
                 if await self.client.async_select_content(content_id, matte, **options):
                     if not acknowledged:
@@ -623,6 +640,11 @@ class FrameRuntime:
                 if _tv_gone(err):
                     raise _TvUnreachable(repr(err)) from err
                 _LOGGER.debug("Frame %s: select %s failed: %s", self.entry.title, name, err)
+        if resident_uploads is not None:
+            return False
+        if self._uploads_paused():
+            _LOGGER.debug("Frame %s: upload of %s skipped, uploads are paused", self.entry.title, name)
+            raise _UploadUnavailable
         path = await self._cached_path(name, fetch=fetch)
         if path is None:
             return False
@@ -639,6 +661,25 @@ class FrameRuntime:
             raise
         except sqlite3.Error:
             raise
+        except UploadCircuitOpen as err:
+            if acknowledged:
+                raise
+            _LOGGER.debug("Frame %s: upload of %s paused: %s", self.entry.title, name, err)
+            raise _UploadUnavailable from err
+        except UploadTimeoutError as err:
+            if acknowledged:
+                raise
+            # The TV may have saved it. A fallback moves the cursor and
+            # immediately schedules a fill that can include this same photo.
+            self._skip_next_fill.add(name)
+            _LOGGER.log(
+                self._display_log_level,
+                "Frame %s: upload of %s timed out: %s",
+                self.entry.title,
+                name,
+                err,
+            )
+            raise _UploadUnavailable from err
         except Exception as err:  # noqa: BLE001
             # A bad image arrives as ArtworkDecodeError (a ValueError): skipped.
             if acknowledged:
@@ -659,33 +700,59 @@ class FrameRuntime:
     async def _display_from(self, start: Playlist, before: Playlist) -> str | None:
         """Show the item at ``start``'s cursor, else the next available one.
 
-        After the first item fails, only items already on the TV or cached
-        are tried, at most ``windows().tv`` of them. A TV that cannot be
-        reached ends the walk at once. Logs once; returns the shown name.
+        Normally the walk stays within the TV window after the first item.
+        When uploads fail it scans the whole playlist for resident art only.
+        A TV that cannot be reached ends the walk at once.
         """
         first = pl.current(start)
         if first is None:
             return None
         finish = partial(self._finish_display, before=before, start=start)
+        cursor_name = pl.current(before)
+
+        def on_cursor_with_unknown_display(name: str) -> bool:
+            # Without a content ID, assume the cursor item is still on screen.
+            return self._account.content_id is None and name == cursor_name
+
+        shown = None
+        resident_only = False
         try:
-            if await self.display(first, on_shown=finish):
-                return first
-            uploaded = await self._uploaded()
-            total = len(start.names)
-            for step in range(1, min(total, self._windows.tv + 1)):
-                name = start.names[(start.cursor + step) % total]
-                available = (
-                    name in uploaded or await self._cached_path(name, fetch=False) is not None
-                )
-                if available and await self.display(name, fetch=False, on_shown=finish):
-                    # A success: it ends any quiet episode, so it always warns.
-                    _LOGGER.warning(
-                        "Frame %s: %s is not available; showing %s instead",
-                        self.entry.title,
-                        first,
+            try:
+                if self._uploads_paused():
+                    raise _UploadUnavailable
+                if await self._display(
+                    first, fetch=True, on_shown=finish, skip_displayed=len(start.names) > 1
+                ):
+                    return first
+                uploaded = await self._uploaded()
+                for name in pl.ahead(start, self._windows.tv):
+                    if self._uploads_paused():
+                        raise _UploadUnavailable
+                    if on_cursor_with_unknown_display(name):
+                        continue
+                    available = name in uploaded or await self._cached_path(name, fetch=False) is not None
+                    if available and await self._display(
+                        name, fetch=False, on_shown=finish, skip_displayed=True
+                    ):
+                        shown = name
+                        break
+                if shown is None and self._uploads_paused():
+                    raise _UploadUnavailable
+            except _UploadUnavailable:
+                resident_only = True
+                uploaded = await self._uploaded()
+                for name in (first, *pl.ahead(start, len(start.names) - 1)):
+                    if name not in uploaded or on_cursor_with_unknown_display(name):
+                        continue
+                    if await self._display(
                         name,
-                    )
-                    return name
+                        fetch=False,
+                        on_shown=finish,
+                        resident_uploads=uploaded,
+                        skip_displayed=True,
+                    ):
+                        shown = name
+                        break
         except _TvUnreachable as err:
             # Automatic seen-time retries log this at debug after the first
             # warning of their episode (see _advance_seen).
@@ -696,14 +763,27 @@ class FrameRuntime:
                 err,
             )
             return None
-        _LOGGER.log(
-            self._display_log_level,
-            "Frame %s: %s is not available and none of the next %d items is on the TV or cached",
-            self.entry.title,
-            first,
-            self._windows.tv,
-        )
-        return None
+        if shown is not None and shown != first:
+            # A success ends any quiet episode, so it always warns.
+            _LOGGER.warning(
+                "Frame %s: %s is not available; showing %s instead", self.entry.title, first, shown
+            )
+        elif shown is None:
+            if resident_only:
+                _LOGGER.log(
+                    self._display_log_level,
+                    "Frame %s: no other playlist art on the TV could be shown",
+                    self.entry.title,
+                )
+            else:
+                _LOGGER.log(
+                    self._display_log_level,
+                    "Frame %s: %s is not available and none of the next %d items is on the TV or cached",
+                    self.entry.title,
+                    first,
+                    self._windows.tv,
+                )
+        return shown
 
     async def _display_one(self, name: str, *, record: bool) -> bool:
         """``display`` for Previous and Show now: no skipping, never raises for the TV."""
@@ -1129,65 +1209,103 @@ class FrameRuntime:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("Frame %s: reconcile failed: %s", self.entry.title, err)
             try:
-                await self._fill()
-                await self._trim()
+                filled = await self._fill()
+                await self._trim(keep_playlist_uploads=not filled)
             finally:
                 # The on-TV count changed.
                 self._notify()
 
-    async def _plan(self):
+    async def _plan(self, *, keep_playlist_uploads: bool = False):
         uploaded, stale = await self._uploads()
         favourites = await self._db(frame_store.favorites)
         snapshot = self.playlist()
         current_id = uploaded.get(pl.current(snapshot) or "")
+        if keep_playlist_uploads:
+            # An out-of-window upload may be the only art the next tick can show.
+            favourites.update(uploaded[name] for name in snapshot.names if name in uploaded)
         return plan_tv(snapshot, self._windows, uploaded, current_id, favourites, stale)
 
-    async def _fill(self) -> None:
+    async def _fill(self) -> bool:
+        """Fill the TV window; return whether all its uploads succeeded."""
+        skip, self._skip_next_fill = self._skip_next_fill, set()
+        if self._uploads_paused():
+            _LOGGER.debug("Frame %s: fill skipped, uploads are paused", self.entry.title)
+            return False
         plan = await self._plan()
         matte = self._matte()
+        filled = True
         for name in plan.upload:
-            if self._closed:
-                return
+            if self._closed or self._uploads_paused():
+                return False
+            if name in skip or name in self._skip_next_fill:
+                filled = False
+                continue
             path = await self._cached_path(name)
             if path is None:
                 _LOGGER.debug("Frame %s: fill skips %s (not cached)", self.entry.title, name)
+                filled = False
                 continue
             data = await self._read(path)
             if data is None:
+                filled = False
                 continue
             try:
-                await self.client.async_upload_image(
+                uploaded = await self.client.async_upload_image(
                     data,
                     matte=matte,
                     source_file=str(path),
                     select=False,
+                    still_valid=lambda name=name: not self._closed and name not in self._skip_next_fill,
                     **await self._upload_kwargs(name),
                 )
+                if not uploaded:
+                    filled = False
             except (sqlite3.Error, frame_store.StaleGeneration):
                 raise
+            except UploadCircuitOpen as err:
+                _LOGGER.info("Frame %s: fill paused: %s", self.entry.title, err)
+                return False
             except Exception as err:  # noqa: BLE001
                 if _tv_gone(err):
                     _LOGGER.info("Frame %s: fill stopped at %s: %r", self.entry.title, name, err)
-                    return
+                    return False
                 # A bad image (ArtworkDecodeError) or another per-item failure.
                 _LOGGER.warning("Frame %s: fill cannot upload %s: %r", self.entry.title, name, err)
+                filled = False
+        return filled
 
-    async def _trim(self) -> None:
+    async def _trim(self, *, keep_playlist_uploads: bool) -> None:
         if self._closed:
             return
         # Planned again: the cursor may have moved during the uploads.
-        plan = await self._plan()
+        playlist, windows = self._playlist, self._windows
+
+        def still_valid() -> bool:
+            # A queued selection can finish on the TV before its cursor commits.
+            return (
+                not self._closed
+                and not self._display_lock.locked()
+                and self._playlist is playlist
+                and self._windows == windows
+            )
+
+        keep_playlist_uploads = keep_playlist_uploads or self._uploads_paused()
+        plan = await self._plan(keep_playlist_uploads=keep_playlist_uploads)
+        if plan.upload and not keep_playlist_uploads:
+            # The cursor may now point at a window we have not filled yet.
+            keep_playlist_uploads = True
+            plan = await self._plan(keep_playlist_uploads=True)
         if not plan.delete:
             return
         targets = list(plan.delete)
         deleted = 0
         # In batches: one huge delete call can time out on the TV and fail as a whole.
         for start in range(0, len(targets), TRIM_BATCH):
-            if self._closed:
+            if self._closed or (not keep_playlist_uploads and self._uploads_paused()):
                 break
             batch = targets[start : start + TRIM_BATCH]
             try:
-                deleted += len(await self.client.async_delete_content(batch) or ())
+                deleted += len(await self.client.async_delete_content(batch, still_valid=still_valid) or ())
             except (sqlite3.Error, frame_store.StaleGeneration):
                 raise
             except Exception as err:  # noqa: BLE001
