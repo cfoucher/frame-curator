@@ -476,11 +476,11 @@ def _lookup_many(
     sizes = {size for _, size in requested}
     # No entry means absent. A None entry means multiple registered files.
     matches: dict[_Identity, tuple[str | None, str, os.stat_result] | None] = {}
-    examined = 0
+    scanned: list[tuple[str, os.stat_result]] = []
     for row in _rows(conn, _IDENTITY_FIELDS):
-        examined += 1
         name = _file_name(inventory, row)
         version = inventory.stat(name)
+        scanned.append((name, version))
         if version.st_size not in sizes:
             continue
         key = (inventory.digest(name, version), version.st_size)
@@ -488,6 +488,7 @@ def _lookup_many(
             matches[key] = None if key in matches else (row["name"], name, version)
 
     results = {}
+    examined = len(scanned)
     evidence_bytes = 0
     for key in identities:
         if key not in matches:
@@ -501,13 +502,16 @@ def _lookup_many(
         row = _exact_row(conn, row_name)
         if row is None:
             raise _Incomplete("Matched file has no exact row name")
-        if not same_file_version(version, inventory.stat(name)):
-            raise _Incomplete("Matched file changed during the scan")
         evidence_bytes += sum(len(value.encode()) for value in row if isinstance(value, str))
         if evidence_bytes > _MAX_IDENTITY_EVIDENCE_BYTES:
             raise _Incomplete("Identity evidence exceeded its byte bound")
         artwork = _evidence(cap, epoch, row, inventory, version, key[0])
         results[key] = IdentityRead("unique", artwork, examined)
+
+    # Even a file that did not match by size or digest can change the result.
+    for name, version in scanned:
+        if not same_file_version(version, inventory.stat(name)):
+            raise _Incomplete("Registered file changed during the scan")
     return results
 
 

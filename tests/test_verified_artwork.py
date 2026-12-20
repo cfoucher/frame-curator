@@ -183,22 +183,38 @@ async def test_batch_lookup_discards_all_results_on_incomplete_scan(hass, primar
             assert (await guard.async_find_content(*_identity(other))).status == "unique"
 
 
-async def test_batch_lookup_revalidates_a_match_after_later_files(hass, primary, monkeypatch):
+@pytest.mark.parametrize(
+    "first_bytes,second_bytes,replacement,initial_status",
+    [
+        pytest.param(CONTENTS, b"unrelated", b"X" * len(CONTENTS), "unique", id="unique-copy-changes"),
+        pytest.param(b"X" * len(CONTENTS), CONTENTS, CONTENTS, "unique", id="nonmatch-becomes-second-copy"),
+        pytest.param(b"X" * len(CONTENTS), b"unrelated", CONTENTS, "absent", id="nonmatch-becomes-only-copy"),
+        pytest.param(b"X", b"unrelated", CONTENTS, "absent", id="skipped-size-becomes-only-copy"),
+        pytest.param(CONTENTS, CONTENTS, b"X" * len(CONTENTS), "ambiguous", id="one-of-two-copies-changes"),
+    ],
+)
+async def test_batch_lookup_discards_results_when_an_earlier_file_changes(
+    hass, primary, monkeypatch, first_bytes, second_bytes, replacement, initial_status,
+):
     entry, state = primary
-    first = _add_row(state)
+    first = _add_row(state, contents=first_bytes)
+    _add_row(state, "second.jpg", contents=second_bytes)
     other = b"another image"
     _add_row(state, "other.jpg", contents=other)
     original = verified_artwork._Inventory.digest
+    identities = (_identity(CONTENTS), _identity(other))
 
     def _replace_first(inventory, name, version):
         digest = original(inventory, name, version)
         if name == "other.jpg":
-            first.write_bytes(b"X" * len(CONTENTS))
+            first.write_bytes(replacement)
         return digest
 
-    monkeypatch.setattr(verified_artwork._Inventory, "digest", _replace_first)
     async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
-        assert await guard.async_lookup_many((_identity(CONTENTS), _identity(other))) is None
+        before = await guard.async_lookup_many(identities)
+        assert before[identities[0]].status == initial_status
+        monkeypatch.setattr(verified_artwork._Inventory, "digest", _replace_first)
+        assert await guard.async_lookup_many(identities) is None
 
 
 async def test_batch_lookup_requires_bounded_unique_tuples_and_an_active_file_guard(hass, primary, monkeypatch):
@@ -245,9 +261,11 @@ async def test_batch_lookup_scans_ten_thousand_rows_once(hass, primary, monkeypa
 
     operations = Counter()
     opened = Counter()
+    checked_versions = Counter()
     original_db = verified_artwork._locked_db
     original_inventory = verified_artwork._inventory
     original_open = verified_artwork.open_regular_local_file
+    original_stat = verified_artwork._Inventory.stat
 
     def trace(sql):
         if sql.endswith("FROM local_art ORDER BY rowid"):
@@ -268,9 +286,14 @@ async def test_batch_lookup_scans_ten_thousand_rows_once(hass, primary, monkeypa
         opened[path.name] += 1
         return original_open(path, **kwargs)
 
+    def counted_stat(inventory, name):
+        checked_versions[name] += 1
+        return original_stat(inventory, name)
+
     monkeypatch.setattr(verified_artwork, "_locked_db", traced_db)
     monkeypatch.setattr(verified_artwork, "_inventory", counted_inventory)
     monkeypatch.setattr(verified_artwork, "open_regular_local_file", counted_open)
+    monkeypatch.setattr(verified_artwork._Inventory, "stat", counted_stat)
     identities = tuple(_identity(i.to_bytes(4)) for i in range(512))
     async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
         batch = await guard.async_lookup_many(identities)
@@ -280,6 +303,7 @@ async def test_batch_lookup_scans_ten_thousand_rows_once(hass, primary, monkeypa
         assert (result.status, result.rows_examined, result.artwork.name) == ("unique", 10_000, f"{index}.jpg")
     assert operations == {"transactions": 1, "directory scans": 1, "row scans": 1}
     assert opened == {f"{index}.jpg": 1 for index in range(9_999)}
+    assert checked_versions == {f"{index}.jpg": 2 + int(index < 9999) for index in range(10_000)}
 
 
 @pytest.mark.parametrize("incomplete", ["missing", "symlink", "nameless", "bad-root", "limit", "outside-writer"])
