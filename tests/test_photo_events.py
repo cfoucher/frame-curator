@@ -9,11 +9,11 @@ from contextlib import closing
 import pytest
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE
 from homeassistant.core import callback
-from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
+from custom_components.frame_curator import event as library_event
 from custom_components.frame_curator import library_runtime
 from custom_components.frame_curator.const import (
     CONF_FOCUS_BACKFILL,
@@ -248,20 +248,35 @@ async def test_no_replay_or_false_additions(hass, source, event_updates, monkeyp
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_failed_platform_setup_leaves_no_library_or_events(hass, tmp_path, source, monkeypatch):
+async def test_failed_platform_setup_leaves_no_library_or_events(
+    hass, tmp_path, source, event_updates, monkeypatch
+):
     entry, _, _ = _primary(tmp_path)
     entry.add_to_hass(hass)
-    forward = hass.config_entries.async_forward_entry_setups
-
-    async def fail_after_forward(config_entry, platforms):
-        await forward(config_entry, platforms)
-        raise ConfigEntryError("failed to forward library platforms")
-
-    monkeypatch.setattr(hass.config_entries, "async_forward_entry_setups", fail_after_forward)
-    assert not await hass.config_entries.async_setup(entry.entry_id)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_FOCUS_BACKFILL: False}
+    )
+    source.responses.extend(
+        [_change("E", 0, [], full=True), _change("E", 1, [_row("a.jpg", 1)])]
+    )
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
+    path = entry.runtime_data.replica_path
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.states.get(_event_entry(hass, entry).entity_id).state == STATE_UNAVAILABLE
+    source.calls.clear()
 
+    async def fail_event_setup(hass, entry, async_add_entities):
+        raise RuntimeError("event platform failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library_event, "async_setup_entry", fail_event_setup)
+        setup_result = await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not setup_result
     assert source.calls == []
+    assert await hass.async_add_executor_job(_replica, path) == (("E", 0), [])
     assert loaded_library(hass) is None
     assert get_share_context(hass) is None
     assert entry.runtime_data is None
@@ -269,3 +284,33 @@ async def test_failed_platform_setup_leaves_no_library_or_events(hass, tmp_path,
         state.state == STATE_UNAVAILABLE
         for state in hass.states.async_all(("event", "sensor"))
     )
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [state.attributes["count"] for state in event_updates] == [1]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_disabled_photo_event_does_not_block_sync(hass, source, event_updates):
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    event = er.async_get(hass).async_get_or_create(
+        "event",
+        DOMAIN,
+        f"{entry.entry_id}_photos_added",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    source.responses.extend(_batches())
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    runtime = entry.runtime_data
+    assert loaded_library(hass) is runtime
+    assert (await runtime.sync.run()).last_error is None
+    state, rows = await hass.async_add_executor_job(_replica, runtime.replica_path)
+    assert state == ("E", 2)
+    assert [row["name"] for row in rows] == ["a.jpg", "b.jpg"]
+    assert hass.states.get(event.entity_id) is None
+    assert event_updates == []
+    assert await hass.config_entries.async_unload(entry.entry_id)

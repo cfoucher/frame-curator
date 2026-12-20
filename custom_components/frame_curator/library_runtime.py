@@ -58,6 +58,7 @@ from .const import (
 )
 from .database import sqlite_connection
 from .discovery import async_offer_tvs
+from .event import async_photos_event_ready
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .library_db import prepare_library_database
@@ -293,6 +294,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = runtime
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
+        # HA can log a forwarded platform failure without raising here.
+        if not async_photos_event_ready(hass, entry):
+            raise ConfigEntryError("The photos added event did not finish setup")
     except (Exception, asyncio.CancelledError):
         try:
             await hass.config_entries.async_unload_platforms(entry, LIBRARY_PLATFORMS)
