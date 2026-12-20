@@ -58,6 +58,7 @@ from .const import (
 )
 from .database import sqlite_connection
 from .discovery import async_offer_tvs
+from .event import async_photos_event_ready
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .library_db import prepare_library_database
@@ -76,8 +77,8 @@ _LOGGER = logging.getLogger(__name__)
 _GIB = 1024**3
 _MIB = 1024**2
 
-# The library entry's own entities (the sync status sensor).
-LIBRARY_PLATFORMS = ["sensor"]
+# The library entry's own sensors and photo additions event.
+LIBRARY_PLATFORMS = ["sensor", "event"]
 
 
 @dataclass
@@ -291,6 +292,20 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if primary is not None:
         runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)
     entry.runtime_data = runtime
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
+        # HA can log a forwarded platform failure without raising here.
+        if not async_photos_event_ready(hass, entry):
+            raise ConfigEntryError("The photos added event did not finish setup")
+    except (Exception, asyncio.CancelledError):
+        try:
+            await hass.config_entries.async_unload_platforms(entry, LIBRARY_PLATFORMS)
+        finally:
+            await _async_teardown(hass, entry, runtime)
+        raise
+
+    # Expose the runtime only once the platform listeners can receive sync
+    # updates. A frame or a library action can also request a sync.
     data = hass.data.setdefault(DOMAIN, {})
     data[LIBRARY_RUNTIME_KEY] = runtime
     if primary is not None:
@@ -327,16 +342,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     runtime.unsubs.append(async_at_started(hass, _start))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
-    except Exception:
-        await _async_teardown(hass, entry, runtime)
-        raise
 
     # Frames set up before the library failed as not ready, and loaded frames
-    # may hold an old runtime: set each of those up again once. A frame that
-    # already attached to this runtime (it set up during the await above) is
-    # left alone.
+    # may hold an old runtime: set each of those up again once.
     _reload_detached_frames(hass, runtime, include_retry=True)
     return True
 
@@ -433,8 +441,8 @@ async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: Libr
     data = hass.data.get(DOMAIN, {})
     if data.get(LIBRARY_RUNTIME_KEY) is runtime:
         data.pop(LIBRARY_RUNTIME_KEY)
-    if runtime.primary is not None:
-        data.pop(SHARE_CONTEXT_KEY, None)
+        if runtime.primary is not None:
+            data.pop(SHARE_CONTEXT_KEY, None)
     entry.runtime_data = None
 
 

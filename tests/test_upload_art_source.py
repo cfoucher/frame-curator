@@ -1,15 +1,18 @@
 """Tests for upload_art image sourcing: http(s) URL vs local path."""
 import asyncio
+import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, mock_open, patch
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
-from custom_components.frame_curator.api import TvAsleepError
+from custom_components.frame_curator.api import SamsungFrameClient, TvAsleepError
 from custom_components.frame_curator.const import DOMAIN
+
+from .test_upload_faults import _fake_samsungtvws, _jpeg, _UploadArt
 
 _DEFAULT_CONTENT_LENGTH = object()
 
@@ -144,6 +147,43 @@ async def test_upload_art_is_a_one_off_upload(hass, upload_service):
     upload_service.async_delete_content.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("reuse", "selection_failed"),
+    [(False, False), (True, False), (False, True)],
+    ids=["new", "reused", "unconfirmed"],
+)
+async def test_upload_art_clears_rotation_only_on_confirmed_display(
+    hass, upload_service, tmp_path, reuse, selection_failed
+):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    source = "https://render.local/art.jpg"
+    if reuse:
+        await client.async_track_art("MY_OK", source_file=source)
+    art = _UploadArt(select_error=TimeoutError("selection hung") if selection_failed else None)
+    upload_service.health = client.health
+    upload_service.async_upload_image.side_effect = client.async_upload_image
+    client.health.rotation(False)
+    client.health.rotation(False)
+
+    hass.config.allowlist_external_urls.add(source)
+    with (
+        patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}),
+        patch(
+            "homeassistant.helpers.aiohttp_client.async_get_clientsession",
+            return_value=_FakeSession(_FakeResponse(_jpeg())),
+        ),
+    ):
+        result = await hass.services.async_call(
+            DOMAIN, "upload_art", {"path": source}, blocking=True, return_response=True
+        )
+
+    assert result == {"content_id": "MY_OK", "content_ids": ["MY_OK"]}
+    assert art.upload_calls == (0 if reuse else 1)
+    assert art.select_calls == 1
+    assert client.health.snapshot()["causes"] == (["rotation"] if selection_failed else [])
+
+
 async def test_upload_art_accepts_case_insensitive_https_scheme(hass, upload_service):
     """The public service accepts URL schemes regardless of letter case."""
     hass.config.allowlist_external_urls.add("https://render.local/")
@@ -168,6 +208,7 @@ async def test_upload_art_accepts_case_insensitive_https_scheme(hass, upload_ser
         matte="none",
         source_file="HTTPS://render.local/wakeup.jpg?cache=42",
         tags=None,
+        on_displayed=ANY,
     )
     upload_service.async_track_art.assert_not_awaited()
 
@@ -303,6 +344,7 @@ async def test_upload_art_follows_a_trusted_relative_redirect(hass, upload_servi
         matte="none",
         source_file="https://render.local/start.jpg",
         tags=None,
+        on_displayed=ANY,
     )
 
 
@@ -394,6 +436,7 @@ async def test_upload_art_keeps_local_filename_behavior(hass, upload_service):
         matte="none",
         source_file="sunset.png",
         tags=None,
+        on_displayed=ANY,
     )
     upload_service.async_track_art.assert_not_awaited()
 
@@ -420,6 +463,7 @@ async def test_upload_art_accepts_a_tracked_opaque_library_id(hass, upload_servi
         matte="none",
         source_file="/media/frame/library/tracked.png",
         tags=None,
+        on_displayed=ANY,
     )
 
 
@@ -444,6 +488,7 @@ async def test_upload_art_reads_a_file_through_the_config_alias(
         matte="none",
         source_file="/config/www/frame-test.png",
         tags=None,
+        on_displayed=ANY,
     )
 
 
@@ -518,6 +563,7 @@ async def test_upload_art_tracks_tags_on_the_real_content_id(hass, upload_servic
         matte="none",
         source_file="sunset.png",
         tags="morning",
+        on_displayed=ANY,
     )
     upload_service.async_track_art.assert_not_awaited()
 

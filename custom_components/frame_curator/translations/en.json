@@ -398,6 +398,16 @@
         "name": "Art preview"
       }
     },
+    "binary_sensor": {
+      "tv_problem": {
+        "name": "TV problem"
+      }
+    },
+    "event": {
+      "photos_added": {
+        "name": "Photos added"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"

@@ -401,6 +401,16 @@
         "name": "Kunstvorschau"
       }
     },
+    "binary_sensor": {
+      "tv_problem": {
+        "name": "TV-Problem"
+      }
+    },
+    "event": {
+      "photos_added": {
+        "name": "Fotos hinzugefügt"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"

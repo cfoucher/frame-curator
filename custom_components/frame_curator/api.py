@@ -12,6 +12,7 @@ import os
 import socket as _socket
 from collections.abc import Callable
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,7 @@ from .file_access import (
     media_identifier,
     resolve_upload_source,
 )
+from .health import FrameHealth
 from .preview_deadline import bound_preview_reads
 
 if TYPE_CHECKING:
@@ -235,6 +237,11 @@ def is_tv_transport_error(err: BaseException) -> bool:
     )
 
 
+def _is_command_transport_error(err: Exception) -> bool:
+    """A deliberate reset does not represent a failed TV command."""
+    return not isinstance(err, TvOperationAborted) and is_tv_transport_error(err)
+
+
 def _is_timeout(err: BaseException | None) -> bool:
     """Whether ``err`` represents an operation that hung rather than failed.
 
@@ -268,6 +275,7 @@ class SamsungFrameClient:
 
     def __init__(self, hass: HomeAssistant, host: str, token: str | None = None, token_file_path: str | None = None, port: int | None = None) -> None:
         self.hass = hass
+        self.health = FrameHealth()
         self._host = host
         self._token = token
         self._connected = False
@@ -390,6 +398,7 @@ class SamsungFrameClient:
         """Count one timeout; return the new pause length in seconds (0 = closed)."""
         self._upload_failures += 1
         if self._upload_failures < UPLOAD_BREAKER_THRESHOLD:
+            self.health.upload("timeout")
             return 0.0
         exponent = min(self._upload_failures - UPLOAD_BREAKER_THRESHOLD, 20)
         delay = min(
@@ -397,6 +406,7 @@ class SamsungFrameClient:
             UPLOAD_BREAKER_MAX_SECONDS,
         )
         self._upload_paused_until = monotonic() + delay
+        self.health.upload("paused", datetime.now(UTC) + timedelta(seconds=delay))
         return delay
 
     def _reset_upload_breaker(self) -> None:
@@ -695,7 +705,13 @@ class SamsungFrameClient:
             aggregate_timeout = (
                 2 * ART_OPERATION_TIMEOUT_SECONDS + hold_seconds
             )
-        await self._async_run_blocking_contained(_send, aggregate_timeout)
+        try:
+            await self._async_run_blocking_contained(_send, aggregate_timeout)
+        except Exception as err:
+            if _is_command_transport_error(err):
+                self.health.command("remote", False)
+            raise
+        self.health.command("remote", True)
 
     def _fire_art_changed(self, content_id) -> None:
         """Fire an HA event when the displayed artwork changes (automation hook)."""
@@ -730,21 +746,26 @@ class SamsungFrameClient:
                 art = self._make_art(tv)
                 fn = getattr(art, fn_name, None)
                 if fn is None:
-                    return None
-                return fn(*args)
+                    return False, None
+                return True, fn(*args)
             finally:
                 self._close_art_connection(tv, art)
 
         async with self._art_lock:
             try:
-                return await self._async_run_blocking_contained(
+                called, result = await self._async_run_blocking_contained(
                     _call,
                     ART_OPERATION_TIMEOUT_SECONDS,
                     name=f"art {fn_name}",
                 )
             except Exception as e:  # noqa: BLE001
+                if _is_command_transport_error(e):
+                    self.health.command("art", False)
                 _LOGGER.debug("art %s failed: %r", fn_name, e)
                 return None
+            if called:
+                self.health.command("art", True)
+            return result
 
     @staticmethod
     def _coerce_int(val):
@@ -1229,6 +1250,7 @@ class SamsungFrameClient:
         matte: str = "none",
         require_available: bool = False,
         select: bool = True,
+        on_displayed: Callable[[], None] | None = None,
     ) -> str | None:
         """Select the first matching image ID (best effort).
 
@@ -1238,9 +1260,11 @@ class SamsungFrameClient:
         candidate_ids = (
             [content_ids] if isinstance(content_ids, str) else content_ids
         )
+        displayed = False
 
         # Fallback logic similar to upload select
         def _do_select():
+            nonlocal displayed
             tv = self._make_tv(timeout=30)
             art_client = None
             try:
@@ -1284,6 +1308,7 @@ class SamsungFrameClient:
                     )
                 except TypeError:
                     art_client.select_image(selected_content_id, show=True)
+                    displayed = True
                     # Secondary fallback: use change_matte
                     if hasattr(art_client, "change_matte"):
                         # Do not overwrite portrait_matte_id. LS03D/LS03F
@@ -1293,6 +1318,8 @@ class SamsungFrameClient:
                             selected_content_id,
                             matte_id=final_matte,
                         )
+                else:
+                    displayed = True
                 return selected_content_id
             except Exception as e:
                 _LOGGER.debug("Select failed: %s", e)
@@ -1314,25 +1341,47 @@ class SamsungFrameClient:
             except Exception:  # noqa: BLE001
                 pass
             raise
+        except Exception as err:
+            if displayed and on_displayed is not None and not isinstance(err, TvOperationAborted):
+                on_displayed()
+            if _is_command_transport_error(err):
+                self.health.command("art", False)
+            raise
+        if displayed and on_displayed is not None:
+            on_displayed()
+        if require_available or selected_content_id:
+            self.health.command("art", True)
         if selected_content_id:
             if select:
                 self._fire_art_changed(selected_content_id)
             return str(selected_content_id)
         return None
 
-    async def async_select_content(self, content_id: str, matte: str = "none", *, on_selected=None) -> bool:
+    async def async_select_content(
+        self,
+        content_id: str,
+        matte: str = "none",
+        *,
+        on_selected=None,
+        on_failed: Callable[[], None] | None = None,
+        on_displayed: Callable[[], None] | None = None,
+    ) -> bool:
         """Show an image that is already on the TV; False when it is not there.
 
         Propagates transport errors when the TV cannot be reached, so callers
         can stop instead of trying further items.
         ``on_selected`` receives the acknowledged ID before upload tracking.
+        ``on_failed`` distinguishes a failed TV operation from absent artwork.
+        ``on_displayed`` observes a successful selection even if its matte fails.
         """
         try:
             async with self._art_lock:
                 selected = await self._async_select_image_id(
-                    [content_id], matte=matte, require_available=True
+                    [content_id], matte=matte, require_available=True, on_displayed=on_displayed
                 )
         except Exception as err:  # noqa: BLE001
+            if on_failed is not None and not isinstance(err, TvOperationAborted):
+                on_failed()
             if is_tv_transport_error(err):
                 raise
             _LOGGER.debug("Select %s failed on %s: %r", content_id, self._host, err)
@@ -1632,30 +1681,32 @@ class SamsungFrameClient:
 
     # frameart-wake-patch: REST wake gate.
     async def _async_rest_ready(self, port: int) -> bool:
-        """True only when REST answers and reports the TV powered on."""
+        """Keep the permissive wake gate separate from explicit power evidence."""
 
-        def _probe() -> bool:
+        def _probe() -> tuple[bool, bool | None]:
             tv = self._make_tv(port=port, timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS)
             info = tv.rest_device_info()
             device = info.get("device") if isinstance(info, dict) else None
             if not isinstance(device, dict) or not device:
-                return False
+                return False, None
             state = str(device.get("PowerState", "")).strip().lower()
-            return state in ("", "on")
+            awake = True if state == "on" else False if state in ("off", "standby") else None
+            return state in ("", "on"), awake
 
         try:
-            return await self._async_run_blocking_contained(
+            ready, awake = await self._async_run_blocking_contained(
                 _probe, REACHABILITY_PROBE_TIMEOUT_SECONDS
             )
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug(
                 "Client: REST wake probe failed host=%s: %r", self._host, err
             )
-            return False
+            ready, awake = False, None
+        self.health.power(awake)
+        return ready
 
     async def async_tv_awake(self) -> bool:
-        """One REST wake-gate probe (2.1.1): True when the TV answers REST and
-        reports itself powered on. Opens no websocket and takes no Art lock."""
+        """Probe the existing REST wake gate without a websocket or Art lock."""
         return await self._async_rest_ready(self._port or 8002)
 
     async def _async_wait_for_awake_tv(self, port: int) -> None:
@@ -1728,9 +1779,9 @@ class SamsungFrameClient:
     async def async_get_artmode_status(self) -> str | None:
         """Return current Art Mode status as 'on'/'off'/None with best effort logging."""
         async with self._art_lock:
-            return await self._async_get_artmode_status_locked()
+            return await self._async_get_artmode_status_locked(observe=True)
 
-    async def _async_get_artmode_status_locked(self) -> str | None:
+    async def _async_get_artmode_status_locked(self, *, observe: bool = False) -> str | None:
         """Read Art Mode status while the caller owns ``_art_lock``."""
         try:
             from samsungtvws import SamsungTVWS  # type: ignore  # noqa: F401
@@ -1745,22 +1796,28 @@ class SamsungFrameClient:
                 tv = self._make_tv(timeout=10)
             except (ConnectionError, TimeoutError, OSError) as e:
                 _LOGGER.debug("get_artmode: connection error on %s: %r", self._host, e)
-                return None
+                raise
             try:
                 art = self._make_art(tv)
                 status = art.get_artmode()
                 return str(status).lower() if status is not None else None
             except (ConnectionError, TimeoutError, ValueError, OSError) as e:
                 _LOGGER.debug("get_artmode: request error on %s: %r", self._host, e)
-                return None
+                raise
             finally:
                 if tv is not None:
                     self._close_art_connection(tv, art)
 
         try:
             status = await self._async_run_blocking_contained(_read_status, 10)
-        except Exception:
+        except Exception as err:
+            if observe and _is_command_transport_error(err):
+                self.health.command("art", False)
             status = None
+        if status in ("on", "true", "1"):
+            self.health.power(True)
+        if observe and status is not None:
+            self.health.command("art", True)
         _LOGGER.debug("get_artmode: status=%s on %s", status, self._host)
         return status
 
@@ -2008,9 +2065,11 @@ class SamsungFrameClient:
             if current is not None:
                 if bool(enabled) and current in ("on", "true", "1"):
                     _LOGGER.debug("ArtMode: already on for %s; skipping", self._host)
+                    self.health.command("art", True)
                     return
                 if not bool(enabled) and current in ("off", "false", "0", "none"):
                     _LOGGER.debug("ArtMode: already off for %s; skipping", self._host)
+                    self.health.command("art", True)
                     return
         except Exception:
             pass
@@ -2038,10 +2097,11 @@ class SamsungFrameClient:
             )
 
         def _set():
-            """Returns (final status, the error that ended it early, if any)."""
+            """Return final status, early error and final transport outcome."""
             tv_local = _make_client()
             art_client = None
             failure = None
+            transport_ok = None
             _LOGGER.debug("ArtMode: sending set_artmode(%s) to %s", bool(enabled), self._host)
             import time
             last_status = None
@@ -2077,22 +2137,29 @@ class SamsungFrameClient:
                             selection_candidate = image_id
                 try:
                     art_client.set_artmode(bool(enabled))
+                    transport_ok = True
                 except Exception as exc:  # noqa: BLE001
                     # Note: This often fires due to the TV's clientConnect handshake event
                     # being misinterpreted as a failure. Art Mode usually still activates.
                     _LOGGER.debug("ArtMode: set_artmode(%s) initial call on %s: %r", bool(enabled), self._host, exc)
+                    if _is_command_transport_error(exc):
+                        transport_ok = False
 
                 # Verification + fallback loop (up to ~10s)
                 for attempt in range(1, 3 + 1):
                     try:
                         status = art_client.get_artmode()
                         last_status = status
+                        if status is not None:
+                            transport_ok = True
                         _LOGGER.debug("ArtMode: attempt %s status=%s on %s", attempt, status, self._host)
                         if bool(enabled) and str(status).lower() in ("on", "true", "1"):
                             break
                         if not bool(enabled) and str(status).lower() in ("off", "false", "0", "none"):
                             break
-                    except Exception:  # noqa: BLE001
+                    except Exception as err:  # noqa: BLE001
+                        if transport_ok is not True and _is_command_transport_error(err):
+                            transport_ok = False
                         _LOGGER.debug("ArtMode: verification not available at attempt %s on %s", attempt, self._host)
                     # On enable, force-select an image to coax Art Mode ON (even if current exists)
                     if bool(enabled) and attempt in (1, 3):
@@ -2100,15 +2167,20 @@ class SamsungFrameClient:
                             if selection_candidate:
                                 _LOGGER.debug("ArtMode: selecting image %s on %s to force Art Mode on", selection_candidate, self._host)
                                 art_client.select_image(selection_candidate, show=True)
+                                transport_ok = True
                         except Exception as sel_err:
+                            if transport_ok is not True and _is_command_transport_error(sel_err):
+                                transport_ok = False
                             _LOGGER.debug("ArtMode: select image fallback failed on %s: %r", self._host, sel_err)
                     time.sleep(2)
                 _LOGGER.debug("ArtMode: final status=%s on %s", last_status, self._host)
             except Exception as err:  # noqa: BLE001
                 failure = err
+                if _is_command_transport_error(err):
+                    transport_ok = False
             finally:
                 self._close_art_connection(tv_local, art_client)
-            return last_status, failure
+            return last_status, failure, transport_ok
 
         state = "on" if enabled else "off"
         try:
@@ -2122,14 +2194,20 @@ class SamsungFrameClient:
             raise TvResetError(
                 f"Art Mode {state} on {self._host} was stopped by a TV connection reset"
             ) from err
-        except (TimeoutError, ConnectionError, OSError) as err:
-            if not verify:
+        except Exception as err:
+            if _is_command_transport_error(err):
+                self.health.command("art", False)
+            if not verify or not isinstance(err, OSError):
                 raise
             raise TvAsleepError from err
+        status, failure, transport_ok = result if isinstance(result, tuple) else (None, None, None)
+        reached = str(status).lower() if status is not None else None
+        if reached in ("on", "true", "1"):
+            self.health.power(True)
+        if transport_ok is not None:
+            self.health.command("art", transport_ok)
         if not verify:
             return
-        status, failure = result if isinstance(result, tuple) else (None, None)
-        reached = str(status).lower() if status is not None else None
         wanted = ("on", "true", "1") if enabled else ("off", "false", "0", "none")
         if reached in wanted:
             return
@@ -2180,12 +2258,14 @@ class SamsungFrameClient:
         accept_legacy: bool = False,
         on_selected=None,
         still_valid: Callable[[], bool] | None = None,
+        on_displayed: Callable[[], None] | None = None,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
         With ``select=False`` (prefetch) the image is uploaded or reused but
         the TV keeps showing what it shows now. ``on_selected`` runs only for
         an acknowledged selection, before tracking that upload.
+        ``on_displayed`` observes a successful selection even if its matte fails.
         A queued prefetch can withdraw its request under the Art lock.
         """
         self._check_upload_breaker()
@@ -2236,6 +2316,7 @@ class SamsungFrameClient:
                 matte=matte,
                 require_available=True,
                 select=select,
+                on_displayed=on_displayed,
             )
             if selected_content_id:
                 if select and on_selected is not None:
@@ -2304,8 +2385,11 @@ class SamsungFrameClient:
             finally:
                 self._close_art_connection(tv, art_client)
 
+        displayed = False
+
         def _select_once(remote_filename: str) -> None:
             """Select an uploaded image without ever repeating the upload."""
+            nonlocal displayed
             tv = _make_client(30)
             art_client = None
             try:
@@ -2316,11 +2400,13 @@ class SamsungFrameClient:
                 try:
                     sel_matte = None if tv_matte == "none" else tv_matte
                     art_client.select_image(remote_filename, show=True, matte=sel_matte)
+                    displayed = True
                     _LOGGER.debug("Upload: select_image success on %s (matte=%s)", self._host, tv_matte)
                 except TypeError:
                     # Fallback for older library versions without the matte keyword.
                     _LOGGER.debug("Upload: select_image does not support 'matte' keyword, falling back")
                     art_client.select_image(remote_filename, show=True)
+                    displayed = True
                     if hasattr(art_client, "change_matte"):
                         final_matte = "none" if tv_matte == "none" else tv_matte
                         art_client.change_matte(
@@ -2395,11 +2481,19 @@ class SamsungFrameClient:
                         _LOGGER.debug("Upload ConnectionFailure on %s, retrying (attempt %s)", self._host, attempt)
                         await asyncio.sleep(backoff_seconds[attempt - 1])
                         continue
+                    # The SDK exposes generic errors without a verified storage-full code.
+                    self.health.upload("failed")
+                    if _is_command_transport_error(err):
+                        self.health.command("art", False)
                     raise
                 break
 
             if res:
                 self._reset_upload_breaker()
+                self.health.upload("success")
+                self.health.command("art", True)
+            else:
+                self.health.upload("failed")
             _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
             if res and not select:
                 await self.async_track_art(
@@ -2414,22 +2508,30 @@ class SamsungFrameClient:
                     )
                 except TvOperationAborted:
                     raise
-                except TimeoutError:
-                    _LOGGER.warning(
-                        "Upload selection timed out on host=%s for content_id=%s; "
-                        "not repeating the completed upload",
-                        self._host,
-                        res,
-                    )
                 except Exception as err:  # noqa: BLE001
-                    _LOGGER.warning(
-                        "Upload selection failed on host=%s for content_id=%s: %r; "
-                        "not repeating the completed upload",
-                        self._host,
-                        res,
-                        err,
-                    )
+                    if displayed and on_displayed is not None:
+                        on_displayed()
+                    if _is_command_transport_error(err):
+                        self.health.command("art", False)
+                    if isinstance(err, TimeoutError):
+                        _LOGGER.warning(
+                            "Upload selection timed out on host=%s for content_id=%s; "
+                            "not repeating the completed upload",
+                            self._host,
+                            res,
+                        )
+                    else:
+                        _LOGGER.warning(
+                            "Upload selection failed on host=%s for content_id=%s: %r; "
+                            "not repeating the completed upload",
+                            self._host,
+                            res,
+                            err,
+                        )
                 else:
+                    if displayed and on_displayed is not None:
+                        on_displayed()
+                    self.health.command("art", True)
                     if on_selected is not None:
                         await on_selected(uploaded_content_id)
                 finally:

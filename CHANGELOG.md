@@ -5,6 +5,14 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 3.6.0 (Unreleased)
+
+### Added
+
+- Optional Home Assistant blueprints for local TV problem alerts and new-photo
+  counts after library sync. Each household chooses its own sources, recipients,
+  and quiet hours. TV recovery notices are optional.
+
 ## 3.5.1 (2026-12-20)
 
 ### Fixed

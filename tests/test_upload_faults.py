@@ -8,7 +8,7 @@ import socket
 import sys
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 from PIL import Image
@@ -171,12 +171,15 @@ async def test_upload_timeout_trips_breaker_and_skips_tv_calls_while_paused(hass
         assert type(caught.value.__cause__) is type(upload_error)
         assert client.uploads_paused is False
         assert client.upload_cooldown_remaining == 0
+        assert client.health.snapshot()["causes"] == []
 
         with pytest.raises(api.UploadTimeoutError):
             await client.async_upload_image(_jpeg())
         assert art.upload_calls == 2
         assert client.uploads_paused is True
         assert client.upload_cooldown_remaining == pytest.approx(15 * 60)
+        assert client.health.snapshot()["causes"] == ["upload"]
+        assert client.health.snapshot()["retry_at"] is not None
 
         with pytest.raises(api.UploadCircuitOpen):
             await client.async_upload_image(_jpeg())
@@ -184,6 +187,7 @@ async def test_upload_timeout_trips_breaker_and_skips_tv_calls_while_paused(hass
 
         clock[0] += 15 * 60 + 1
         assert client.uploads_paused is False
+        assert client.health.snapshot()["causes"] == ["upload"]
         with pytest.raises(api.UploadTimeoutError):
             await client.async_upload_image(_jpeg())
         assert art.upload_calls == 3
@@ -289,7 +293,7 @@ async def test_upload_retries_connection_failure_without_timeout(hass, monkeypat
     upload = art.upload
 
     def fail_first_upload(*args, **kwargs):
-        if art.upload_calls == 0:
+        if art.upload_calls < 2:
             art.upload_calls += 1
             raise ConnectionFailure("Art channel failed to open")
         return upload(*args, **kwargs)
@@ -298,8 +302,111 @@ async def test_upload_retries_connection_failure_without_timeout(hass, monkeypat
     with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
         assert await client.async_upload_image(_jpeg(), select=False) == "MY_OK"
 
-    assert art.upload_calls == 2
+    assert art.upload_calls == 3
     assert client.uploads_paused is False
+    assert client.health.snapshot()["causes"] == []
+
+
+async def test_only_terminal_upload_failures_count(hass, monkeypatch):
+    art = _UploadArt(upload_error=ConnectionFailure("Art channel failed to open"))
+    client = _client(hass)
+    other_client = api.SamsungFrameClient(hass, "1.2.3.5")
+    data = _jpeg()
+    monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
+
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        with pytest.raises(ConnectionFailure):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == 5
+        assert client.health.snapshot()["causes"] == []
+
+        with pytest.raises(ConnectionFailure):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == 10
+        assert client.health.snapshot()["causes"] == ["upload"]
+        assert other_client.health.snapshot()["causes"] == []
+
+
+@pytest.mark.parametrize(
+    ("error", "attempts"),
+    [(ConnectionFailure("Art channel refused"), 5), (ConnectionRefusedError("refused"), 1)],
+    ids=["sdk", "socket"],
+)
+async def test_terminal_upload_connection_failures_open_art_incident(hass, monkeypatch, error, attempts):
+    art = _UploadArt(upload_error=error)
+    client = _client(hass)
+    seconds = 0
+    client.health = api.FrameHealth(monotonic=lambda: seconds)
+    monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
+    # Track calls as well as the open incident: the health timer coalesces
+    # same-timestamp failures, so the cause alone cannot detect overcounting.
+    command = Mock(wraps=client.health.command)
+    monkeypatch.setattr(client.health, "command", command)
+    data = _jpeg()
+
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        client.health.power(True)
+        with pytest.raises(type(error)):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == attempts
+        assert client.health.snapshot()["causes"] == []
+
+        for elapsed in range(30, 901, 30):
+            seconds = elapsed
+            client.health.power(True)
+        with pytest.raises(type(error)):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == attempts * 2
+        assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+        assert command.call_args_list == [call("art", False)] * 2
+
+
+async def test_unverified_storage_response_is_generic_upload_failure(hass):
+    art = _UploadArt(upload_error=ResponseError("storage full"))
+    client = _client(hass)
+
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        for _ in range(2):
+            with pytest.raises(ResponseError):
+                await client.async_upload_image(_jpeg(), select=False)
+    assert client.health.snapshot()["causes"] == ["upload"]
+
+
+async def test_art_recovery_requires_upload_acknowledgement(hass, monkeypatch):
+    art = _UploadArt(upload_error=_wrapped_websocket_timeout())
+    client = _client(hass)
+    seconds = 0
+    client.health = api.FrameHealth(monotonic=lambda: seconds)
+    monkeypatch.setattr(api, "monotonic", lambda: seconds)
+    monkeypatch.setattr(art, "get_brightness", Mock(side_effect=ConnectionError("socket dropped")), raising=False)
+    monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
+
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        client.health.power(True)
+        assert await client.async_get_brightness() is None
+        for elapsed in range(30, 901, 30):
+            seconds = elapsed
+            client.health.power(True)
+        for _ in range(2):
+            with pytest.raises(api.UploadTimeoutError):
+                await client.async_upload_image(_jpeg(), select=False)
+        assert client.health.snapshot()["causes"] == ["upload"]
+        assert art.upload_calls == 2
+        assert art.select_calls == 0
+        assert await client.async_get_brightness() is None
+        assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+
+        seconds += 900
+        with pytest.raises(api.UploadTimeoutError):
+            await client.async_upload_image(_jpeg(), select=False)
+        assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+
+        seconds += 1800
+        art.upload_error = None
+        assert await client.async_upload_image(_jpeg(), select=False) == "MY_OK"
+        assert client.health.snapshot()["causes"] == []
+        assert art.upload_calls == 4
+        assert art.select_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -314,11 +421,16 @@ async def test_selection_timeout_does_not_trip_upload_breaker(hass, select_error
     data = _jpeg()
 
     with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        client.health.upload("failed")
+        client.health.upload("failed")
+        client.health.upload("storage_full")
+        assert client.health.snapshot()["causes"] == ["storage", "upload"]
         assert await client.async_upload_image(data, on_selected=on_selected) == "MY_OK"
         assert art.upload_calls == 1
         assert art.select_calls == 1
         on_selected.assert_not_awaited()
         client.async_track_art.assert_awaited_once()
+        assert client.health.snapshot()["causes"] == []
 
         art.upload_error = TimeoutError("upload hung")
         with pytest.raises(api.UploadTimeoutError):
@@ -360,11 +472,45 @@ async def test_aborted_upload_does_not_count_as_timeout(hass):
         with pytest.raises(api.TvOperationAborted):
             await client.async_upload_image(data)
         assert art.upload_calls == 1
+        assert client.health.snapshot()["causes"] == []
 
         art.upload_error = TimeoutError("upload hung")
         with pytest.raises(api.UploadTimeoutError):
             await client.async_upload_image(data)
         assert client.uploads_paused is False
+
+
+async def test_cancelled_upload_does_not_change_health(hass, monkeypatch):
+    art = _UploadArt(upload_error=ResponseError("no acknowledgement"))
+    client = _client(hass)
+    client.health.upload("failed")
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    upload = art.upload
+
+    def blocking_upload(*args, **kwargs):
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(timeout=5):
+            raise AssertionError("test did not release the active upload")
+        return upload(*args, **kwargs)
+
+    monkeypatch.setattr(art, "upload", blocking_upload)
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        task = asyncio.create_task(client.async_upload_image(_jpeg()))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+        finally:
+            task.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert art.upload_calls == 1
+        assert client.health.snapshot()["causes"] == []
+        with pytest.raises(ResponseError):
+            await client.async_upload_image(_jpeg())
+    assert art.upload_calls == 2
+    assert client.health.snapshot()["causes"] == ["upload"]
 
 
 async def test_upload_worker_timeout_during_reset_does_not_count(hass, monkeypatch):

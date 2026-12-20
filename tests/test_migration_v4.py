@@ -414,13 +414,27 @@ async def live_box(hass, tmp_path, aioclient_mock):
     client.async_get_state = AsyncMock(return_value={"status": "on", "content_id": "MY-CUR"})
     client.async_disconnect = AsyncMock()
 
+    forward_platforms = hass.config_entries.async_forward_entry_setups
+    unload_platforms = hass.config_entries.async_unload_platforms
+
+    # Load the library entities for real, but keep the TV platforms isolated.
+    async def forward_library_platforms(config_entry, platforms):
+        if config_entry.data.get(CONF_KIND) == KIND_LIBRARY:
+            await forward_platforms(config_entry, platforms)
+
+    async def unload_library_platforms(config_entry, platforms):
+        if config_entry.data.get(CONF_KIND) == KIND_LIBRARY:
+            return await unload_platforms(config_entry, platforms)
+        return True
+
     cache = tmp_path / "frameart_cache"
     with (
         patch(f"{PKG}.api.SamsungFrameClient", return_value=client),
         patch(f"{PKG}.library_runtime.CACHE_DIR", cache),
         patch(f"{PKG}.CACHE_DIR", cache),
         patch(f"{PKG}.library_runtime.async_backfill", AsyncMock()),
-        patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
+        patch.object(hass.config_entries, "async_forward_entry_setups", forward_library_platforms),
+        patch.object(hass.config_entries, "async_unload_platforms", unload_library_platforms),
     ):
         yield entry, library_db, frame_db
         await hass.config_entries.async_unload(entry.entry_id)
