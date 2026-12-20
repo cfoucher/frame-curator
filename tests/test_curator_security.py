@@ -20,6 +20,7 @@ def _curator(hass, *, inbox_dir: Path, library_dir: Path):
     api = SimpleNamespace(
         async_remove_duplicate_local_art=AsyncMock(return_value=0),
         async_get_local_art_paths=AsyncMock(return_value=[]),
+        async_get_reserved_local_art_names=AsyncMock(return_value=set()),
         async_remove_local_art_by_path=AsyncMock(return_value=True),
         async_add_local_art=AsyncMock(),
     )

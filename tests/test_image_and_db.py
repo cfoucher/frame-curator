@@ -1143,10 +1143,16 @@ async def test_delete_art_accepts_only_an_opaque_tracked_identifier(hass, tmp_pa
     assert (await client.async_get_library_data())["items"]
 
 
-async def test_delete_art_removes_an_opaque_tracked_local_item(hass, tmp_path):
+@pytest.mark.parametrize("attached", [False, True])
+async def test_delete_art_removes_an_opaque_tracked_local_item(hass, tmp_path, monkeypatch, attached):
     """A database-backed media ID deletes its file and library record together."""
+    hass.config.config_dir = str(tmp_path)
     client = SamsungFrameClient(hass, "1.2.3.4")
-    client.set_db_path(str(tmp_path / "art.db"))
+    db_path = tmp_path / "art.db"
+    client.set_db_path(str(db_path))
+    if attached:
+        db_path = tmp_path / "local-art.db"
+        client.set_local_db_path(str(db_path))
     local_path = Path(hass.config.path("www", "delete-me.jpg"))
     local_path.parent.mkdir(parents=True, exist_ok=True)
     local_path.write_bytes(_jpeg(10, 10))
@@ -1155,6 +1161,16 @@ async def test_delete_art_removes_an_opaque_tracked_local_item(hass, tmp_path):
     )
     media_id = (await client.async_get_library_data())["items"][0]["id"]
 
+    unlink = Path.unlink
+
+    def _require_write_exclusion(path, *args, **kwargs):
+        if path == local_path.resolve():
+            with closing(sqlite3.connect(db_path, timeout=0)) as conn:
+                with pytest.raises(sqlite3.OperationalError, match="locked"):
+                    conn.execute("BEGIN IMMEDIATE")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", _require_write_exclusion)
     assert await client.async_delete_art(media_id) is True
     assert not local_path.exists()
     assert (await client.async_get_library_data())["items"] == []

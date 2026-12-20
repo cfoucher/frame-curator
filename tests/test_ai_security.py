@@ -143,7 +143,7 @@ async def test_process_inbox_uses_home_assistant_shared_session(hass):
             "gemini_api_key": "shared-session-key",
         }
     )
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     session = _FakeSession()
 
@@ -175,7 +175,7 @@ async def test_process_inbox_binds_provider_and_key_once(hass):
             "openai_model": "openai-user-model",
         }
     )
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["safe"]}))
 
@@ -412,7 +412,7 @@ async def test_parallel_inbox_runs_analyze_each_file_only_once(hass):
     inbox.mkdir(parents=True, exist_ok=True)
     (inbox / "art.png").write_bytes(_png_bytes())
     entry = SimpleNamespace(options={"inbox_dir": str(inbox), "library_dir": str(library)})
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     first = ContentCurator(hass, entry, api)
     second = ContentCurator(hass, entry, api)
     first_started = asyncio.Event()
@@ -449,7 +449,7 @@ async def test_batch_fatal_provider_error_stops_after_first_image(hass):
     (inbox / "first.png").write_bytes(_png_bytes())
     (inbox / "second.png").write_bytes(_png_bytes())
     entry = SimpleNamespace(options={"inbox_dir": str(inbox), "library_dir": str(library)})
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, api)
     analyzer = SimpleNamespace(
         analyze_image=AsyncMock(
@@ -500,7 +500,10 @@ async def test_defaults_request_native_schema(provider, response, model):
     '{"tags":["blue"]}',
     '{"tags":[],"description":"Artwork"}',
     '{"tags":[""],"description":"Artwork"}',
+    '{"tags":["blue","\\u200b"],"description":"Artwork"}',
     '{"tags":["blue, red"],"description":"Artwork"}',
+    '{"tags":["blue","\\ud800"],"description":"Artwork"}',
+    '{"tags":["blue"],"description":"Trees \\udfff"}',
     '{"tags":["blue"],"description":"Artwork","extra":true}',
     '{"tags":["blue"],"tags":["red"],"description":"Artwork"}',
     '{"tags":["blue"],"description":"Artwork"',
@@ -518,6 +521,26 @@ def test_short_tag_lists_are_normalized_without_filler():
     assert _normalized_analysis(json.dumps({"tags": [" Blue ", "blue", "abstract"], "description": " An artwork. "})) == (
         ["blue", "abstract"], "An artwork.",
     )
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai", "anthropic"])
+@pytest.mark.parametrize("field", ["tags", "description"])
+async def test_provider_treats_lone_surrogates_as_failed_analysis(provider, field):
+    analysis = {"tags": ["nature"], "description": "Trees"}
+    analysis[field] = ["nature", "\ud800"] if field == "tags" else "Trees \udfff"
+    text = json.dumps(analysis)
+    responses = {
+        "gemini": {"candidates": [{"content": {"parts": [{"text": text}]}}]},
+        "openai": {"choices": [{"message": {"content": text}}]},
+        "anthropic": {"content": [{"type": "text", "text": text}]},
+    }
+    response = _FakeGeminiResponse()
+    response.json = AsyncMock(return_value=responses[provider])
+    analyzer, _ = create_analyzer(provider, session=_FakeSession(response))
+
+    result = await analyzer.analyze_image(_png_bytes(), "Describe", api_key="key")
+    assert result["error"] == "AI provider returned no usable tags"
+    assert {"tags", "description"}.isdisjoint(result)
 
 
 @pytest.mark.parametrize("provider", ["gemini", "openai", "anthropic"])

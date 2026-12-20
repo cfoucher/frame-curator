@@ -84,14 +84,22 @@ function fakeStore(initial = []) {
   };
 }
 
-async function card({ rule = "winter", saved = [], service } = {}) {
+async function card({ rule = "winter", saved = [], service, delayedEntity = false } = {}) {
   const store = fakeStore(saved);
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  let indexRule = rule;
+  const ruleState = (value) => ({ state: value, attributes: { full_rule: value } });
   const hass = makeHass({
     display: a.display,
     full: a.full,
-    service: service || (() => ({ context: {}, response: { count: 2 } })),
-    indexes: { entryA: makeIndex("entryA", { items: ITEMS, frame: { rule, playlist: ["b.jpg", "c.jpg"], favorites: [] } }) },
+    states: delayedEntity ? { [a.ids.rotation_rule]: ruleState(rule) } : {},
+    service: service || (({ service, data }) => {
+      if (delayedEntity && service === "set_rule") indexRule = data.rule;
+      return { context: {}, response: { count: 2 } };
+    }),
+    indexes: {
+      entryA: () => makeIndex("entryA", { items: ITEMS, frame: { rule: indexRule, playlist: ["b.jpg", "c.jpg"], favorites: [] } }),
+    },
   });
   const callWS = hass.callWS.bind(hass);
   hass.callWS = async (msg) => {
@@ -102,7 +110,11 @@ async function card({ rule = "winter", saved = [], service } = {}) {
     return callWS(msg);
   };
   const mounted = await mountCard(hass);
-  return { ...mounted, hass, store };
+  return {
+    ...mounted, hass, store,
+    emit(value) { hass.states[a.ids.rotation_rule] = ruleState(value); mounted.card.hass = hass; },
+    changeIndex(value) { indexRule = value; },
+  };
 }
 
 function act(c, name, dataset = {}) {
@@ -144,6 +156,21 @@ async function openBuilder(options) {
   act(mounted.card, "builder");
   await flush();
   return mounted;
+}
+
+function holdNextIndex(hass) {
+  const original = hass.callWS;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  hass.callWS = async (request) => {
+    if (request.type !== `${DOMAIN}/index`) return original(request);
+    hass.callWS = original;
+    const index = await original(request);
+    started.resolve();
+    await release.promise;
+    return index;
+  };
+  return { started: started.promise, release: release.resolve };
 }
 
 test("the builder lists the saved rotations, each with Switch to, Rename and Delete", async () => {
@@ -239,6 +266,108 @@ test("Cancel on the overwrite question keeps the old rule", async () => {
   assert.equal(store.items[0].rule, "winter");
 });
 
+for (const stage of ["Save", "Replace"]) {
+  test(`Discard cancels the pending ${stage} when the Saved panel is hidden`, async () => {
+    const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "saved-save");
+    type(c, "Mine");
+    if (stage === "Replace") {
+      act(c, "saved-ok");
+      await flush();
+      assert.match(section(c), />Replace</);
+    }
+    act(c, "manager-panel", { pane: "playback" });
+    act(c, "discard-draft");
+    act(c, "manager-panel", { pane: "saved" });
+    act(c, "saved-ok");
+    await flush();
+    assert.equal(c._draftText(), "winter");
+    assert.doesNotMatch(section(c), /role="dialog"/);
+    assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+    assert.equal(savedWs(hass, "save").length, stage === "Replace" ? 1 : 0);
+  });
+}
+
+test("a draft change after Save prompts for fresh confirmation without saving the original draft", async () => {
+  const { card: c, hass, store } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(savedWs(hass, "save").length, 0);
+  assert.match(section(c), /Draft changed/);
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "winter+snow" }]);
+});
+
+test("Replace asks again when an external rule changes the shared draft", async () => {
+  const { card: c, hass, store, emit } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }], delayedEntity: true });
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.match(section(c), />Replace</);
+  act(c, "manager-panel", { pane: "playback" });
+  emit("summer");
+  act(c, "manager-panel", { pane: "saved" });
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+  assert.deepEqual(savedWs(hass, "save").map(({ rule, overwrite }) => [rule, overwrite]), [["winter+snow", false]]);
+  act(c, "saved-ok");
+  await flush();
+  assert.match(section(c), />Replace</);
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "summer" }]);
+});
+
+for (const stage of ["Save", "Replace"]) {
+  test(`${stage} validates an empty group even when the draft text stays the same`, async () => {
+    const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "saved-save");
+    type(c, "Mine");
+    if (stage === "Replace") {
+      act(c, "saved-ok");
+      await flush();
+      assert.match(section(c), />Replace</);
+    }
+    act(c, "g-add");
+    assert.equal(c._draftText(), "winter+snow");
+    act(c, "saved-ok");
+    await flush();
+    assert.equal(savedWs(hass, "save").length, stage === "Replace" ? 1 : 0);
+    assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+    assert.match(section(c), /Nothing to save: Group 2/);
+  });
+}
+
+test("a new Save after gallery edits requires its own Replace confirmation", async () => {
+  const { card: c, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "gallery-add");
+  act(c, "nav-back");
+  assert.doesNotMatch(section(c), />Replace</);
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(store.items[0].rule, "sea");
+  assert.match(section(c), />Replace</);
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(store.items[0].rule, "winter, sea");
+});
+
 test("a name that is empty or too long is refused in the card, in words", async () => {
   const { card: c, hass } = await openBuilder();
   act(c, "saved-save");
@@ -324,6 +453,393 @@ test("Switch to sends a long rule (> 255 characters, 30 exceptions) byte-for-byt
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].data.rule, LONG_RULE);
+});
+
+test("Discard restores a switched rule immediately after its index confirms it", async () => {
+  const { card: c, emit } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "summer");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+  act(c, "b-inc", { tag: "sea" });
+  emit("summer");
+  assert.equal(c._draftText(), "summer+sea", "the switch's echo keeps a later draft edit");
+});
+
+for (const [order, echoes] of [
+  ["write order", ["winter+snow", "summer"]],
+  ["reverse order", ["summer", "winter+snow"]],
+]) {
+  test(`a Switch after Apply survives their delayed rule echoes in ${order}`, async () => {
+    const { card: c, emit, changeIndex } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "apply");
+    await flush();
+    act(c, "builder");
+    act(c, "saved-switch", { name: "Summer" });
+    await flush();
+    for (const echo of echoes) {
+      act(c, "b-inc", { tag: "sea" });
+      emit(echo);
+      assert.equal(c._draftText(), "summer+sea");
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), "summer");
+    }
+    changeIndex("sea");
+    emit("sea");
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "sea", "a different external edit takes precedence");
+  });
+}
+
+test("an external edit between Apply and Switch echoes is not undone by the late Switch", async () => {
+  const { card: c, emit, changeIndex } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "apply");
+  await flush();
+  act(c, "builder");
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  emit("winter+snow");
+  changeIndex("sea");
+  emit("sea");
+  act(c, "b-inc", { tag: "snow" });
+  emit("summer");
+  await c._load();
+  assert.equal(c._draftText(), "sea+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "sea");
+  changeIndex("summer");
+  await c._load();
+  assert.equal(c._draftText(), "summer", "a fresh index can confirm a genuine edit that uses the same rule as the echo");
+});
+
+test("a Switch response does not replace an external rule received while the service is pending", async () => {
+  let reply;
+  const { card: c, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => new Promise((resolve) => { reply = resolve; }),
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  reply({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._draftText(), "sea");
+  emit("summer");
+  await c._load();
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "sea");
+});
+
+for (const confirmed of ["summer", "sea"]) {
+  test(`Switch reconciles its early echo when the index confirms ${confirmed}`, async () => {
+    let reply;
+    const { card: c, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => new Promise((resolve) => { reply = resolve; }),
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("sea");
+    emit("sea");
+    await c._load();
+    assert.equal(c._draftText(), "sea");
+    emit("summer");
+    assert.equal(c._draftText(), "sea", "wait for confirmation before accepting the echo");
+    changeIndex(confirmed);
+    reply({ response: { count: 2 } });
+    await flush();
+    assert.equal(c._index.frame.rule, confirmed);
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), confirmed);
+  });
+}
+
+test("confirming Winter after Summer keeps a tag added to the displayed Winter draft", async () => {
+  const { card: c, hass, emit } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }, { name: "Winter", rule: "winter" }], delayedEntity: true,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  emit("summer");
+  const index = holdNextIndex(hass);
+  act(c, "saved-switch", { name: "Winter" });
+  emit("winter");
+  await index.started;
+  assert.equal(c._draftText(), "winter", "the switch shows Winter before the index reply");
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(c._draftText(), "winter+snow");
+  index.release();
+  await flush();
+  assert.equal(c._index.frame.rule, "winter");
+  assert.equal(c._draftText(), "winter+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "winter");
+});
+
+for (const edit of ["Require and a blank group", "a blank group only"]) {
+  for (const view of ["gallery", "manager on Back"]) {
+    test(`Switch preserves ${edit} from the gallery with the reply in the ${view}`, async () => {
+      const service = Promise.withResolvers();
+      const { card: c, hass, emit, changeIndex } = await openBuilder({
+        saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+        service: () => service.promise,
+      });
+      act(c, "saved-switch", { name: "Summer" });
+      act(c, "open-tag", { tag: "sea" });
+      act(c, "gallery-expand");
+      if (edit.startsWith("Require")) act(c, "b-inc", { tag: "sea" });
+      act(c, "g-add");
+      const draft = edit.startsWith("Require") ? "winter+sea" : "winter";
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+      if (view === "manager on Back") act(c, "nav-back");
+
+      changeIndex("summer");
+      const index = holdNextIndex(hass);
+      service.resolve({ response: { count: 2 } });
+      await index.started;
+      const firstLoad = [c._draftText(), c._groups.length];
+      index.release();
+      await flush();
+      assert.deepEqual(firstLoad, [draft, 2], "the Switch first load preserves gallery edits");
+      assert.equal(c._index.frame.rule, "summer");
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+      if (view === "gallery") act(c, "nav-back");
+      assert.equal(c._nav.cur.kind, "builder");
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), "summer", "Discard restores the confirmed rule before its entity echo");
+      assert.equal(c._groups.length, 1);
+      emit("summer");
+      act(c, "nav-fwd");
+      assert.equal(c._view, "sea");
+      assert.equal(c._draftText(), "summer");
+      assert.equal(serviceCalls(hass, DOMAIN, "set_rule").length, 1);
+    });
+  }
+}
+
+for (const edit of ["before the service reply", "during the index read"]) {
+  test(`confirming a Switch after an external update keeps edits made ${edit}`, async () => {
+    const service = Promise.withResolvers();
+    const { card: c, hass, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => service.promise,
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("sea");
+    emit("sea");
+    await c._load();
+    if (edit === "before the service reply") act(c, "b-inc", { tag: "snow" });
+    emit("summer");
+    changeIndex("summer");
+    const index = holdNextIndex(hass);
+    service.resolve({ response: { count: 2 } });
+    await index.started;
+    if (edit === "during the index read") {
+      act(c, "g-add");
+      assert.equal(c._draftText(), "sea", "a blank group does not change the serialized text");
+    }
+    index.release();
+    await flush();
+    assert.equal(c._index.frame.rule, "summer");
+    if (edit === "during the index read") {
+      assert.equal(c._draftText(), "sea");
+      assert.equal(c._groups.length, 2, "the new blank group survives confirmation");
+    } else {
+      assert.equal(c._draftText(), "sea+snow");
+    }
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "summer");
+  });
+}
+
+test("a Switch echo during the index read needs a fresh read without replacing later draft edits", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, hass, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  const index = holdNextIndex(hass);
+  service.resolve({ response: { count: 2 } });
+  await index.started;
+  act(c, "b-inc", { tag: "snow" });
+  changeIndex("summer");
+  emit("summer");
+  c._refreshDelay = 1;
+  index.release();
+  await flush();
+  assert.equal(c._index.frame.rule, "summer", "the reply started before the echo still showed sea");
+  assert.equal(c._draftText(), "sea+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+});
+
+for (const phase of ["before the index read", "during the index read", "after Switch settles"]) {
+  for (const confirmed of ["summer", "sea"]) {
+    test(`Switch leaves the dirty draft intact when its echo arrives ${phase} and the index confirms ${confirmed}`, async () => {
+      const service = Promise.withResolvers();
+      const { card: c, hass, emit, changeIndex } = await openBuilder({
+        saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+        service: () => service.promise,
+      });
+      act(c, "saved-switch", { name: "Summer" });
+      changeIndex("sea");
+      emit("sea");
+      await c._load();
+      act(c, "b-inc", { tag: "snow" });
+      act(c, "g-add");
+      const inFlight = phase === "during the index read" ? holdNextIndex(hass) : null;
+      if (!inFlight) changeIndex(confirmed);
+      if (phase === "before the index read") emit("summer");
+      service.resolve({ response: { count: 2 } });
+      if (inFlight) {
+        await inFlight.started;
+        changeIndex(confirmed);
+        emit("summer");
+        inFlight.release();
+      }
+      await flush();
+      assert.equal(c._index.frame.rule, confirmed);
+      assert.equal(c._draftText(), "sea+snow");
+      assert.equal(c._groups.length, 2);
+      if (phase === "after Switch settles") {
+        c._refreshDelay = 1;
+        emit("summer");
+        await flush(); // exercise any automatic refresh before a manual one
+      }
+      await c._load();
+      assert.equal(c._draftText(), "sea+snow");
+      assert.equal(c._groups.length, 2);
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), confirmed);
+    });
+  }
+}
+
+test("Discard before a delayed Switch echo uses the index-confirmed rule", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "g-add");
+  changeIndex("summer");
+  service.resolve({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "sea+snow");
+  assert.equal(c._groups.length, 2);
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer", "Discard must not depend on delivery of the entity echo");
+  emit("summer");
+  await c._load();
+  assert.equal(c._draftText(), "summer");
+  assert.equal(c._groups.length, 1);
+});
+
+test("Apply also confirms the applied rule without replacing edits made after an external update", async () => {
+  const service = Promise.withResolvers();
+  const { card: c, emit, changeIndex } = await openBuilder({
+    delayedEntity: true,
+    service: () => service.promise,
+  });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "gallery-expand");
+  act(c, "clear");
+  act(c, "b-inc", { tag: "summer" });
+  act(c, "apply");
+  changeIndex("sea");
+  emit("sea");
+  await c._load();
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "g-add");
+  changeIndex("summer");
+  service.resolve({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "sea+snow");
+  assert.equal(c._groups.length, 2);
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+});
+
+for (const phase of ["during the index read", "after Switch settles"]) {
+  test(`an independent external edit ${phase} supersedes a Switch and survives its late echo`, async () => {
+    const service = Promise.withResolvers();
+    const { card: c, hass, emit, changeIndex } = await openBuilder({
+      saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+      service: () => service.promise,
+    });
+    act(c, "saved-switch", { name: "Summer" });
+    changeIndex("summer");
+    const inFlight = phase === "during the index read" ? holdNextIndex(hass) : null;
+    service.resolve({ response: { count: 2 } });
+    if (inFlight) await inFlight.started;
+    else await flush();
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "g-add");
+    changeIndex("sea");
+    emit("sea");
+    assert.equal(c._draftText(), "sea", "the genuine external edit replaces the old draft");
+    if (inFlight) inFlight.release();
+    await flush();
+    act(c, "b-inc", { tag: "snow" });
+    emit("summer");
+    await c._load();
+    assert.equal(c._draftText(), "sea+snow");
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "sea");
+  });
+}
+
+test("an Apply rejection re-enables the Switch buttons rendered by an intervening settings update", async () => {
+  let reply;
+  const { card: c, hass } = await openBuilder({
+    saved: [{ name: "Mine", rule: "sea" }, { name: "Summer", rule: "summer" }],
+    service: () => new Promise((resolve) => { reply = resolve; }),
+  });
+  act(c, "manager-panel", { pane: "saved" });
+  act(c, "apply");
+  hass.states["number.living_room_frame_cache_on_tv"] = { state: "21", attributes: {} };
+  c.hass = hass;
+  assert.match(html(c), /data-set="tv_window"[^>]*value="21"/);
+  const buttons = [...section(c).matchAll(/<button[^>]*data-act="saved-switch"[^>]*>/g)]
+    .map(([tag]) => ({ disabled: tag.includes(" disabled") }));
+  assert.deepEqual(buttons.map(({ disabled }) => disabled), [true, true]);
+  const feedback = { textContent: "" };
+  const apply = { disabled: true };
+  const discard = { disabled: true };
+  const draft = { querySelector: (sel) => ({
+    '.draft-feedback': feedback,
+    '[data-act="apply"]': apply,
+    '[data-act="discard-draft"]': discard,
+  })[sel] };
+  const status = {};
+  c.shadowRoot.querySelector = (sel) => ({
+    ".builder .rotation-draft": draft,
+    ".status": status,
+  })[sel] || null;
+  c.shadowRoot.querySelectorAll = (sel) => sel === '#manager-saved [data-act="saved-switch"]' ? buttons : [];
+  reply({ response: { error: "Frame refused rule" } });
+  await flush();
+  assert.equal(feedback.textContent, "Frame refused rule");
+  assert.deepEqual([apply.disabled, discard.disabled, ...buttons.map(({ disabled }) => disabled)], [false, false, false, false]);
 });
 
 test("Save current as… saves a long draft rule whole", async () => {
@@ -434,6 +950,47 @@ test("a list that cannot be loaded says why", async () => {
   await flush();
   assert.match(section(c), /The Art Library is not ready yet/);
 });
+
+for (const outcome of ["rejects", "returns an old list"]) {
+  test(`the replacement entry loads Saved when the first request ${outcome}`, async () => {
+    const oldList = Promise.withResolvers();
+    const currentList = Promise.withResolvers();
+    const frames = [FRAME_A];
+    const indexes = { entryA: makeIndex("entryA"), entryA2: makeIndex("entryA2") };
+    const hass = makeHass({ frames, indexes });
+    const callWS = hass.callWS;
+    let lists = 0;
+    hass.callWS = (msg) => {
+      if (msg.type !== `${DOMAIN}/saved_rotations/list`) return callWS(msg);
+      lists += 1;
+      return lists === 1 ? oldList.promise : currentList.promise;
+    };
+    const { card: c } = await mountCard(hass, { frame: FRAME_A.media_player });
+    act(c, "builder");
+    act(c, "manager-panel", { pane: "saved" });
+    assert.equal(lists, 1);
+    assert.match(section(c), /Loading…/);
+
+    delete indexes.entryA;
+    frames[0] = { ...FRAME_A, entry_id: "entryA2" };
+    await c._load();
+    await c._load();
+    assert.equal(c._index.frame.entry_id, "entryA2");
+    act(c, "builder");
+    act(c, "manager-panel", { pane: "saved" });
+    if (outcome === "rejects") oldList.reject(new Error("Old request failed"));
+    else oldList.resolve([{ id: "old", name: "Old list", rule: "sea" }]);
+    await flush();
+
+    assert.equal(lists, 2, "the replacement issues its own request");
+    assert.match(section(c), /Loading…/);
+    assert.doesNotMatch(section(c), /Old request failed|Old list/);
+    currentList.resolve([{ id: "current", name: "Current list", rule: "winter" }]);
+    await flush();
+    assert.match(section(c), /data-name="Current list"/);
+    assert.doesNotMatch(section(c), /Loading…|Old request failed|Old list/);
+  });
+}
 
 // A shadow root whose dialog OK button can take the focus.
 function focusableOk(c) {

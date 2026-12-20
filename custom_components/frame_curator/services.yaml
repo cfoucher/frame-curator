@@ -287,21 +287,21 @@ art_diagnostics:
 
 process_inbox:
   name: "Process Inbox"
-  description: "Primary only. Validates inbox images and moves them to the library. Select Without AI for local import without tags, or Gemini, OpenAI, or Anthropic for cloud tagging."
+  description: "Primary only. Validates inbox images and moves them to the library. Imports specified tags from adjacent .tags.json files, with or without AI."
   target:
     entity:
       domain: media_player
 
 tag_untagged:
   name: "Tag Untagged Library Images"
-  description: "Primary only. Sends registered images without tags to the selected AI provider. Configure its API key and an image-capable model first. Existing tags and favorites are preserved; files are not moved. Provider charges may apply."
+  description: "Primary only. Sends registered images the AI has never classified to the selected AI provider. Keeps specified tags, favorites and image files. Provider charges may apply."
   target:
     entity:
       domain: media_player
 
 sync_library:
   name: "Sync Library"
-  description: "Primary only. Registers untracked library images. Without AI imports locally without tags; a selected cloud provider adds tags. Existing images are not reclassified. Use Tag Untagged Library Images to tag them later."
+  description: "Primary only. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images."
   target:
     entity:
       domain: media_player

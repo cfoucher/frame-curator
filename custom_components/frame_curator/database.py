@@ -6,6 +6,7 @@ import logging
 import os
 import sqlite3
 from contextlib import contextmanager
+from pathlib import Path
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -27,6 +28,11 @@ def sqlite_connection(*args, **kwargs):
             yield connection
     finally:
         connection.close()
+
+
+def sqlite_readonly(path):
+    """Open an existing SQLite database without granting write authority."""
+    return sqlite_connection(Path(path).absolute().as_uri() + "?mode=ro", uri=True)
 
 
 def _drop_shared_library_tables(connection) -> None:

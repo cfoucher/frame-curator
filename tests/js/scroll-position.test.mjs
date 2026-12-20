@@ -137,3 +137,30 @@ test("no focus call can scroll the page", () => {
   // Only the panels' own scroll boxes are scrolled, never the window.
   assert.doesNotMatch(source.replace(/window\.scrollTo\(0, (?:saved|shared\.scrollY)\)/g, ""), /window\.scrollTo\(|scrollTo\(0,\s*0\)/);
 });
+
+test("refreshing the manager keeps its focused search and scroll", async () => {
+  const model = browser();
+  const [c] = await cards(model);
+  model.win.scrollY = 1200;
+  act(c, "builder");
+  const field = {
+    value: "win", selectionStart: 1, selectionEnd: 2,
+    classList: { contains: (name) => name === "manager-search" },
+  };
+  c.shadowRoot.activeElement = field;
+  c.shadowRoot.dispatch("input", { target: field });
+  const list = { scrollTop: 95 };
+  const restored = [];
+  const replacement = {
+    focus(options) { restored.push(options); },
+    setSelectionRange(start, end) { restored.push([start, end]); },
+  };
+  c.shadowRoot.querySelector = (selector) => ({
+    ".bgrid.scroll": list, ".manager-search": replacement,
+  })[selector] || null;
+  await c._load();
+  assert.deepEqual(restored.slice(-2), [{ preventScroll: true }, [1, 2]]);
+  assert.equal(c._scroll.builder, 95);
+  assert.equal(list.scrollTop, 95);
+  assert.equal(model.win.scrollY, 1200);
+});

@@ -44,10 +44,12 @@ from typing import Protocol
 from urllib.parse import quote
 
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
+from .async_settlement import async_settle
 from .cache import FrameCache
 from .const import DOMAIN
 from .database import sqlite_connection
@@ -184,12 +186,17 @@ class LibrarySync:
         client: ShareClient,
         cache: FrameCache,
         frames: Callable[[], list[FrameSyncView]],
+        *,
+        validate_replica=None,
+        defer_start=False,
     ) -> None:
         self.hass = hass
         self._replica = replica_path
         self._client = client
         self._cache = cache
         self._frames = frames
+        self._validate_replica = validate_replica
+        self._started = not defer_start
         self._lock = asyncio.Lock()
         self._queued = False
         self._stopped = False
@@ -204,7 +211,23 @@ class LibrarySync:
     def status(self) -> SyncStatus:
         return self._status
 
+    async def async_attach_frame(self, frame: FrameSyncView, register: Callable[[], bool]) -> bool:
+        """Reconcile against the current replica before exposing a cache window."""
+        async with self._lock:
+            if self._stopped:
+                return False
+            error = await frame.on_library_changed(ApplyResult())
+            if error is not None:
+                raise HomeAssistantError(error)
+            return register()
+
     async def _job(self, func, *args):
+        if self._validate_replica is not None:
+            def validated():
+                self._validate_replica()
+                return func(*args)
+
+            return await async_settle(asyncio.get_running_loop().run_in_executor(None, validated))
         return await self.hass.async_add_executor_job(func, *args)
 
     async def run(self) -> SyncStatus:
@@ -213,7 +236,7 @@ class LibrarySync:
         After ``async_stop`` this returns the last status without running.
         A caller's task is tracked while it runs, so ``async_stop`` cancels it.
         """
-        if self._stopped:
+        if self._stopped or not self._started:
             return self._status
         task = asyncio.current_task()
         if task is not None:
@@ -226,12 +249,18 @@ class LibrarySync:
                 self._tasks.discard(task)
 
     @callback
+    def request_active_run(self) -> None:
+        """Signal an active sync without starting a disabled sync."""
+        if self._unsub_timer is not None:
+            self.request_run()
+
+    @callback
     def request_run(self) -> None:
         """Ask for a run; requests made while one waits are coalesced.
 
         A no-op after ``async_stop``.
         """
-        if self._stopped or self._queued:
+        if self._stopped or not self._started or self._queued:
             return
         self._queued = True
         task = self.hass.async_create_background_task(
@@ -278,6 +307,7 @@ class LibrarySync:
                 cancel()
 
         self._unsub_timer = _unsub
+        self._started = True
         self.request_run()
         return _unsub
 
@@ -301,7 +331,10 @@ class LibrarySync:
             status = await self._run_steps()
         except Exception as err:  # noqa: BLE001 - a run must always report
             _LOGGER.exception("Library sync failed")
-            status = await self._summary([], f"sync failed: {type(err).__name__}")
+            status = SyncStatus(
+                dt_util.utcnow(), self._status.items, self._status.cached_bytes,
+                self._status.pending, f"sync failed: {type(err).__name__}",
+            )
         self._status = status
         if not self._stopped:
             async_dispatcher_send(self.hass, SIGNAL_SYNC_STATUS, status)

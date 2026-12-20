@@ -12,6 +12,7 @@ import os
 import socket as _socket
 from collections.abc import Callable
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
@@ -20,10 +21,11 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import crop as crop_mod
 from . import frame_store, io_abort, library_db
+from .async_settlement import async_executor_job, async_thread_job
 from .cache import CACHE_DIR
 from .cache import check_name as check_cache_name
 from .const import CLIENT_NAME, DEFAULT_LIBRARY_DIR, DOMAIN
-from .database import sqlite_connection
+from .database import sqlite_connection, sqlite_readonly
 from .file_access import (
     UnsafeLocalPathError,
     ensure_allowed_local_path,
@@ -33,6 +35,8 @@ from .file_access import (
     resolve_upload_source,
 )
 from .preview_deadline import bound_preview_reads
+from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_write, validate_frame_write_path
+from .rules import normalize_tag
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -115,6 +119,49 @@ def _canonical_source_identity(hass: HomeAssistant, source: str) -> str:
 
 class ArtworkDecodeError(ValueError):
     """An image could not be decoded or preprocessed (a local file problem)."""
+
+
+class LocalArtConflictError(FileExistsError):
+    """An import conflicts with a registered library path or name."""
+
+
+def _store_local_art(
+    conn, file_path, tags, description, width, height, file_size, focus,
+    *, specified_tags, ai_succeeded, insert_only,
+):
+    """Store the import metadata in the caller's transaction."""
+    now = datetime.now().isoformat()
+    if ai_succeeded is None:
+        tagged_at = library_db.legacy_ai_tagged_at(tags, description, None, now)
+    else:
+        tagged_at = now if ai_succeeded else None
+    ai_tags = (tags or "") if ai_succeeded is not False else ""
+    specified = ",".join(dict.fromkeys(
+        tag for part in specified_tags.split(",") if (tag := normalize_tag(part))
+    ))
+    insert = "INSERT" if insert_only else "INSERT OR REPLACE"
+    on_conflict = "ON CONFLICT DO NOTHING" if insert_only else ""
+    cursor = conn.execute(
+        f"""
+        {insert} INTO local_art
+        (file_path, tags, specified_tags, ai_tags, ai_tagged_at,
+         description, processed_at, width, height, file_size, focus)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        {on_conflict}
+        """,
+        (
+            file_path, library_db.combine_tags(specified, ai_tags), specified, ai_tags,
+            tagged_at, description, now, width, height, file_size, crop_mod.dump_focus(focus),
+        ),
+    )
+    if insert_only:
+        if not cursor.rowcount:
+            raise LocalArtConflictError("A library entry with this path or name already exists")
+        # The AFTER INSERT trigger can leave name NULL on a basename
+        # collision. The caller rolls back the row and its revision.
+        row = conn.execute("SELECT name FROM local_art WHERE rowid=?", (cursor.lastrowid,)).fetchone()
+        if row is None or not row[0]:
+            raise LocalArtConflictError("The library name is already registered")
 
 
 class AuthenticationRejectedError(Exception):
@@ -287,7 +334,8 @@ class SamsungFrameClient:
         # DB path (set on demand by caller)
         self._db_path: str | None = None
         self._local_db_path: str | None = None
-        self._db_write_job = asyncio.to_thread
+        self._local_db_read_only = False
+        self._db_write_job = async_thread_job
         self._frame_generation: int | None = None
         # Loop-safe callback to persist a refreshed token (set by the integration)
         self._token_persister = None
@@ -351,9 +399,15 @@ class SamsungFrameClient:
         if self._local_db_path is None:
             self._local_db_path = path
 
-    def set_local_db_path(self, path: str) -> None:
+    def set_local_db_path(self, path: str, *, read_only: bool = False) -> None:
         """Set the shared local-art metadata database path."""
         self._local_db_path = path
+        self._local_db_read_only = read_only
+
+    @property
+    def local_db_path(self) -> str | None:
+        """Return the local-art database selected for this client."""
+        return self._local_db_path
 
     def set_frame_writer(self, submit, generation: int) -> None:
         """Use the loaded frame's serialized executor for client-side DB writes."""
@@ -840,11 +894,19 @@ class SamsungFrameClient:
         """Yield a library DB connection and always close it on exit."""
         import sqlite3
 
-        with sqlite_connection(self._db_path) as conn:
+        if self._local_db_read_only and write and not frame_only:
+            refuse_uncovered_write(self.hass, "Legacy library write")
+        if (write and frame_only) or self._local_db_read_only:
+            validate_frame_write_path(self.hass, self._db_path)
+        connect = sqlite_readonly if self._local_db_read_only and not write else sqlite_connection
+        with connect(self._db_path) as conn:
             if not frame_only and self._local_db_path and self._local_db_path != self._db_path:
+                local_db = self._local_db_path
+                if self._local_db_read_only:
+                    local_db = Path(local_db).as_uri() + "?mode=ro"
                 conn.execute(
                     "ATTACH DATABASE ? AS shared_local",
-                    (self._local_db_path,),
+                    (local_db,),
                 )
             conn.row_factory = sqlite3.Row
             if write and self._frame_generation is not None:
@@ -853,6 +915,8 @@ class SamsungFrameClient:
 
     async def _ensure_db(self, *, frame_only=False) -> None:
         """Ensure the art_library table exists and has necessary columns."""
+        if not frame_only:
+            refuse_uncovered_write(self.hass, "Legacy library schema initialization")
         if not self._db_path:
             return
             
@@ -862,6 +926,8 @@ class SamsungFrameClient:
             _ensure_local_art_schema = library_db.ensure_library_schema
 
             try:
+                if frame_only:
+                    validate_frame_write_path(self.hass, self._db_path)
                 os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
                 local_db_path = self._local_db_path or self._db_path
                 if not frame_only and local_db_path != self._db_path:
@@ -986,9 +1052,9 @@ class SamsungFrameClient:
 
         await self._db_write_job(_init_db)
 
-    async def async_initialize_database(self) -> None:
+    async def async_initialize_database(self, *, frame_only=False) -> None:
         """Create or migrate the library database, raising on failure."""
-        await self._ensure_db()
+        await self._ensure_db(frame_only=frame_only)
 
 
 
@@ -1095,6 +1161,7 @@ class SamsungFrameClient:
 
     async def async_delete_art(self, media_id: str) -> bool:
         """Delete one tracked local item addressed by its opaque media ID."""
+        refuse_uncovered_write(self.hass, "Direct artwork unlink", reason=UNLINK_REFUSAL)
         if not self._db_path or not media_id:
             return False
 
@@ -1104,6 +1171,10 @@ class SamsungFrameClient:
 
             try:
                 with self._get_db(write=True) as conn:
+                    # Hold SQLite write exclusion before unlinking the shared
+                    # file, even when no owned frame transaction started it.
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
                     rows = conn.execute("SELECT file_path FROM local_art").fetchall()
                     if is_local_media_identifier(media_id):
                         tracked_path = _local_art_path_for_media_id(conn, media_id)
@@ -1150,12 +1221,14 @@ class SamsungFrameClient:
         """Read one tracked local artwork by its opaque media identifier."""
         if not self._db_path or not is_local_media_identifier(media_id):
             return None
-        await self._ensure_db()
+        if not self._local_db_read_only:
+            await self._ensure_db()
 
         def _get():
 
             try:
-                with self._get_db() as conn:
+                connect = sqlite_readonly(self._local_db_path) if self._local_db_read_only else self._get_db()
+                with connect as conn:
                     tracked_path = _local_art_path_for_media_id(conn, media_id)
                 if tracked_path:
                     path = ensure_allowed_local_path(self.hass, tracked_path)
@@ -2515,75 +2588,99 @@ class SamsungFrameClient:
         return data
 
     async def async_add_local_art(
-        self, file_path, tags, description, width, height, file_size, focus: dict | None = None
+        self,
+        file_path,
+        tags,
+        description,
+        width,
+        height,
+        file_size,
+        focus: dict | None = None,
+        *,
+        specified_tags: str = "",
+        ai_succeeded: bool | None = None,
+        insert_only: bool = False,
     ):
-        """Add -local only- art to the database (with the AI focus box, if any)."""
+        """Add local art, with ``tags`` from the AI and separate specified tags.
+
+        Legacy callers can omit ``ai_succeeded`` to infer success from their
+        tags or description. Imports explicitly report whether analysis ran
+        and reject a conflict with an existing row.
+        """
         await self._ensure_db()
 
         def _add():
             with self._get_db(write=True) as conn:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO local_art 
-                    (file_path, tags, description, processed_at, width, height, file_size, focus)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        file_path,
-                        tags,
-                        description,
-                        __import__("datetime").datetime.now().isoformat(),
-                        width,
-                        height,
-                        file_size,
-                        crop_mod.dump_focus(focus),
-                    ),
+                _store_local_art(
+                    conn, file_path, tags, description, width, height, file_size, focus,
+                    specified_tags=specified_tags, ai_succeeded=ai_succeeded, insert_only=insert_only,
                 )
         await self._db_write_job(_add)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
-        """Return registered files that have no tags, including local imports."""
+        """Return registered files the AI has not classified."""
         await self._ensure_db()
 
         def _read():
             with self._get_db() as conn:
                 return [row["file_path"] for row in conn.execute(
-                    "SELECT file_path FROM local_art WHERE TRIM(COALESCE(tags, '')) = ''"
+                    "SELECT file_path FROM local_art WHERE ai_tagged_at IS NULL"
                 )]
         return await self.hass.async_add_executor_job(_read)
 
     async def async_tag_local_art(
         self, path: str, tags: str, description: str, focus: dict | None = None
     ) -> bool:
-        """Tag an existing untagged row without replacing favorites or metadata.
+        """Record AI results for a row the AI has not already classified.
 
         An AI focus is stored only where the row has none (a manual crop or
-        an earlier focus is never replaced here).
+        an earlier focus is never replaced here). Specified tags and pending
+        legacy playlist membership stay intact when the AI tags change.
         """
         await self._ensure_db()
 
         def _update():
             with self._get_db(write=True) as conn:
-                cursor = conn.execute(
-                    "UPDATE local_art SET tags=?, description=?, "
-                    "focus=COALESCE(focus, ?) "
-                    "WHERE file_path=? AND TRIM(COALESCE(tags, '')) = ''",
-                    (tags, description, crop_mod.dump_focus(focus), path),
-                )
-                return cursor.rowcount > 0
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                return library_db.tag_local_art(conn, path, tags, description, focus)
         return await self._db_write_job(_update)
 
     async def async_get_local_art_paths(self) -> list[str]:
-        """Return a list of all file paths currently in the local_art database."""
+        """Return registered paths, or raise if a complete read is unavailable."""
         await self._ensure_db()
         def _get():
-            try:
-                with self._get_db() as conn:
-                    rows = conn.execute("SELECT file_path FROM local_art").fetchall()
-                    return [row["file_path"] for row in rows]
-            except Exception:
-                return []
-        return await asyncio.to_thread(_get)
+            with self._get_db() as conn:
+                rows = conn.execute("SELECT file_path FROM local_art").fetchall()
+                return [row["file_path"] for row in rows]
+        return await async_executor_job(self.hass, _get)
+
+    async def async_get_reserved_local_art_names(self) -> set[str]:
+        """Read names reserved by registered rows, even when their files are missing."""
+        await self._ensure_db()
+
+        def _read():
+            names = set()
+            with self._get_db() as conn:
+                for row in conn.execute("SELECT name, file_path FROM local_art"):
+                    if row["file_path"]:
+                        names.add(os.path.basename(row["file_path"]).casefold())
+                    if row["name"]:
+                        names.add(row["name"].casefold())
+            return names
+
+        return await async_executor_job(self.hass, _read)
+
+    async def async_get_local_art_specified_tags(self, path: str) -> str | None:
+        """Read only specified tags for an exact registered path, if it exists."""
+        await self._ensure_db()
+
+        def _read():
+            with self._get_db() as conn:
+                row = conn.execute("SELECT specified_tags FROM local_art WHERE file_path = ?", (path,)).fetchone()
+                return row["specified_tags"] if row is not None else None
+
+        return await async_executor_job(self.hass, _read)
 
     async def async_remove_local_art_by_path(self, path: str) -> bool:
         """Remove a local_art entry by file path (stale entry cleanup)."""
@@ -2618,6 +2715,7 @@ class SamsungFrameClient:
 
     async def async_purge_database(self) -> None:
         """Wipe all library and local metadata while keeping connection tokens."""
+        refuse_uncovered_write(self.hass, "Purge Database", reason=PURGE_REFUSAL)
         if not self._db_path:
             return
 

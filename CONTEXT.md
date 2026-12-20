@@ -27,6 +27,10 @@ project's domain); the product and display name is **Frame Curator**.
 | **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. Since 3.1 their entities are named **Cache on TV** and **Cache in HA**. |
 | **Fill / Trim** | Uploading the TV window's missing items; deleting tracked uploads the frame no longer needs. |
 | **Artwork name** | The library file name (`<slug>.jpg`), an artwork's identity on every box. |
+| **Specified tags** | Tags supplied by a tag file when an image enters the library. Later AI classification preserves them. |
+| **AI tags** | Tags from the AI provider. The primary records when the AI classified each image. |
+| **Combined tags** | Specified tags followed by AI tags, with duplicates removed. Rules, filters and the share API use this list. |
+| **Tag file** | A `<image file name>.tags.json` file next to an image. Both import actions accept it and consume it after they save the entry. |
 | **Content ID** | The TV's ID for one upload (`MY-C…`). |
 | **Image fit** | A frame's rule for non-16:9 images: Smart, Center Crop, Fit Black or Fit Blurred (`resize_mode` in code). See [ADR 0001](docs/adr/0001-image-fit-modes.md). |
 | **Focus** | An image's smart-crop data: the AI subject box (Gemini) and/or a manual crop or Show whole. |

@@ -551,6 +551,129 @@ test("the builder opens through the history", async () => {
   assert.equal(c._builder, false);
 });
 
+test("manager history preserves its filter, draft and scroll without undoing the photo's group selection", async () => {
+  const { card: c } = await mountCard(hassWith(ITEMS, { rule: "sea, winter" }));
+  act(c, "builder");
+  act(c, "manager-panel", { pane: "playback" });
+  const savedScroll = 140;
+  const list = { scrollTop: savedScroll };
+  c.shadowRoot.querySelector = (selector) => selector === ".bgrid.scroll" && c._builder ? list : null;
+  c.shadowRoot.dispatch("input", {
+    target: { value: "sea", classList: { contains: (name) => name === "manager-search" } },
+  });
+  const draft = "sea, winter";
+  act(c, "g-select", { i: "1" });
+  act(c, "open-tag", { tag: "sea" });
+  tileClick(c, "a.jpg");
+  assert.equal(c._group, 0, "opening the sea photo selects the first matching group");
+  const roundTrip = (group) => {
+    act(c, "nav-back");
+    list.scrollTop = 0;
+    act(c, "nav-back");
+    assert.equal(c._nav.cur.kind, "builder");
+    assert.equal(c._draftText(), draft);
+    assert.equal(c._scroll.builder, savedScroll);
+    assert.equal(list.scrollTop, savedScroll);
+    assert.equal(c._group, group);
+    assert.match(c.shadowRoot.innerHTML, /class="manager-search"[^>]*value="sea"/);
+    assert.match(c.shadowRoot.innerHTML, /data-pane="playback"[^>]*aria-expanded="true"/);
+    act(c, "nav-fwd");
+    act(c, "nav-fwd");
+    assert.equal(where(c), "picture:a.jpg");
+    assert.equal(c._group, group);
+  };
+  roundTrip(0);
+  act(c, "g-select", { i: "1" });
+  roundTrip(1);
+});
+
+test("Discard all edits in the manager and gallery resets edits from both views", async () => {
+  const hass = hassWith(ITEMS, { rule: "winter" });
+  const { card: c } = await mountCard(hass);
+  act(c, "builder");
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "gallery-add");
+  assert.equal(c._draftText(), "winter+sea, sea");
+  assert.match(c.shadowRoot.innerHTML, /data-act="discard-draft">Discard all edits/);
+  act(c, "nav-back");
+  assert.match(c.shadowRoot.innerHTML, /data-act="discard-draft">Discard all edits/);
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "winter");
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "nav-fwd");
+  act(c, "discard-draft");
+  act(c, "nav-back");
+  assert.equal(c._draftText(), "winter");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("two-way photo history restores the manager list and long rule preview independently", async () => {
+  const rule = ["sea", ...Array.from({ length: 30 }, (_, i) => `+#${(0xa0000000 + i).toString(16)}`)].join(", ");
+  const { card: c } = await mountCard(hassWith(ITEMS, { rule }));
+  act(c, "builder");
+  const list = { scrollTop: 95 };
+  const preview = { scrollTop: 160 };
+  c.shadowRoot.querySelector = (selector) => c._builder
+    ? { ".bgrid.scroll": list, ".builder .draft-preview": preview }[selector] || null
+    : null;
+  act(c, "open-tag", { tag: "sea" });
+  tileClick(c, "a.jpg");
+  for (let i = 0; i < 2; i++) {
+    act(c, "nav-back");
+    list.scrollTop = preview.scrollTop = 0;
+    act(c, "nav-back");
+    assert.equal(where(c), "builder");
+    assert.equal(c._draftText(), rule);
+    assert.equal(list.scrollTop, 95);
+    assert.equal(preview.scrollTop, 160);
+    act(c, "nav-fwd");
+    act(c, "nav-fwd");
+    assert.equal(where(c), "picture:a.jpg");
+  }
+});
+
+test("the saved list refresh after Back updates its panel without remounting the window", async () => {
+  const hass = hassWith();
+  const initialCall = hass.callWS.bind(hass);
+  let saved = [{ name: "First", rule: "sea" }];
+  hass.callWS = async (request) => request.type === "frame_curator/saved_rotations/list" ? saved : initialCall(request);
+  const { card: c } = await mountCard(hass);
+  act(c, "builder");
+  await flush();
+  act(c, "manager-panel", { pane: "saved" });
+  const before = c.shadowRoot.innerHTML;
+  const list = { innerHTML: "", querySelector: () => null, contains: () => false };
+  const window = { innerHTML: "", className: "panel window builder" };
+  const queries = { ".panel.window": window, "#manager-saved": list };
+  c.shadowRoot.querySelector = (selector) => queries[selector] || null;
+  act(c, "open-tag", { tag: "sea" });
+  saved = [{ name: "Updated elsewhere", rule: "winter" }];
+  act(c, "nav-back");
+  await flush();
+  assert.equal(c.shadowRoot.innerHTML, before, "the whole window was not replaced");
+  assert.match(list.innerHTML, /Updated elsewhere/);
+});
+
+test("Escape acts as Back when a saved dialog is in a collapsed panel", async () => {
+  const { card: c } = await card();
+  act(c, "all");
+  act(c, "builder");
+  act(c, "manager-panel", { pane: "saved" });
+  act(c, "saved-save");
+  assert.ok(c._savedDialog);
+  act(c, "manager-panel", { pane: "playback" });
+  const escape = {
+    key: "Escape",
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    composedPath: () => [{ tagName: "BUTTON" }],
+  };
+  c.shadowRoot.dispatch("keydown", escape);
+  c._onWindowKey(escape);
+  assert.equal(where(c), "grid:all");
+});
+
 test("one window: the same element is repainted in place between views, at one size", async () => {
   const { card: c } = await card();
   act(c, "all");
