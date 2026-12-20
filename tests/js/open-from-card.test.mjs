@@ -406,6 +406,170 @@ test("a pending gallery Apply cannot leak feedback across a frame reset", async 
   assert.doesNotMatch(c.shadowRoot.innerHTML, /Applying selection|Applying…|Old frame error/);
 });
 
+for (const refresh of ["same entry", "same entry after not_found", "replacement entry", "fresh gallery after replacement"]) {
+  test(`draft and history follow the resolved entry: ${refresh}`, async () => {
+    const replaces = refresh.includes("replacement");
+    const frames = [FRAME_A];
+    const items = [{ id: "a.jpg", tags: ["winter", "rotation", "collection-name"] }];
+    const hass = hassFor({ frames, items });
+    if (refresh === "same entry after not_found") {
+      hass.states["text.living_room_frame_rotation_rule"] = { state: "winter", attributes: { full_rule: "winter" } };
+    }
+    const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+    button(c, "builder");
+    button(c, "open-tag", { tag: "collection-name" });
+    button(c, "gallery-add");
+    assert.equal(c._draftText(), "winter, collection-name");
+    assert.equal(c._nav.back[0].kind, "builder");
+
+    const callWS = hass.callWS;
+    if (refresh !== "same entry") {
+      hass.callWS = (msg) => msg.type === "frame_curator/index"
+        ? Promise.reject({ code: "not_found", message: "No loaded frame with that entry_id" })
+        : callWS(msg);
+      await c._load();
+    }
+    const entryId = replaces ? "entryA2" : FRAME_A.entry_id;
+    frames[0] = { ...FRAME_A, entry_id: entryId };
+    hass.callWS = async (msg) => {
+      if (msg.type !== "frame_curator/index") return callWS(msg);
+      assert.equal(msg.entry_id, entryId);
+      return makeIndex(entryId, { items, frame: { rule: replaces ? "rotation" : "winter" } });
+    };
+    if (refresh === "replacement entry") {
+      const { requested, release } = delayNextWS(hass, "frame_curator/index");
+      const load = c._load();
+      await requested;
+      const showsOldWindow = c.shadowRoot.innerHTML.includes('data-panel="window"');
+      release();
+      await load;
+      assert.equal(showsOldWindow, false, "the old window closes before the replacement index arrives");
+    } else {
+      await c._load();
+    }
+    assert.equal(c._index.frame.entry_id, entryId);
+
+    if (!replaces) {
+      button(c, "nav-back");
+      assert.equal(c._nav.cur.kind, "builder");
+      assert.equal(c._draftText(), "winter, collection-name");
+      button(c, "nav-fwd");
+      assert.equal(c._view, "collection-name");
+      assert.equal(c._galleryExpanded(), true);
+      return;
+    }
+
+    if (refresh === "replacement entry") assert.equal(c._nav.cur, null);
+    win.fire(gallery("collection-name", { frame: FRAME_A.media_player }));
+    await flush();
+    button(c, "gallery-expand");
+    assert.equal(c._draftText(), "rotation", "the replacement has no rule entity, so use its index");
+    assert.equal(c._nav.back.length, 0);
+    assert.equal(c._nav.fwd.length, 0);
+    button(c, "apply");
+    await flush();
+    assert.deepEqual(hass.calls.services, [{
+      domain: "frame_curator",
+      service: "set_rule",
+      data: { rule: "rotation", saved_link: "keep" },
+      target: { entity_id: frames[0].media_player },
+      returnResponse: true,
+    }]);
+  });
+}
+
+test("a pending gallery Apply cannot block or report on a replacement entry", async () => {
+  const oldApply = Promise.withResolvers();
+  const newApply = Promise.withResolvers();
+  const frames = [FRAME_A];
+  const hass = hassFor({ frames, service: ({ data }) => data.rule === "rotation" ? newApply.promise : oldApply.promise });
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "apply");
+  assert.equal(hass.calls.services.length, 1);
+
+  frames[0] = { ...FRAME_A, entry_id: "entryA2" };
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    if (msg.type !== "frame_curator/index") return callWS(msg);
+    if (msg.entry_id === FRAME_A.entry_id) throw { code: "not_found", message: "No loaded frame with that entry_id" };
+    return makeIndex("entryA2", { items: ITEMS, frame: { rule: "rotation" } });
+  };
+  await c._load();
+  await c._load();
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-expand");
+  button(c, "apply");
+  assert.deepEqual(hass.calls.services.map(({ data }) => data.rule), ["winter, collection-name", "rotation"]);
+
+  oldApply.resolve({ response: { error: "Old frame error" } });
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /Applying/);
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /Old frame error/);
+  newApply.resolve({ response: { count: 1 } });
+  await flush();
+  assert.match(c.shadowRoot.innerHTML, /Applied: 1 artworks/);
+});
+
+test("a late favorite rollback cannot change the replacement entry's favorites", async () => {
+  const favorite = Promise.withResolvers();
+  const frames = [FRAME_A];
+  const hass = hassFor({ frames, service: () => favorite.promise });
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "fav", { id: "a.jpg" });
+
+  frames[0] = { ...FRAME_A, entry_id: "entryA2" };
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    if (msg.type !== "frame_curator/index") return callWS(msg);
+    if (msg.entry_id === FRAME_A.entry_id) throw { code: "not_found", message: "No loaded frame with that entry_id" };
+    return makeIndex("entryA2", { items: ITEMS, frame: { favorites: ["a.jpg"] } });
+  };
+  await c._load();
+  await c._load();
+  favorite.reject(new Error("Old frame favorite failed"));
+  await flush();
+  button(c, "favs");
+  assert.deepEqual(gridIds(c), ["a.jpg"]);
+  assert.deepEqual([...c._index.frame.favorites], ["a.jpg"]);
+  assert.equal(c._status, "");
+});
+
+test("a successful Apply can still echo after the same entry recovers from not_found", async () => {
+  const ruleId = "text.living_room_frame_rotation_rule";
+  const items = [{ id: "b.jpg", pid: "bbbbbbbb", tags: ["winter", "collection-name"] }];
+  const hass = hassFor({ items, service: () => ({ response: { count: 1 } }) });
+  hass.states[ruleId] = { state: "winter", attributes: { full_rule: "winter" } };
+  const { made: [c] } = await cards(hass, [{}]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+
+  let unavailable = true;
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    if (msg.type !== "frame_curator/index") return callWS(msg);
+    if (unavailable) throw { code: "not_found", message: "No loaded frame with that entry_id" };
+    return makeIndex(FRAME_A.entry_id, { items, frame: { rule: "winter, collection-name" } });
+  };
+  button(c, "apply");
+  await flush();
+  assert.equal(c._frame, null);
+
+  unavailable = false;
+  await c._load();
+  tile(c, "b.jpg");
+  button(c, "pic-exclude");
+  button(c, "nav-back");
+  assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb");
+
+  hass.states[ruleId] = { state: "winter, collection-name", attributes: { full_rule: "winter, collection-name" } };
+  c.hass = hass;
+  await c._load();
+  assert.equal(c._draftText(), "winter, collection-name, -#bbbbbbbb");
+});
+
 for (const [outcome, response, feedback] of [
   ["success", { count: 2 }, "Applied: 2 artworks in the rotation"],
   ["failure", { error: "Old frame error" }, "Old frame error"],
@@ -637,6 +801,75 @@ test("the index can confirm an external edit matching a still-expected Apply ech
   button(c, "discard-draft");
   assert.equal(c._draftText(), "winter, summer");
 });
+
+for (const firstEcho of ["after all three replies", "during the third Apply"]) {
+  test(`repeated Apply echoes preserve a photo exception: first echo ${firstEcho}`, async () => {
+    const ruleId = "text.living_room_frame_rotation_rule";
+    const emit = (rule) => {
+      hass.states[ruleId] = { state: rule, attributes: { full_rule: rule } };
+      c.hass = hass;
+    };
+    let indexRule = "sea";
+    const thirdApply = Promise.withResolvers();
+    const items = [
+      { id: "b.jpg", pid: "bbbbbbbb", tags: ["winter", "sea"] },
+      { id: "c.jpg", pid: "cccccccc", tags: ["winter", "sea"] },
+    ];
+    const hass = hassFor({
+      items,
+      service: ({ data }) => {
+        indexRule = data.rule;
+        return hass.calls.services.length === 3 ? thirdApply.promise : { response: { count: 2 } };
+      },
+    });
+    hass.states[ruleId] = { state: "sea", attributes: { full_rule: "sea" } };
+    const callWS = hass.callWS;
+    hass.callWS = (msg) => msg.type === "frame_curator/index"
+      ? Promise.resolve(makeIndex(FRAME_A.entry_id, { items, frame: { rule: indexRule } }))
+      : callWS(msg);
+    const { made: [c] } = await cards(hass, [{}]);
+    button(c, "tag", { tag: "sea" });
+    button(c, "gallery-expand");
+    button(c, "clear");
+    button(c, "b-inc", { tag: "winter" });
+    button(c, "b-inc", { tag: "sea" });
+    button(c, "apply");
+    await flush();
+    button(c, "b-inc", { tag: "sea" });
+    button(c, "apply");
+    await flush();
+    button(c, "b-inc", { tag: "sea" });
+    button(c, "apply");
+    assert.deepEqual(hass.calls.services.map(({ data }) => data.rule), ["winter+sea", "winter", "winter+sea"]);
+    if (firstEcho === "during the third Apply") emit("winter+sea");
+    thirdApply.resolve({ response: { count: 2 } });
+    await flush();
+
+    tile(c, "b.jpg");
+    button(c, "pic-exclude");
+    button(c, "nav-back");
+    assert.equal(c._view, "sea");
+    assert.equal(c._draftText(), "winter+sea, -#bbbbbbbb");
+
+    const delayed = firstEcho === "during the third Apply" ? ["winter", "winter+sea"] : ["winter+sea", "winter", "winter+sea"];
+    for (const rule of delayed) {
+      emit(rule);
+      assert.equal(c._draftText(), "winter+sea, -#bbbbbbbb", `echo ${rule} preserves the exception`);
+      await c._load();
+      assert.equal(c._index.frame.rule, "winter+sea");
+      assert.match(c.shadowRoot.innerHTML, /data-act="open-pid" data-pid="bbbbbbbb"/);
+    }
+
+    indexRule = "winter";
+    emit("winter");
+    await c._load();
+    assert.equal(c._draftText(), "winter", "an external edit can reuse a previous write's text");
+    indexRule = "winter+sea";
+    emit("winter+sea");
+    await c._load();
+    assert.equal(c._draftText(), "winter+sea", "repeated writes do not mask a later external edit");
+  });
+}
 
 test("old Apply echoes expire and do not suppress a later external edit", async () => {
   let now = Date.now();

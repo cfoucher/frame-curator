@@ -579,6 +579,52 @@ test("confirming Winter after Summer keeps a tag added to the displayed Winter d
   assert.equal(c._draftText(), "winter");
 });
 
+for (const edit of ["Require and a blank group", "a blank group only"]) {
+  for (const view of ["gallery", "manager on Back"]) {
+    test(`Switch preserves ${edit} from the gallery with the reply in the ${view}`, async () => {
+      const service = Promise.withResolvers();
+      const { card: c, hass, emit, changeIndex } = await openBuilder({
+        saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+        service: () => service.promise,
+      });
+      act(c, "saved-switch", { name: "Summer" });
+      act(c, "open-tag", { tag: "sea" });
+      act(c, "gallery-expand");
+      if (edit.startsWith("Require")) act(c, "b-inc", { tag: "sea" });
+      act(c, "g-add");
+      const draft = edit.startsWith("Require") ? "winter+sea" : "winter";
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+      if (view === "manager on Back") act(c, "nav-back");
+
+      changeIndex("summer");
+      const index = holdNextIndex(hass);
+      service.resolve({ response: { count: 2 } });
+      await index.started;
+      const firstLoad = [c._draftText(), c._groups.length];
+      index.release();
+      await flush();
+      assert.deepEqual(firstLoad, [draft, 2], "the Switch first load preserves gallery edits");
+      assert.equal(c._index.frame.rule, "summer");
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+      if (view === "gallery") act(c, "nav-back");
+      assert.equal(c._nav.cur.kind, "builder");
+      assert.equal(c._draftText(), draft);
+      assert.equal(c._groups.length, 2);
+
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), "summer", "Discard restores the confirmed rule before its entity echo");
+      assert.equal(c._groups.length, 1);
+      emit("summer");
+      act(c, "nav-fwd");
+      assert.equal(c._view, "sea");
+      assert.equal(c._draftText(), "summer");
+      assert.equal(serviceCalls(hass, DOMAIN, "set_rule").length, 1);
+    });
+  }
+}
+
 for (const edit of ["before the service reply", "during the index read"]) {
   test(`confirming a Switch after an external update keeps edits made ${edit}`, async () => {
     const service = Promise.withResolvers();

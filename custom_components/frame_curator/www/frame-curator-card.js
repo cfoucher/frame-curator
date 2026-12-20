@@ -173,6 +173,7 @@ class FrameCuratorCard extends HTMLElement {
     this._configError = null;
     this._frames = null;      // the integration's frame list, once fetched
     this._frame = null;       // { entry_id, title, media_player } this card is pinned to
+    this._frameScope = { entryId: null }; // survives rediscovery of the same entry
     this._entities = {};      // unique-ID suffix -> entity_id, plus library_sync
     this._entitiesFor = null; // entry_id the entities were resolved for
     // 3.4.0: one window, and its view history. An entry is one of
@@ -258,18 +259,25 @@ class FrameCuratorCard extends HTMLElement {
     this._cancelScheduledRefresh();
     this._frames = null;
     this._frame = null;
+    this._frameScope = { entryId: null };
     this._entities = {};
     this._entitiesFor = null;
     this._index = null;
-    this._lastOpenAction = null;
-    // Our history entry comes off if it is still on top (_releaseHistory).
-    this._nav = { back: [], fwd: [], cur: null };
+    this._close({ reopening: true });
     this._releaseHistory();
-    this._view = null;
-    this._lightbox = null;
-    this._builder = false;
     this._syncScrollLock();
     this._syncWindowKeys();
+    this._shownEntry = null;
+    this._drag = null;
+    this._renderHeld = false;
+    this._settingsSig = null;
+    this._settingsStale = false;
+    this._savedBusy = false;
+    this._savedFocus = false;
+    this._items = null;
+    this._loadedDraftItems = null;
+    this._group = 0;
+    this._syncDraft();
     this._builderLoaded = false;
     clearTimeout(this._statusTimer);
     this._statusTimer = null;
@@ -361,12 +369,14 @@ class FrameCuratorCard extends HTMLElement {
     const echo = this._ruleEchoes.findIndex((write) => write.rule === rule);
     const pending = this._applying;
     if (pending) pending.ruleUpdates += 1;
-    const pendingEcho = pending && pending.frame === this._frame && pending.rule === rule && !pending.echoed;
+    // One update accounts for one write. If it matches an older outstanding
+    // write, the pending one can still echo later with the same rule text.
+    const pendingEcho = echo === -1 && pending && pending.rule === rule && !pending.echoed;
     if (echo !== -1 || pendingEcho) {
       if (echo !== -1) this._ruleEchoes.splice(echo, 1);
       if (pendingEcho) pending.echoed = true;
       const applied = this._appliedRuleOverride;
-      if (applied && applied.frame === this._frame && applied.rule !== rule) {
+      if (applied && applied.rule !== rule) {
         // The same text can also be a new external edit. Keep the draft and
         // applied rule until an index request started after this event confirms it.
         this._appliedRuleOverride = { ...applied, ignoredEcho: rule };
@@ -378,7 +388,7 @@ class FrameCuratorCard extends HTMLElement {
     // from earlier writes can still arrive after this event.
     this._appliedRuleOverride = null;
     if ((this._ruleEchoes.length || pending) && this._appliedRule() === rule) {
-      this._appliedRuleOverride = { frame: this._frame, rule };
+      this._appliedRuleOverride = { rule };
     }
     if (pending) pending.sawExternalRule = true;
     this._builderLoaded = false;
@@ -391,7 +401,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _pruneRuleEchoes() {
     const now = Date.now();
-    this._ruleEchoes = this._ruleEchoes.filter((write) => write.frame === this._frame && write.until > now);
+    this._ruleEchoes = this._ruleEchoes.filter((write) => write.until > now);
   }
 
   // Apply and Switch to both confirm their write against the frame index.
@@ -404,16 +414,16 @@ class FrameCuratorCard extends HTMLElement {
       await this._load();
       if (this._applying !== request) return;
     } while (ruleUpdates !== request.ruleUpdates);
-    const { frame, rule } = request;
-    if (this._frame !== frame) return;
+    const { rule } = request;
     if (!request.echoed) {
+      // Keep the echo even if the index read lost discovery of this entry.
       this._pruneRuleEchoes();
-      this._ruleEchoes = this._ruleEchoes.filter((write) => write.rule !== rule).slice(-(RULE_ECHO_LIMIT - 1));
-      this._ruleEchoes.push({ frame, rule, until: Date.now() + RULE_ECHO_MS });
+      if (this._ruleEchoes.length >= RULE_ECHO_LIMIT) this._ruleEchoes.shift();
+      this._ruleEchoes.push({ rule, until: Date.now() + RULE_ECHO_MS });
     }
 
-    if (this._error || this._index?.frame?.rule !== rule) return;
-    const confirmed = { frame, rule, indexConfirmed: true };
+    if (!this._frame || this._error || this._index?.frame?.rule !== rule) return;
+    const confirmed = { rule, indexConfirmed: true };
     this._appliedRuleOverride = confirmed;
     return confirmed;
   }
@@ -701,24 +711,29 @@ class FrameCuratorCard extends HTMLElement {
   async _loadOnce() {
     this._error = null;
     this._update();
+    let scope = this._frameScope;
     try {
       const frame = await this._resolveFrame();
-      if (!frame) return;
+      if (!frame || this._frame !== frame) return;
+      const replaced = scope !== this._frameScope;
+      scope = this._frameScope;
       if (!this._index) {
         const cached = this._readCache();
         if (cached) {
           this._index = cached;
           this._draftFollowsIndex();
-          this._render();
         }
+        if (cached || replaced) this._render();
       }
       await this._resolveEntities();
+      if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
       const data = await this._fetchIndex();
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
       this._setIndex(data, appliedBeforeFetch);
     } catch (err) {
+      if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
       // The pinned frame's entry is gone (removed, or re-added under a new
       // entry): resolve the frame and its entities again on the next load.
@@ -735,8 +750,11 @@ class FrameCuratorCard extends HTMLElement {
     if (this._frame) return this._frame;
     this._configError = null;
     if (!this._frames) {
-      this._frames = await this._withTimeout(
+      const scope = this._frameScope;
+      const frames = await this._withTimeout(
         this._hass.callWS({ type: `${DOMAIN}/frames` }), 15000, "frame list timeout");
+      if (scope !== this._frameScope) return null;
+      this._frames = frames;
     }
     const frames = Array.isArray(this._frames) ? this._frames : [];
     const names = frames.map((f) => f.media_player || f.title || f.entry_id).join(", ");
@@ -760,6 +778,10 @@ class FrameCuratorCard extends HTMLElement {
       this._frames = null;
       return null;
     }
+    // not_found clears discovery, but only a different config entry owns
+    // a different draft, history and set of in-flight actions.
+    if (this._frameScope.entryId && this._frameScope.entryId !== frame.entry_id) this._resetFrame();
+    this._frameScope.entryId = frame.entry_id;
     this._frame = frame;
     return frame;
   }
@@ -824,10 +846,8 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._frame || this._frame.entry_id !== entryId) return;
     this._entities = found;
     this._entitiesFor = entryId;
-    this._lastRule = null;
-    this._watched = {};
-    this._followRule(hass);
-    this._watchFreshness(hass);
+    this._followRule(this._hass);
+    this._watchFreshness(this._hass);
   }
 
   async _fetchIndex() {
@@ -865,7 +885,7 @@ class FrameCuratorCard extends HTMLElement {
     const applied = this._appliedRuleOverride;
     const rule = this._index.frame.rule;
     if (applied && applied === appliedBeforeFetch && applied.rule !== rule) {
-      if (!this._applying && applied.frame === this._frame && applied.ignoredEcho === rule && this._lastRule === rule) {
+      if (!this._applying && applied.ignoredEcho === rule && this._lastRule === rule) {
         this._appliedRuleOverride = null;
         this._builderLoaded = false;
         if (this._builder || this._lightbox || this._galleryExpanded()) this._ensureSelection();
@@ -1059,10 +1079,12 @@ class FrameCuratorCard extends HTMLElement {
 
   // Optimistic: the heart flips at once and flips back if the call fails.
   _toggleFav(item) {
+    const scope = this._frameScope;
     const wanted = !item.fav;
     this._setFav(item, wanted);
     this._update();
     this._call("toggle_favorite", { name: item.id }).catch((err) => {
+      if (scope !== this._frameScope) return;
       if (item.fav === wanted) {
         this._setFav(item, !wanted);
         this._update();
@@ -1079,9 +1101,11 @@ class FrameCuratorCard extends HTMLElement {
   // The playlist sensor does not change on a pure reorder, so a successful
   // call refreshes the index itself; a failed one reloads the true order.
   _playlistAction(service, data, label) {
+    const scope = this._frameScope;
     return this._call(service, data).then(
-      () => this._scheduleRefresh(),
+      () => { if (scope === this._frameScope) this._scheduleRefresh(); },
       (err) => {
+        if (scope !== this._frameScope) return;
         this._flasher(`${label} failed: ${this._errorText(err)}`, 4000);
         this._load();
       },
@@ -1125,7 +1149,9 @@ class FrameCuratorCard extends HTMLElement {
 
   _sendToTv(item) {
     if (this._asleepFlash()) return;
+    const scope = this._frameScope;
     this._call("show_now", { name: item.id }).catch((err) => {
+      if (scope !== this._frameScope) return;
       this._flasher(`Show now failed: ${this._errorText(err)}`, 4000);
     });
     this._flasher(`Showing ${item.name} on the Frame`, 3000);
@@ -1294,7 +1320,7 @@ class FrameCuratorCard extends HTMLElement {
     // Discard uses the latest accepted rule even if the entity still shows
     // an older write. A genuine entity update replaces this value.
     const applied = this._appliedRuleOverride;
-    if (applied && applied.frame === this._frame && rule === this._lastRule) {
+    if (applied && rule === this._lastRule) {
       return applied.rule;
     }
     // full_rule is the stored rule itself: trusted as it is, even when the
@@ -1727,8 +1753,7 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const entry = this._nav.cur;
-    const frame = this._frame;
-    const request = { frame, rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
+    const request = { rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
     this._applying = request;
     clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
@@ -1802,6 +1827,7 @@ class FrameCuratorCard extends HTMLElement {
   // changed it). One request at a time.
   _loadSaved() {
     if (!this._hass || this._savedLoad) return this._savedLoad;
+    const scope = this._frameScope;
     const seq = this._savedRequest();
     this._savedLoad = (async () => {
       try {
@@ -1810,7 +1836,7 @@ class FrameCuratorCard extends HTMLElement {
         // reload) stays.
         this._takeSaved(seq, Array.isArray(list) ? list : []);
       } catch (err) {
-        this._savedError = this._savedErrorText(err);
+        if (scope === this._frameScope) this._savedError = this._savedErrorText(err);
       } finally {
         this._savedLoad = null;
       }
@@ -1899,6 +1925,7 @@ class FrameCuratorCard extends HTMLElement {
   async _confirmSaved() {
     const dialog = this._savedDialog;
     if (!dialog || dialog.busy || !this._hass) return;
+    const scope = this._frameScope;
     if (dialog.fromDraft) {
       if (!this._validateDraftSave()) return;
       const rule = this._ruleText();
@@ -1968,6 +1995,10 @@ class FrameCuratorCard extends HTMLElement {
     const reply = list && !Array.isArray(list) && typeof list === "object" ? list : null;
     const rotations = reply ? reply.rotations : list;
     if (Array.isArray(rotations)) this._takeSaved(seq, rotations);
+    if (scope !== this._frameScope) {
+      if (this._builder) this._paintSavedPanel();
+      return;
+    }
     const done = {
       save: `Saved as ${dialog.name}`,
       overwrite: `Replaced ${dialog.name}`,
@@ -2028,6 +2059,7 @@ class FrameCuratorCard extends HTMLElement {
   async _updateSaved() {
     const saved = this._frameSaved();
     if (!saved || this._savedActionPending() || !this._hass || !this._frame) return;
+    const scope = this._frameScope;
     this._savedDialog = null;
     this._savedNotes();
     this._savedBusy = true;
@@ -2037,14 +2069,19 @@ class FrameCuratorCard extends HTMLElement {
     try {
       reply = await this._savedWs("update", { saved_id: saved.id, entry_id: this._frame.entry_id });
     } catch (err) {
+      if (scope !== this._frameScope) return;
       this._savedBusy = false;
       this._savedError = this._savedErrorText(err);
       this._render();
       if (err && (err.code === "not_found" || err.code === "not_linked")) this._reloadLink();
       return;
     }
-    this._savedBusy = false;
     if (reply && Array.isArray(reply.rotations)) this._takeSaved(seq, reply.rotations);
+    if (scope !== this._frameScope) {
+      if (this._builder) this._paintSavedPanel();
+      return;
+    }
+    this._savedBusy = false;
     this._savedOk = `Updated ${saved.name}${this._followText(reply)}`;
     this._render();
     this._flashFollow(reply, this._savedOk);
@@ -2104,7 +2141,8 @@ class FrameCuratorCard extends HTMLElement {
       this._render();
       return;
     }
-    const request = { frame: this._frame, rule: item.rule, echoed: false, ruleUpdates: 0, sawExternalRule: false, switching: true };
+    const request = { rule: item.rule, echoed: false, ruleUpdates: 0, sawExternalRule: false, switching: true };
+    const draftAtSwitch = this._items;
     this._applying = request;
     this._render();
     let error = null;
@@ -2126,8 +2164,9 @@ class FrameCuratorCard extends HTMLElement {
       this._flasher(error, 4000);
       return;
     }
-    // The builder can show the new rule before the entity catches up.
-    const loadedSwitchDraft = !request.sawExternalRule;
+    // Only replace the draft if nobody edited it while the service ran.
+    // The items array changes even when an edit only adds a blank group.
+    const loadedSwitchDraft = !request.sawExternalRule && this._items === draftAtSwitch;
     if (loadedSwitchDraft) this._loadDraft(item.rule);
     const confirmed = await this._refreshRuleWrite(request);
     if (this._applying !== request) return;
@@ -2437,9 +2476,11 @@ class FrameCuratorCard extends HTMLElement {
     // A TV-backed setting is unavailable while the TV sleeps.
     const target = this._hass && this._hass.states ? this._hass.states[entityId] : null;
     if (target && target.state === "unavailable" && this._asleepFlash()) return;
+    const scope = this._frameScope;
     Promise.resolve()
       .then(() => this._hass.callService(domain, service, data, { entity_id: entityId }))
       .catch((err) => {
+        if (scope !== this._frameScope) return;
         // The control shows the value it was set to; put hass's value back.
         this._update();
         this._flasher(`${label} failed: ${this._errorText(err)}`, 4000);
@@ -3997,16 +4038,18 @@ class FrameCuratorCard extends HTMLElement {
       data.crop = window.slice();
     }
     const done = { crop: "Crop saved", whole: "Shown whole", reset: "Back to the AI crop" }[action];
+    const scope = this._frameScope;
     Promise.resolve()
       .then(() => this._hass.callService(DOMAIN, "set_crop", data))
       .then(
         () => {
+          if (scope !== this._frameScope) return;
           this._cropEdit = null;
           this._update();
           this._flasher(`${done}; the Frame updates the next time it shows this image`, 4000);
           this._scheduleRefresh();
         },
-        (err) => this._flasher(`Crop failed: ${this._errorText(err)}`, 4000),
+        (err) => { if (scope === this._frameScope) this._flasher(`Crop failed: ${this._errorText(err)}`, 4000); },
       );
   }
 
