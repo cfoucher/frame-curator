@@ -133,9 +133,10 @@ class _UploadUnavailable(Exception):
 
 @dataclass
 class _DisplayAttempt:
-    """Whether any TV operation failed during this artwork change."""
+    """The health outcome of a walk, independent of matte changes."""
 
     failed: bool = False
+    displayed: bool = False
 
 
 def _tags(raw: str | None) -> set[str]:
@@ -615,12 +616,23 @@ class FrameRuntime:
     ) -> bool:
         """Try one item, with no upload when given a snapshot of resident art."""
         acknowledged = False
+        display_reported = False
+
+        def displayed() -> None:
+            nonlocal display_reported
+            if display_reported:
+                return
+            display_reported = True
+            if attempt is not None:
+                attempt.displayed = True
+                attempt.failed = False
+            self.client.health.rotation(True)
 
         async def selected(cid):
             nonlocal acknowledged
             when = dt_util.utcnow()
             acknowledged = True
-            self.client.health.rotation(True)
+            displayed()
             self._shown_now(cid)
             if on_shown is not None:
                 await on_shown(name, when)
@@ -628,13 +640,13 @@ class FrameRuntime:
         # The TV client acknowledges before upload tracking. Older clients
         # report a successful display only through their return value.
         reports_selection = isinstance(self.client, SamsungFrameClient)
-        options = {"on_selected": selected} if reports_selection else {}
+        options = {"on_selected": selected, "on_displayed": displayed} if reports_selection else {}
         matte = self._matte()
         uploaded_by_name = await self._uploaded() if resident_uploads is None else resident_uploads
         content_id = uploaded_by_name.get(name)
 
         def failed() -> None:
-            if attempt is None:
+            if attempt is None or attempt.displayed:
                 return
             current_id = self._account.content_id
             if current_id is not None and content_id == current_id:

@@ -1250,6 +1250,7 @@ class SamsungFrameClient:
         matte: str = "none",
         require_available: bool = False,
         select: bool = True,
+        on_displayed: Callable[[], None] | None = None,
     ) -> str | None:
         """Select the first matching image ID (best effort).
 
@@ -1259,9 +1260,11 @@ class SamsungFrameClient:
         candidate_ids = (
             [content_ids] if isinstance(content_ids, str) else content_ids
         )
+        displayed = False
 
         # Fallback logic similar to upload select
         def _do_select():
+            nonlocal displayed
             tv = self._make_tv(timeout=30)
             art_client = None
             try:
@@ -1305,6 +1308,7 @@ class SamsungFrameClient:
                     )
                 except TypeError:
                     art_client.select_image(selected_content_id, show=True)
+                    displayed = True
                     # Secondary fallback: use change_matte
                     if hasattr(art_client, "change_matte"):
                         # Do not overwrite portrait_matte_id. LS03D/LS03F
@@ -1314,6 +1318,8 @@ class SamsungFrameClient:
                             selected_content_id,
                             matte_id=final_matte,
                         )
+                else:
+                    displayed = True
                 return selected_content_id
             except Exception as e:
                 _LOGGER.debug("Select failed: %s", e)
@@ -1336,9 +1342,13 @@ class SamsungFrameClient:
                 pass
             raise
         except Exception as err:
+            if displayed and on_displayed is not None and not isinstance(err, TvOperationAborted):
+                on_displayed()
             if _is_command_transport_error(err):
                 self.health.command("art", False)
             raise
+        if displayed and on_displayed is not None:
+            on_displayed()
         if require_available or selected_content_id:
             self.health.command("art", True)
         if selected_content_id:
@@ -1354,6 +1364,7 @@ class SamsungFrameClient:
         *,
         on_selected=None,
         on_failed: Callable[[], None] | None = None,
+        on_displayed: Callable[[], None] | None = None,
     ) -> bool:
         """Show an image that is already on the TV; False when it is not there.
 
@@ -1361,11 +1372,12 @@ class SamsungFrameClient:
         can stop instead of trying further items.
         ``on_selected`` receives the acknowledged ID before upload tracking.
         ``on_failed`` distinguishes a failed TV operation from absent artwork.
+        ``on_displayed`` observes a successful selection even if its matte fails.
         """
         try:
             async with self._art_lock:
                 selected = await self._async_select_image_id(
-                    [content_id], matte=matte, require_available=True
+                    [content_id], matte=matte, require_available=True, on_displayed=on_displayed
                 )
         except Exception as err:  # noqa: BLE001
             if on_failed is not None and not isinstance(err, TvOperationAborted):
@@ -2246,12 +2258,14 @@ class SamsungFrameClient:
         accept_legacy: bool = False,
         on_selected=None,
         still_valid: Callable[[], bool] | None = None,
+        on_displayed: Callable[[], None] | None = None,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
         With ``select=False`` (prefetch) the image is uploaded or reused but
         the TV keeps showing what it shows now. ``on_selected`` runs only for
         an acknowledged selection, before tracking that upload.
+        ``on_displayed`` observes a successful selection even if its matte fails.
         A queued prefetch can withdraw its request under the Art lock.
         """
         self._check_upload_breaker()
@@ -2302,6 +2316,7 @@ class SamsungFrameClient:
                 matte=matte,
                 require_available=True,
                 select=select,
+                on_displayed=on_displayed,
             )
             if selected_content_id:
                 if select and on_selected is not None:
@@ -2370,8 +2385,11 @@ class SamsungFrameClient:
             finally:
                 self._close_art_connection(tv, art_client)
 
+        displayed = False
+
         def _select_once(remote_filename: str) -> None:
             """Select an uploaded image without ever repeating the upload."""
+            nonlocal displayed
             tv = _make_client(30)
             art_client = None
             try:
@@ -2382,11 +2400,13 @@ class SamsungFrameClient:
                 try:
                     sel_matte = None if tv_matte == "none" else tv_matte
                     art_client.select_image(remote_filename, show=True, matte=sel_matte)
+                    displayed = True
                     _LOGGER.debug("Upload: select_image success on %s (matte=%s)", self._host, tv_matte)
                 except TypeError:
                     # Fallback for older library versions without the matte keyword.
                     _LOGGER.debug("Upload: select_image does not support 'matte' keyword, falling back")
                     art_client.select_image(remote_filename, show=True)
+                    displayed = True
                     if hasattr(art_client, "change_matte"):
                         final_matte = "none" if tv_matte == "none" else tv_matte
                         art_client.change_matte(
@@ -2469,6 +2489,7 @@ class SamsungFrameClient:
             if res:
                 self._reset_upload_breaker()
                 self.health.upload("success")
+                self.health.command("art", True)
             else:
                 self.health.upload("failed")
             _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
@@ -2485,25 +2506,29 @@ class SamsungFrameClient:
                     )
                 except TvOperationAborted:
                     raise
-                except TimeoutError:
-                    self.health.command("art", False)
-                    _LOGGER.warning(
-                        "Upload selection timed out on host=%s for content_id=%s; "
-                        "not repeating the completed upload",
-                        self._host,
-                        res,
-                    )
                 except Exception as err:  # noqa: BLE001
+                    if displayed and on_displayed is not None:
+                        on_displayed()
                     if _is_command_transport_error(err):
                         self.health.command("art", False)
-                    _LOGGER.warning(
-                        "Upload selection failed on host=%s for content_id=%s: %r; "
-                        "not repeating the completed upload",
-                        self._host,
-                        res,
-                        err,
-                    )
+                    if isinstance(err, TimeoutError):
+                        _LOGGER.warning(
+                            "Upload selection timed out on host=%s for content_id=%s; "
+                            "not repeating the completed upload",
+                            self._host,
+                            res,
+                        )
+                    else:
+                        _LOGGER.warning(
+                            "Upload selection failed on host=%s for content_id=%s: %r; "
+                            "not repeating the completed upload",
+                            self._host,
+                            res,
+                            err,
+                        )
                 else:
+                    if displayed and on_displayed is not None:
+                        on_displayed()
                     self.health.command("art", True)
                     if on_selected is not None:
                         await on_selected(uploaded_content_id)

@@ -338,11 +338,12 @@ async def test_unverified_storage_response_is_generic_upload_failure(hass):
     assert client.health.snapshot()["causes"] == ["upload"]
 
 
-async def test_upload_acknowledgement_timeout_does_not_count_as_art_failure(hass, monkeypatch):
+async def test_art_recovery_requires_upload_acknowledgement(hass, monkeypatch):
     art = _UploadArt(upload_error=_wrapped_websocket_timeout())
     client = _client(hass)
     seconds = 0
     client.health = api.FrameHealth(monotonic=lambda: seconds)
+    monkeypatch.setattr(api, "monotonic", lambda: seconds)
     monkeypatch.setattr(art, "get_brightness", Mock(side_effect=ConnectionError("socket dropped")), raising=False)
     monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
 
@@ -360,6 +361,18 @@ async def test_upload_acknowledgement_timeout_does_not_count_as_art_failure(hass
         assert art.select_calls == 0
         assert await client.async_get_brightness() is None
         assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+
+        seconds += 900
+        with pytest.raises(api.UploadTimeoutError):
+            await client.async_upload_image(_jpeg(), select=False)
+        assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+
+        seconds += 1800
+        art.upload_error = None
+        assert await client.async_upload_image(_jpeg(), select=False) == "MY_OK"
+        assert client.health.snapshot()["causes"] == []
+        assert art.upload_calls == 4
+        assert art.select_calls == 0
 
 
 @pytest.mark.parametrize(
