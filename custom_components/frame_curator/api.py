@@ -2483,6 +2483,8 @@ class SamsungFrameClient:
                         continue
                     # The SDK exposes generic errors without a verified storage-full code.
                     self.health.upload("failed")
+                    if _is_command_transport_error(err):
+                        self.health.command("art", False)
                     raise
                 break
 

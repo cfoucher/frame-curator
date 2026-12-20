@@ -13,6 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.setup import async_setup_component
+from homeassistant.util.file import WriteError
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 import custom_components.frame_curator as integration
@@ -267,6 +268,7 @@ async def test_cancelled_unload_does_not_leave_a_write_after_removal(hass, conne
         unload.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(unload, 5)
+        runtime_cleared = entry.runtime_data is None
         assert hass.states.get(entity_id).state == "unavailable"
         remove = asyncio.create_task(hass.config_entries.async_remove(entry.entry_id))
     finally:
@@ -278,6 +280,7 @@ async def test_cancelled_unload_does_not_leave_a_write_after_removal(hass, conne
     assert await hass.config_entries.async_setup(recreated.entry_id)
     assert hass.states.get(_problem_id(hass, recreated)).state == "off"
     assert await hass.config_entries.async_unload(recreated.entry_id)
+    assert runtime_cleared
 
 
 async def test_cancelled_setup_unloads_problem_sensor_before_retry(hass, connections, monkeypatch):
@@ -340,7 +343,10 @@ async def test_migration_failure_does_not_unload_platforms(hass, connections, mo
 
 
 @pytest.mark.parametrize("failures", [1, 3])
-async def test_reload_flushes_recovery_after_save_failure(hass, connections, hass_storage, monkeypatch, failures):
+@pytest.mark.parametrize("swallowed", [False, True], ids=["raised", "logged-by-store"])
+async def test_reload_flushes_recovery_after_save_failure(
+    hass, connections, hass_storage, monkeypatch, caplog, failures, swallowed
+):
     entry = _tv(hass, "Lounge")
     assert await hass.config_entries.async_setup(entry.entry_id)
     entity_id = _problem_id(hass, entry)
@@ -351,7 +357,15 @@ async def test_reload_flushes_recovery_after_save_failure(hass, connections, has
     assert hass_storage[key]["data"]["causes"] == ["storage"]
 
     saves = []
+    write = Store._async_write_data
     save = Store.async_save
+
+    async def fail_write(store, *args):
+        if store.key == key:
+            saves.append(args[-1]["data"])
+            if len(saves) <= failures:
+                raise WriteError("temporary write failure")
+        await write(store, *args)
 
     async def fail_save(store, data):
         if store.key == key:
@@ -360,20 +374,31 @@ async def test_reload_flushes_recovery_after_save_failure(hass, connections, has
                 raise OSError("temporary write failure")
         await save(store, data)
 
-    monkeypatch.setattr(Store, "async_save", fail_save)
-    health.upload("success")
-    await hass.async_block_till_done()
-    recovered = {"causes": [], "incident_since": None}
-    assert saves == [recovered]
-    assert hass.states.get(entity_id).state == "off"
-    assert hass_storage[key]["data"]["causes"] == ["storage"]
+    with monkeypatch.context() as patch:
+        if swallowed:
+            patch.setattr(Store, "_async_write_data", fail_write)
+        else:
+            patch.setattr(Store, "async_save", fail_save)
+        health.upload("success")
+        await hass.async_block_till_done()
+        initial_saves = saves.copy()
+        recovered_state = hass.states.get(entity_id).state
+        initial_disk = hass_storage[key]["data"]
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        restored_state = hass.states.get(entity_id).state
+        reload_saves = saves.copy()
+        reload_disk = hass_storage[key]["data"]
+        assert await hass.config_entries.async_unload(entry.entry_id)
 
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    assert hass.states.get(entity_id).state == "off"
+    recovered = {"causes": [], "incident_since": None}
+    assert initial_saves == [recovered]
+    assert (f"Error writing config for {key}" in caplog.text) is swallowed
+    assert recovered_state == "off"
+    assert initial_disk["causes"] == ["storage"]
+    assert restored_state == "off"
     assert connections[-1][1] == {**recovered, "retry_at": None}
-    assert saves == [recovered] * min(3, failures + 1)
-    assert hass_storage[key]["data"]["causes"] == ([] if failures == 1 else ["storage"])
-    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert reload_saves == [recovered] * min(3, failures + 1)
+    assert reload_disk["causes"] == ([] if failures == 1 else ["storage"])
     assert hass_storage[key]["data"] == recovered
 
 

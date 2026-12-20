@@ -84,7 +84,11 @@ variables:
         {{- ' Incident started ' }}{{ as_local(as_datetime(attributes.incident_since)).strftime('%Y-%m-%d %H:%M %Z') }}.
       {%- endif %}
       {%- if attributes.get('retry_at') %}
-        {{- ' Uploads next eligible at ' }}{{ as_local(as_datetime(attributes.retry_at)).strftime('%Y-%m-%d %H:%M %Z') }}.
+        {%- set retry_at = as_datetime(attributes.retry_at) %}
+        {%- if retry_at.microsecond %}
+          {%- set retry_at = retry_at + timedelta(microseconds=1000000 - retry_at.microsecond) %}
+        {%- endif %}
+        {{- ' Uploads next eligible at ' }}{{ as_local(retry_at).strftime('%Y-%m-%d %H:%M:%S %Z') }}.
       {%- endif %}
     {% endif %}
 

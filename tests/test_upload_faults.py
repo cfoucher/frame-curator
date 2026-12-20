@@ -8,7 +8,7 @@ import socket
 import sys
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 from PIL import Image
@@ -325,6 +325,40 @@ async def test_only_terminal_upload_failures_count(hass, monkeypatch):
         assert art.upload_calls == 10
         assert client.health.snapshot()["causes"] == ["upload"]
         assert other_client.health.snapshot()["causes"] == []
+
+
+@pytest.mark.parametrize(
+    ("error", "attempts"),
+    [(ConnectionFailure("Art channel refused"), 5), (ConnectionRefusedError("refused"), 1)],
+    ids=["sdk", "socket"],
+)
+async def test_terminal_upload_connection_failures_open_art_incident(hass, monkeypatch, error, attempts):
+    art = _UploadArt(upload_error=error)
+    client = _client(hass)
+    seconds = 0
+    client.health = api.FrameHealth(monotonic=lambda: seconds)
+    monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
+    # Track calls as well as the open incident: the health timer coalesces
+    # same-timestamp failures, so the cause alone cannot detect overcounting.
+    command = Mock(wraps=client.health.command)
+    monkeypatch.setattr(client.health, "command", command)
+    data = _jpeg()
+
+    with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
+        client.health.power(True)
+        with pytest.raises(type(error)):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == attempts
+        assert client.health.snapshot()["causes"] == []
+
+        for elapsed in range(30, 901, 30):
+            seconds = elapsed
+            client.health.power(True)
+        with pytest.raises(type(error)):
+            await client.async_upload_image(data, select=False)
+        assert art.upload_calls == attempts * 2
+        assert client.health.snapshot()["causes"] == ["art_connection", "upload"]
+        assert command.call_args_list == [call("art", False)] * 2
 
 
 async def test_unverified_storage_response_is_generic_upload_failure(hass):

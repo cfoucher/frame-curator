@@ -281,13 +281,16 @@ class FrameHealthStore:
         while (data := self._pending) is not None and self._hass.state is not CoreState.stopping:
             try:
                 await self._store.async_save(data)
+                # HA logs some write failures and returns normally. Verify the
+                # snapshot before discarding it, so reload can use newer data.
+                saved = await self._store.async_load()
             except Exception:  # noqa: BLE001 - a storage failure must not block teardown
                 _LOGGER.exception("Could not save the Frame Curator health incident")
-                if self._pending is data:
+                saved = None
+            if self._pending is data:
+                if saved != data:
                     return  # Leave this snapshot for the next update or flush.
-            else:
-                if self._pending is data:
-                    self._pending = None
+                self._pending = None
 
     async def _async_flush(self) -> None:
         writer = self._writer

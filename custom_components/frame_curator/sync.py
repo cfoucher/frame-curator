@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 from typing import Protocol
 from urllib.parse import quote
 
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
@@ -248,9 +248,11 @@ class LibrarySync:
     def request_run(self) -> None:
         """Ask for a run; requests made while one waits are coalesced.
 
-        A no-op after ``async_stop``.
+        The first run from ``async_start`` covers requests made during HA
+        startup, before photo automations can receive events. A no-op after
+        ``async_stop``.
         """
-        if self._stopped or self._queued:
+        if self._stopped or self._queued or self.hass.state is not CoreState.running:
             return
         self._queued = True
         task = self.hass.async_create_background_task(

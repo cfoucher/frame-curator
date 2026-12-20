@@ -7,14 +7,15 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE
-from homeassistant.core import callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_STATE_CHANGED, STATE_UNAVAILABLE
+from homeassistant.core import CoreState, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
 from custom_components.frame_curator import event as library_event
 from custom_components.frame_curator import library_runtime
+from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import (
     CONF_FOCUS_BACKFILL,
     DOMAIN,
@@ -25,8 +26,9 @@ from custom_components.frame_curator.const import (
 from custom_components.frame_curator.roles import library_runtime as loaded_library
 from custom_components.frame_curator.share_api import get_share_context
 
+from .test_health_sensor import _tv
 from .test_library_runtime import _client_entry, _primary
-from .test_sync import FakeClient, FakeFrame, _change, _replica, _row, _sync
+from .test_sync import FakeClient, FakeFrame, _change, _replica, _row, _seed_replica, _sync
 
 pytestmark = pytest.mark.no_library
 
@@ -112,6 +114,48 @@ def _event_entry(hass, entry):
     event_id = registry.async_get_entity_id("event", DOMAIN, f"{entry.entry_id}_photos_added")
     assert event_id is not None
     return registry.async_get(event_id)
+
+
+@pytest.mark.parametrize("state", [CoreState.not_running, CoreState.starting])
+async def test_frame_setup_does_not_consume_photo_addition_before_start(
+    hass, source, event_updates, monkeypatch, state
+):
+    async def asleep(client):
+        client.health.power(False)
+
+    monkeypatch.setattr(SamsungFrameClient, "async_connect_and_pair", asleep)
+    replica_path = hass.config.path("frame_curator", "library_replica.db")
+    await hass.async_add_executor_job(library_runtime._prepare_replica, replica_path)
+    await hass.async_add_executor_job(
+        _seed_replica, replica_path, _change("E", 1, [_row("baseline.jpg", 1)], full=True)
+    )
+    source.responses.append(_change("E", 2, [_row("new.jpg", 2)]))
+    library = _client_entry()
+    assert await async_setup_component(hass, DOMAIN, {})
+    library.add_to_hass(hass)
+
+    hass.set_state(state)
+    try:
+        assert await hass.config_entries.async_setup(library.entry_id)
+        frame = _tv(hass, "Lounge")
+        assert await hass.config_entries.async_setup(frame.entry_id)
+        frame.runtime_data.frame.request_sync()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        early_calls = source.calls.copy()
+        early_events = event_updates.copy()
+    finally:
+        hass.set_state(CoreState.running)
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await hass.config_entries.async_unload(frame.entry_id)
+    assert await hass.config_entries.async_unload(library.entry_id)
+    assert early_calls == []
+    assert early_events == []
+    assert source.calls == [(1, "E", None)]
+    (update,) = event_updates
+    assert update.entity_id == _event_entry(hass, library).entity_id
+    assert update.attributes["count"] == 1
 
 
 @pytest.mark.parametrize("role", [ROLE_PRIMARY, ROLE_CLIENT])

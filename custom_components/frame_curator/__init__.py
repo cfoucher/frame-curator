@@ -505,6 +505,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     matte=matte,
                     source_file=source_file,
                     tags=tags,
+                    on_displayed=partial(client.health.rotation, True),
                 )
                 if content_id:
                     content_ids.append(str(content_id))
@@ -1413,8 +1414,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
                 await frame.async_shutdown()
             await runtime.client.async_disconnect()
         finally:
-            await frame_health_store(hass, entry.entry_id).async_detach()
-        entry.runtime_data = None
+            try:
+                await frame_health_store(hass, entry.entry_id).async_detach()
+            finally:
+                entry.runtime_data = None
 
     return unload_ok
 
