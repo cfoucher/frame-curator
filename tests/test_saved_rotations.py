@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import saved_rotations
 from custom_components.frame_curator.const import (
@@ -32,6 +31,8 @@ from custom_components.frame_curator.const import (
 )
 from custom_components.frame_curator.roles import library_runtime
 from custom_components.frame_curator.share_auth import keys_to_options, new_key
+from tests.ha_fixtures import set_entity_policy
+from tests.ha_helpers import MockConfigEntry
 
 pytestmark = pytest.mark.no_library
 
@@ -532,6 +533,29 @@ async def test_the_first_save_backs_a_damaged_file_up_first(hass, http, hass_sto
         # Only the first save backs up.
         await ws.ok("save", name="Second", rule="hill")
         assert len(sorted(storage_dir.glob(f"{STORE_KEY}.corrupt-*"))) == 1
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_first_save_backs_up_loaded_data_if_the_damaged_file_disappears(
+    hass, http, hass_storage, hass_ws_client
+):
+    import json
+    from pathlib import Path
+
+    damaged = {"rotations": 2, "note": "keep me"}
+    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": damaged}
+    entry = await _setup(hass, _client_entry())
+    try:
+        store = Path(hass.config.path(".storage", STORE_KEY))
+        store.unlink()
+        ws = _Ws(await hass_ws_client(hass))
+
+        assert await ws.ok("save", name="Fresh", rule="sea") == [{"name": "Fresh", "rule": "sea"}]
+
+        (backup,) = store.parent.glob(f"{STORE_KEY}.corrupt-*")
+        assert json.loads(backup.read_text("utf-8"))["data"] == damaged
+        assert _stored(hass_storage) == [{"name": "Fresh", "rule": "sea"}]
     finally:
         await _unload(hass, entry)
 
@@ -1169,15 +1193,15 @@ async def test_a_cancelled_update_still_brings_every_follower_along(hass, client
             {"id": 703, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
         )
         await asyncio.wait_for(entered.wait(), 5)
-        handlers = [t for t in asyncio.all_tasks() if t.get_name() == "websocket_api.async:websocket_update"]
-        assert len(handlers) == 1
-        handlers[0].cancel()
-        await asyncio.sleep(0.05)
-        release.set()
-        for _ in range(200):
-            if c.rule() == "festive, sea" and b.rule() == "festive, sea":
-                break
-            await asyncio.sleep(0.01)
+        (handler,) = (task for task in asyncio.all_tasks() if task.get_name() == "websocket_api.async:websocket_update")
+        (change,) = (task for task in asyncio.all_tasks() if task.get_name() == f"{DOMAIN} saved rotation change")
+        handler.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(handler, timeout=5)
+        finally:
+            release.set()
+        await asyncio.wait_for(change, timeout=5)
 
         assert client.runtime_data.saved_rotations.get(xmas)["rule"] == "festive, sea"
         for frame in (b, c):
@@ -1278,7 +1302,7 @@ async def test_save_and_update_need_control_of_the_origin_frame(
 
         for policy in (None, {"entities": {"entity_ids": {_media_player(hass, hall): True}}}):
             if policy is not None:  # may control Hall, not Living
-                hass_read_only_user.mock_policy(policy)
+                set_entity_policy(hass_read_only_user, policy)
             reply = await user.call("update", saved_id=xmas, entry_id=living.entry_id)
             assert not reply["success"] and reply["error"]["code"] == "unauthorized", reply
             reply = await user.call("save", name="New", rule="festive, sea", entry_id=living.entry_id)
@@ -1305,7 +1329,7 @@ async def test_a_follower_the_user_cannot_control_is_skipped_and_reported(
         a, b, c = (entry.runtime_data.frame for entry in (living, hall, den))
         await a.set_rule("festive, sea", link="keep")
         await c.set_rule("elsewhere", link="keep")  # edited: not a follower anyway
-        hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, living): True}}})
         user = _Ws(await hass_ws_client(hass, hass_read_only_access_token))
 
         reply = await user.full("update", saved_id=xmas, entry_id=living.entry_id)
@@ -1432,7 +1456,7 @@ async def test_a_queued_update_checks_permission_on_the_live_origin(
     saved = client.runtime_data.saved_rotations
     try:
         await living.runtime_data.frame.set_rule("festive, sea", link="keep")
-        hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, living): True}}})
         user = await hass_ws_client(hass, hass_read_only_access_token)
         lock = _signal_lock(saved)
         await lock.acquire()
@@ -1441,7 +1465,7 @@ async def test_a_queued_update_checks_permission_on_the_live_origin(
                 {"id": 803, "type": f"{DOMAIN}/saved_rotations/update", "saved_id": xmas, "entry_id": living.entry_id}
             )
             await asyncio.wait_for(lock.waiting.wait(), 5)  # the Update is queued
-            hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, hall): True}}})
+            set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, hall): True}}})
         finally:
             lock.release()
         reply = await asyncio.wait_for(user.receive_json(), 5)
@@ -1611,7 +1635,7 @@ async def test_a_save_authorizes_the_origin_under_the_store_lock(
     (living, hall), xmas = await _linked_pair(hass, client, ws)
     saved = client.runtime_data.saved_rotations
     try:
-        hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, living): True}}})
         user = await hass_ws_client(hass, hass_read_only_access_token)
         store = _signal_lock(saved, "_lock")
         await store.acquire()
@@ -1626,7 +1650,7 @@ async def test_a_save_authorizes_the_origin_under_the_store_lock(
                 }
             )
             await asyncio.wait_for(store.waiting.wait(), 5)  # waiting for the store
-            hass_read_only_user.mock_policy({"entities": {"entity_ids": {_media_player(hass, hall): True}}})
+            set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, hall): True}}})
         finally:
             store.release()
         reply = await asyncio.wait_for(user.receive_json(), 5)

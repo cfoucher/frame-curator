@@ -14,15 +14,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    MockEntityPlatform,
-)
 
 from custom_components.frame_curator import art_mode_on, media_player, switch
 from custom_components.frame_curator.api import TV_ASLEEP_MESSAGE, TvAsleepError
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from tests.ha_helpers import MockConfigEntry, MockEntityPlatform
 
 PKG = "custom_components.frame_curator"
 WOL = {"use_wol_before_on": True, "mac_address": "aa:bb:cc:dd:ee:ff"}

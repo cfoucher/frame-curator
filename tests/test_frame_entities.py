@@ -12,10 +12,6 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    MockEntityPlatform,
-)
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import (
@@ -45,6 +41,7 @@ from custom_components.frame_curator.sync import (
     SyncStatus,
 )
 from custom_components.frame_curator.windows import WindowConfig
+from tests.ha_helpers import MockConfigEntry, MockEntityPlatform
 
 ROWS = [
     ("a.jpg", "nature, sky", "2026-01-01"),
@@ -382,8 +379,8 @@ async def test_sync_sensor_reports_error(hass):
         f"{entry.entry_id}_library_sync",
     ]
     sync_sensor = _by_suffix(entities, entry, "library_sync")
-    assert sync_sensor.device_info["identifiers"] == {(DOMAIN, "library")}
-    assert sync_sensor.device_info["name"] == "Frame Curator library"
+    assert sync_sensor.device_info.identifiers == {(DOMAIN, "library")}
+    assert sync_sensor.device_info.name == "Frame Curator library"
 
     sync_sensor.hass = hass
     sync_sensor.entity_id = "sensor.frame_curator_library_sync"

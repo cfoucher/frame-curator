@@ -144,7 +144,7 @@ async def test_2x_resource_is_replaced_by_the_new_one(hass):
 
 async def test_yaml_mode_raises_repair(hass):
     """YAML-mode resources cannot be edited, so the user gets the line to add."""
-    assert await async_setup_component(hass, "lovelace", {"lovelace": {"mode": "yaml"}})
+    assert await async_setup_component(hass, "lovelace", {"lovelace": {"resource_mode": "yaml"}})
     url = await _expected_url(hass)
 
     await async_ensure_card_resource(hass, url)

@@ -20,7 +20,6 @@ from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import adoption, frame_store
@@ -42,6 +41,7 @@ from custom_components.frame_curator.const import (
     ROLE_PRIMARY,
 )
 from custom_components.frame_curator.playlist import Playlist
+from tests.ha_helpers import MockConfigEntry
 
 _SETUP = "custom_components.frame_curator.async_setup_entry"
 _FLOW = "custom_components.frame_curator.config_flow"

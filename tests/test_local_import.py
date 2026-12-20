@@ -108,6 +108,24 @@ async def test_later_tagging_failure_keeps_files_and_allows_retry(hass, tmp_path
     assert (await curator.async_tag_untagged())["tagged"] == 1
 
 
+async def test_inbox_import_preserves_a_same_named_library_file(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "art.png"
+    source = inbox / "art.png"
+    Image.new("RGB", (4, 3), "red").save(original)
+    Image.new("RGB", (4, 3), "blue").save(source)
+    old_bytes = original.read_bytes()
+    new_bytes = source.read_bytes()
+
+    assert (await curator.async_process_inbox())["count"] == 1
+
+    imported = library / "art_1.png"
+    assert original.read_bytes() == old_bytes
+    assert imported.read_bytes() == new_bytes
+    assert not source.exists()
+    assert await api.async_get_untagged_local_art_paths() == [str(imported)]
+
+
 async def test_local_mode_validates_files_and_later_tagging_rejects_escaped_paths(hass, tmp_path):
     curator, api, inbox, library = await prepare(hass, tmp_path / "config")
     (inbox / "broken.png").write_bytes(b"not an image")

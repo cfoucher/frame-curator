@@ -17,7 +17,6 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_migrate_entry, frame_store, migration
 from custom_components.frame_curator.const import (
@@ -44,6 +43,7 @@ from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.roles import library_entry
 from custom_components.frame_curator.rules import picture_id
 from custom_components.frame_curator.share_auth import keys_from_options, verify
+from tests.ha_helpers import MockConfigEntry
 
 PKG = "custom_components.frame_curator"
 LOOPBACK = "http://127.0.0.1:8123/api/frame_curator/share/library"

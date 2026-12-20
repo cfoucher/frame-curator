@@ -1,4 +1,6 @@
 """Shared pytest fixtures."""
+import ipaddress
+import socket
 import sqlite3
 from contextlib import closing
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +15,8 @@ from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 from custom_components.frame_curator.share_client import ShareClient
 from custom_components.frame_curator.sync import LibrarySync
 
+pytest_plugins = ["tests.ha_fixtures"]
+
 
 def pytest_configure(config):
     config.addinivalue_line(
@@ -22,9 +26,26 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable loading of custom integrations in every test."""
-    yield
+def no_external_dns(monkeypatch):
+    """Reject DNS before an unmocked client can send a query."""
+    getaddrinfo = socket.getaddrinfo
+
+    def numeric_host(host):
+        if host == "localhost":
+            return "127.0.0.1"
+        if host is not None:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError as err:
+                raise RuntimeError(f"External DNS is disabled in tests: {host!r}") from err
+        return host
+
+    def resolve(host, port, family=0, type=0, proto=0, flags=0):
+        return getaddrinfo(numeric_host(host), port, family, type, proto, flags | socket.AI_NUMERICHOST)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "gethostbyname", numeric_host)
+    monkeypatch.setattr(socket, "gethostbyname_ex", lambda host: (host, [], [numeric_host(host)]))
 
 
 @pytest.fixture(autouse=True)

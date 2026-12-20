@@ -13,7 +13,6 @@ from pathlib import Path
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.library_db import (
@@ -37,6 +36,7 @@ from custom_components.frame_curator.sync import (
     SyncStatus,
 )
 from custom_components.frame_curator.windows import WindowConfig
+from tests.ha_helpers import async_fire_time_changed
 
 BASE = "https://frameart.example.test"
 PREFIX = f"{BASE}/api/frame_curator/share"

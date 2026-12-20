@@ -6,7 +6,6 @@ from urllib.parse import quote
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator.compat import create_entry_coordinator
 from custom_components.frame_curator.const import DOMAIN
@@ -16,6 +15,7 @@ from custom_components.frame_curator.media_player import (
 from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
+from tests.ha_helpers import MockConfigEntry
 
 
 def _media_player(hass, entry, client, frame=None):

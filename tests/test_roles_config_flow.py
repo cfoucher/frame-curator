@@ -10,7 +10,6 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup, async_setup_entry
 from custom_components.frame_curator.const import (
@@ -35,6 +34,7 @@ from custom_components.frame_curator.share_auth import (
     new_key,
     verify,
 )
+from tests.ha_helpers import MockConfigEntry
 
 SHARE = "/api/frame_curator/share/library"
 _SETUP = "custom_components.frame_curator.async_setup_entry"

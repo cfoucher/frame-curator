@@ -14,7 +14,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator import index as index_module
@@ -33,6 +32,7 @@ from custom_components.frame_curator.sync import (
     SIGNAL_SYNC_STATUS,
     SyncStatus,
 )
+from tests.ha_helpers import MockConfigEntry
 
 BASE = "https://primary.example.test"
 PREFIX = f"{BASE}/api/frame_curator/share"

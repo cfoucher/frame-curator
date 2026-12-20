@@ -11,10 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    MockEntityPlatform,
-)
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import (
@@ -45,6 +41,7 @@ from custom_components.frame_curator.library_runtime import LibraryRuntime
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from tests.ha_helpers import MockConfigEntry, MockEntityPlatform
 
 
 def test_asleep_message_is_the_card_text():

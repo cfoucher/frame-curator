@@ -5,10 +5,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import voluptuous as vol
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup, async_setup_entry
 from custom_components.frame_curator.const import DOMAIN
+from tests.ha_helpers import MockConfigEntry
 
 
 @pytest.fixture

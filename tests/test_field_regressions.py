@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 from samsungtvws.art import SamsungTVArt
 
 from custom_components.frame_curator import _install_log_safety
@@ -17,6 +16,7 @@ from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.number import SamsungFrameSlideshowInterval
 from custom_components.frame_curator.preview_deadline import bound_preview_reads
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+from tests.ha_helpers import MockConfigEntry
 
 
 @pytest.mark.parametrize("fails", [False, True])

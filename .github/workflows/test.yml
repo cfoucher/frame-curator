@@ -43,11 +43,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: pinned test harness (HA 2024.7; runtime floor 2026.11.0)
-            python-version: "3.12"
+          - name: minimum supported HA
+            python-version: "3.14.5"
             requirements: requirements_test_minimum.lock
-          - name: current HA 2026.8
-            python-version: "3.14"
+          - name: latest stable HA
+            python-version: "3.14.5"
             requirements: requirements_test.lock
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +55,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install ${{ matrix.name }} test dependencies
-        run: pip install -r ${{ matrix.requirements }}
+        run: |
+          python -m pip install -r ${{ matrix.requirements }}
+          python -m pip check
       - name: Pytest
         run: >-
           pytest

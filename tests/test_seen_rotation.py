@@ -17,15 +17,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.playlist import Playlist
+from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 PKG = "custom_components.frame_curator"
 POLL = 30.0

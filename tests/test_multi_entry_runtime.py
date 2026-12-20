@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import (
     async_setup,
@@ -23,6 +22,7 @@ from custom_components.frame_curator.media_player import (
 from custom_components.frame_curator.runtime import (
     SamsungFrameRuntimeData,
 )
+from tests.ha_helpers import MockConfigEntry
 
 
 def _client(host: str) -> MagicMock:
