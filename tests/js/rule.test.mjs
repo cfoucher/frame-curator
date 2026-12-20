@@ -383,6 +383,48 @@ test("the first edit of an empty draft writes no leading comma", () => {
   assert.equal(card._ruleText(), "+#ffffffff");
 });
 
+test("gallery Add reuses the first blank group and preserves its picture exceptions", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["winter", "sea", "black-and-white"], rows: [] });
+  card._loadDraft("Winter, sea-#DEADBEEF");
+  card._group = 1;
+  card._clearGroup();
+  card._addGroup();
+  assert.equal(card._addGalleryTag("black-and-white"), true);
+  assert.equal(card._draftText(), "Winter, -#DEADBEEF+black-and-white");
+  assert.equal(card._group, 1);
+  assert.equal(card._groups.length, 3, "no new group, and the other blank stays");
+});
+
+test("gallery Add writes an independent tag group, including for future matches", () => {
+  const card = vectorCard({ rule: "x", known_tags: ["winter", "black-and-white"], rows: [] });
+  card._loadDraft("Winter+black-and-white, winter-black-and-white, Faves+black-and-white, winter-favorites, -#deadbeef");
+  assert.equal(card._addGalleryTag("black-and-white"), true);
+  assert.equal(card._draftText(),
+    "Winter+black-and-white, winter-black-and-white, Faves+black-and-white, winter-favorites, -#deadbeef, black-and-white");
+  assert.equal(card._group, 4);
+  const future = { tags: ["black-and-white"], fav: false, pid: "eeeeeeee" };
+  assert.equal(card._itemMatches(card._draft(), future), true);
+  assert.equal(card._itemMatches(card._draft(), { ...future, pid: "deadbeef" }), false);
+});
+
+test("gallery Add refuses tags the parser cannot read back without partial edits", () => {
+  const badTags = ["favorites", "favourites", "favorite", "favourite", "faves", "tag#deadbeef", "sea+winter", "sea,winter", "-sea"];
+  for (const tag of badTags) {
+    for (const blank of [false, true]) {
+      const card = vectorCard({ rule: "x", known_tags: ["sea", "winter", tag], rows: [] });
+      card._loadDraft("Sea, Winter-#DEADBEEF");
+      if (blank) card._addGroup();
+      card._group = 1;
+      const before = card._draftText();
+      assert.equal(card._addGalleryTag(tag), false, tag);
+      assert.equal(card._draftText(), before, tag);
+      assert.equal(card._group, 1, tag);
+      assert.equal(card._groups.length, blank ? 3 : 2, tag);
+      assert.match(card._applyError, /can't|cannot/i, tag);
+    }
+  }
+});
+
 test("an index refresh re-reads the draft text with the new known tags", () => {
   const rows = [
     { id: "1.jpg", pid: "11111111", tags: ["art"], fav: false },

@@ -116,6 +116,7 @@ const RULE_WS_RUN = new RegExp(`[${RULE_WS}]+`, "g");
 const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
 // rules.py normalize_tag.
 const ruleTag = (text) => ruleTrim(text).replace(RULE_WS_RUN, " ").toLowerCase();
+const groupIsEmpty = (group) => !group.inc.size && !group.exc.size && !group.fav && !group.favExc;
 const exceptionId = (term) => {
   const match = PICTURE_ID.exec(ruleTrim(term));
   return match ? match[1].toLowerCase() : null;
@@ -259,6 +260,10 @@ class FrameCuratorCard extends HTMLElement {
     this._syncScrollLock();
     this._syncWindowKeys();
     this._builderLoaded = false;
+    if (this._applying) this._status = "";
+    this._applying = false;
+    this._applyError = "";
+    this._applyOk = "";
     this._lastRule = null;
     this._lastWrittenRule = null;
     this._watched = {};
@@ -341,9 +346,9 @@ class FrameCuratorCard extends HTMLElement {
     if (rule === this._lastWrittenRule) return;
     this._builderLoaded = false;
     if (!firstRule && !EMPTY_STATES.includes(rule)) this._scheduleRefresh();
-    if (this._builder || this._lightbox) {
+    if (this._builder || this._lightbox || this._galleryExpanded()) {
       this._ensureSelection();
-      this._render();
+      this._renderDraftControls();
     }
   }
 
@@ -481,6 +486,7 @@ class FrameCuratorCard extends HTMLElement {
     if (count) count.textContent = this._countText();
     const end = root.querySelector(".panel.viewer .pageend");
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
+    if (this._galleryExpanded()) this._patchGalleryDraft();
     this._applyTagFilter(); // 2.1.3
     return true;
   }
@@ -1179,8 +1185,7 @@ class FrameCuratorCard extends HTMLElement {
   // The builder's draft as a parsed rule. A draft whose groups are all empty
   // has none (a rule of only pictures); otherwise every group counts.
   _draft() {
-    const empty = (g) => !g.inc.size && !g.exc.size && !g.fav && !g.favExc;
-    const groups = this._groups.every(empty) ? [] : this._groups;
+    const groups = this._groups.every(groupIsEmpty) ? [] : this._groups;
     return { groups, include: this._pidInc, exclude: this._pidExc };
   }
 
@@ -1200,8 +1205,10 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _ensureSelection() {
-    if (this._builderLoaded) return;
-    let value = "";
+    if (!this._builderLoaded) this._loadDraft(this._appliedRule());
+  }
+
+  _appliedRule() {
     const id = this._entities.rotation_rule;
     const state = id && this._hass ? this._hass.states[id] : null;
     const rule = state ? this._entityRule(state) : "";
@@ -1213,13 +1220,10 @@ class FrameCuratorCard extends HTMLElement {
     if (hasFull) {
       // The stored rule, even "none", "unknown", "unavailable" or empty:
       // those words are only sentinels in a bare entity state.
-      value = rule;
-    } else if (state && !EMPTY_STATES.includes(rule) && !cut) {
-      value = rule;
-    } else if (this._index && this._index.frame) {
-      value = this._index.frame.rule || "";
+      return rule;
     }
-    this._loadDraft(value);
+    if (state && !EMPTY_STATES.includes(rule) && !cut) return rule;
+    return this._index?.frame?.rule || "";
   }
 
   // ---- the builder's draft (3.4.0) ----
@@ -1438,6 +1442,41 @@ class FrameCuratorCard extends HTMLElement {
     return this._takeEdit(items, expected); // refused, in words
   }
 
+  // Add an independent OR group, or select the same group if it already
+  // exists. Stage the slot and its text together, so a refusal edits neither.
+  _addGalleryTag(tag) {
+    const onlyTag = (group) => group.inc.size === 1 && group.inc.has(tag)
+      && !group.exc.size && !group.fav && !group.favExc;
+    const parsed = this._parseRule(tag);
+    if (TAG_WITH_ID.test(tag)) {
+      this._applyError = ERROR_TAG_HAS_ID;
+      return false;
+    }
+    if (parsed.groups.length !== 1 || !onlyTag(parsed.groups[0]) || parsed.include.size || parsed.exclude.size) {
+      this._applyError = "This tag's name can't be written as a single tag in a rotation rule.";
+      return false;
+    }
+    this._ensureSelection();
+    const existing = this._groups.findIndex(onlyTag);
+    if (existing !== -1) {
+      this._group = existing;
+      return true;
+    }
+    const expected = FrameCuratorCard._cloneModel(this._currentModel());
+    const blank = expected.groups.findIndex(groupIsEmpty);
+    const index = blank === -1 ? expected.groups.length : blank;
+    const items = [...this._items];
+    const at = blank === -1 ? items.length : this._groupAt[blank];
+    if (blank === -1) expected.groups.push({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
+    expected.groups[index].inc.add(tag);
+    const first = !ruleTrim(this._draftText(items.slice(0, at)));
+    const text = FrameCuratorCard._append(items[at]?.text || "", "+", tag, first);
+    items[at] = { text, slot: true };
+    if (!this._takeEdit(items, expected)) return false;
+    this._group = index;
+    return true;
+  }
+
   // Include / Exclude of a picture: a rotation-level term. Removing deletes
   // its tokens wherever they are; adding appends a new item at the end.
   _editPid(pid, mode) {
@@ -1552,12 +1591,12 @@ class FrameCuratorCard extends HTMLElement {
     return `${index + 1} ${first}${extra ? `+${extra}` : ""}`;
   }
 
-  _ruleLine() {
+  _ruleLine(label = "Current Rotation Tags:") {
     const count = this._previewCount();
     const tail = count === 0
       ? `<span class="warn">no matches</span>`
       : `<span class="c">${count} photos</span>`;
-    return `<div class="ruleline"><span class="rl-label">Current Rotation Tags:</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>${this._exceptionRowsHtml()}`;
+    return `<div class="ruleline"><span class="rl-label">${label}</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>${this._exceptionRowsHtml()}`;
   }
 
   // 3.4.0: the draft's Included and Excluded pictures as #id chips. A chip
@@ -1584,25 +1623,31 @@ class FrameCuratorCard extends HTMLElement {
   // Sets the pinned frame's rule through set_rule; its response drives the
   // notices (error text, or the new playlist length).
   async _applyBuilder() {
+    if (this._applying) return;
     this._applyError = "";
     this._applyOk = "";
     // rules.py's validation (3.4.0: a rule of only included pictures is fine).
     const invalid = this._draftError();
     if (invalid) {
       this._applyError = invalid;
-      this._render();
+      this._renderDraftControls();
       return;
     }
     // 3.4.0: no length limit; set_rule stores the whole rule.
     const rule = this._ruleText();
     if (!this._hass || !this._frame) {
       this._applyError = "Not connected to Home Assistant";
-      this._render();
+      this._renderDraftControls();
       return;
     }
-    this._applying = true;
+    const entry = this._nav.cur;
+    const gallery = this._galleryExpanded();
+    const request = {};
+    this._applying = request;
+    clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
-    this._render();
+    this._paintStatus();
+    this._renderDraftControls();
     const previousWritten = this._lastWrittenRule;
     this._lastWrittenRule = rule;
     let error = null;
@@ -1619,23 +1664,24 @@ class FrameCuratorCard extends HTMLElement {
     } catch (err) {
       error = this._errorText(err);
     }
+    if (this._applying !== request) return; // the card changed frames
     if (error) {
       this._lastWrittenRule = previousWritten;
       this._applying = false;
       this._applyError = error;
-      this._render();
+      this._renderDraftControls();
       this._flasher(error, 4000);
       return;
     }
     // A successful Apply leaves the builder (Back; it was the first view, so
-    // the window closes). Applied from a picture, the picture stays.
-    if (this._nav.cur && this._nav.cur.kind === "builder") this._backOrClose();
-    else this._builder = false;
-    this._builderLoaded = false;
+    // the window closes). A picture or gallery stays open.
+    if (entry?.kind === "builder" && this._nav.cur === entry) this._backOrClose();
+    if (!gallery) this._builderLoaded = false;
     await this._load();
+    if (this._applying !== request) return;
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
-    this._render();
+    this._renderDraftControls();
     this._flasher(this._applyOk, 4000);
   }
 
@@ -2318,13 +2364,25 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
+  _galleryExpanded() {
+    return this._viewKind() === "tag" && !!this._nav.cur?.galleryOpen;
+  }
+
   // The window's contents for a grid view (3.4.0: inside the one window).
   _gridHtml() {
     if (this._view !== FrameCuratorCard.ROTATION_VIEW) {
       const items = this._viewItems();
+      const tagGrid = this._viewKind() === "tag";
+      const open = this._galleryExpanded();
+      const split = tagGrid ? `<span class="gallery-split">
+          <button data-act="gallery-add" ${this._applying ? "disabled" : ""}>＋ Add to rotation</button>
+          <button data-act="gallery-expand" aria-label="Edit rotation groups" aria-expanded="${open}" aria-controls="gallery-draft">${open ? "▴" : "▾"}</button>
+        </span>` : "";
       return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
+          ${split}
           ${this._sortHtml()}
-          <span class="muted count">${items.length} artworks</span>`)}
+          <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head" : "")}
+        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Rotation draft"${open ? "" : " hidden"}>${open ? this._galleryDraftHtml(items.length) : ""}</section>` : ""}
         <div class="scroll">${this._grid(items, this._visible)}</div>`;
     }
     const playlist = this._playlist();
@@ -2889,6 +2947,27 @@ class FrameCuratorCard extends HTMLElement {
           background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; line-height: 1; }
         .b.inc { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
         .b.exc { background: #b3261e; color: #fff; border-color: #b3261e; }
+        .gallery-head { flex-wrap: wrap; }
+        .gallery-head strong { flex: 1 1 10ch; white-space: normal; overflow-wrap: anywhere; }
+        .gallery-split { display: inline-flex; }
+        .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
+        .gallery-split button { min-height: 40px; border: 0; border-radius: 999px 0 0 999px; padding: 0 12px; font: inherit; cursor: pointer; }
+        .gallery-split button + button { min-width: 44px; border-radius: 0 999px 999px 0; border-inline-start: 1px solid var(--text-primary-color); }
+        .gallery-split button:disabled { opacity: .55; cursor: default; }
+        .gallery-edit { flex: 0 1 auto; max-height: 42%; overflow: auto; margin-bottom: 10px; padding: 10px 12px;
+          border: 1px solid var(--divider-color); border-radius: 10px; background: var(--secondary-background-color); }
+        .gallery-edit .groups { margin-block: 6px; }
+        .gallery-edit .gchip { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
+        .gallery-edit .row, .rotation-draft .row { flex-wrap: wrap; justify-content: flex-start; }
+        .gallery-tag { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 0;
+          border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
+        .gallery-tag .label { min-width: 0; padding-inline-start: 10px; overflow-wrap: anywhere; }
+        .gallery-tag .c { margin-inline: 6px; font-variant-numeric: tabular-nums; }
+        .gallery-tag .b { flex: none; width: 40px; height: 40px; border: 0; border-inline-start: 1px solid var(--divider-color); border-radius: 0; font-size: 18px; }
+        .gallery-tag .b:last-child { border-radius: 0 9px 9px 0; }
+        .rotation-draft .ruleline { margin-top: 0; justify-content: flex-start; overflow-wrap: anywhere; }
+        .rotation-draft .ruleline b { min-width: 0; }
+        .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
         .ptile { cursor: grab; }
         .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ptile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
@@ -3079,6 +3158,35 @@ class FrameCuratorCard extends HTMLElement {
     this._afterWindow();
   }
 
+  // Edit the draft panel without replacing the photo tiles or the header.
+  _patchGalleryDraft() {
+    const root = this.shadowRoot;
+    const panel = root.querySelector(".gallery-edit");
+    const toggle = root.querySelector('[data-act="gallery-expand"]');
+    const add = root.querySelector('[data-act="gallery-add"]');
+    if (!panel || !toggle || !add) return false;
+    const open = this._galleryExpanded();
+    const active = root.activeElement;
+    const focused = panel.contains(active) ? active.dataset : null;
+    const top = panel.scrollTop;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "▴" : "▾";
+    add.disabled = !!this._applying;
+    panel.hidden = !open;
+    panel.innerHTML = open ? this._galleryDraftHtml(this._viewItems().length) : "";
+    panel.scrollTop = top;
+    if (focused) {
+      const same = [...panel.querySelectorAll("button[data-act]:not(:disabled)")].find(({ dataset }) =>
+        dataset.act === focused.act && dataset.i === focused.i && dataset.pid === focused.pid);
+      (same || toggle).focus({ preventScroll: true });
+    }
+    return true;
+  }
+
+  _renderDraftControls() {
+    if (this._viewKind() !== "tag" || !this._patchGalleryDraft()) this._render();
+  }
+
   // ---- view history (3.4.0) ----
   // Back and Forward like a browser's. Opening a view pushes the current one
   // onto `back` and drops `fwd`; arrows and swipes in a picture change its
@@ -3215,9 +3323,8 @@ class FrameCuratorCard extends HTMLElement {
     this._savedDialog = null;
     this._savedNotes();
     if (this._builder) this._loadSaved();
-    // The builder, and a picture's Include / Exclude and tag buttons, show
-    // the draft: load it from the rule if it is not loaded yet.
-    if (this._builder || kind === "picture") this._ensureSelection();
+    // Load the shared draft only in views that show its controls.
+    if (this._builder || kind === "picture" || this._galleryExpanded()) this._ensureSelection();
   }
 
   // The browser's back button acts as Back: while the window is open, one
@@ -3295,15 +3402,56 @@ class FrameCuratorCard extends HTMLElement {
     this._backOrClose();
   }
 
+  _groupControlsHtml({ descriptive = true, light = false } = {}) {
+    return `<div class="groups${light ? " light-groups" : ""}">
+      ${this._groups.map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}" aria-pressed="${i === this._group}">${descriptive ? this._esc(this._groupLabel(g, i)) : `Group ${i + 1}`}</button>`).join("")}
+      <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
+      ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
+    </div>`;
+  }
+
+  _rotationDraftHtml() {
+    const label = this._draftText() === this._appliedRule() ? "Current rotation:" : "Draft:";
+    const disabled = this._applying ? " disabled" : "";
+    return `<div class="rotation-draft">
+      ${this._ruleLine(label)}
+      <div class="row">
+        <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
+        <button class="pill primary" data-act="apply"${disabled}>${this._applying ? "Applying…" : "Apply to rotation"}</button>
+      </div>
+      <div role="status">
+        ${this._applyError ? `<div class="warn">${this._esc(this._applyError)}</div>` : this._applyOk ? `<div class="ok">${this._esc(this._applyOk)}</div>` : ""}
+      </div>
+    </div>`;
+  }
+
+  _galleryDraftHtml(count) {
+    const group = this._cur();
+    const name = this._view;
+    const tag = this._esc(name);
+    const inc = group.inc.has(name);
+    const exc = group.exc.has(name);
+    return `<strong>Match any group</strong>
+      <span class="muted">+ Require a tag · − Exclude a tag</span>
+      ${this._groupControlsHtml()}
+      <div class="row">
+        <strong>Group ${this._group + 1}</strong>
+        <span class="brow gallery-tag" role="group" aria-label="${tag}">
+          <span class="label">${tag}</span><span class="c">${count}</span>
+          <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${tag}" aria-label="Require ${tag}" aria-pressed="${inc}">+</button>
+          <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${tag}" aria-label="Exclude ${tag}" aria-pressed="${exc}">−</button>
+        </span>
+        <button class="pill" data-act="clear">Clear group</button>
+      </div>
+      ${this._rotationDraftHtml()}`;
+  }
+
   _builderHtml() {
     const tags = this._index
       ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag))
       : [];
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
     const cur = this._cur();
-    const groupChips = this._groups
-      .map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}">Group ${i + 1}</button>`)
-      .join("");
     const rows = tags
       .map((t) => {
         const inc = cur.inc.has(t.tag);
@@ -3320,11 +3468,7 @@ class FrameCuratorCard extends HTMLElement {
           ${this._settingsHtml()}
           ${this._ruleLine()}
           ${this._savedHtml()}
-          <div class="groups">
-            ${groupChips}
-            <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
-            ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
-          </div>
+          ${this._groupControlsHtml({ descriptive: false })}
           <div class="bgrid scroll">
             <div class="brow">
               <button class="b ${cur.fav ? "inc" : ""}" data-act="fav-inc" title="Only favorites in this group">+</button>
@@ -3349,9 +3493,6 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._lightbox) return "";
     const item = this._lightbox;
     const cur = this._cur();
-    const groupChips = this._groups
-      .map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}">${this._esc(this._groupLabel(g, i))}</button>`)
-      .join("");
     const picture = item.missing
       ? `<div class="missing gone">${this._esc(item.id)} is no longer in the library.</div>`
       : this._cropHtml(item, this._lbNavHtml());
@@ -3374,11 +3515,7 @@ class FrameCuratorCard extends HTMLElement {
           ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
           <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
         </div>
-        <div class="groups light-groups">
-          ${groupChips}
-          <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
-          ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
-        </div>
+        ${this._groupControlsHtml({ light: true })}
         <div class="tags">
           <span class="tchip ${cur.fav ? "inc" : ""} ${cur.favExc ? "exc" : ""}">favorites<button class="tb" data-act="fav-inc" title="Only favorites in this group">+</button><button class="tb" data-act="fav-exc" title="Exclude favorites from this group">−</button></span>
           ${item.tags.map((t) => {
@@ -4054,10 +4191,33 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "retry") { this._load(); return; }
       if (act === "more") { this._loadNextPage(); return; }
       if (act === "builder") { this._openBuilder(); return; }
+      if (act === "gallery-expand" || act === "gallery-add") {
+        if (this._viewKind() !== "tag") return;
+        this._ensureSelection();
+        if (act === "gallery-expand") {
+          this._nav.cur.galleryOpen = !this._galleryExpanded();
+        } else {
+          if (this._applying) return;
+          this._nav.cur.galleryOpen = true;
+          this._applyError = "";
+          this._applyOk = "";
+          this._addGalleryTag(this._view);
+        }
+        this._renderDraftControls();
+        return;
+      }
+      if (act === "discard-draft") {
+        if (this._applying) return;
+        this._loadDraft(this._appliedRule());
+        this._applyError = "";
+        this._applyOk = "";
+        this._renderDraftControls();
+        return;
+      }
       // 3.4.0: each button edits only its own term of the draft text.
       if (act === "b-inc" || act === "b-exc") {
         this._editTerm("tag", ruleTag(button.dataset.tag), act === "b-inc" ? "inc" : "exc");
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "fav-inc" || act === "fav-exc") {
@@ -4068,17 +4228,17 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "g-select") {
         this._ensureSelection();
         this._group = Number(button.dataset.i) || 0;
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "g-add") {
         this._addGroup();
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "g-del") {
         this._delGroup();
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "apply") { this._applyBuilder(); return; }
@@ -4096,7 +4256,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "saved-delete") { this._startDeleteListed(button.dataset.name); return; }
       if (act === "clear") {
         this._clearGroup();
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "fav" || act === "tv") {

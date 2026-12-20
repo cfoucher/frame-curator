@@ -33,13 +33,14 @@ const TAGS = [
   { tag: "rotation", count: 1 },
 ];
 
-function hassFor({ contentId, frames = [FRAME_A], items = ITEMS } = {}) {
+function hassFor({ contentId, frames = [FRAME_A], items = ITEMS, service } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const b = frameRegistry(FRAME_B, "parents_frame", "devB");
   const library = librarySyncRegistry();
   const frame = { playlist: ["c.jpg", "a.jpg", "b.jpg"], cursor: 1, favorites: [], on_tv: ["a.jpg", "b.jpg"], on_tv_ids: { "a.jpg": "MY_A", "b.jpg": "MY_B" } };
   return makeHass({
     frames,
+    service,
     display: { ...a.display, ...b.display, ...library.display },
     full: { ...a.full, ...b.full, ...library.full },
     states: {
@@ -234,6 +235,175 @@ test("gallery treats ordinary tag names like all, fav and rotation as tags", asy
     await flush();
     assert.deepEqual(gridIds(c), [id], tag);
   }
+});
+
+test("Add to rotation preserves the draft and opens the group controls", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  win.fire(gallery("collection-name"));
+  await flush();
+  const entry = c._nav.cur;
+  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-add"[^>]*>[^<]*Add to rotation/);
+
+  c._loadDraft("winter+snow, -#deadbeef");
+  button(c, "gallery-add");
+  assert.equal(c._draftText(), "winter+snow, -#deadbeef, collection-name");
+  assert.deepEqual(hass.calls.services, []);
+  assert.equal(c._nav.cur, entry);
+  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-expand"[^>]*aria-expanded="true"/);
+  assert.match(c.shadowRoot.innerHTML, /aria-label="Require collection-name"[^>]*aria-pressed="true"/);
+  assert.match(c.shadowRoot.innerHTML, /2 photos/);
+  assert.match(c.shadowRoot.innerHTML, /data-act="fav" data-id="a.jpg"/);
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="fav-(inc|exc)"/);
+
+  button(c, "g-select", { i: "0" });
+  button(c, "gallery-add");
+  assert.equal(c._group, 1, "repeated Add selects the equivalent group");
+  assert.equal(c._draftText(), "winter+snow, -#deadbeef, collection-name");
+});
+
+test("expanding a cold gallery loads the current draft and keeps the gallery in history", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  win.fire(gallery("collection-name"));
+  await flush();
+  assert.equal(c._builderLoaded, false, "opening alone does not load the draft");
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="discard-draft"/);
+
+  button(c, "gallery-expand");
+  assert.equal(c._draftText(), "winter");
+  assert.match(c.shadowRoot.innerHTML, /data-act="discard-draft"[^>]*>Discard all edits/);
+  button(c, "b-exc", { tag: "collection-name" });
+  assert.equal(c._draftText(), "winter-collection-name");
+  tile(c, "a.jpg");
+  button(c, "nav-back");
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-expand"[^>]*aria-expanded="true"/);
+  assert.equal(c._draftText(), "winter-collection-name");
+  button(c, "gallery-expand");
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="discard-draft"/);
+  assert.equal(c._draftText(), "winter-collection-name");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("only ordinary tag grids offer Add to rotation, including the literal tag all", async () => {
+  const hass = hassFor();
+  const { made: [c] } = await cards(hass, [{}]);
+  for (const act of ["all", "favs", "rotation"]) {
+    button(c, act);
+    assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="gallery-(add|expand)"/);
+  }
+  button(c, "tag", { tag: "all" });
+  button(c, "gallery-add");
+  assert.equal(c._draftText(), "winter, all");
+  assert.equal(c._previewCount(), 1);
+  assert.deepEqual(gridIds(c), ["a.jpg"]);
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("Discard all edits restores the applied rule, including edits from other views", async () => {
+  const hass = hassFor();
+  const { made: [c] } = await cards(hass, [{}]);
+  button(c, "builder");
+  c._loadDraft("snow, +#deadbeef");
+  button(c, "open-tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "winter");
+  assert.equal(c._group, 0);
+  button(c, "nav-back");
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(c._draftText(), "winter");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("Apply submits the draft with the saved link intact and stays in the gallery", async () => {
+  let applied = false;
+  const hass = hassFor({ service: () => {
+    applied = true;
+    return { response: { count: 2 } };
+  } });
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    const result = await callWS(message);
+    if (applied && message.type === "frame_curator/index") result.frame.rule = "winter, collection-name";
+    return result;
+  };
+  const { made: [c] } = await cards(hass, [{}]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "apply");
+  await flush();
+
+  assert.deepEqual(hass.calls.services, [{
+    domain: "frame_curator", service: "set_rule", data: { rule: "winter, collection-name", saved_link: "keep" },
+    target: { entity_id: FRAME_A.media_player }, returnResponse: true,
+  }]);
+  assert.equal(c._view, "collection-name");
+  assert.equal(c._draftText(), "winter, collection-name");
+  assert.match(c.shadowRoot.innerHTML, /Applied: 2 artworks in the rotation/);
+});
+
+test("gallery Apply shows native validation and service errors in the open panel", async () => {
+  const hass = hassFor({ service: () => ({ response: { error: "Could not set the rotation" } }) });
+  const { made: [c] } = await cards(hass, [{}]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-expand");
+  button(c, "clear");
+  button(c, "b-exc", { tag: "collection-name" });
+  button(c, "apply");
+  assert.deepEqual(hass.calls.services, []);
+  assert.match(c.shadowRoot.innerHTML, /Group 1 needs at least one \+ tag or favorites/);
+
+  button(c, "b-inc", { tag: "collection-name" });
+  button(c, "apply");
+  await flush();
+  assert.equal(c._draftText(), "collection-name");
+  assert.match(c.shadowRoot.innerHTML, /Could not set the rotation/);
+});
+
+test("a frame reset starts a cold draft and a collapsed gallery for the new frame", async () => {
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    const result = await callWS(message);
+    if (message.type === "frame_curator/index" && message.entry_id === "entryB") result.frame.rule = "rotation";
+    return result;
+  };
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  assert.equal(c._draftText(), "winter, collection-name");
+
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  await flush();
+  button(c, "tag", { tag: "collection-name" });
+  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-expand"[^>]*aria-expanded="false"/);
+  button(c, "gallery-add");
+  assert.equal(c._draftText(), "rotation, collection-name");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("a pending gallery Apply cannot leak feedback across a frame reset", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B], service: () => promise });
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "apply");
+  button(c, "apply");
+  assert.equal(hass.calls.services.length, 1);
+
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  await flush();
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  resolve({ response: { error: "Old frame error" } });
+  await flush();
+
+  assert.equal(c._index.frame.entry_id, FRAME_B.entry_id);
+  assert.equal(c._draftText(), "winter, collection-name");
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /Applying selection|Applying…|Old frame error/);
 });
 
 test("malformed gallery actions never fall back to a picture or another view", async () => {
