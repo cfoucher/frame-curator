@@ -362,8 +362,8 @@ async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch,
     assert actual.read_bytes() == original
 
 
-@pytest.mark.parametrize("stable_reads", [0, 1], ids=["during-scan", "during-cleanup"])
-async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monkeypatch, stable_reads):
+@pytest.mark.parametrize("unstable_during_scan", [True, False], ids=["during-scan", "during-cleanup"])
+async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monkeypatch, unstable_during_scan):
     curator, api, _inbox, library = await prepare(hass, tmp_path)
     actual, registered = library / "art.png", library / "Art.png"
     original = _image(actual)
@@ -374,15 +374,18 @@ async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monke
     sidecar.write_bytes(tag_bytes)
     mock_case_insensitive_lookup(monkeypatch, registered, actual)
 
-    lstat = Path.lstat
+    lstat, lexists = Path.lstat, os.path.lexists
+    version_unstable = unstable_during_scan
+
+    def mark_leftover(path):
+        nonlocal version_unstable
+        if path == sidecar:
+            version_unstable = True
+        return lexists(path)
 
     def changing_alias_version(path):
-        nonlocal stable_reads
         version = lstat(path)
-        if path != registered:
-            return version
-        if stable_reads:
-            stable_reads -= 1
+        if path != registered or not version_unstable:
             return version
         return os.stat_result(tuple(version), {
             "st_mtime_ns": version.st_mtime_ns,
@@ -393,6 +396,7 @@ async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monke
     curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
     with monkeypatch.context() as unstable:
         unstable.setattr(Path, "lstat", changing_alias_version)
+        unstable.setattr(os.path, "lexists", mark_leftover)
         result = await curator.async_sync_library()
 
     analyzer.assert_not_awaited()
@@ -406,6 +410,153 @@ async def test_sync_retries_unstable_registered_case_alias(hass, tmp_path, monke
     assert not sidecar.exists()
     assert _row(api) == before
     assert actual.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("stage", "changed_path"),
+    [
+        ("lookup", "candidate"), ("lookup", "registered"),
+        ("handoff", "candidate"), ("handoff", "registered"),
+        ("after-ai", "registered"),
+    ],
+)
+async def test_sync_defers_case_variant_that_changes_before_import(hass, tmp_path, monkeypatch, stage, changed_path):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    actual, registered = library / "art.png", library / "Art.png"
+    original = _image(actual)
+    if registered.exists():
+        pytest.skip("requires case-sensitive filesystem to simulate case-folding lookup")
+    if stage == "handoff" or changed_path == "registered":
+        _image(registered, "green")
+    replacement = tmp_path / "replacement.png"
+    new_bytes = _image(replacement, "blue")
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    before = _row(api)
+    sidecar = _sidecar(actual)
+    tag_bytes = b'{"tags":["winter"]}'
+    sidecar.write_bytes(tag_bytes)
+    mock_case_insensitive_lookup(monkeypatch, registered, actual)
+
+    changed = False
+
+    def change_file():
+        nonlocal changed
+        if changed_path == "candidate":
+            replacement.replace(actual)
+        else:
+            registered.unlink()
+        changed = True
+
+    lstat = Path.lstat
+
+    def change_during_lookup(path):
+        if path != registered or changed:
+            return lstat(path)
+        if changed_path == "candidate":
+            change_file()
+            return lstat(path)
+        before_change = lstat(path)
+        change_file()
+        return before_change
+
+    async def analyze(*_args, **_kwargs):
+        if stage == "after-ai":
+            change_file()
+        return AI_RESULT
+
+    analyze_image = AsyncMock(side_effect=analyze)
+
+    class Analyzer:
+        @property
+        def max_image_bytes(self):
+            if stage == "handoff" and not changed:
+                change_file()
+            return curator_module.MAX_AI_IMAGE_BYTES
+
+    analyzer = Analyzer()
+    analyzer.analyze_image = analyze_image
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+    with monkeypatch.context() as unstable:
+        if stage == "lookup":
+            unstable.setattr(Path, "lstat", change_during_lookup)
+        result = await curator.async_sync_library()
+
+    assert changed
+    ai_calls = int(stage == "after-ai")
+    assert (analyze_image.await_count, result["added"], sidecar.exists()) == (ai_calls, 0, True)
+    assert sidecar.read_bytes() == tag_bytes
+    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert _row(api) == before
+    assert actual.read_bytes() == (new_bytes if changed_path == "candidate" else original)
+
+    # A stable retry either imports the independent candidate or cleans the alias.
+    expected_imports = int(stage == "handoff" and changed_path == "candidate")
+    assert (await curator.async_sync_library())["added"] == expected_imports
+    assert analyze_image.await_count == ai_calls + expected_imports
+    assert not sidecar.exists()
+
+
+@pytest.mark.parametrize("stage", ["before-read", "before-delete"])
+async def test_sync_keeps_registered_alias_sidecar_after_replacement(hass, tmp_path, monkeypatch, stage):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    actual, registered = library / "art.png", library / "Art.png"
+    original = _image(actual)
+    replacement = tmp_path / "replacement.png"
+    new_bytes = _image(replacement, "blue")
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    sidecar = _sidecar(actual)
+    tag_bytes = b'{"tags":["winter"]}'
+    sidecar.write_bytes(tag_bytes)
+    mock_case_insensitive_lookup(monkeypatch, registered, actual)
+    lexists = os.path.lexists
+    get_tags = api.async_get_local_art_specified_tags
+
+    def replace_after_scan(path):
+        present = lexists(path)
+        if path == sidecar:
+            replacement.replace(actual)
+        return present
+
+    async def replace_before_delete(path):
+        tags = await get_tags(path)
+        replacement.replace(registered)
+        return tags
+
+    if stage == "before-read":
+        monkeypatch.setattr(os.path, "lexists", replace_after_scan)
+    else:
+        monkeypatch.setattr(api, "async_get_local_art_specified_tags", replace_before_delete)
+
+    assert (await curator.async_sync_library())["added"] == 0
+    assert not replacement.exists()
+    assert sidecar.read_bytes() == tag_bytes
+    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert (actual if stage == "before-read" else registered).read_bytes() == new_bytes
+
+
+async def test_sync_requires_both_spellings_to_be_visible_to_import_a_case_variant(hass, tmp_path, monkeypatch):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    registered, incoming = library / "Art.png", library / "art.png"
+    original = _image(registered)
+    if incoming.exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    incoming.hardlink_to(registered)
+    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    sidecar = _sidecar(incoming)
+    sidecar.write_bytes(TAG_BYTES)
+    has_exact_entry_name = curator_module.has_exact_entry_name
+
+    def candidate_no_longer_listed(path):
+        return path != incoming and has_exact_entry_name(path)
+
+    monkeypatch.setattr(curator_module, "has_exact_entry_name", candidate_no_longer_listed)
+    analyzer = AsyncMock(return_value=AI_RESULT)
+    curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
+
+    result = await curator.async_sync_library()
+    assert (analyzer.await_count, result["added"], sidecar.exists()) == (0, 0, True)
+    assert sidecar.read_bytes() == TAG_BYTES
+    assert await api.async_get_local_art_paths() == [str(registered)]
 
 
 @pytest.mark.parametrize("hard_link", [False, True], ids=["separate-files", "hard-links"])

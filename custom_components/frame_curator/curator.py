@@ -147,19 +147,30 @@ def library_image_files(directory: Path) -> list[Path]:
     )
 
 
-def _is_registered_image_alias(image: Path, registered: Path, version: os.stat_result) -> bool:
-    """Check entry identity and raise if the same entry has an unstable version."""
-    registered_version = registered.lstat()
-    if not os.path.samestat(version, registered_version):
-        return False
-    if image.parent != registered.parent and not image.parent.samefile(registered.parent):
-        return False
-    # If the names differ, a visible registered spelling is a separate hard link.
-    if image.name != registered.name and has_exact_entry_name(registered):
-        return False
-    if not same_file_version(version, registered_version):
+def _is_registered_image_alias(
+    image: Path, registered: Path, version: os.stat_result, registered_version: os.stat_result | None = None,
+) -> bool:
+    """Compare entries and reject an unstable lookup even if the inodes differ."""
+    if registered_version is None:
+        try:
+            registered_version = registered.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+    is_alias = os.path.samestat(version, registered_version) and (
+        image.parent == registered.parent or image.parent.samefile(registered.parent)
+    )
+    if is_alias and image.name != registered.name:
+        if not has_exact_entry_name(image):
+            raise _ImportFileChangedError(f"The scanned spelling is no longer visible: {image.name}")
+        # Two visible spellings of the same inode are separate hard links.
+        is_alias = not has_exact_entry_name(registered)
+    if not same_file_version(registered_version, registered.lstat()):
+        raise _ImportFileChangedError(f"File changed: {registered.name}")
+    if not same_file_version(version, image.lstat()):
+        raise _ImportFileChangedError(f"File changed: {image.name}")
+    if is_alias and not same_file_version(version, registered_version):
         raise _ImportFileChangedError("The registered alias has a different file version")
-    return True
+    return is_alias
 
 
 def _curator_lock(hass) -> asyncio.Lock:
@@ -210,6 +221,27 @@ def _read_import_pair(
     image = _read_and_validate_ai_image(hass, path, *limits)
     tag_file = _load_import_tags(hass, path, operation)
     _check_import_pair(hass, path, image.version, tag_file)
+    return image, tag_file
+
+
+def _check_sync_import_pair(
+    hass, path: Path, version: os.stat_result, tag_file: TagFile | None, case_variants: tuple[Path, ...],
+) -> None:
+    """Confirm that the pair is current and has no registered alias."""
+    if any(_is_registered_image_alias(path, registered, version) for registered in case_variants):
+        raise _ImportFileChangedError("Image now aliases a registered directory entry")
+    _check_import_pair(hass, path, version, tag_file)
+
+
+def _read_sync_import_pair(
+    hass, path: Path, scanned_version: os.stat_result, case_variants: tuple[Path, ...], *limits: int,
+) -> tuple[ValidatedAIImage, TagFile | None]:
+    """Match the opened image to the one selected by the scan."""
+    image, tag_file = _read_import_pair(hass, path, "Sync Library", *limits)
+    if not same_file_version(scanned_version, image.version):
+        raise _ImportFileChangedError(f"File changed since the scan: {path.name}")
+    if case_variants:
+        _check_sync_import_pair(hass, path, image.version, tag_file, case_variants)
     return image, tag_file
 
 
@@ -763,22 +795,29 @@ class ContentCurator:
         """Blocking: return why the library directory cannot be trusted, or None."""
         return library_unreadable_reason(self.hass, self._library_dir)
 
-    async def _async_clean_registered_tag_file(self, image: Path, db_path: str) -> None:
+    async def _async_clean_registered_tag_file(self, image: Path, db_path: str, version: os.stat_result) -> None:
         """Finish an interrupted cleanup only when the row already has the tags."""
-        def read_leftover():
+        def require_registered_image():
             registered = ensure_allowed_local_path(self.hass, db_path)
-            version = image.lstat()
+            _require_current_file(self.hass, image, version)
             if registered != image and not _is_registered_image_alias(image, registered, version):
                 raise _ImportFileChangedError("The registered path no longer aliases this directory entry")
-            return version, _load_import_tags(self.hass, image, "Sync Library")
+
+        def read_leftover():
+            require_registered_image()
+            return _load_import_tags(self.hass, image, "Sync Library")
+
+        def consume_leftover(tag_file):
+            require_registered_image()
+            _consume_tag_file(self.hass, image, version, tag_file, "Sync Library")
 
         try:
-            version, tag_file = await self.hass.async_add_executor_job(read_leftover)
+            tag_file = await self.hass.async_add_executor_job(read_leftover)
             if tag_file is None:
                 return
             specified = await self.api.async_get_local_art_specified_tags(db_path)
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
-                await self.hass.async_add_executor_job(_consume_tag_file, self.hass, image, version, tag_file, "Sync Library")
+                await self.hass.async_add_executor_job(consume_leftover, tag_file)
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
         except (OSError, UnsafeLocalPathError) as err:
@@ -901,28 +940,36 @@ class ContentCurator:
                 case_variants.setdefault(str(path).casefold(), []).append(path)
             missing = []
             leftovers = {}
+            observed_registered = {}
             for entry in library_image_files(library_dir):
                 try:
                     candidate = ensure_allowed_local_path(self.hass, entry)
+                    version = candidate.lstat()
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Sync Library: Skipping out-of-root image")
                     continue
-                if not candidate.is_file():
+                except OSError as err:
+                    _LOGGER.warning("Sync Library: Could not inspect '%s': %s", entry.name, err)
+                    continue
+                if not stat.S_ISREG(version.st_mode):
                     continue
                 db_path = tracked_paths.get(candidate)
+                variants = tuple(case_variants.get(str(candidate).casefold(), ()))
                 if db_path is None:
                     try:
-                        for path in case_variants.get(str(candidate).casefold(), ()):
-                            if path.is_file() and _is_registered_image_alias(candidate, path, candidate.lstat()):
+                        for path in variants:
+                            if _is_registered_image_alias(candidate, path, version, observed_registered.get(path)):
                                 db_path = tracked_paths[path]
                                 break
                     except OSError as err:
                         _LOGGER.warning("Sync Library: Could not compare '%s' with registered paths: %s", candidate.name, err)
                         continue
+                else:
+                    observed_registered[candidate] = version
                 if db_path is None:
-                    missing.append(candidate)
+                    missing.append((candidate, version, variants))
                 elif os.path.lexists(tag_file_path(candidate)):
-                    leftovers[candidate] = db_path
+                    leftovers[candidate] = (db_path, version)
             return missing, leftovers
 
         try:
@@ -930,8 +977,8 @@ class ContentCurator:
         except UnsafeLocalPathError as err:
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
-        for image_path, db_path in leftovers.items():
-            await self._async_clean_registered_tag_file(image_path, db_path)
+        for image_path, (db_path, version) in leftovers.items():
+            await self._async_clean_registered_tag_file(image_path, db_path, version)
         added_count = 0
         skipped_count = 0
         batch_error = None
@@ -947,10 +994,10 @@ class ContentCurator:
             _LOGGER.info("Sync Library: Found %d untracked images. Processing images...", len(missing_files))
             limits = _analyzer_limits(analyzer)
 
-            for path in missing_files:
+            for path, version, variants in missing_files:
                 try:
                     image, tag_file = await self.hass.async_add_executor_job(
-                        _read_import_pair, self.hass, path, "Sync Library", *limits
+                        _read_sync_import_pair, self.hass, path, version, variants, *limits
                     )
 
                     result = await analyzer.analyze_image(
@@ -983,7 +1030,7 @@ class ContentCurator:
                     tags = ",".join(result.get("tags", []))
                     description = result.get("description", "")
 
-                    await self.hass.async_add_executor_job(_check_import_pair, self.hass, path, image.version, tag_file)
+                    await self.hass.async_add_executor_job(_check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
                     await self.api.async_add_local_art(
                         file_path=str(path),
                         tags=tags,
