@@ -313,6 +313,13 @@ remain valid. Publish complete images under unrelated names without
 overwrites. Before rollout, validate the effective identities, mount layout,
 publication and restoration operations, and crash recovery on the target.
 
+With coordination enabled, **Process Inbox** syncs the destination image,
+its tag file if present, and the Library directory before it claims the
+source image. A sync error before the claim leaves the original Inbox pair
+in place and retains the hold. The file sync and the database commit do not
+form one transaction. Test power-loss recovery across the actual Inbox,
+Library, database, and gate mounts before rollout.
+
 ### Tag local imports later
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.

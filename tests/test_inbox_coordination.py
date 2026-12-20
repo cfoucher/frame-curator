@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import os
 import signal
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
@@ -19,6 +21,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.frame_curator import async_setup, curator, inbox_coordination, library_runtime
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.frame_runtime import FrameRuntime
 from tests.test_local_import import prepare
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux flock coordination")
@@ -36,13 +39,17 @@ def write_state(gate, data):
     state.chmod(0o600)
 
 
-@pytest.fixture
-def gate(tmp_path):
+def provision_gate(tmp_path):
     directory = tmp_path / "coordination"
     directory.mkdir(mode=0o700)
     (directory / "gate.lock").touch(mode=0o600)
     write_state(directory, READY)
     return directory
+
+
+@pytest.fixture
+def gate(tmp_path):
+    return provision_gate(tmp_path)
 
 
 async def setup_actions(hass, tmp_path, gate, monkeypatch, *, enabled=True, path=None):
@@ -283,6 +290,109 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
         await call(hass, "sync_library")
 
 
+@pytest.mark.parametrize("rollback_fails", [False, True], ids=["rolled-back", "uncertain"])
+async def test_inbox_collision_requires_verified_rollback(hass, tmp_path, gate, monkeypatch, rollback_fails):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, manual = inbox / "art.png", library / "art.png"
+    source_bytes = image(source)
+    manual_bytes = image(manual, "blue")
+    tags(source).write_text('{"tags":["inbox-tags"]}')
+    lexists = os.path.lexists
+    remove = curator._remove_import_file
+
+    def transient_lookup(path):
+        # Simulate the fast lookup missing an existing manual image. The
+        # exclusive create still detects the file.
+        return False if path == manual else lexists(path)
+
+    def remove_output(hass, path, *args, **kwargs):
+        if rollback_fails and path == tags(manual):
+            raise OSError(errno.EIO, "fixture rollback failed")
+        return remove(hass, path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "lexists", transient_lookup)
+    monkeypatch.setattr(curator, "_remove_import_file", remove_output)
+    renamed = library / "art_1.png"
+    if rollback_fails:
+        with pytest.raises(HomeAssistantError, match="Reconcile") as caught:
+            await call(hass, "process_inbox")
+        assert caught.value.result == {"count": 0, "skipped": 1}
+        assert source.read_bytes() == source_bytes
+        assert tags(source).is_file()
+        assert not renamed.exists()
+        assert rows(api) == {}
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert renamed.read_bytes() == source_bytes
+        assert rows(api) == {str(renamed): ("inbox-tags", "")}
+        assert not tags(manual).exists()
+        assert (gate / "gate.state").read_bytes() == READY
+    assert manual.read_bytes() == manual_bytes
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_long_manual_name_without_possible_sidecar_releases_ready(hass, tmp_path, gate, monkeypatch, action):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox if action == "process_inbox" else library
+    limit = os.pathconf(source, "PC_NAME_MAX")
+    path = source / ("x" * (limit - 4) + ".png")
+    original = image(path)
+    await call(hass, action)
+    dest = library / path.name
+    assert dest.read_bytes() == original
+    assert rows(api) == {str(dest): ("", "")}
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("fault", [None, "image", "sidecar", "directory"])
+async def test_inbox_syncs_destination_before_claiming_source(hass, tmp_path, gate, monkeypatch, fault):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["fixture"]}'
+    tags(source).write_bytes(original_tags)
+    checkpoints = {str(dest): "image", str(tags(dest)): "sidecar", str(library): "directory"}
+    synced = []
+    sync = os.fsync
+    claim = curator._claim_import_file
+
+    def observe_sync(fd):
+        stage = checkpoints.get(os.readlink(f"/proc/self/fd/{fd}"))
+        if stage is not None and stage not in synced:
+            assert source.read_bytes() == original
+            assert tags(source).read_bytes() == original_tags
+            synced.append(stage)
+            if stage == fault:
+                raise OSError(errno.EIO, f"fixture failed {stage} sync")
+        sync(fd)
+
+    def observe_claim(hass, path, *args):
+        if path == source:
+            assert set(synced) == {"image", "sidecar", "directory"}
+            assert synced[-1] == "directory"
+        return claim(hass, path, *args)
+
+    monkeypatch.setattr(os, "fsync", observe_sync)
+    monkeypatch.setattr(curator, "_claim_import_file", observe_claim)
+    if fault:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert fault in synced
+        assert source.read_bytes() == original
+        assert tags(source).read_bytes() == original_tags
+        assert not dest.exists()
+        assert not tags(dest).exists()
+        assert rows(api) == {}
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert not source.exists()
+        assert dest.read_bytes() == original
+        assert rows(api) == {str(dest): ("fixture", "")}
+        assert (gate / "gate.state").read_bytes() == READY
+
+
 @pytest.mark.parametrize("action", ACTIONS)
 async def test_cancelled_action_retains_lock_until_file_worker_settles(hass, tmp_path, gate, monkeypatch, action):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
@@ -385,7 +495,10 @@ async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, g
 
 
 async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass, tmp_path, gate, monkeypatch):
-    _, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    frame, = (entry for entry in hass.config_entries.async_entries(DOMAIN) if entry is not primary)
+    runtime = FrameRuntime(hass, frame, api, primary.runtime_data, str(tmp_path / "tv.db"))
+    await runtime.async_load()
     path = library / "art.png"
     image(path)
     loop = asyncio.get_running_loop()
@@ -408,12 +521,15 @@ async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass
     try:
         await asyncio.wait_for(active.wait(), 5)
         [worker] = [task for task in asyncio.all_tasks() if task.get_name() == "Frame Curator coordinated work"]
+        [writer] = [task for task in asyncio.all_tasks() if task.get_name() == f"frame write {frame.entry_id}"]
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
         for _ in range(2):
             worker.cancel()
+            writer.cancel()
             async with external_lock(gate, probe=True) as (_, outcome):
                 assert outcome == b"busy"
             assert not request.done()
+            assert not writer.done()
         with pytest.raises(HomeAssistantError, match="No work ran"):
             await call(hass, "process_inbox")
     finally:
@@ -425,11 +541,17 @@ async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass
     assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
 
 
-async def test_unfenced_ready_failure_refuses_work_even_after_entry_reload(hass, tmp_path, gate, monkeypatch):
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_unfenced_ready_failure_refuses_work_even_after_entry_reload(hass, tmp_path, gate, monkeypatch, cancelled):
     primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     image(inbox / "art.png")
     write = inbox_coordination._write_state
     had_ready_failure = False
+    loop = asyncio.get_running_loop()
+    active = asyncio.Event()
+    release = threading.Event()
+    notify = MagicMock()
+    monkeypatch.setattr(persistent_notification, "async_create", notify)
 
     def fail_ready(directory, state):
         nonlocal had_ready_failure
@@ -437,14 +559,34 @@ async def test_unfenced_ready_failure_refuses_work_even_after_entry_reload(hass,
             raise OSError(errno.EIO, "synthetic hold write failure")
         write(directory, state)
         if state == "ready":
+            loop.call_soon_threadsafe(active.set)
+            if cancelled:
+                assert release.wait(10), "test did not release finalization"
             had_ready_failure = True
             raise OSError(errno.EIO, "synthetic ready sync failure")
 
     with monkeypatch.context() as faults:
         faults.setattr(inbox_coordination, "_write_state", fail_ready)
         faults.setattr(inbox_coordination, "_fence", lambda _: False)
-        with pytest.raises(HomeAssistantError, match="Stop all participants"):
-            await call(hass, "process_inbox")
+        if cancelled:
+            request = asyncio.create_task(call(hass, "process_inbox"))
+            try:
+                await asyncio.wait_for(active.wait(), 5)
+                for _ in range(2):
+                    request.cancel()
+                    async with external_lock(gate, probe=True) as (_, outcome):
+                        assert outcome == b"busy"
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        else:
+            with pytest.raises(HomeAssistantError, match="Stop all participants"):
+                await call(hass, "process_inbox")
+
+    notify.assert_called_once()
+    assert "Stop all participants" in notify.call_args.args[1]
+    assert "count: 1" in notify.call_args.args[1]
 
     assert (gate / "gate.state").read_bytes() == READY
     assert await library_runtime.async_unload_library(hass, primary)

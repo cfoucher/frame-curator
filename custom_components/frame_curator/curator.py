@@ -367,20 +367,38 @@ def _write_exclusive(
                     created[path] = closed
 
 
-def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory: Path) -> None:
+def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory: Path) -> bool:
     """Remove only our own outputs, image first so a surviving image keeps its tags."""
+    complete = True
     for path, version in reversed(created.items()):
         try:
             _remove_import_file(hass, path, version, directory=directory)
         except FileNotFoundError:
-            continue
+            # A lookup can fail after the rename. Absence at the public name
+            # alone does not prove the claimed file was removed.
+            complete = False
         except _ImportFileChangedError as err:
             # A replacement image is not ours. Do not leave our sidecar next
             # to it, but still check that the sidecar itself is ours.
             _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
+            complete = False
         except (OSError, UnsafeLocalPathError) as err:
             _LOGGER.warning("Process Inbox: Could not roll back '%s': %s", path.name, err)
-            break
+            return False
+    return complete
+
+
+def _name_fits(path: Path, limit: int) -> bool:
+    return limit < 0 or len(os.fsencode(path.name)) <= limit
+
+
+def _sync_import_file(hass, path: Path, version: os.stat_result) -> None:
+    """Sync the exact version the import owns."""
+    _require_current_file(hass, path, version)
+    with open_regular_local_file(path) as handle:
+        if not same_file_version(version, os.fstat(handle.fileno())):
+            raise _ImportFileChangedError(f"File changed before sync: {path.name}")
+        os.fsync(handle.fileno())
 
 
 def _copy_import_pair(
@@ -405,20 +423,22 @@ def _copy_import_pair(
         number += 1
         # lexists includes dangling symlinks. Exclusive creates close the gap
         # between this fast collision check and claiming the two names.
-        if dest.name.casefold() in reserved_names or os.path.lexists(dest) or os.path.lexists(dest_tag):
+        sidecar_fits = _name_fits(dest_tag, name_limit)
+        if dest.name.casefold() in reserved_names or os.path.lexists(dest) or (sidecar_fits and os.path.lexists(dest_tag)):
             continue
         if ensure_allowed_local_path(hass, library) != library:
             raise OSError("Library directory changed")
         created: dict[Path, os.stat_result] = {}
         try:
             # A name too long for this filesystem cannot have a collision.
-            if name_limit < 0 or len(os.fsencode(dest_tag.name)) <= name_limit:
+            if sidecar_fits:
                 _write_exclusive(
                     dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
                 )
             _write_exclusive(dest, image.original, image.version, created)
-        except FileExistsError:
-            _rollback_import_files(hass, created, library_claims)
+        except FileExistsError as err:
+            if not _rollback_import_files(hass, created, library_claims):
+                raise OSError(f"Could not confirm rollback of the outputs for {dest.name}") from err
             continue
         except OSError:
             _rollback_import_files(hass, created, library_claims)
@@ -447,7 +467,8 @@ class _PendingInboxImport:
 
 
 def _move_import_pair(
-    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None, reserved_names: set[str]
+    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None, reserved_names: set[str],
+    coordinated: bool,
 ) -> _PendingInboxImport:
     """Prepare both recovery directories before writing either destination."""
     _check_import_pair(hass, source, image.version, tag_file)
@@ -471,6 +492,17 @@ def _move_import_pair(
             if tag_file is None and dest_tag in created:
                 _remove_import_file(hass, dest_tag, created[dest_tag], directory=library_claims)
                 del created[dest_tag]
+            if coordinated:
+                # Keep the public source pair until the destination bytes
+                # and names have reached their storage sync boundary.
+                for path, version in created.items():
+                    _sync_import_file(hass, path, version)
+                fd = os.open(library, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                _check_import_pair(hass, dest, pending.version, pending.dest_tag)
             _check_import_pair(hass, source, image.version, tag_file)
             _claim_import_file(hass, source, image.version, source_claims / source.name)
         except (OSError, UnsafeLocalPathError):
@@ -478,7 +510,8 @@ def _move_import_pair(
             raise
         return pending
     except (OSError, UnsafeLocalPathError):
-        _discard_private_file(private_tag)
+        if tag_file is not None:
+            _discard_private_file(private_tag)
         _discard_empty_claim_directory(source_claims)
         if library_claims is not None:
             _discard_empty_claim_directory(library_claims)
@@ -513,9 +546,9 @@ def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
             _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
         else:
             restored = _restore_claim(private_image, source)
-        if restored:
+        if restored and pending.source_tag is not None:
             _discard_private_file(tag_file_path(private_image))
-        else:
+        if not restored:
             # The private copy already has the validated tags. Do not let the
             # public copy pair with an unrelated image of the same name.
             _remove_inbox_source_tag(hass, pending)
@@ -532,7 +565,8 @@ def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -
     try:
         _check_import_pair(hass, pending.dest, pending.version, pending.dest_tag)
         _discard_private_file(private_image)
-        _discard_private_file(tag_file_path(private_image))
+        if pending.source_tag is not None:
+            _discard_private_file(tag_file_path(private_image))
         if registered:
             _consume_tag_file(
                 hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox", directory=pending.library_claims
@@ -567,6 +601,7 @@ class _CommitEvidence:
     """The exact file and specified tags that this operation registered."""
 
     image: Path
+    db_key: str
     version: os.stat_result
     specified: frozenset[str]
 
@@ -584,7 +619,7 @@ class _CoordinationEvidence:
 
     def record_commit(self, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
         self.committed.append(_CommitEvidence(
-            image, version, frozenset(known_tags(tag_file.tags)) if tag_file else frozenset(),
+            image, str(image), version, frozenset(known_tags(tag_file.tags)) if tag_file else frozenset(),
         ))
         self.absent.add(tag_file_path(image))
         if self.expected_paths is not None:
@@ -615,12 +650,11 @@ class _CoordinationEvidence:
 
     def check_files(self, hass, configured_roots) -> None:
         for entry in self.committed:
-            _require_current_file(hass, entry.image, entry.version)
-            with open_regular_local_file(entry.image) as handle:
-                if not same_file_version(entry.version, os.fstat(handle.fileno())):
-                    raise OSError("A committed image changed")
-                os.fsync(handle.fileno())
+            _sync_import_file(hass, entry.image, entry.version)
+        name_limits = {folder: os.pathconf(folder, "PC_NAME_MAX") for folder in {path.parent for path in self.absent}}
         for path in self.absent:
+            if not _name_fits(path, name_limits[path.parent]):
+                continue
             try:
                 path.lstat()
             except FileNotFoundError:
@@ -695,9 +729,9 @@ class ContentCurator:
 
     async def async_process_inbox(self):
         """Serialize and process all images in the inbox."""
-        return await self._async_with_inbox_coordination(self._async_process_inbox_locked)
+        return await self._async_with_inbox_coordination("Process Inbox", self._async_process_inbox_locked)
 
-    async def _async_with_inbox_coordination(self, work, *args):
+    async def _async_with_inbox_coordination(self, action, work, *args):
         require_local_fence(self.hass)
         lock = _curator_lock(self.hass)
         if lock.locked():
@@ -706,14 +740,14 @@ class ContentCurator:
                 raise CoordinationBlocked("busy")
         async with lock:
             # A request queued before opt-in still sees the current gate.
-            return await self._async_run_inbox_work(work, *args)
+            return await self._async_run_inbox_work(action, work, *args)
 
     def _coordination_settings(self):
         primary = getattr(library_runtime(self.hass), "primary", None)
         gate = getattr(primary, "inbox_coordination", None)
         return primary, gate, self._options()
 
-    async def _async_run_inbox_work(self, work, *args):
+    async def _async_run_inbox_work(self, action, work, *args):
         require_local_fence(self.hass)
         primary, gate, options = self._coordination_settings()
         if CONF_INBOX_COORDINATION_DIR not in options and gate is None:
@@ -741,7 +775,7 @@ class ContentCurator:
                 if actual != dict.fromkeys(evidence.expected_paths, 1):
                     return False
             for entry in evidence.committed:
-                specified = await self.api.async_get_local_art_specified_tags(str(entry.image))
+                specified = await self.api.async_get_local_art_specified_tags(entry.db_key)
                 if specified is None or known_tags([specified]) != entry.specified:
                     return False
             await async_executor_job(self.hass, evidence.check_files, self.hass, roots)
@@ -749,7 +783,7 @@ class ContentCurator:
 
         self._evidence = evidence
         try:
-            return await gate.async_run(roots, guarded_work, verify)
+            return await gate.async_run(roots, guarded_work, verify, action)
         finally:
             self._evidence = None
 
@@ -881,7 +915,8 @@ class ContentCurator:
         try:
             tags = ",".join(result.get("tags", []))
             pending = await async_executor_job(
-                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
+                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names,
+                self._evidence is not None,
             )
         except Exception as err:
             self._mark_unconfirmed()
@@ -948,7 +983,7 @@ class ContentCurator:
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
-        return await self._async_with_inbox_coordination(self._async_sync_library_locked, confirm_bulk_delete)
+        return await self._async_with_inbox_coordination("Sync Library", self._async_sync_library_locked, confirm_bulk_delete)
 
     def _library_readable(self) -> str | None:
         """Blocking: return why the library directory cannot be trusted, or None."""
@@ -978,7 +1013,7 @@ class ContentCurator:
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
                 await async_executor_job(self.hass, consume_leftover, tag_file)
                 if self._evidence is not None:
-                    self._evidence.committed.append(_CommitEvidence(image, version, frozenset(known_tags([specified]))))
+                    self._evidence.committed.append(_CommitEvidence(image, db_path, version, frozenset(known_tags([specified]))))
                     self._evidence.absent.add(tag_file_path(image))
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)

@@ -4,6 +4,7 @@ import asyncio
 import errno
 import os
 import sqlite3
+import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from PIL import Image
 from custom_components.frame_curator import curator as curator_module
 from custom_components.frame_curator import tag_files
 
+from .test_inbox_coordination import READY, call, provision_gate, setup_actions
 from .test_local_import import prepare
 from .test_tag_files import mock_case_insensitive_lookup
 
@@ -333,12 +335,20 @@ async def test_sync_only_cleans_registered_leftovers_already_in_specified_tags(h
 @pytest.mark.parametrize(
     "tag_bytes", [None, b'{"tags":["winter"]}', TAG_BYTES], ids=["no-sidecar", "matching-sidecar", "unmatched-sidecar"],
 )
-async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch, alias_in_parent, tag_bytes):
-    curator, api, _inbox, library = await prepare(hass, tmp_path)
+@pytest.mark.parametrize("coordinated", [
+    False, pytest.param(True, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux flock coordination")),
+], ids=["uncoordinated", "coordinated"])
+async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch, alias_in_parent, tag_bytes, coordinated):
+    if coordinated:
+        gate = provision_gate(tmp_path)
+        _, api, _inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    else:
+        curator, api, _inbox, library = await prepare(hass, tmp_path)
     actual = library / "art.png"
     registered = tmp_path / "Library" / actual.name if alias_in_parent else library / "Art.png"
+    db_key = f"{registered.parent}/./{registered.name}" if coordinated else str(registered)
     original = _image(actual)
-    await api.async_add_local_art(str(registered), "nature", "Trees", 4, 3, len(original), specified_tags="winter")
+    await api.async_add_local_art(db_key, "nature", "Trees", 4, 3, len(original), specified_tags="winter")
     before = _row(api)
     if tag_bytes is not None:
         _sidecar(actual).write_bytes(tag_bytes)
@@ -349,15 +359,22 @@ async def test_sync_treats_case_alias_as_registered(hass, tmp_path, monkeypatch,
         monkeypatch.setattr(os, "scandir", lambda path: scandir(library if path == registered.parent else path))
 
     analyzer = AsyncMock(return_value=AI_RESULT)
-    curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
-    result = await curator.async_sync_library()
+    if coordinated:
+        monkeypatch.setattr(
+            curator_module.ContentCurator, "_build_analyzer", lambda _: (SimpleNamespace(analyze_image=analyzer), "key", None),
+        )
+        await call(hass, "sync_library")
+        assert (gate / "gate.state").read_bytes() == READY
+    else:
+        curator._build_analyzer = lambda: (SimpleNamespace(analyze_image=analyzer), "key", None)
+        result = await curator.async_sync_library()
+        assert result["added"] == result["skipped"] == result["stale_removed"] == 0
     if tag_bytes == TAG_BYTES:
         assert _sidecar(actual).read_bytes() == tag_bytes
     else:
         assert not _sidecar(actual).exists()
     analyzer.assert_not_awaited()
-    assert result["added"] == result["skipped"] == result["stale_removed"] == 0
-    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert await api.async_get_local_art_paths() == [db_key]
     assert _row(api) == before
     assert actual.read_bytes() == original
 

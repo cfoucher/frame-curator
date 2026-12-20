@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import logging
 import os
 import secrets
 import stat
@@ -10,12 +11,15 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from weakref import WeakSet
 
+from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .async_settlement import COORDINATED_WORK, Drain, async_settle
 
 if sys.platform == "linux":
     import fcntl
+
+_LOGGER = logging.getLogger(__name__)
 
 READY = "ready"
 CONSUMER_HOLD = "consumer-hold"
@@ -234,15 +238,31 @@ class InboxCoordination:
         self._owner = None
         self._closing = False
 
-    async def async_run(self, media_roots, work, verify):
+    async def async_run(self, media_roots, work, verify, action):
         require_local_fence(self.hass)
         if self._closing:
             raise CoordinationBlocked("shutting-down")
         if self._owner is not None:
             raise CoordinationBlocked("busy")
-        owner = self._owner = asyncio.create_task(
-            self._async_own(media_roots, work, verify), name="Frame Curator inbox coordination owner",
-        )
+        async def own_and_report():
+            try:
+                return await self._async_own(media_roots, work, verify)
+            except CoordinationWorkError as err:
+                # The caller can receive cancellation instead of this error.
+                # Report once here, after lease cleanup and before we settle.
+                counts = ", ".join(
+                    f"{key.replace('_', ' ')}: {value}"
+                    for key, value in (err.result or {}).items()
+                    if isinstance(value, int)
+                )
+                summary = f" Completed result: {counts}." if counts else ""
+                try:
+                    persistent_notification.async_create(self.hass, f"{action}: {err}{summary}", title="Frame Curator")
+                except Exception:
+                    _LOGGER.exception("%s: Could not notify after Inbox coordination failure: %s", action, err)
+                raise
+
+        owner = self._owner = asyncio.create_task(own_and_report(), name="Frame Curator inbox coordination owner")
         try:
             return await async_settle(owner)
         finally:

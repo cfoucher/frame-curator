@@ -218,7 +218,7 @@ def test_a12_notifications_are_titled_frame_curator():
         for kw in node.keywords
         if kw.arg == "title" and isinstance(kw.value, ast.Constant)
     ]
-    assert len(titles) == 9
+    assert len(titles) == 8
     assert set(titles) == {"Frame Curator"}
 
 
