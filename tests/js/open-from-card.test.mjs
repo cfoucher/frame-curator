@@ -406,6 +406,127 @@ test("a pending gallery Apply cannot leak feedback across a frame reset", async 
   assert.doesNotMatch(c.shadowRoot.innerHTML, /Applying selection|Applying…|Old frame error/);
 });
 
+for (const [outcome, response, feedback] of [
+  ["success", { count: 2 }, "Applied: 2 artworks in the rotation"],
+  ["failure", { error: "Old frame error" }, "Old frame error"],
+]) {
+  test(`frame reset clears completed Apply ${outcome} feedback and its timer`, async () => {
+    const statusTimers = new Set();
+    const hass = hassFor({ frames: [FRAME_A, FRAME_B], service: () => ({ response }) });
+    const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }], undefined, {
+      setTimeout(fn, ms, ...args) {
+        if (ms !== 4000) return setTimeout(fn, ms, ...args).unref();
+        const timer = {};
+        statusTimers.add(timer);
+        return timer;
+      },
+      clearTimeout(timer) {
+        if (!statusTimers.delete(timer)) clearTimeout(timer);
+      },
+    });
+    button(c, "tag", { tag: "collection-name" });
+    button(c, "gallery-add");
+    button(c, "apply");
+    await flush();
+    assert.equal(c._status, feedback);
+    assert.equal(statusTimers.size, 1);
+
+    c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+    await flush();
+
+    assert.equal(c._index.frame.entry_id, FRAME_B.entry_id);
+    assert.equal(statusTimers.size, 0, "reset cancels the old frame's timer");
+    assert.equal(c._status, "");
+    assert.ok(!c.shadowRoot.innerHTML.includes(feedback));
+  });
+}
+
+test("a successful photo Apply preserves a newer gallery draft after collapse and reopen", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const items = [{ ...ITEMS[0], tags: ["summer"] }, ...ITEMS.slice(1)];
+  const hass = hassFor({ items, service: () => promise });
+  const ruleId = "text.living_room_frame_rotation_rule";
+  const ruleState = (rule) => ({ state: rule, attributes: { full_rule: rule } });
+  hass.states[ruleId] = ruleState("winter");
+  const callWS = hass.callWS;
+  hass.callWS = async (request) => {
+    const result = await callWS(request);
+    if (request.type === "frame_curator/index") result.frame.rule = hass.states[ruleId].state;
+    return result;
+  };
+  const { made: [c] } = await cards(hass, [{}]);
+  button(c, "tag", { tag: "summer" });
+  button(c, "gallery-add");
+  tile(c, "a.jpg");
+  button(c, "apply");
+  assert.equal(hass.calls.services[0].data.rule, "winter, summer");
+
+  button(c, "nav-back");
+  button(c, "g-del");
+  assert.equal(c._draftText(), "winter");
+  hass.states[ruleId] = ruleState("winter, summer");
+  c.hass = hass;
+  resolve({ response: { count: 1 } });
+  await flush();
+  assert.equal(c._index.frame.rule, "winter, summer");
+
+  button(c, "gallery-expand");
+  button(c, "gallery-expand");
+  assert.equal(c._draftText(), "winter");
+});
+
+test("Discard uses the confirmed index while the rule entity lags after Apply", async () => {
+  const ruleA = "text.living_room_frame_rotation_rule";
+  const ruleB = "text.parents_frame_rotation_rule";
+  const ruleState = (rule) => ({ state: rule, attributes: { full_rule: rule } });
+  let indexRule = "winter";
+  const hass = hassFor({
+    frames: [FRAME_A, FRAME_B],
+    service: ({ data }) => {
+      indexRule = data.rule;
+      return { response: { count: 2 } };
+    },
+  });
+  hass.states[ruleA] = ruleState("winter");
+  hass.states[ruleB] = ruleState("rotation");
+  const callWS = hass.callWS;
+  hass.callWS = async (request) => {
+    const result = await callWS(request);
+    if (request.type === "frame_curator/index" && request.entry_id === FRAME_A.entry_id) result.frame.rule = indexRule;
+    return result;
+  };
+  const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "apply");
+  await flush();
+  assert.equal(c._index.frame.rule, "winter, collection-name");
+  assert.equal(hass.states[ruleA].state, "winter");
+
+  button(c, "g-del");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "winter, collection-name");
+
+  hass.states[ruleA] = ruleState("all");
+  c.hass = hass;
+  button(c, "gallery-add");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "all", "a later entity update wins even while the index still shows the Apply");
+  hass.states[ruleA] = ruleState("winter");
+  c.hass = hass;
+  button(c, "gallery-add");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "winter", "a later external return to the old rule does not revive the fallback");
+
+  c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
+  await flush();
+  button(c, "tag", { tag: "collection-name" });
+  button(c, "gallery-add");
+  button(c, "discard-draft");
+  assert.equal(c._draftText(), "rotation");
+  assert.equal(hass.calls.services.length, 1, "discard never writes either frame");
+});
+
 test("malformed gallery actions never fall back to a picture or another view", async () => {
   const { win, made: [c] } = await cards(hassFor(), [{}]);
   const invalid = [

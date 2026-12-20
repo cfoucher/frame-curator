@@ -116,6 +116,7 @@ const RULE_WS_RUN = new RegExp(`[${RULE_WS}]+`, "g");
 const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
 // rules.py normalize_tag.
 const ruleTag = (text) => ruleTrim(text).replace(RULE_WS_RUN, " ").toLowerCase();
+const emptyRuleGroup = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
 const groupIsEmpty = (group) => !group.inc.size && !group.exc.size && !group.fav && !group.favExc;
 const exceptionId = (term) => {
   const match = PICTURE_ID.exec(ruleTrim(term));
@@ -179,7 +180,7 @@ class FrameCuratorCard extends HTMLElement {
     // 3.4.0: the builder's draft is the rule text (`_items`, see _loadDraft);
     // the groups and the picture exceptions (pids, no "#") are views of it.
     this._items = null;
-    this._groups = [{ inc: new Set(), exc: new Set(), fav: false, favExc: false }];
+    this._groups = [emptyRuleGroup()];
     this._groupAt = [0];
     this._group = 0;
     this._pidInc = new Set();
@@ -206,6 +207,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lastOpenAction = null;
     this._lastRule = null;
     this._lastWrittenRule = null;
+    this._confirmedApply = null;
     this._watched = {};       // watched entity key -> last state signature
     this._settingsSig = null; // ⚙ panel state signature at the last render
     this._settingsStale = false; // a re-render waits for the edited control
@@ -260,12 +262,15 @@ class FrameCuratorCard extends HTMLElement {
     this._syncScrollLock();
     this._syncWindowKeys();
     this._builderLoaded = false;
-    if (this._applying) this._status = "";
+    clearTimeout(this._statusTimer);
+    this._statusTimer = null;
+    this._status = "";
     this._applying = false;
     this._applyError = "";
     this._applyOk = "";
     this._lastRule = null;
     this._lastWrittenRule = null;
+    this._confirmedApply = null;
     this._watched = {};
   }
 
@@ -343,6 +348,8 @@ class FrameCuratorCard extends HTMLElement {
     if (rule === this._lastRule) return;
     const firstRule = this._lastRule === null;
     this._lastRule = rule;
+    this._confirmedApply = null;
+    if (this._applying) this._applying.sawRuleUpdate = true;
     if (rule === this._lastWrittenRule) return;
     this._builderLoaded = false;
     if (!firstRule && !EMPTY_STATES.includes(rule)) this._scheduleRefresh();
@@ -794,6 +801,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _setIndex(data) {
     this._index = this._prepare(data);
+    if (this._confirmedApply?.rule !== this._index.frame.rule) this._confirmedApply = null;
     this._draftFollowsIndex();
     this._writeCache(data);
     this._loadedAt = Date.now();
@@ -1137,7 +1145,7 @@ class FrameCuratorCard extends HTMLElement {
     for (const raw of String(value || "").split(",")) {
       const text = ruleTrim(raw);
       if (!text) continue;
-      const group = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
+      const group = emptyRuleGroup();
       let hasTerms = false;
       for (const [op, term] of this._splitGroup(text)) {
         const pid = exceptionId(term);
@@ -1212,6 +1220,13 @@ class FrameCuratorCard extends HTMLElement {
     const id = this._entities.rotation_rule;
     const state = id && this._hass ? this._hass.states[id] : null;
     const rule = state ? this._entityRule(state) : "";
+    const indexRule = this._index?.frame?.rule;
+    // The index can confirm our own write before the entity update arrives.
+    // A new entity value takes precedence again as soon as we see it.
+    const confirmed = this._confirmedApply;
+    if (confirmed && confirmed.frame === this._frame && confirmed.rule === indexRule && rule === this._lastRule) {
+      return indexRule;
+    }
     // full_rule is the stored rule itself: trusted as it is, even when the
     // rule happens to end in "…". Only a bare state (an entity from before
     // 3.4.0) that looks shortened is skipped: the index has the rule then.
@@ -1223,7 +1238,7 @@ class FrameCuratorCard extends HTMLElement {
       return rule;
     }
     if (state && !EMPTY_STATES.includes(rule) && !cut) return rule;
-    return this._index?.frame?.rule || "";
+    return indexRule || "";
   }
 
   // ---- the builder's draft (3.4.0) ----
@@ -1258,12 +1273,11 @@ class FrameCuratorCard extends HTMLElement {
   // {groups, include, exclude} of a list of items, groups in builder order
   // (slots included, as empty groups).
   _modelOf(items) {
-    const empty = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
     const groups = [];
     const at = [];
     items.forEach((item, i) => {
       if (!this._isGroupItem(item)) return;
-      groups.push(this._parseRule(item.text).groups[0] || empty());
+      groups.push(this._parseRule(item.text).groups[0] || emptyRuleGroup());
       at.push(i);
     });
     const all = this._parseRule(this._draftText(items));
@@ -1467,7 +1481,7 @@ class FrameCuratorCard extends HTMLElement {
     const index = blank === -1 ? expected.groups.length : blank;
     const items = [...this._items];
     const at = blank === -1 ? items.length : this._groupAt[blank];
-    if (blank === -1) expected.groups.push({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
+    if (blank === -1) expected.groups.push(emptyRuleGroup());
     expected.groups[index].inc.add(tag);
     const first = !ruleTrim(this._draftText(items.slice(0, at)));
     const text = FrameCuratorCard._append(items[at]?.text || "", "+", tag, first);
@@ -1515,7 +1529,7 @@ class FrameCuratorCard extends HTMLElement {
     this._cur();
     const at = this._groupAt[this._group];
     const expected = FrameCuratorCard._cloneModel(this._currentModel());
-    expected.groups[this._group] = { inc: new Set(), exc: new Set(), fav: false, favExc: false };
+    expected.groups[this._group] = emptyRuleGroup();
     const items = this._items.map((x) => ({ ...x }));
     const text = items[at].text;
     items[at] = {
@@ -1641,8 +1655,8 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const entry = this._nav.cur;
-    const gallery = this._galleryExpanded();
-    const request = {};
+    const frame = this._frame;
+    const request = { sawRuleUpdate: false };
     this._applying = request;
     clearTimeout(this._statusTimer);
     this._status = "Applying selection…";
@@ -1676,9 +1690,14 @@ class FrameCuratorCard extends HTMLElement {
     // A successful Apply leaves the builder (Back; it was the first view, so
     // the window closes). A picture or gallery stays open.
     if (entry?.kind === "builder" && this._nav.cur === entry) this._backOrClose();
-    if (!gallery) this._builderLoaded = false;
+    // Keep the shared draft. The user can edit it in another view while
+    // set_rule is in flight, so it need not still match the submitted rule.
     await this._load();
     if (this._applying !== request) return;
+    if (!request.sawRuleUpdate && this._frame === frame && this._lastWrittenRule === rule
+        && !this._error && this._index?.frame?.rule === rule) {
+      this._confirmedApply = { frame, rule };
+    }
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
@@ -2382,7 +2401,10 @@ class FrameCuratorCard extends HTMLElement {
           ${split}
           ${this._sortHtml()}
           <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head" : "")}
-        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Rotation draft"${open ? "" : " hidden"}>${open ? this._galleryDraftHtml(items.length) : ""}</section>` : ""}
+        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Rotation draft"${open ? "" : " hidden"}>
+          <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(items.length) : ""}</div>
+          ${this._draftFeedbackHtml(open)}
+        </section>` : ""}
         <div class="scroll">${this._grid(items, this._visible)}</div>`;
     }
     const playlist = this._playlist();
@@ -3114,6 +3136,8 @@ class FrameCuratorCard extends HTMLElement {
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
     if (light) this._scroll.light = light.scrollTop;
+    const gallery = this._view ? root.querySelector(".gallery-edit") : null;
+    if (gallery && !gallery.hidden) this._nav.cur.galleryScrollTop = gallery.scrollTop;
   }
 
   // After the window's DOM changed (full render or repaint).
@@ -3128,6 +3152,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._view) {
       const el = root.querySelector(".panel.viewer .scroll");
       if (el) el.scrollTop = this._scroll.view;
+      const gallery = root.querySelector(".gallery-edit");
+      if (gallery && !gallery.hidden) gallery.scrollTop = this._nav.cur.galleryScrollTop ?? 0;
     }
     this._syncObserver();
     if (this._builder) {
@@ -3162,19 +3188,25 @@ class FrameCuratorCard extends HTMLElement {
   _patchGalleryDraft() {
     const root = this.shadowRoot;
     const panel = root.querySelector(".gallery-edit");
+    const fields = panel?.querySelector(".gallery-draft-fields");
+    const feedback = panel?.querySelector(".draft-feedback");
     const toggle = root.querySelector('[data-act="gallery-expand"]');
     const add = root.querySelector('[data-act="gallery-add"]');
-    if (!panel || !toggle || !add) return false;
+    if (!fields || !feedback || !toggle || !add) return false;
     const open = this._galleryExpanded();
     const active = root.activeElement;
     const focused = panel.contains(active) ? active.dataset : null;
-    const top = panel.scrollTop;
+    if (!panel.hidden) this._nav.cur.galleryScrollTop = panel.scrollTop;
     toggle.setAttribute("aria-expanded", String(open));
     toggle.textContent = open ? "▴" : "▾";
     add.disabled = !!this._applying;
     panel.hidden = !open;
-    panel.innerHTML = open ? this._galleryDraftHtml(this._viewItems().length) : "";
-    panel.scrollTop = top;
+    fields.innerHTML = open ? this._galleryDraftHtml(this._viewItems().length) : "";
+    // Keep the live region in the DOM so assistive technology can hear changes.
+    const { message, tone } = this._draftFeedback(open);
+    feedback.className = `draft-feedback ${tone}`;
+    if (feedback.textContent !== message) feedback.textContent = message;
+    if (open) panel.scrollTop = this._nav.cur.galleryScrollTop ?? 0;
     if (focused) {
       const same = [...panel.querySelectorAll("button[data-act]:not(:disabled)")].find(({ dataset }) =>
         dataset.act === focused.act && dataset.i === focused.i && dataset.pid === focused.pid);
@@ -3271,15 +3303,14 @@ class FrameCuratorCard extends HTMLElement {
   // a builder opened afresh starts at the top).
   _saveCur() {
     const cur = this._nav.cur;
+    this._captureScrolls();
     if (cur && cur.kind === "builder") {
-      this._captureScrolls();
       cur.scrollTop = this._scroll.builder;
       return;
     }
     if (!cur || cur.kind !== "grid") return;
     cur.visible = this._visible;
-    const el = this._shownEntry === cur ? this.shadowRoot.querySelector(".panel.viewer .scroll") : null;
-    cur.scrollTop = el ? el.scrollTop : this._scroll.view;
+    cur.scrollTop = this._scroll.view;
   }
 
   _show() {
@@ -3410,7 +3441,18 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _rotationDraftHtml() {
+  _draftFeedback(visible) {
+    if (!visible) return { message: "", tone: "" };
+    if (this._applyError) return { message: this._applyError, tone: "warn" };
+    return { message: this._applyOk, tone: "ok" };
+  }
+
+  _draftFeedbackHtml(visible = true) {
+    const { message, tone } = this._draftFeedback(visible);
+    return `<div class="draft-feedback ${tone}" role="status">${this._esc(message)}</div>`;
+  }
+
+  _rotationDraftHtml({ feedback = true } = {}) {
     const label = this._draftText() === this._appliedRule() ? "Current rotation:" : "Draft:";
     const disabled = this._applying ? " disabled" : "";
     return `<div class="rotation-draft">
@@ -3419,9 +3461,7 @@ class FrameCuratorCard extends HTMLElement {
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
         <button class="pill primary" data-act="apply"${disabled}>${this._applying ? "Applying…" : "Apply to rotation"}</button>
       </div>
-      <div role="status">
-        ${this._applyError ? `<div class="warn">${this._esc(this._applyError)}</div>` : this._applyOk ? `<div class="ok">${this._esc(this._applyOk)}</div>` : ""}
-      </div>
+      ${feedback ? this._draftFeedbackHtml() : ""}
     </div>`;
   }
 
@@ -3443,7 +3483,7 @@ class FrameCuratorCard extends HTMLElement {
         </span>
         <button class="pill" data-act="clear">Clear group</button>
       </div>
-      ${this._rotationDraftHtml()}`;
+      ${this._rotationDraftHtml({ feedback: false })}`;
   }
 
   _builderHtml() {
