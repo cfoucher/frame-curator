@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_STATE_CHANGED
-from homeassistant.core import CoreState, callback
+from homeassistant.core import CoreState, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
@@ -17,7 +18,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.binary_sensor import FrameProblemSensor
 from custom_components.frame_curator.const import CONF_DUID, CONF_KIND, DOMAIN, KIND_FRAME
-from custom_components.frame_curator.health import FrameHealthStore
+from custom_components.frame_curator.health import FrameHealth, FrameHealthStore, frame_health_store
 
 
 @pytest.fixture
@@ -276,3 +277,121 @@ async def test_cancelled_unload_does_not_leave_a_write_after_removal(hass, conne
     assert await hass.config_entries.async_setup(recreated.entry_id)
     assert hass.states.get(_problem_id(hass, recreated)).state == "off"
     assert await hass.config_entries.async_unload(recreated.entry_id)
+
+
+async def test_cancelled_setup_unloads_problem_sensor_before_retry(hass, connections, monkeypatch):
+    entry = _tv(hass, "Lounge")
+    registered = asyncio.Event()
+    forward = hass.config_entries.async_forward_entry_setups
+
+    async def pause_after_registration(config_entry, platforms):
+        await forward(config_entry, platforms)
+        registered.set()
+        await asyncio.Future()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hass.config_entries, "async_forward_entry_setups", pause_after_registration)
+        setup = asyncio.create_task(hass.config_entries.async_setup(entry.entry_id))
+        await asyncio.wait_for(registered.wait(), 5)
+        entity_id = _problem_id(hass, entry)
+        old_health = entry.runtime_data.client.health
+        old_health.upload("paused", datetime.now(UTC) + timedelta(minutes=10))
+        assert hass.states.get(entity_id).state == "on"
+        setup.cancel()
+        try:
+            assert await setup is False
+        except asyncio.CancelledError:
+            # Newer HA propagates cancellation instead of reporting setup failure.
+            pass
+
+    assert hass.states.get(entity_id).state == "unavailable"
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert _problem_id(hass, entry) == entity_id
+    assert hass.states.get(entity_id).state == "on"
+    assert hass.states.get(entity_id).attributes["retry_at"] is None
+
+    old_health.upload("success")
+    assert hass.states.get(entity_id).state == "on"
+    entry.runtime_data.client.health.upload("success")
+    assert hass.states.get(entity_id).state == "off"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_failed_incident_write_does_not_prevent_entry_removal(hass, connections, hass_storage, monkeypatch):
+    entry = _tv(hass, "Lounge")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    health = entry.runtime_data.client.health
+    health.upload("storage_full")
+    await hass.async_block_till_done()
+    key = f"{DOMAIN}.health.{entry.entry_id}"
+    assert hass_storage[key]["data"]["causes"] == ["storage"]
+
+    attempted = False
+    save = Store.async_save
+
+    async def fail_once(store, data):
+        nonlocal attempted
+        if store.key == key and not attempted:
+            attempted = True
+            raise OSError("temporary write failure")
+        await save(store, data)
+
+    monkeypatch.setattr(Store, "async_save", fail_once)
+    health.rotation(False)
+    health.rotation(False)
+    await hass.async_block_till_done()
+    assert attempted
+
+    assert (await hass.config_entries.async_remove(entry.entry_id))["require_restart"] is False
+    assert key not in hass_storage
+    recreated = _tv(hass, "Lounge", entry_id=entry.entry_id)
+    assert await hass.config_entries.async_setup(recreated.entry_id)
+    assert hass.states.get(_problem_id(hass, recreated)).state == "off"
+    assert await hass.config_entries.async_unload(recreated.entry_id)
+
+
+async def test_immediate_stop_flushes_recovery_after_inflight_save(tmp_path, hass_storage, monkeypatch):
+    ha = HomeAssistant(str(tmp_path))
+    await ha.async_start()
+    health = FrameHealth()
+    await frame_health_store(ha, "localtest").async_attach(health)
+    key = f"{DOMAIN}.health.localtest"
+    health.upload("storage_full")
+    health.rotation(False)
+    health.rotation(False)
+    await ha.async_block_till_done()
+    assert hass_storage[key]["data"]["causes"] == ["rotation", "storage"]
+
+    entered, release = asyncio.Event(), Event()
+    final_write = asyncio.Event()
+    save = Store.async_save
+
+    def wait_for_final_write():
+        ha.loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    async def delay_first_save(store, data):
+        if store.key == key and data["causes"] == ["rotation"]:
+            try:
+                await ha.async_add_executor_job(wait_for_final_write)
+            except asyncio.CancelledError:
+                # Keep cancellation in flight when the final writer tries to drain.
+                await final_write.wait()
+                raise
+        await save(store, data)
+
+    @callback
+    def release_writer(_event):
+        release.set()
+        final_write.set()
+
+    monkeypatch.setattr(Store, "async_save", delay_first_save)
+    ha.bus.async_listen_once(EVENT_HOMEASSISTANT_FINAL_WRITE, release_writer)
+    try:
+        health.upload("success")
+        await asyncio.wait_for(entered.wait(), 5)
+        health.rotation(True)
+    finally:
+        await ha.async_stop(force=True)
+
+    assert hass_storage[key]["data"] == {"causes": [], "incident_since": None}

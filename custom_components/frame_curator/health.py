@@ -187,7 +187,7 @@ async def async_remove_frame_health(hass: HomeAssistant, entry_id: str) -> None:
         await store.async_remove()
         hass.data[_HEALTH_STORES].pop(entry_id)
 
-    task = hass.async_create_task(remove(), f"remove frame health {entry_id}")
+    task = hass.async_create_task(remove(), f"remove frame health {entry_id}", eager_start=False)
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -265,14 +265,21 @@ class FrameHealthStore:
             and self._hass.state is not CoreState.stopping
             and (self._writer is None or self._writer.done())
         ):
-            self._writer = self._hass.async_create_task(self._async_write(), f"save {self._store.key}")
+            # Register the writer before Store submits executor work. HA
+            # cancels executor jobs from untracked tasks when it starts to stop.
+            self._writer = self._hass.async_create_task(
+                self._async_write(), f"save {self._store.key}", eager_start=False
+            )
 
     async def _async_write(self) -> None:
         # Store defers writes during STOP. Keep ownership of pending data until
         # FINAL_WRITE so removal only ever needs to drain this one writer.
         while self._pending is not None and self._hass.state is not CoreState.stopping:
             data, self._pending = self._pending, None
-            await self._store.async_save(data)
+            try:
+                await self._store.async_save(data)
+            except Exception:  # noqa: BLE001 - a storage failure must not block teardown
+                _LOGGER.exception("Could not save the Frame Curator health incident")
 
     async def _async_flush(self) -> None:
         self._async_start_writer()
