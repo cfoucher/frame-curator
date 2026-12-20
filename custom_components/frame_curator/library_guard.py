@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from functools import wraps
 from threading import Lock
 from weakref import WeakKeyDictionary
@@ -17,12 +18,21 @@ def curator_lock(hass) -> asyncio.Lock:
     return lock
 
 
-def submit_library_job[T](hass, function, *args) -> asyncio.Future[T]:
-    """Resolve from the thread's actual exit, or disarm work still in the queue."""
+def submit_library_job[T](hass, function: Callable[..., T], *args, on_result: Callable[[T], None] | None = None) -> asyncio.Future[T]:
+    """Disarm queued work on failure, or settle after the worker and its result callback."""
     loop = asyncio.get_running_loop()
     settled = loop.create_future()
     claim = Lock()
     started = disarmed = False
+
+    def settle_result(result: T) -> None:
+        if on_result is not None:
+            try:
+                on_result(result)
+            except BaseException as err:
+                settled.set_exception(err)
+                return
+        settled.set_result(result)
 
     @wraps(function)
     def run():
@@ -36,7 +46,7 @@ def submit_library_job[T](hass, function, *args) -> asyncio.Future[T]:
         except BaseException as err:
             loop.call_soon_threadsafe(settled.set_exception, err)
         else:
-            loop.call_soon_threadsafe(settled.set_result, result)
+            loop.call_soon_threadsafe(settle_result, result)
 
     def disarm_unstarted() -> bool:
         nonlocal disarmed
