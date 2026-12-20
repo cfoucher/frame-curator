@@ -7,7 +7,8 @@ import signal
 import subprocess
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -338,11 +339,102 @@ async def test_long_manual_name_without_possible_sidecar_releases_ready(hass, tm
     limit = os.pathconf(source, "PC_NAME_MAX")
     path = source / ("x" * (limit - 4) + ".png")
     original = image(path)
-    await call(hass, action)
     dest = library / path.name
+    lookups = []
+    lstat = Path.lstat
+
+    def observe_lookup(candidate):
+        if candidate == tags(dest):
+            lookups.append(candidate)
+        return lstat(candidate)
+
+    monkeypatch.setattr(Path, "lstat", observe_lookup)
+    await call(hass, action)
+    assert len(lookups) >= 2  # Discovery and final absence verification.
     assert dest.read_bytes() == original
     assert rows(api) == {str(dest): ("", "")}
     assert (gate / "gate.state").read_bytes() == READY
+
+
+def _wide_image_path(library):
+    path = library / ("é" * 121 + ".png")
+    assert os.pathconf(library, "PC_NAME_MAX") == 255
+    assert len(tags(path).name) == 135
+    assert len(os.fsencode(tags(path).name)) == 256
+    return path
+
+
+@pytest.mark.parametrize("lookup_error", [False, True], ids=["exists", "io-error"])
+async def test_inbox_checks_sidecar_beyond_reported_byte_limit(hass, tmp_path, gate, monkeypatch, lookup_error):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    dest = _wide_image_path(library)
+    source = inbox / dest.name
+    original = image(source)
+    existing = library / "unrelated.fixture"
+    unrelated_tags = b'{"tags":["unrelated"]}'
+    existing.write_bytes(unrelated_tags)
+    lstat = Path.lstat
+
+    def mount_lstat(path):
+        if path != tags(dest):
+            return lstat(path)
+        if lookup_error:
+            raise OSError(errno.EIO, "fixture sidecar lookup failed")
+        # The local fixture stores the entry under a shorter name. The
+        # simulated mount can address it at the 256-byte component.
+        return lstat(existing)
+
+    monkeypatch.setattr(Path, "lstat", mount_lstat)
+    suffixed = dest.with_name(dest.stem + "_1.png")
+    if lookup_error:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert source.read_bytes() == original
+        assert not suffixed.exists()
+        assert rows(api) == {}
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert suffixed.read_bytes() == original
+        assert rows(api) == {str(suffixed): ("", "")}
+        assert (gate / "gate.state").read_bytes() == READY
+    assert not dest.exists()
+    assert existing.read_bytes() == unrelated_tags
+
+
+@pytest.mark.parametrize("lookup_error", [False, True], ids=["exists", "io-error"])
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_final_sidecar_check_probes_past_reported_byte_limit(hass, tmp_path, gate, monkeypatch, action, lookup_error):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    dest = _wide_image_path(library)
+    source = inbox / dest.name if action == "process_inbox" else dest
+    original = image(source)
+    existing = library / "unrelated.fixture"
+    unrelated_tags = b'{"tags":["unrelated"]}'
+    lstat = Path.lstat
+    insert = api.async_add_local_art
+
+    async def insert_and_publish(**kwargs):
+        await insert(**kwargs)
+        existing.write_bytes(unrelated_tags)
+
+    def mount_lstat(path):
+        if path != tags(dest) or not existing.exists():
+            return lstat(path)
+        if lookup_error:
+            raise OSError(errno.EIO, "fixture final sidecar lookup failed")
+        return lstat(existing)
+
+    monkeypatch.setattr(Path, "lstat", mount_lstat)
+    monkeypatch.setattr(api, "async_add_local_art", insert_and_publish)
+    with pytest.raises(HomeAssistantError, match="Reconcile") as caught:
+        await call(hass, action)
+    if lookup_error:
+        assert caught.value.__cause__.errno == errno.EIO
+    assert dest.read_bytes() == original
+    assert existing.read_bytes() == unrelated_tags
+    assert rows(api) == {str(dest): ("", "")}
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
 
 
 @pytest.mark.parametrize("fault", [None, "image", "sidecar", "directory"])
@@ -504,22 +596,23 @@ async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass
     loop = asyncio.get_running_loop()
     active = asyncio.Event()
     release = threading.Event()
-    submit = api._db_write_job
+    get_db = api._get_db
 
-    async def paused_submit(job):
-        if job.__name__ != "_add":
-            return await submit(job)
+    @contextmanager
+    def pause_before_commit(*, write=False, frame_only=False):
+        with get_db(write=write, frame_only=frame_only) as conn:
+            yield conn
+            if write and not frame_only and conn.in_transaction and conn.execute(
+                "SELECT 1 FROM shared_local.local_art WHERE file_path=?", (str(path),),
+            ).fetchone():
+                loop.call_soon_threadsafe(active.set)
+                assert release.wait(10), "test did not release the SQLite transaction"
 
-        def paused_commit():
-            loop.call_soon_threadsafe(active.set)
-            assert release.wait(10), "test did not release the worker"
-            return job()
-        return await submit(paused_commit)
-
-    monkeypatch.setattr(api, "_db_write_job", paused_submit)
+    monkeypatch.setattr(api, "_get_db", pause_before_commit)
     request = asyncio.create_task(call(hass, "sync_library"))
     try:
         await asyncio.wait_for(active.wait(), 5)
+        assert rows(api) == {}  # This separate connection cannot see the uncommitted row.
         [worker] = [task for task in asyncio.all_tasks() if task.get_name() == "Frame Curator coordinated work"]
         [writer] = [task for task in asyncio.all_tasks() if task.get_name() == f"frame write {frame.entry_id}"]
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)

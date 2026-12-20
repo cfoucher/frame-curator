@@ -388,8 +388,12 @@ def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory:
     return complete
 
 
-def _name_fits(path: Path, limit: int) -> bool:
-    return limit < 0 or len(os.fsencode(path.name)) <= limit
+def _impossible_sidecar_name(path: Path, error: OSError) -> bool:
+    """Distinguish a rejected sidecar component from a failed regular lookup."""
+    if error.errno != errno.ENAMETOOLONG or not path.name.endswith(".tags.json"):
+        return False
+    limit = os.pathconf(path.parent, "PC_NAME_MAX")
+    return 0 < limit < len(os.fsencode(path.name))
 
 
 def _sync_import_file(hass, path: Path, version: os.stat_result) -> None:
@@ -423,15 +427,26 @@ def _copy_import_pair(
         number += 1
         # lexists includes dangling symlinks. Exclusive creates close the gap
         # between this fast collision check and claiming the two names.
-        sidecar_fits = _name_fits(dest_tag, name_limit)
-        if dest.name.casefold() in reserved_names or os.path.lexists(dest) or (sidecar_fits and os.path.lexists(dest_tag)):
+        if dest.name.casefold() in reserved_names or os.path.lexists(dest):
+            continue
+        try:
+            dest_tag.lstat()
+        except FileNotFoundError:
+            reserve_sidecar = True
+        except OSError as err:
+            # Some mounts accept names whose byte length exceeds NAME_MAX.
+            # Skip the placeholder only if the lookup rejects this component
+            # and there are no source tags to write.
+            if tag_file is not None or not _impossible_sidecar_name(dest_tag, err):
+                raise
+            reserve_sidecar = False
+        else:
             continue
         if ensure_allowed_local_path(hass, library) != library:
             raise OSError("Library directory changed")
         created: dict[Path, os.stat_result] = {}
         try:
-            # A name too long for this filesystem cannot have a collision.
-            if sidecar_fits:
+            if reserve_sidecar:
                 _write_exclusive(
                     dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
                 )
@@ -651,14 +666,15 @@ class _CoordinationEvidence:
     def check_files(self, hass, configured_roots) -> None:
         for entry in self.committed:
             _sync_import_file(hass, entry.image, entry.version)
-        name_limits = {folder: os.pathconf(folder, "PC_NAME_MAX") for folder in {path.parent for path in self.absent}}
         for path in self.absent:
-            if not _name_fits(path, name_limits[path.parent]):
-                continue
             try:
                 path.lstat()
             except FileNotFoundError:
                 continue
+            except OSError as err:
+                if _impossible_sidecar_name(path, err):
+                    continue
+                raise
             raise OSError("An imported name still has a file that should be absent")
         for raw_path in self.removed:
             path = ensure_allowed_local_path(hass, raw_path)
