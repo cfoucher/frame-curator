@@ -422,6 +422,29 @@ async def test_prepared_requires_a_lease_authority_to_opt_in(hass, primary):
     assert cap.enable_prepared_artwork(_TestAuthority()) is not None
 
 
+async def test_prepared_rechecks_lease_with_both_guards_before_submission(hass, primary, monkeypatch):
+    entry, state = primary
+    authority = _TestAuthority()
+    prepared = _cap(hass, entry).enable_prepared_artwork(authority)
+    _add_row(state)
+    observed = []
+
+    def _generation():
+        # Trust disappears as the curator guard enters, before worker submission.
+        return None if curator_lock(hass).locked() else 1
+
+    original = verified_artwork._Inventory.digest
+
+    def _record(inventory, name, version):
+        observed.append(name)
+        return original(inventory, name, version)
+
+    monkeypatch.setattr(authority, "generation", _generation)
+    monkeypatch.setattr(verified_artwork._Inventory, "digest", _record)
+    assert await prepared.async_prepare_slice(1, (len(CONTENTS),)) == "unknown"
+    assert not observed
+
+
 async def test_prepared_evidence_is_bounded_and_does_not_trust_db_replacement(hass, primary, monkeypatch):
     entry, state = primary
     authority = _TestAuthority()

@@ -191,6 +191,8 @@ class PreparedArtwork:
                 lease, generation = admission
                 stage.generation = generation
                 async with self._cap.async_guard(external_writers_excluded=True) as guard:
+                    if not self._same_generation(lease, generation):
+                        return "unknown"
                     stage.slices += 1  # Charge before submitting, even if the executor never starts.
                     result = await guard._async_read(_prepare_slice, None, stage)
                     if result is None or not self._same_generation(lease, generation):
