@@ -608,6 +608,31 @@ test("Discard all edits in the manager and gallery resets edits from both views"
   assert.deepEqual(hass.calls.services, []);
 });
 
+test("two-way photo history restores the manager list and long rule preview independently", async () => {
+  const rule = ["sea", ...Array.from({ length: 30 }, (_, i) => `+#${(0xa0000000 + i).toString(16)}`)].join(", ");
+  const { card: c } = await mountCard(hassWith(ITEMS, { rule }));
+  act(c, "builder");
+  const list = { scrollTop: 95 };
+  const preview = { scrollTop: 160 };
+  c.shadowRoot.querySelector = (selector) => c._builder
+    ? { ".bgrid.scroll": list, ".builder .draft-preview": preview }[selector] || null
+    : null;
+  act(c, "open-tag", { tag: "sea" });
+  tileClick(c, "a.jpg");
+  for (let i = 0; i < 2; i++) {
+    act(c, "nav-back");
+    list.scrollTop = preview.scrollTop = 0;
+    act(c, "nav-back");
+    assert.equal(where(c), "builder");
+    assert.equal(c._draftText(), rule);
+    assert.equal(list.scrollTop, 95);
+    assert.equal(preview.scrollTop, 160);
+    act(c, "nav-fwd");
+    act(c, "nav-fwd");
+    assert.equal(where(c), "picture:a.jpg");
+  }
+});
+
 test("the saved list refresh after Back updates its panel without remounting the window", async () => {
   const hass = hassWith();
   const initialCall = hass.callWS.bind(hass);
@@ -638,7 +663,14 @@ test("Escape acts as Back when a saved dialog is in a collapsed panel", async ()
   act(c, "saved-save");
   assert.ok(c._savedDialog);
   act(c, "manager-panel", { pane: "playback" });
-  key(c, "Escape");
+  const escape = {
+    key: "Escape",
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    composedPath: () => [{ tagName: "BUTTON" }],
+  };
+  c.shadowRoot.dispatch("keydown", escape);
+  c._onWindowKey(escape);
   assert.equal(where(c), "grid:all");
 });
 

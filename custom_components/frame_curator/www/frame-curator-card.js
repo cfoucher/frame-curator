@@ -66,8 +66,8 @@ const SAVED_TITLE_MAX = 200;
 // after these delays; the last one repeats.
 const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
 // Multiple successful Apply calls can precede their rule entity updates.
-const APPLY_ECHO_MS = 30000;
-const APPLY_ECHO_LIMIT = 8;
+const RULE_ECHO_MS = 30000;
+const RULE_ECHO_LIMIT = 8;
 // ⚙ panel controls: unique-ID suffix, label and kind, in display order.
 const SETTINGS = [
   ["slideshow_enabled", "Rotation", "switch"],
@@ -214,8 +214,7 @@ class FrameCuratorCard extends HTMLElement {
     this._loadPromise = null;
     this._lastOpenAction = null;
     this._lastRule = null;
-    this._lastWrittenRule = null;
-    this._applyEchoes = [];
+    this._ruleEchoes = [];
     this._appliedRuleOverride = null;
     this._watched = {};       // watched entity key -> last state signature
     this._settingsSig = null; // ⚙ panel state signature at the last render
@@ -278,8 +277,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applyError = "";
     this._applyOk = "";
     this._lastRule = null;
-    this._lastWrittenRule = null;
-    this._applyEchoes = [];
+    this._ruleEchoes = [];
     this._appliedRuleOverride = null;
     this._watched = {};
   }
@@ -358,12 +356,12 @@ class FrameCuratorCard extends HTMLElement {
     if (rule === this._lastRule) return;
     const firstRule = this._lastRule === null;
     this._lastRule = rule;
-    this._pruneApplyEchoes();
-    const echo = this._applyEchoes.findIndex((write) => write.rule === rule);
+    this._pruneRuleEchoes();
+    const echo = this._ruleEchoes.findIndex((write) => write.rule === rule);
     const pending = this._applying;
     const pendingEcho = pending && pending.frame === this._frame && pending.rule === rule && !pending.echoed;
     if (echo !== -1 || pendingEcho) {
-      if (echo !== -1) this._applyEchoes.splice(echo, 1);
+      if (echo !== -1) this._ruleEchoes.splice(echo, 1);
       if (pendingEcho) pending.echoed = true;
       const applied = this._appliedRuleOverride;
       if (applied && applied.frame === this._frame && applied.rule !== rule) {
@@ -377,13 +375,10 @@ class FrameCuratorCard extends HTMLElement {
     // An external edit supersedes the applied rule, but outstanding echoes
     // from earlier writes can still arrive after this event.
     this._appliedRuleOverride = null;
-    if ((this._applyEchoes.length || pending) && this._appliedRule() === rule) {
+    if ((this._ruleEchoes.length || pending) && this._appliedRule() === rule) {
       this._appliedRuleOverride = { frame: this._frame, rule };
     }
     if (pending) pending.sawExternalRule = true;
-    const savedWrite = this._lastWrittenRule;
-    this._lastWrittenRule = null;
-    if (rule === savedWrite) return;
     this._builderLoaded = false;
     if (!firstRule && !EMPTY_STATES.includes(rule)) this._scheduleRefresh();
     if (this._builder || this._lightbox || this._galleryExpanded()) {
@@ -392,9 +387,23 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
-  _pruneApplyEchoes() {
+  _pruneRuleEchoes() {
     const now = Date.now();
-    this._applyEchoes = this._applyEchoes.filter((write) => write.frame === this._frame && write.until > now);
+    this._ruleEchoes = this._ruleEchoes.filter((write) => write.frame === this._frame && write.until > now);
+  }
+
+  // Apply and Switch to both write the rule entity. Its notification can
+  // arrive after the index refresh, after another write, or after an external edit.
+  _rememberRuleWrite({ frame, rule, echoed, sawExternalRule }) {
+    if (this._frame !== frame) return;
+    if (!echoed) {
+      this._pruneRuleEchoes();
+      this._ruleEchoes = this._ruleEchoes.filter((write) => write.rule !== rule).slice(-(RULE_ECHO_LIMIT - 1));
+      this._ruleEchoes.push({ frame, rule, until: Date.now() + RULE_ECHO_MS });
+    }
+    if (!sawExternalRule && !this._error && this._index?.frame?.rule === rule) {
+      this._appliedRuleOverride = { frame, rule, indexConfirmed: true };
+    }
   }
 
   // The playlist sensor moves on every tick, rule or order change; the
@@ -1740,16 +1749,7 @@ class FrameCuratorCard extends HTMLElement {
     // set_rule is in flight, so it need not still match the submitted rule.
     await this._load();
     if (this._applying !== request) return;
-    if (this._frame === frame) {
-      if (!request.echoed) {
-        this._pruneApplyEchoes();
-        this._applyEchoes = this._applyEchoes.filter((write) => write.rule !== rule).slice(-(APPLY_ECHO_LIMIT - 1));
-        this._applyEchoes.push({ frame, rule, until: Date.now() + APPLY_ECHO_MS });
-      }
-      if (!request.sawExternalRule && !this._error && this._index?.frame?.rule === rule) {
-        this._appliedRuleOverride = { frame, rule, indexConfirmed: true };
-      }
-    }
+    this._rememberRuleWrite(request);
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
@@ -1842,9 +1842,13 @@ class FrameCuratorCard extends HTMLElement {
     this._savedOk = "";
   }
 
+  _savedActionPending() {
+    return this._savedBusy || !!this._applying?.switching;
+  }
+
   // Rename and Delete are disabled while a Switch to runs.
   _openSavedDialog(dialog) {
-    if (this._savedBusy && (dialog.kind === "rename" || dialog.kind === "delete")) return;
+    if (this._savedActionPending() && (dialog.kind === "rename" || dialog.kind === "delete")) return;
     this._savedNotes();
     this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, ...dialog };
     if (this._builder) this._nav.cur.pane = "saved";
@@ -1872,13 +1876,25 @@ class FrameCuratorCard extends HTMLElement {
       this._render();
       return;
     }
-    this._openSavedDialog({ kind: "save", rule: this._ruleText() });
+    this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true });
   }
 
   // The dialog's OK: Save, Replace, Rename or Delete.
   async _confirmSaved() {
     const dialog = this._savedDialog;
     if (!dialog || dialog.busy || !this._hass) return;
+    if (dialog.fromDraft && dialog.rule !== this._ruleText()) {
+      const invalid = this._draftError();
+      if (invalid) {
+        this._savedDialog = null;
+        this._savedError = `Nothing to save: ${invalid}`;
+        this._render();
+      } else {
+        // An overwrite confirmation applies only to the rule the user saw.
+        this._openSavedDialog({ ...dialog, kind: "save", rule: this._ruleText(), error: "Draft changed. Confirm the current draft." });
+      }
+      return;
+    }
     let request;
     if (dialog.kind === "save" || dialog.kind === "rename") {
       const name = String(dialog.value || "").trim();
@@ -1998,7 +2014,7 @@ class FrameCuratorCard extends HTMLElement {
   // linked to it and unedited follow.
   async _updateSaved() {
     const saved = this._frameSaved();
-    if (!saved || this._savedBusy || !this._hass || !this._frame) return;
+    if (!saved || this._savedActionPending() || !this._hass || !this._frame) return;
     this._savedDialog = null;
     this._savedNotes();
     this._savedBusy = true;
@@ -2067,7 +2083,7 @@ class FrameCuratorCard extends HTMLElement {
   // Switch to: the frame's rule becomes the saved rule, byte for byte.
   async _switchSaved(name) {
     const item = (this._saved || []).find((x) => x.name === name);
-    if (!item || this._savedBusy) return;
+    if (!item || this._savedBusy || this._applying) return;
     this._savedDialog = null;
     this._savedNotes();
     if (!this._hass || !this._frame) {
@@ -2075,10 +2091,9 @@ class FrameCuratorCard extends HTMLElement {
       this._render();
       return;
     }
-    this._savedBusy = true;
+    const request = { frame: this._frame, rule: item.rule, echoed: false, sawExternalRule: false, switching: true };
+    this._applying = request;
     this._render();
-    const previousWritten = this._lastWrittenRule;
-    this._lastWrittenRule = item.rule;
     let error = null;
     let count = null;
     try {
@@ -2090,20 +2105,20 @@ class FrameCuratorCard extends HTMLElement {
     } catch (err) {
       error = this._errorText(err);
     }
+    if (this._applying !== request) return;
     if (error) {
-      this._lastWrittenRule = previousWritten;
-      this._savedBusy = false;
+      this._applying = false;
       this._savedError = error;
       this._render();
       this._flasher(error, 4000);
       return;
     }
-    // The builder shows the new rule at once (the rule entity follows later;
-    // _lastWrittenRule keeps _followRule from reloading the draft).
-    this._loadDraft(item.rule);
-    this._builderLoaded = true;
+    // The builder can show the new rule before the entity catches up.
+    if (!request.sawExternalRule) this._loadDraft(item.rule);
     await this._load();
-    this._savedBusy = false;
+    if (this._applying !== request) return;
+    this._rememberRuleWrite(request);
+    this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     this._render();
     this._flasher(this._savedOk, 4000);
@@ -2115,10 +2130,14 @@ class FrameCuratorCard extends HTMLElement {
     this._savedDialog.value = String(field.value ?? "");
   }
 
+  _savedDialogVisible() {
+    return !!this._savedDialog && (!this._builder || this._nav.cur?.pane === "saved");
+  }
+
   // Keys in the dialog: Enter confirms in the name field, Escape cancels
   // (handled here, so the window's Escape does not go Back).
   _onSavedKey(event) {
-    if (!this._savedDialog || !event) return;
+    if (!this._savedDialogVisible() || !event) return;
     if (event.key === "Escape") {
       event.preventDefault();
       this._cancelSavedDialog();
@@ -2174,7 +2193,7 @@ class FrameCuratorCard extends HTMLElement {
     const saved = this._frameSaved();
     if (!saved) return { label: "Unsaved rule", buttons: `<button class="pill small" data-act="rot-save">Save as…</button>` };
     const name = this._esc(saved.name);
-    const off = this._savedBusy ? " disabled" : "";
+    const off = this._savedActionPending() ? " disabled" : "";
     const del = `<button class="pill small" data-act="rot-delete"${off}>Delete &quot;${name}&quot;</button>`;
     if (!saved.edited) return { label: saved.name, buttons: del };
     return {
@@ -2193,7 +2212,8 @@ class FrameCuratorCard extends HTMLElement {
 
   _savedHtml() {
     const list = this._saved || [];
-    const off = this._savedBusy ? " disabled" : "";
+    const off = this._savedActionPending() ? " disabled" : "";
+    const switchOff = this._applying ? " disabled" : off;
     const linked = this._frameSaved();
     const rows = list.map((item) => {
       const name = this._esc(item.name);
@@ -2201,7 +2221,7 @@ class FrameCuratorCard extends HTMLElement {
         ? `<span class="badge">${linked.edited ? "current (edited)" : "current"}</span>` : "";
       return `<div class="srow">
           <span class="sname" title="${this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX))}">${name}</span>${badge}
-          <button class="pill small" data-act="saved-switch" data-name="${name}"${off}>Switch to</button>
+           <button class="pill small" data-act="saved-switch" data-name="${name}"${switchOff}>Switch to</button>
           <button class="pill small" data-act="saved-rename" data-name="${name}"${off}>Rename</button>
           <button class="pill small" data-act="saved-delete" data-name="${name}"${off}>Delete</button>
         </div>`;
@@ -3269,6 +3289,8 @@ class FrameCuratorCard extends HTMLElement {
     const light = root.querySelector(".panel.light .scroll");
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
+    const preview = this._builder ? root.querySelector(".builder .draft-preview") : null;
+    if (preview) this._nav.cur.previewScrollTop = preview.scrollTop;
     if (light) this._scroll.light = light.scrollTop;
     const gallery = this._view ? root.querySelector(".gallery-edit") : null;
     if (gallery && !gallery.hidden) this._nav.cur.galleryScrollTop = gallery.scrollTop;
@@ -3293,6 +3315,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder) {
       const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
+      const preview = root.querySelector(".builder .draft-preview");
+      if (preview) preview.scrollTop = this._nav.cur.previewScrollTop ?? 0;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
@@ -4178,7 +4202,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._windowOpen() || event.defaultPrevented) return;
     if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     // An open saved-rotations dialog takes Escape first: it cancels.
-    if (event.key === "Escape" && this._savedDialog && (!this._builder || this._nav.cur?.pane === "saved")) {
+    if (event.key === "Escape" && this._savedDialogVisible()) {
       event.preventDefault();
       this._cancelSavedDialog();
       return;
@@ -4463,6 +4487,10 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "discard-draft") {
         if (this._applying) return;
+        if (this._savedDialog?.fromDraft) {
+          this._savedDialog = null;
+          this._savedFocus = false;
+        }
         this._loadDraft(this._appliedRule());
         this._applyError = "";
         this._applyOk = "";

@@ -84,14 +84,22 @@ function fakeStore(initial = []) {
   };
 }
 
-async function card({ rule = "winter", saved = [], service } = {}) {
+async function card({ rule = "winter", saved = [], service, delayedEntity = false } = {}) {
   const store = fakeStore(saved);
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  let indexRule = rule;
+  const ruleState = (value) => ({ state: value, attributes: { full_rule: value } });
   const hass = makeHass({
     display: a.display,
     full: a.full,
-    service: service || (() => ({ context: {}, response: { count: 2 } })),
-    indexes: { entryA: makeIndex("entryA", { items: ITEMS, frame: { rule, playlist: ["b.jpg", "c.jpg"], favorites: [] } }) },
+    states: delayedEntity ? { [a.ids.rotation_rule]: ruleState(rule) } : {},
+    service: service || (({ service, data }) => {
+      if (delayedEntity && service === "set_rule") indexRule = data.rule;
+      return { context: {}, response: { count: 2 } };
+    }),
+    indexes: {
+      entryA: () => makeIndex("entryA", { items: ITEMS, frame: { rule: indexRule, playlist: ["b.jpg", "c.jpg"], favorites: [] } }),
+    },
   });
   const callWS = hass.callWS.bind(hass);
   hass.callWS = async (msg) => {
@@ -102,7 +110,11 @@ async function card({ rule = "winter", saved = [], service } = {}) {
     return callWS(msg);
   };
   const mounted = await mountCard(hass);
-  return { ...mounted, hass, store };
+  return {
+    ...mounted, hass, store,
+    emit(value) { hass.states[a.ids.rotation_rule] = ruleState(value); mounted.card.hass = hass; },
+    changeIndex(value) { indexRule = value; },
+  };
 }
 
 function act(c, name, dataset = {}) {
@@ -239,6 +251,87 @@ test("Cancel on the overwrite question keeps the old rule", async () => {
   assert.equal(store.items[0].rule, "winter");
 });
 
+for (const stage of ["Save", "Replace"]) {
+  test(`Discard cancels the pending ${stage} when the Saved panel is hidden`, async () => {
+    const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "saved-save");
+    type(c, "Mine");
+    if (stage === "Replace") {
+      act(c, "saved-ok");
+      await flush();
+      assert.match(section(c), />Replace</);
+    }
+    act(c, "manager-panel", { pane: "playback" });
+    act(c, "discard-draft");
+    act(c, "manager-panel", { pane: "saved" });
+    act(c, "saved-ok");
+    await flush();
+    assert.equal(c._draftText(), "winter");
+    assert.doesNotMatch(section(c), /role="dialog"/);
+    assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+    assert.equal(savedWs(hass, "save").length, stage === "Replace" ? 1 : 0);
+  });
+}
+
+test("a draft change after Save prompts for fresh confirmation without saving the original draft", async () => {
+  const { card: c, hass, store } = await openBuilder();
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(savedWs(hass, "save").length, 0);
+  assert.match(section(c), /Draft changed/);
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "winter+snow" }]);
+});
+
+test("Replace asks again when an external rule changes the shared draft", async () => {
+  const { card: c, hass, store, emit } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }], delayedEntity: true });
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.match(section(c), />Replace</);
+  act(c, "manager-panel", { pane: "playback" });
+  emit("summer");
+  act(c, "manager-panel", { pane: "saved" });
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "sea" }]);
+  assert.deepEqual(savedWs(hass, "save").map(({ rule, overwrite }) => [rule, overwrite]), [["winter+snow", false]]);
+  act(c, "saved-ok");
+  await flush();
+  assert.match(section(c), />Replace</);
+  act(c, "saved-ok");
+  await flush();
+  assert.deepEqual(store.items, [{ name: "Mine", rule: "summer" }]);
+});
+
+test("a new Save after gallery edits requires its own Replace confirmation", async () => {
+  const { card: c, store } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "gallery-add");
+  act(c, "nav-back");
+  assert.doesNotMatch(section(c), />Replace</);
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(store.items[0].rule, "sea");
+  assert.match(section(c), />Replace</);
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(store.items[0].rule, "winter, sea");
+});
+
 test("a name that is empty or too long is refused in the card, in words", async () => {
   const { card: c, hass } = await openBuilder();
   act(c, "saved-save");
@@ -324,6 +417,85 @@ test("Switch to sends a long rule (> 255 characters, 30 exceptions) byte-for-byt
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].data.rule, LONG_RULE);
+});
+
+test("Discard restores a switched rule immediately after its index confirms it", async () => {
+  const { card: c, emit } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  assert.equal(c._index.frame.rule, "summer");
+  assert.equal(c._draftText(), "summer");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "summer");
+  act(c, "b-inc", { tag: "sea" });
+  emit("summer");
+  assert.equal(c._draftText(), "summer+sea", "the switch's echo keeps a later draft edit");
+});
+
+for (const [order, echoes] of [
+  ["write order", ["winter+snow", "summer"]],
+  ["reverse order", ["summer", "winter+snow"]],
+]) {
+  test(`a Switch after Apply survives their delayed rule echoes in ${order}`, async () => {
+    const { card: c, emit, changeIndex } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+    act(c, "b-inc", { tag: "snow" });
+    act(c, "apply");
+    await flush();
+    act(c, "builder");
+    act(c, "saved-switch", { name: "Summer" });
+    await flush();
+    for (const echo of echoes) {
+      act(c, "b-inc", { tag: "sea" });
+      emit(echo);
+      assert.equal(c._draftText(), "summer+sea");
+      act(c, "discard-draft");
+      assert.equal(c._draftText(), "summer");
+    }
+    changeIndex("sea");
+    emit("sea");
+    act(c, "discard-draft");
+    assert.equal(c._draftText(), "sea", "a different external edit takes precedence");
+  });
+}
+
+test("an external edit between Apply and Switch echoes is not undone by the late Switch", async () => {
+  const { card: c, emit, changeIndex } = await openBuilder({ saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true });
+  act(c, "b-inc", { tag: "snow" });
+  act(c, "apply");
+  await flush();
+  act(c, "builder");
+  act(c, "saved-switch", { name: "Summer" });
+  await flush();
+  emit("winter+snow");
+  changeIndex("sea");
+  emit("sea");
+  act(c, "b-inc", { tag: "snow" });
+  emit("summer");
+  await c._load();
+  assert.equal(c._draftText(), "sea+snow");
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "sea");
+  changeIndex("summer");
+  await c._load();
+  assert.equal(c._draftText(), "summer", "a fresh index can confirm a genuine edit that uses the same rule as the echo");
+});
+
+test("a Switch response does not replace an external rule received while the service is pending", async () => {
+  let reply;
+  const { card: c, emit, changeIndex } = await openBuilder({
+    saved: [{ name: "Summer", rule: "summer" }], delayedEntity: true,
+    service: () => new Promise((resolve) => { reply = resolve; }),
+  });
+  act(c, "saved-switch", { name: "Summer" });
+  changeIndex("sea");
+  emit("sea");
+  reply({ response: { count: 2 } });
+  await flush();
+  assert.equal(c._draftText(), "sea");
+  emit("summer");
+  await c._load();
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "sea");
 });
 
 test("Save current as… saves a long draft rule whole", async () => {
