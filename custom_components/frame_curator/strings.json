@@ -398,6 +398,11 @@
         "name": "Art preview"
       }
     },
+    "event": {
+      "photos_added": {
+        "name": "Photos added"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"

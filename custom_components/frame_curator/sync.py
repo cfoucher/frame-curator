@@ -4,7 +4,7 @@
 over the internet on a client, over loopback on the primary. One run:
 
 1. fetch the changes since the replica's (epoch, revision) and apply them;
-2. tell every frame when the replica changed, so playlists recompute;
+2. publish additions and tell every frame when the replica changed;
 3. compute the needed set from every frame's cache window;
 4. download needed files that are not cached, in priority order;
 5. evict cached images outside the needed set.
@@ -195,6 +195,7 @@ class LibrarySync:
         self._stopped = False
         self._tasks: set[asyncio.Task] = set()
         self._unsub_timer: Callable[[], None] | None = None
+        self._photos_listeners: list[Callable[[int], None]] = []
         # The ETag is only valid for the replica state it was served with.
         self._etag: str | None = None
         self._etag_state: tuple[str | None, int | None] | None = None
@@ -203,6 +204,24 @@ class LibrarySync:
     @property
     def status(self) -> SyncStatus:
         return self._status
+
+    @callback
+    def add_photos_listener(self, callback: Callable[[int], None]) -> Callable[[], None]:
+        """Subscribe to counts of new photos in committed batches."""
+        self._photos_listeners.append(callback)
+
+        def unsubscribe() -> None:
+            if callback in self._photos_listeners:
+                self._photos_listeners.remove(callback)
+
+        return unsubscribe
+
+    def _publish_photos_added(self, count: int) -> None:
+        for listener in tuple(self._photos_listeners):
+            try:
+                listener(count)
+            except Exception:
+                _LOGGER.exception("Library sync: a photos listener failed")
 
     async def _job(self, func, *args):
         return await self.hass.async_add_executor_job(func, *args)
@@ -320,6 +339,9 @@ class LibrarySync:
                 result = await self._job(_apply, self._replica, change)
                 self._etag = new_etag
                 self._etag_state = (change["epoch"], change["revision"])
+                if epoch is not None and revision is not None and epoch == change["epoch"] and result.added:
+                    # ApplyResult.added contains distinct names from the committed batch.
+                    self._publish_photos_added(len(result.added))
         except (SourceError, ValueError, KeyError, TypeError) as err:
             _LOGGER.warning("Library sync: source not applied: %s", err)
             return await self._summary(self._needed(), str(err))

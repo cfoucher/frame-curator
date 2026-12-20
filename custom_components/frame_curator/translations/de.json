@@ -401,6 +401,11 @@
         "name": "Kunstvorschau"
       }
     },
+    "event": {
+      "photos_added": {
+        "name": "Fotos hinzugefügt"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"
