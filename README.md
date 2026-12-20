@@ -273,6 +273,45 @@ if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
 If a file changes during import, run the action again when the pair is ready.
 A warning gives the recovery path if a replacement cannot return to its original name.
+If you use [shared Inbox coordination](#shared-inbox-coordination), follow its
+recovery rules before you repeat an action.
+
+### Shared Inbox coordination
+
+An external publisher can coordinate with **Process Inbox** and **Sync Library**.
+The library primary's **Configure → Library and inbox folders** form has an
+optional **Inbox coordination folder** field. Leave it blank for the default
+behavior. Frame Curator does not create or enroll a gate.
+
+Version 1 uses one trusted directory per Inbox and Library pair. Put the gate
+outside both media roots. Use a local Linux ext4 directory and the same
+effective user for all participants. The directory belongs to that user and
+must not allow group or other users to write. Provision regular mode `0600`
+files `gate.lock` and `gate.state`. Do not use symlinks in the directory path,
+and do not replace the directory or `gate.lock` while participants can run.
+
+Each participant opens the same lock inode for read and write. It takes an
+exclusive, nonblocking `flock` before reading `gate.state`. The state file
+contains exactly `frame-curator-coordination-v1 <state>` followed by one
+newline. Enroll with `producer-hold` until the publisher verifies its work.
+Under the lock, a participant changes `ready` to its own hold before it acts.
+It releases the hold only after it verifies safe completion. To update the
+state, sync a new file, replace `gate.state` in the same directory, and sync
+the directory.
+
+Both actions fail before work if the gate is busy, unavailable, or on
+`producer-hold` or `consumer-hold`. The publisher owns producer recovery.
+A consumer hold requires explicit reconciliation of the files, claims, and
+exact database rows under the same lock. Do not rerun an import, clear a hold,
+or disable coordination to bypass an unresolved error. If a state update
+cannot confirm a hold, stop all participants and reconcile before re-enrollment.
+
+The gate covers the two named actions and only coordinates participants that
+use the agreement. Do not run other writers that can claim a reserved name or
+change affected rows during a coordinated operation. Manual image deposits
+remain valid. Publish complete images under unrelated names without
+overwrites. Before rollout, validate the effective identities, mount layout,
+publication and restoration operations, and crash recovery on the target.
 
 ### Tag local imports later
 

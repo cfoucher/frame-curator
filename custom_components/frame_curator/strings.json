@@ -212,7 +212,11 @@
         "title": "Folders",
         "data": {
           "library_dir": "Library folder",
-          "inbox_dir": "Inbox folder"
+          "inbox_dir": "Inbox folder",
+          "inbox_coordination_dir": "Inbox coordination folder"
+        },
+        "data_description": {
+          "inbox_coordination_dir": "Optional absolute path to an existing shared Inbox coordination folder. Leave blank unless all participants use the same gate."
         }
       },
       "client_keys_add": {

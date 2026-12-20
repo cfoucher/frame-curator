@@ -51,6 +51,7 @@ from .const import (
     CONF_FOCUS_BACKFILL,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_INTERNAL_KEY,
     CONF_IP_CONTROL_PORT,
@@ -915,9 +916,15 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="ai", data_schema=vol.Schema(_ai_fields(self._options())))
 
     async def async_step_folders(self, user_input: dict | None = None):
+        options = self._options()
         if user_input is not None:
-            return self._save(user_input)
-        return self.async_show_form(step_id="folders", data_schema=vol.Schema(_folder_fields(self._options())))
+            options.update(user_input)
+            if options.get(CONF_INBOX_COORDINATION_DIR) == "":
+                options.pop(CONF_INBOX_COORDINATION_DIR)
+            return self.async_create_entry(title="", data=options)
+        fields = _folder_fields(options)
+        fields[vol.Optional(CONF_INBOX_COORDINATION_DIR, default=options.get(CONF_INBOX_COORDINATION_DIR, ""))] = _TEXT
+        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields))
 
     async def async_step_client_keys_add(self, user_input: dict | None = None):
         errors: dict[str, str] = {}

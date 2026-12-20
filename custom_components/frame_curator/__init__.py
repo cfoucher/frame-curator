@@ -596,6 +596,19 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     )
 
     # Register Services
+    async def _async_report_coordinated_work(work, action, **kwargs):
+        from .inbox_coordination import CoordinationWorkError
+
+        try:
+            return await work(**kwargs)
+        except CoordinationWorkError as err:
+            counts = ", ".join(f"{key.replace('_', ' ')}: {value}" for key, value in (err.result or {}).items()
+                               if isinstance(value, int))
+            persistent_notification.async_create(
+                hass, f"{action}: {err}" + (f" Completed result: {counts}." if counts else ""), title="Frame Curator",
+            )
+            raise
+
     async def async_service_handler(call: ServiceCall) -> None:
         """Handle service calls."""
         # These act on the authoritative table and the mount: primary only.
@@ -613,7 +626,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 from .curator import ContentCurator
 
                 curator = ContentCurator(hass, target.entry, client)
-                result = await curator.async_process_inbox()
+                result = await _async_report_coordinated_work(curator.async_process_inbox, "Process Inbox")
 
                 if result.get("error"):
                     persistent_notification.async_create(
@@ -641,8 +654,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 from .curator import ContentCurator
 
                 curator = ContentCurator(hass, target.entry, client)
-                result = await curator.async_sync_library(
-                    confirm_bulk_delete=bool(call.data.get("confirm_bulk_delete", False))
+                result = await _async_report_coordinated_work(
+                    curator.async_sync_library, "Sync Library", confirm_bulk_delete=bool(call.data.get("confirm_bulk_delete", False))
                 )
 
                 if result.get("error"):

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
@@ -34,6 +35,7 @@ from .const import (
     CONF_FOCUS_BACKFILL,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_INTERNAL_KEY,
     CONF_LIBRARY_DIR,
@@ -60,6 +62,7 @@ from .database import sqlite_connection
 from .discovery import async_offer_tvs
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
+from .inbox_coordination import InboxCoordination
 from .library_db import prepare_library_database
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
@@ -92,6 +95,7 @@ class PrimaryState:
     keys: list[ClientKey]
     watcher: RevisionWatcher
     exporter: ExportScheduler | None = None
+    inbox_coordination: InboxCoordination | None = None
 
 
 @dataclass
@@ -158,6 +162,7 @@ def _snapshot(entry: ConfigEntry) -> tuple:
         options.get(CONF_CACHE_CAP_GB, DEFAULT_CACHE_CAP_GB),
         options.get(CONF_SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL_MIN),
         primary_paths(options),
+        (CONF_INBOX_COORDINATION_DIR in options, options.get(CONF_INBOX_COORDINATION_DIR)),
     )
 
 
@@ -261,6 +266,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             keys=keys_from_options(options),
             watcher=RevisionWatcher(hass, db_path, _on_library_change),
         )
+        if CONF_INBOX_COORDINATION_DIR in options:
+            primary.inbox_coordination = InboxCoordination(hass, options[CONF_INBOX_COORDINATION_DIR])
         primary.exporter = ExportScheduler(hass, primary)
         exporter_ref.append(primary.exporter)
         last_seen = LastSeen(hass)
@@ -290,6 +297,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     if primary is not None:
         runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)
+        if primary.inbox_coordination is not None:
+            runtime.unsubs.append(hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, primary.inbox_coordination.async_shutdown,
+            ))
     entry.runtime_data = runtime
     data = hass.data.setdefault(DOMAIN, {})
     data[LIBRARY_RUNTIME_KEY] = runtime
@@ -427,6 +438,8 @@ def _reload_detached_frames(
 
 async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime) -> None:
     """Stop the sync and the primary's duties and drop the runtime."""
+    if runtime.primary is not None and runtime.primary.inbox_coordination is not None:
+        await runtime.primary.inbox_coordination.async_shutdown()
     while runtime.unsubs:
         runtime.unsubs.pop()()
     await runtime.sync.async_stop()

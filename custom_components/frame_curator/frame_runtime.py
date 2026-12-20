@@ -54,6 +54,7 @@ from . import crop as crop_mod
 from . import frame_store, migration, replica
 from . import playlist as pl
 from .api import SamsungFrameClient, TvAsleepError
+from .async_settlement import COORDINATED_WORK, async_settle, async_thread_job
 from .const import (
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_ENABLED,
@@ -324,6 +325,8 @@ class FrameRuntime:
         # cancel HA-tracked jobs at shutdown, even when the caller shields one.
         task = asyncio.create_task(run(), name=f"frame write {self.entry.entry_id}")
         task.add_done_callback(self._writer_finished)
+        if COORDINATED_WORK.get():
+            return await async_settle(task)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -371,7 +374,7 @@ class FrameRuntime:
             seen,
         ) = await self._db(_load)
         if isinstance(self.client, SamsungFrameClient):
-            self.client.set_frame_writer(partial(self._run_writer, asyncio.to_thread), self._generation)
+            self.client.set_frame_writer(partial(self._run_writer, async_thread_job), self._generation)
         # The saved seen time resumes; the first poll starts a new session.
         self._account = SeenTimeAccount(*seen)
         self._seen_saved = seen

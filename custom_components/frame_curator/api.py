@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import crop as crop_mod
 from . import frame_store, io_abort, library_db
+from .async_settlement import async_executor_job, async_thread_job
 from .cache import CACHE_DIR
 from .cache import check_name as check_cache_name
 from .const import CLIENT_NAME, DEFAULT_LIBRARY_DIR, DOMAIN
@@ -218,7 +219,7 @@ class SamsungFrameClient:
         # DB path (set on demand by caller)
         self._db_path: str | None = None
         self._local_db_path: str | None = None
-        self._db_write_job = asyncio.to_thread
+        self._db_write_job = async_thread_job
         self._frame_generation: int | None = None
         # Loop-safe callback to persist a refreshed token (set by the integration)
         self._token_persister = None
@@ -282,6 +283,11 @@ class SamsungFrameClient:
     def set_local_db_path(self, path: str) -> None:
         """Set the shared local-art metadata database path."""
         self._local_db_path = path
+
+    @property
+    def local_db_path(self) -> str | None:
+        """Return the local-art database selected for this client."""
+        return self._local_db_path
 
     def set_frame_writer(self, submit, generation: int) -> None:
         """Use the loaded frame's serialized executor for client-side DB writes."""
@@ -2526,7 +2532,7 @@ class SamsungFrameClient:
             with self._get_db() as conn:
                 rows = conn.execute("SELECT file_path FROM local_art").fetchall()
                 return [row["file_path"] for row in rows]
-        return await self.hass.async_add_executor_job(_get)
+        return await async_executor_job(self.hass, _get)
 
     async def async_get_reserved_local_art_names(self) -> set[str]:
         """Read names reserved by registered rows, even when their files are missing."""
@@ -2542,7 +2548,7 @@ class SamsungFrameClient:
                         names.add(row["name"].casefold())
             return names
 
-        return await self.hass.async_add_executor_job(_read)
+        return await async_executor_job(self.hass, _read)
 
     async def async_get_local_art_specified_tags(self, path: str) -> str | None:
         """Read only specified tags for an exact registered path, if it exists."""
@@ -2553,7 +2559,7 @@ class SamsungFrameClient:
                 row = conn.execute("SELECT specified_tags FROM local_art WHERE file_path = ?", (path,)).fetchone()
                 return row["specified_tags"] if row is not None else None
 
-        return await self.hass.async_add_executor_job(_read)
+        return await async_executor_job(self.hass, _read)
 
     async def async_remove_local_art_by_path(self, path: str) -> bool:
         """Remove a local_art entry by file path (stale entry cleanup)."""

@@ -12,7 +12,8 @@ import errno
 import logging
 import os
 import stat
-from dataclasses import dataclass, replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 from tempfile import mkdtemp
@@ -31,12 +32,14 @@ from .ai import (
     get_provider_spec,
 )
 from .api import LocalArtConflictError, SamsungFrameClient
+from .async_settlement import async_executor_job
 from .const import (
     AI_PROVIDER_NONE,
     BULK_DELETE_MAX_FRACTION,
     BULK_DELETE_MAX_ROWS,
     CONF_AI_MODEL,
     CONF_AI_PROVIDER,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_LIBRARY_DIR,
     DEFAULT_INBOX_DIR,
@@ -53,7 +56,8 @@ from .file_access import (
     open_regular_local_file,
     same_file_version,
 )
-from .roles import library_entry
+from .inbox_coordination import CoordinationBlocked, require_local_fence
+from .roles import library_entry, library_runtime
 from .rules import known_tags
 from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
 from .thumbs import async_index_new_file
@@ -558,6 +562,80 @@ async def _async_wait_for_inbox_import(task: asyncio.Task[bool]) -> bool:
     return task.result()
 
 
+@dataclass(frozen=True, slots=True)
+class _CommitEvidence:
+    """The exact file and specified tags that this operation registered."""
+
+    image: Path
+    version: os.stat_result
+    specified: frozenset[str]
+
+
+@dataclass(slots=True)
+class _CoordinationEvidence:
+    """Verify the changes that a coordinated operation attempted."""
+
+    certain: bool = True
+    roots: dict[Path, os.stat_result] = field(default_factory=dict)
+    committed: list[_CommitEvidence] = field(default_factory=list)
+    absent: set[Path] = field(default_factory=set)
+    removed: set[str] = field(default_factory=set)
+    expected_paths: set[str] | None = None
+
+    def record_commit(self, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
+        self.committed.append(_CommitEvidence(
+            image, version, frozenset(known_tags(tag_file.tags)) if tag_file else frozenset(),
+        ))
+        self.absent.add(tag_file_path(image))
+        if self.expected_paths is not None:
+            self.expected_paths.add(str(image))
+
+    def check_roots(self, hass, configured_roots, sync: bool) -> None:
+        current = {}
+        for folder in configured_roots:
+            root = ensure_allowed_local_path(hass, folder)
+            with os.scandir(root) as entries:
+                if any(entry.name.startswith(".frame-curator-") for entry in entries):
+                    raise OSError("An unresolved import claim remains")
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                current[root] = os.fstat(fd)
+                if sync:
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+        if len({(info.st_dev, info.st_ino) for info in current.values()}) != len(configured_roots):
+            raise OSError("The Inbox and Library coincide")
+        if self.roots and (
+            current.keys() != self.roots.keys()
+            or any(not os.path.samestat(info, self.roots[root]) for root, info in current.items())
+        ):
+            raise OSError("A media folder changed")
+        self.roots = current
+
+    def check_files(self, hass, configured_roots) -> None:
+        for entry in self.committed:
+            _require_current_file(hass, entry.image, entry.version)
+            with open_regular_local_file(entry.image) as handle:
+                if not same_file_version(entry.version, os.fstat(handle.fileno())):
+                    raise OSError("A committed image changed")
+                os.fsync(handle.fileno())
+        for path in self.absent:
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            raise OSError("An imported name still has a file that should be absent")
+        for raw_path in self.removed:
+            path = ensure_allowed_local_path(hass, raw_path)
+            try:
+                path.stat()
+            except FileNotFoundError:
+                continue
+            raise OSError("A removed row still has a file")
+        self.check_roots(hass, configured_roots, sync=True)
+
+
 class ContentCurator:
     def __init__(self, hass, entry, api: SamsungFrameClient):
         self.hass = hass
@@ -566,6 +644,7 @@ class ContentCurator:
         options = self._options()
         self._inbox_dir = options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR
         self._library_dir = options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR
+        self._evidence: _CoordinationEvidence | None = None
 
     def _options(self):
         """AI and folder options: the library entry's, else the frame's own.
@@ -616,8 +695,75 @@ class ContentCurator:
 
     async def async_process_inbox(self):
         """Serialize and process all images in the inbox."""
-        async with _curator_lock(self.hass):
-            return await self._async_process_inbox_locked()
+        return await self._async_with_inbox_coordination(self._async_process_inbox_locked)
+
+    async def _async_with_inbox_coordination(self, work, *args):
+        require_local_fence(self.hass)
+        lock = _curator_lock(self.hass)
+        if lock.locked():
+            _, gate, options = self._coordination_settings()
+            if gate is not None or CONF_INBOX_COORDINATION_DIR in options:
+                raise CoordinationBlocked("busy")
+        async with lock:
+            # A request queued before opt-in still sees the current gate.
+            return await self._async_run_inbox_work(work, *args)
+
+    def _coordination_settings(self):
+        primary = getattr(library_runtime(self.hass), "primary", None)
+        gate = getattr(primary, "inbox_coordination", None)
+        return primary, gate, self._options()
+
+    async def _async_run_inbox_work(self, work, *args):
+        require_local_fence(self.hass)
+        primary, gate, options = self._coordination_settings()
+        if CONF_INBOX_COORDINATION_DIR not in options and gate is None:
+            return await work(*args)
+        if self.hass.is_stopping:
+            raise CoordinationBlocked("shutting-down")
+        if (gate is None or CONF_INBOX_COORDINATION_DIR not in options
+                or gate.path != options[CONF_INBOX_COORDINATION_DIR]
+                or self.api.local_db_path != primary.db_path
+                or (self._inbox_dir, self._library_dir) != (primary.inbox_dir, primary.library_dir)):
+            raise CoordinationBlocked("unavailable")
+
+        roots = (self._inbox_dir, self._library_dir)
+        evidence = _CoordinationEvidence()
+
+        async def guarded_work():
+            await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+            return await work(*args)
+
+        async def verify():
+            if not evidence.certain:
+                return False
+            if evidence.expected_paths is not None:
+                actual = Counter(await self.api.async_get_local_art_paths())
+                if actual != dict.fromkeys(evidence.expected_paths, 1):
+                    return False
+            for entry in evidence.committed:
+                specified = await self.api.async_get_local_art_specified_tags(str(entry.image))
+                if specified is None or known_tags([specified]) != entry.specified:
+                    return False
+            await async_executor_job(self.hass, evidence.check_files, self.hass, roots)
+            return True
+
+        self._evidence = evidence
+        try:
+            return await gate.async_run(roots, guarded_work, verify)
+        finally:
+            self._evidence = None
+
+    def _mark_unconfirmed(self):
+        if self._evidence is not None:
+            self._evidence.certain = False
+
+    async def _async_require_committed_tags(self, path, tag_file):
+        """Keep the sidecar until a fresh read confirms its exact row."""
+        if self._evidence is not None:
+            expected = known_tags(tag_file.tags) if tag_file is not None else set()
+            observed = await self.api.async_get_local_art_specified_tags(str(path))
+            if observed is None or known_tags([observed]) != expected:
+                raise OSError("The registered row did not confirm the specified tags")
 
     async def _async_process_inbox_locked(self):
         """Process all images in the inbox."""
@@ -639,13 +785,14 @@ class ContentCurator:
                 except UnsafeLocalPathError:
                     _LOGGER.warning("Process Inbox: Skipping out-of-root image")
                     continue
-                if candidate.is_file():
+                if (self._evidence is None or candidate.parent == inbox_dir) and candidate.is_file():
                     files.append(candidate)
             return library_dir, files
 
         try:
-            library_dir, files = await self.hass.async_add_executor_job(_list_files)
+            library_dir, files = await async_executor_job(self.hass, _list_files)
         except Exception as e:
+            self._mark_unconfirmed()
             _LOGGER.error("Process Inbox: Failed to scan inbox folder '%s': %s", self._inbox_dir, e)
             return {"count": 0, "error": f"Inbox scan failed: {e}"}
 
@@ -671,8 +818,8 @@ class ContentCurator:
 
             # 1. Analyze (Atomic: Stop here if fails)
             try:
-                image, tag_file = await self.hass.async_add_executor_job(
-                    _read_import_pair, self.hass, source_path, "Process Inbox", *limits
+                image, tag_file = await async_executor_job(
+                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox", *limits
                 )
                 result = await analyzer.analyze_image(
                     image.data,
@@ -733,20 +880,22 @@ class ContentCurator:
         """Move and register one validated image, then resolve its file claims."""
         try:
             tags = ",".join(result.get("tags", []))
-            pending = await self.hass.async_add_executor_job(
-                _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
+            pending = await async_executor_job(
+                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names
             )
         except Exception as err:
+            self._mark_unconfirmed()
             _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
             return False
 
         try:
             try:
-                await self.hass.async_add_executor_job(
-                    _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
+                await async_executor_job(
+                    self.hass, _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
                 )
             except (OSError, UnsafeLocalPathError) as err:
-                await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+                self._mark_unconfirmed()
+                await async_executor_job(self.hass, _rollback_inbox_import, self.hass, pending)
                 _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", source.name, err)
                 return False
 
@@ -762,34 +911,44 @@ class ContentCurator:
                 ai_succeeded=ai_succeeded,
                 insert_only=True,
             )
+            await self._async_require_committed_tags(pending.dest, tag_file)
         except LocalArtConflictError as err:
-            await self.hass.async_add_executor_job(_rollback_inbox_import, self.hass, pending)
+            self._mark_unconfirmed()
+            await async_executor_job(self.hass, _rollback_inbox_import, self.hass, pending)
             _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", source.name, err)
             reserved_names.add(pending.dest.name.casefold())
             return False
         except asyncio.CancelledError:
             # The registration can cancel before or after commit. Leave a
             # single recoverable library pair for Sync Library in both cases.
-            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            await async_executor_job(self.hass, _finish_inbox_import, self.hass, pending, False)
             raise
         except Exception as err:
-            await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, False)
+            self._mark_unconfirmed()
+            await async_executor_job(self.hass, _finish_inbox_import, self.hass, pending, False)
+            recovery = (
+                "Reconcile the files and database before retrying."
+                if self._evidence is not None else "Run 'Sync Library' to recover this image."
+            )
             _LOGGER.error(
-                "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. Run 'Sync Library' to recover this image.",
+                "Process Inbox: File moved to '%s' but failed to save metadata to DB: %s. %s",
                 pending.dest,
                 err,
+                recovery,
             )
             return False
 
         reserved_names.add(pending.dest.name.casefold())
-        await self.hass.async_add_executor_job(_finish_inbox_import, self.hass, pending, True)
+        await async_executor_job(self.hass, _finish_inbox_import, self.hass, pending, True)
+        if self._evidence is not None:
+            self._evidence.record_commit(pending.dest, pending.version, tag_file)
+            self._evidence.absent.update((source, tag_file_path(source)))
         await async_index_new_file(self.hass, str(pending.dest))
         return True
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
-        async with _curator_lock(self.hass):
-            return await self._async_sync_library_locked(confirm_bulk_delete)
+        return await self._async_with_inbox_coordination(self._async_sync_library_locked, confirm_bulk_delete)
 
     def _library_readable(self) -> str | None:
         """Blocking: return why the library directory cannot be trusted, or None."""
@@ -812,15 +971,19 @@ class ContentCurator:
             _consume_tag_file(self.hass, image, version, tag_file, "Sync Library")
 
         try:
-            tag_file = await self.hass.async_add_executor_job(read_leftover)
+            tag_file = await async_executor_job(self.hass, read_leftover)
             if tag_file is None:
                 return
             specified = await self.api.async_get_local_art_specified_tags(db_path)
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
-                await self.hass.async_add_executor_job(consume_leftover, tag_file)
+                await async_executor_job(self.hass, consume_leftover, tag_file)
+                if self._evidence is not None:
+                    self._evidence.committed.append(_CommitEvidence(image, version, frozenset(known_tags([specified]))))
+                    self._evidence.absent.add(tag_file_path(image))
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
         except (OSError, UnsafeLocalPathError) as err:
+            self._mark_unconfirmed()
             _LOGGER.warning("Sync Library: Kept tag file for '%s': %s", image.name, err)
 
     def _issue(self, issue_id: str, placeholders: dict[str, str] | None) -> None:
@@ -843,7 +1006,7 @@ class ContentCurator:
         _LOGGER.info("Sync Library: Starting full sync...")
 
         # ── Guard: never act on a library folder we cannot see ─────────
-        unreadable = await self.hass.async_add_executor_job(self._library_readable)
+        unreadable = await async_executor_job(self.hass, self._library_readable)
         if unreadable is not None:
             _LOGGER.error(
                 "Sync Library: Skipped; library folder %s is unusable: %s",
@@ -873,6 +1036,8 @@ class ContentCurator:
             }
 
         # ── Phase 1: Remove duplicates ──────────────────────────────────
+        if self._evidence is not None:
+            self._evidence.expected_paths = set(db_paths)
         dupes_removed = await self.api.async_remove_duplicate_local_art()
         if dupes_removed > 0:
             _LOGGER.info("Sync Library: Removed %d duplicate DB entries.", dupes_removed)
@@ -893,7 +1058,7 @@ class ContentCurator:
                     stale.append(raw_path)
             return stale
 
-        stale_paths = await self.hass.async_add_executor_job(_check_stale)
+        stale_paths = await async_executor_job(self.hass, _check_stale)
         stale_blocked = 0
         total = len(db_paths)
         if stale_paths and not confirm_bulk_delete and (
@@ -917,7 +1082,12 @@ class ContentCurator:
             if removed:
                 stale_count += 1
                 del db_paths[path]
+                if self._evidence is not None:
+                    self._evidence.expected_paths.remove(path)
+                    self._evidence.removed.add(path)
                 _LOGGER.info("Sync Library: Removed stale entry (file missing): %s", os.path.basename(path))
+            else:
+                self._mark_unconfirmed()
 
         if stale_count > 0:
             _LOGGER.info("Sync Library: Cleaned up %d stale DB entries.", stale_count)
@@ -951,6 +1121,8 @@ class ContentCurator:
                 except OSError as err:
                     _LOGGER.warning("Sync Library: Could not inspect '%s': %s", entry.name, err)
                     continue
+                if self._evidence is not None and candidate.parent != library_dir:
+                    continue
                 if not stat.S_ISREG(version.st_mode):
                     continue
                 db_path = tracked_paths.get(candidate)
@@ -973,8 +1145,9 @@ class ContentCurator:
             return missing, leftovers
 
         try:
-            missing_files, leftovers = await self.hass.async_add_executor_job(_get_disk_files)
+            missing_files, leftovers = await async_executor_job(self.hass, _get_disk_files)
         except UnsafeLocalPathError as err:
+            self._mark_unconfirmed()
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
         for image_path, (db_path, version) in leftovers.items():
@@ -995,9 +1168,10 @@ class ContentCurator:
             limits = _analyzer_limits(analyzer)
 
             for path, version, variants in missing_files:
+                registration_attempted = False
                 try:
-                    image, tag_file = await self.hass.async_add_executor_job(
-                        _read_sync_import_pair, self.hass, path, version, variants, *limits
+                    image, tag_file = await async_executor_job(
+                        self.hass, _read_sync_import_pair, self.hass, path, version, variants, *limits
                     )
 
                     result = await analyzer.analyze_image(
@@ -1030,7 +1204,8 @@ class ContentCurator:
                     tags = ",".join(result.get("tags", []))
                     description = result.get("description", "")
 
-                    await self.hass.async_add_executor_job(_check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
+                    await async_executor_job(self.hass, _check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
+                    registration_attempted = True
                     await self.api.async_add_local_art(
                         file_path=str(path),
                         tags=tags,
@@ -1043,13 +1218,18 @@ class ContentCurator:
                         ai_succeeded=analyzer is not None,
                         insert_only=True,
                     )
+                    await self._async_require_committed_tags(path, tag_file)
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
-                    await self.hass.async_add_executor_job(
-                        _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library"
+                    await async_executor_job(
+                        self.hass, _consume_tag_file, self.hass, path, image.version, tag_file, "Sync Library"
                     )
+                    if self._evidence is not None:
+                        self._evidence.record_commit(path, image.version, tag_file)
                     await async_index_new_file(self.hass, str(path))
                 except Exception as e:
+                    if registration_attempted:
+                        self._mark_unconfirmed()
                     skipped_count += 1
                     _LOGGER.error("Sync Library: Failed to process '%s': %s", os.path.basename(path), e)
 
