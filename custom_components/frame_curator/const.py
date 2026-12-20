@@ -128,6 +128,7 @@ DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5"
 
 # Filesystem folders (configurable; these are the defaults)
 CONF_INBOX_DIR = "inbox_dir"
+CONF_INBOX_COORDINATION_DIR = "inbox_coordination_dir"
 CONF_LIBRARY_DIR = "library_dir"
 DEFAULT_INBOX_DIR = "/media/frame/inbox"
 DEFAULT_LIBRARY_DIR = "/media/frame/library"

@@ -196,7 +196,7 @@
       },
       "ai": {
         "title": "AI tagging",
-        "description": "Choose Without AI for local import with no cloud requests. Cloud providers receive the full image and may charge for usage.",
+        "description": "Choose Without AI for local import with no cloud requests. Tag files still supply specified tags. These images remain eligible for Tag Untagged Library Images. Cloud providers receive the full image and may charge for usage.",
         "data": {
           "ai_provider": "Provider",
           "gemini_api_key": "Gemini API key",
@@ -212,7 +212,11 @@
         "title": "Folders",
         "data": {
           "library_dir": "Library folder",
-          "inbox_dir": "Inbox folder"
+          "inbox_dir": "Inbox folder",
+          "inbox_coordination_dir": "Inbox coordination folder"
+        },
+        "data_description": {
+          "inbox_coordination_dir": "Optional absolute path to an existing shared Inbox coordination folder. Leave blank unless all participants use the same gate."
         }
       },
       "client_keys_add": {

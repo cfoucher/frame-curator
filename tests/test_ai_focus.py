@@ -225,7 +225,7 @@ async def test_process_inbox_stores_the_focus(hass):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = _curator_for(hass, "focus", api, _FocusAnalyzer())
     assert (await curator.async_process_inbox())["count"] == 1
     kwargs = api.async_add_local_art.await_args.kwargs
@@ -236,7 +236,7 @@ async def test_process_inbox_without_focus_passes_none(hass):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    api = SimpleNamespace(async_add_local_art=AsyncMock())
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = _curator_for(hass, "nofocus", api, _FocusAnalyzer(focus=False))
     assert (await curator.async_process_inbox())["count"] == 1
     assert api.async_add_local_art.await_args.kwargs["focus"] is None

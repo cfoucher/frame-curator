@@ -14,12 +14,29 @@ import os
 import secrets
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime
+from enum import IntEnum
+from typing import TypeGuard
+
+from .rules import normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
 
 # Tables that exist only in the shared library database. A per-frame copy
 # would shadow them through an ATTACH (see database._prepare_entry_database).
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
+
+# The old selection flag in local_art.tags was not an AI tag.
+LEGACY_PLAYLIST_MARKER = "current rotation"
+
+
+class LegacyPlaylistMarker(IntEnum):
+    """Pending selection membership and provenance of the copied marker text."""
+
+    NONE = 0
+    COPIED_TAG = 1
+    REPLACED_TAG = 2
+
 
 ROW_FIELDS = (
     "name",
@@ -34,6 +51,10 @@ ROW_FIELDS = (
     "focus",
     "revision",
 )
+
+# Local backups include tag origins and any pending legacy playlist marker.
+# Shares and replicas use ROW_FIELDS only.
+EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at", "legacy_playlist_marker")
 
 # Columns whose change is a library change. ``revision`` and ``name`` are
 # deliberately absent so the trigger's own write cannot re-fire it, and
@@ -85,6 +106,44 @@ def _columns(conn: sqlite3.Connection) -> list[str]:
     return [row[1] for row in conn.execute("PRAGMA table_info(local_art)")]
 
 
+def combine_tags(specified: str, ai: str) -> str:
+    """Combine tags in source order, keeping the first spelling of each tag."""
+    unique: dict[str, str] = {}
+    for source in (specified, ai):
+        for part in source.split(","):
+            if name := normalize_tag(part):
+                unique.setdefault(name, part)
+    return ",".join(unique.values())
+
+
+def is_iso_timestamp(value: object) -> TypeGuard[str]:
+    """Check date and time text, including SQLite's space separator."""
+    if not isinstance(value, str) or not any(separator in value for separator in ("T", "t", " ")):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def legacy_ai_tagged_at(
+    tags: str | None, description: str | None, processed_at: object, upgraded_at: str
+) -> str | None:
+    """Infer AI history for a row from before it was recorded separately."""
+    if (description or "").strip() or any(
+        (name := normalize_tag(part)) and name != LEGACY_PLAYLIST_MARKER
+        for part in (tags or "").split(",")
+    ):
+        return processed_at if is_iso_timestamp(processed_at) else upgraded_at
+    return None
+
+
+def has_playlist_marker(tags: str | None) -> bool:
+    """Check the spelling of the old selection flag in a legacy tag string."""
+    return any(normalize_tag(part) == LEGACY_PLAYLIST_MARKER for part in (tags or "").split(","))
+
+
 def ensure_library_schema(conn: sqlite3.Connection) -> None:
     """Create or migrate the shared library tables. Idempotent.
 
@@ -92,6 +151,10 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     the client's DB init) and the library primary both call this. The caller
     owns the transaction.
     """
+    # SQLite does not start a transaction for DDL. Lock before checking the
+    # schema so concurrent initializers cannot both attempt the same upgrade.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS local_art (
@@ -105,10 +168,33 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    if "is_favorite" not in _columns(conn):
+    columns = _columns(conn)
+    if "is_favorite" not in columns:
         _LOGGER.info("DB Sync: adding 'is_favorite' column to local_art")
         conn.execute("ALTER TABLE local_art ADD COLUMN is_favorite INTEGER DEFAULT 0")
+    if "legacy_playlist_marker" not in columns:
+        # Record provenance only when it is known, before separating legacy tags.
+        conn.execute("ALTER TABLE local_art ADD COLUMN legacy_playlist_marker INTEGER NOT NULL DEFAULT 0")
+    if "ai_tagged_at" not in columns:
+        _upgrade_tag_schema(conn)
     ensure_revision_schema(conn)
+
+
+def _upgrade_tag_schema(conn: sqlite3.Connection) -> None:
+    """Classify legacy rows without writing any revision-tracked columns."""
+    conn.execute("ALTER TABLE local_art ADD COLUMN specified_tags TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tags TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tagged_at TIMESTAMP")
+    upgraded_at = datetime.now().isoformat()
+    rows = conn.execute("SELECT rowid, tags, description, processed_at FROM local_art")
+    conn.executemany(
+        "UPDATE local_art SET ai_tags = ?, ai_tagged_at = ?, legacy_playlist_marker = ? WHERE rowid = ?",
+        (
+            (tags or "", legacy_ai_tagged_at(tags, description, processed_at, upgraded_at),
+             has_playlist_marker(tags), rowid)
+            for rowid, tags, description, processed_at in rows
+        ),
+    )
 
 
 def prepare_library_database(path: str) -> None:
@@ -350,15 +436,20 @@ def rotate_epoch(conn: sqlite3.Connection) -> str:
 
 
 def changes_since(
-    conn: sqlite3.Connection, since: int | None, epoch: str | None
+    conn: sqlite3.Connection,
+    since: int | None,
+    epoch: str | None,
+    *,
+    for_export: bool = False,
 ) -> ChangeSet:
-    """Return what changed after ``since``, or everything when that is unsafe."""
+    """Read changes or a full snapshot; include tag origins only for local exports."""
     schema = _q(conn)
     current = current_epoch(conn)
     revision = max_revision(conn)
     full = since is None or epoch != current or since > revision
+    fields = EXPORT_ROW_FIELDS if for_export else ROW_FIELDS
     select = (
-        f"SELECT {', '.join(ROW_FIELDS)} FROM {schema}local_art "
+        f"SELECT {', '.join(fields)} FROM {schema}local_art "
         "WHERE name IS NOT NULL"
     )
     if full:
@@ -376,7 +467,7 @@ def changes_since(
                 (since,),
             )
         ]
-    rows = [dict(zip(ROW_FIELDS, row, strict=True)) for row in cursor]
+    rows = [dict(zip(fields, row, strict=True)) for row in cursor]
     return ChangeSet(
         epoch=current, revision=revision, rows=rows, deleted=deleted, full=full
     )
@@ -411,3 +502,28 @@ def set_ai_focus(conn: sqlite3.Connection, name: str, focus: dict) -> bool:
     if current == focus:
         return False
     return set_focus(conn, name, focus)
+
+
+def tag_local_art(conn, path, tags, description, focus, *, provenance_only_when_unchanged=False):
+    """Tag a row once while retaining specified tags, focus and playlist provenance."""
+    from .crop import dump_focus
+
+    row = conn.execute(
+        "SELECT specified_tags, tags, description, focus FROM local_art "
+        "WHERE file_path = ? AND ai_tagged_at IS NULL", (path,),
+    ).fetchone()
+    if row is None:
+        return False
+    combined = combine_tags(row[0], tags)
+    raw_focus = dump_focus(focus)
+    assignments = "ai_tags=?, ai_tagged_at=?, legacy_playlist_marker=CASE WHEN legacy_playlist_marker <> 0 THEN ? ELSE 0 END"
+    params = (tags, datetime.now().isoformat(), LegacyPlaylistMarker.REPLACED_TAG)
+    if not (provenance_only_when_unchanged and combined == row[1] and description == row[2]
+            and (row[3] is not None or raw_focus is None)):
+        assignments += ", tags=?, description=?, focus=COALESCE(focus, ?)"
+        params += (combined, description, raw_focus)
+    cursor = conn.execute(
+        f"UPDATE local_art SET {assignments} WHERE file_path=? AND ai_tagged_at IS NULL",
+        (*params, path),
+    )
+    return cursor.rowcount > 0

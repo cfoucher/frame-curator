@@ -18,13 +18,15 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import HassJob, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.start import async_at_started
 
+from .async_settlement import async_settle
 from .cache import CACHE_DIR, FrameCache
 from .const import (
     CONF_AI_MODEL,
@@ -34,6 +36,7 @@ from .const import (
     CONF_FOCUS_BACKFILL,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_INTERNAL_KEY,
     CONF_LIBRARY_DIR,
@@ -58,17 +61,23 @@ from .const import (
 )
 from .database import sqlite_connection
 from .discovery import async_offer_tvs
+from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage
 from .export import ExportScheduler
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
+from .inbox_coordination import InboxCoordination
 from .library_db import prepare_library_database
+from .library_guard import curator_lock
+from .primary_writer import ENROLLMENT_OPTION, PrimaryWriter, WriterStorage, require_startup_mode
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
 from .saved_rotations import SavedRotations
 from .share_api import SHARE_CONTEXT_KEY, ShareContext
-from .share_auth import ClientKey, LastSeen, keys_from_options
+from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_client import ShareClient
+from .share_digest_cache import LibraryDigestCache
 from .sync import FrameSyncView, LibrarySync, RevisionWatcher
 from .thumbs import async_backfill
+from .verified_artwork import SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, VerifiedArtwork
 from .windows import needed_set
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,6 +101,9 @@ class PrimaryState:
     keys: list[ClientKey]
     watcher: RevisionWatcher
     exporter: ExportScheduler | None = None
+    inbox_coordination: InboxCoordination | None = None
+    writer: PrimaryWriter | None = None
+    digest_cache: LibraryDigestCache = field(default_factory=LibraryDigestCache, repr=False, compare=False)
 
 
 @dataclass
@@ -111,12 +123,20 @@ class LibraryRuntime:
     # The smart-crop back-fill (primary only) and its running task.
     focus: FocusBackfill | None = None
     focus_task: asyncio.Task | None = None
+    backfill_task: asyncio.Task | None = None
     focus_settings: tuple = ()
     unsubs: list[Callable[[], None]] = field(default_factory=list)
     # Settings that need a reload when they change (see _snapshot).
     snapshot: tuple = ()
     # 3.4.0: this box's saved rotations, shared by its frames.
     saved_rotations: SavedRotations | None = None
+    verified_artwork: VerifiedArtwork | None = None
+    retiring: bool = False
+    frame_storage: FrameStorage | None = None
+    discovery_task: asyncio.Task | None = None
+    stop_task: asyncio.Task | None = None
+    stop_watcher: Callable[[], None] | None = None
+    frame_setups: set[asyncio.Future[None]] = field(default_factory=set)
 
     def register_frame(self, entry_id: str, view: FrameSyncView) -> None:
         self.frames[entry_id] = view
@@ -158,6 +178,9 @@ def _snapshot(entry: ConfigEntry) -> tuple:
         options.get(CONF_CACHE_CAP_GB, DEFAULT_CACHE_CAP_GB),
         options.get(CONF_SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL_MIN),
         primary_paths(options),
+        (CONF_INBOX_COORDINATION_DIR in options, options.get(CONF_INBOX_COORDINATION_DIR)),
+        (ENROLLMENT_OPTION in options, options.get(ENROLLMENT_OPTION)),
+        options.get(FRAME_RUNTIME_OPTION, False),
     )
 
 
@@ -182,6 +205,8 @@ def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareCo
         thumbs_dir=primary.thumbs_dir,
         keys=list(primary.keys),
         last_seen=last_seen,
+        enrolled=primary.writer is not None,
+        primary=primary if primary.writer is not None else None,
     )
 
 
@@ -215,35 +240,88 @@ def async_delete_legacy_issues(hass: HomeAssistant) -> None:
 
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the library entry for either role."""
-    async_delete_legacy_issues(hass)
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
     options = entry.options
-
+    enrolled = ENROLLMENT_OPTION in options
+    if enrolled and role != ROLE_PRIMARY:
+        raise ConfigEntryError("Primary writer enrollment requires a Primary entry")
+    require_startup_mode(hass, enrolled)
+    frame_enabled = options.get(FRAME_RUNTIME_OPTION, False)
+    if type(frame_enabled) is not bool or (frame_enabled and not enrolled):
+        raise ConfigEntryError("Enrolled Frame runtime requires Primary writer enrollment")
+    if enrolled and hass.data[DOMAIN].setdefault(FRAME_RUNTIME_OPTION, frame_enabled) != frame_enabled:
+        raise ConfigEntryError("Enrolled Frame runtime changes require an offline restart")
+    storage = None
+    frame_storage = None
     replica_path = hass.config.path(DB_DIR, REPLICA_FILE)
-    await hass.async_add_executor_job(_prepare_replica, replica_path)
+    if enrolled:
+        library_dir, inbox_dir, thumbs_dir, export_dir = primary_paths(options)
+        store_dir = hass.config.path(".storage")
+        excluded = (thumbs_dir, CACHE_DIR, store_dir) if frame_enabled else (thumbs_dir, CACHE_DIR)
+        try:
+            storage = WriterStorage(
+                options[ENROLLMENT_OPTION], options.get(CONF_INBOX_COORDINATION_DIR),
+                library_dir, inbox_dir, hass.config.path(DB_DIR, DB_FILE),
+                excluded=excluded, export_dir=export_dir,
+            )
+            await storage.async_probe(hass)
+            if frame_enabled:
+                frame_storage = FrameStorage(storage, replica_path, CACHE_DIR, store_dir, thumbs_dir)
+                await hass.async_add_executor_job(frame_storage.probe)
+        except ServiceValidationError as err:
+            raise ConfigEntryNotReady(str(err)) from err
+        if entry.options is not options or entry.data.get(CONF_ROLE) != role or hass.is_stopping:
+            raise ConfigEntryNotReady("Primary enrollment changed during cold admission")
+        storage.require_startup_storage(hass)
 
     cap_gb = options.get(CONF_CACHE_CAP_GB, DEFAULT_CACHE_CAP_GB)
-    cache = FrameCache(CACHE_DIR, int(float(cap_gb) * _GIB), DEFAULT_THUMB_CAP_MB * _MIB)
-    await hass.async_add_executor_job(cache.sweep_parts)
-
+    interval = timedelta(minutes=float(options.get(CONF_SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL_MIN)))
+    if frame_storage is not None:
+        internal_key = verify(
+            f"Bearer {entry.data.get(CONF_INTERNAL_KEY, '')}", keys_from_options(options),
+        )
+        if internal_key is None or not internal_key.internal:
+            raise ConfigEntryError("Enrolled Frame sync requires a valid internal Share key")
     client = _build_client(hass, entry, role)
+    cache = FrameCache(
+        CACHE_DIR, int(float(cap_gb) * _GIB), DEFAULT_THUMB_CAP_MB * _MIB,
+        validate_storage=frame_storage.validate_cache if frame_storage is not None else None,
+    )
+    if storage is None:
+        async_delete_legacy_issues(hass)
+        await hass.async_add_executor_job(_prepare_replica, replica_path)
+        await hass.async_add_executor_job(cache.sweep_parts)
+    elif frame_storage is not None:
+        def prepare_outputs():
+            frame_storage.validate_replica()
+            _prepare_replica(replica_path)
+            cache.sweep_parts()
+
+        try:
+            await async_settle(asyncio.get_running_loop().run_in_executor(None, prepare_outputs))
+        except (OSError, sqlite3.Error, ServiceValidationError) as err:
+            raise ConfigEntryNotReady(f"Frame output initialization failed: {err}") from err
+
     frames: dict[str, FrameSyncView] = {}
-    sync = LibrarySync(hass, replica_path, client, cache, lambda: list(frames.values()))
+    sync = LibrarySync(
+        hass, replica_path, client, cache, lambda: list(frames.values()),
+        validate_replica=frame_storage.validate_replica if frame_storage is not None else None,
+        defer_start=storage is not None,
+    )
 
     primary: PrimaryState | None = None
     last_seen: LastSeen | None = None
     if role == ROLE_PRIMARY:
         library_dir, inbox_dir, thumbs_dir, export_dir = primary_paths(options)
-        await hass.async_add_executor_job(_make_dirs, [library_dir, inbox_dir])
         db_path = hass.config.path(DB_DIR, DB_FILE)
-        # The authoritative DB must exist before the share API is published:
-        # a primary with no frames of its own would otherwise answer 503.
-        try:
-            await hass.async_add_executor_job(prepare_library_database, db_path)
-        except sqlite3.Error as err:
-            raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
+        if storage is None:
+            await hass.async_add_executor_job(_make_dirs, [library_dir, inbox_dir])
+            try:
+                await hass.async_add_executor_job(prepare_library_database, db_path)
+            except sqlite3.Error as err:
+                raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
         exporter_ref: list[ExportScheduler] = []
 
         def _on_library_change() -> None:
@@ -261,14 +339,26 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             keys=keys_from_options(options),
             watcher=RevisionWatcher(hass, db_path, _on_library_change),
         )
-        primary.exporter = ExportScheduler(hass, primary)
-        exporter_ref.append(primary.exporter)
-        last_seen = LastSeen(hass)
-        await last_seen.async_load()
+        if CONF_INBOX_COORDINATION_DIR in options:
+            primary.inbox_coordination = InboxCoordination(hass, options[CONF_INBOX_COORDINATION_DIR])
+        if storage is None or storage.has_recovery_pin("export_dir"):
+            primary.exporter = ExportScheduler(hass, primary)
+            exporter_ref.append(primary.exporter)
+        if storage is None:
+            last_seen = LastSeen(hass)
+            await last_seen.async_load()
 
     # One list per Home Assistant: it outlives removing the library entry.
-    saved_rotations = SavedRotations(hass)
-    await saved_rotations.async_load()
+    saved_rotations = None
+    if storage is None or frame_storage is not None:
+        saved_rotations = SavedRotations(
+            hass, validate_storage=frame_storage.validate_store if frame_storage is not None else None,
+        )
+        await saved_rotations.async_load()
+    if frame_storage is not None and (
+        entry.options is not options or entry.data.get(CONF_ROLE) != role or hass.is_stopping
+    ):
+        raise ConfigEntryNotReady("Primary enrollment changed during Frame output initialization")
 
     runtime = LibraryRuntime(
         role=role,
@@ -281,28 +371,53 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         last_seen=last_seen,
         snapshot=_snapshot(entry),
         saved_rotations=saved_rotations,
+        frame_storage=frame_storage,
     )
     # A saved-list change (save, update, rename, delete) may change the label
     # of any frame on this box: tell every attached frame so its sensor and
     # index are rewritten. Removed at unload with the other unsubscribes.
-    runtime.unsubs.append(
-        saved_rotations.async_add_listener(lambda: _saved_changed(hass, runtime))
-    )
+    if saved_rotations is not None:
+        runtime.unsubs.append(saved_rotations.async_add_listener(lambda: _saved_changed(hass, runtime)))
     if primary is not None:
-        runtime.focus = _focus_backfill(hass, entry, primary.db_path, frames)
+        if storage is not None:
+            primary.writer = PrimaryWriter(hass, entry, runtime, storage)
+        runtime.focus = _focus_backfill(hass, entry, primary, frames)
+        runtime.verified_artwork = VerifiedArtwork(hass, entry, runtime, primary)
+        if primary.writer is not None:
+            async def _stop_owned(_event=None):
+                await _async_stop_enrolled(hass, runtime)
+
+            # HA cancels background tasks before it fires the stop event.
+            runtime.unsubs.append(hass.async_add_shutdown_job(HassJob(_stop_owned)))
+            runtime.unsubs.append(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop_owned))
+        elif primary.inbox_coordination is not None:
+            runtime.unsubs.append(hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STOP, primary.inbox_coordination.async_shutdown,
+            ))
     entry.runtime_data = runtime
     data = hass.data.setdefault(DOMAIN, {})
-    data[LIBRARY_RUNTIME_KEY] = runtime
-    if primary is not None:
-        # Before the first sync: the loopback request needs the share API.
-        data[SHARE_CONTEXT_KEY] = _share_context(primary, last_seen)
+    def _publish() -> None:
+        data[LIBRARY_RUNTIME_KEY] = runtime
+        if primary is not None:
+            # Before the first sync: the loopback request needs the share API.
+            data[SHARE_CONTEXT_KEY] = _share_context(primary, last_seen)
 
-    interval = timedelta(minutes=float(options.get(CONF_SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL_MIN)))
+    if frame_storage is None:
+        _publish()
+
+    def _start_metadata() -> None:
+        backfill = hass.async_create_background_task(
+            async_backfill(hass, primary), f"{DOMAIN} thumbnail backfill",
+        )
+        runtime.backfill_task = backfill
+        runtime.unsubs.append(backfill.cancel)
+        _restart_focus(hass, entry, runtime)
+        runtime.unsubs.append(lambda: _stop_focus(runtime))
 
     async def _start(_hass: HomeAssistant) -> None:
         # Once Home Assistant runs: during boot the loopback port is not open
         # yet, and a failed first run would wait a whole interval.
-        if entry.runtime_data is not runtime:
+        if entry.runtime_data is not runtime or runtime.retiring or hass.is_stopping:
             return
         runtime.unsubs.append(sync.async_start(interval))
         # Both roles pair their own TVs: offer the ones found on the network
@@ -311,40 +426,69 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         offer = hass.async_create_background_task(
             async_offer_tvs(hass), f"{DOMAIN} offer discovered TVs"
         )
+        runtime.discovery_task = offer
         runtime.unsubs.append(offer.cancel)
         if primary is not None:
-            runtime.unsubs.append(primary.watcher.async_start())
+            unsubscribe = primary.watcher.async_start()
+            if storage is None:
+                runtime.unsubs.append(unsubscribe)
+            else:
+                runtime.stop_watcher = unsubscribe
+        if primary is not None and storage is None:
             if primary.exporter is not None:
                 runtime.unsubs.append(primary.exporter.async_start())
-            # One pass for rows without a hash or thumbnail; unload cancels it.
-            backfill = hass.async_create_background_task(
-                async_backfill(hass, primary),
-                f"{DOMAIN} thumbnail backfill",
-            )
-            runtime.unsubs.append(backfill.cancel)
-            _restart_focus(hass, entry, runtime)
-            runtime.unsubs.append(lambda: _stop_focus(runtime))
+            _start_metadata()
 
-    runtime.unsubs.append(async_at_started(hass, _start))
+    async def _start_enrolled(_hass: HomeAssistant) -> None:
+        # A started HA can schedule this before the entry finishes setup.
+        async with entry.setup_lock:
+            if (entry.state is not ConfigEntryState.LOADED or entry.runtime_data is not runtime
+                    or runtime.retiring or hass.is_stopping):
+                return
+            if primary.exporter is not None:
+                runtime.unsubs.append(primary.exporter.async_start())
+                runtime.unsubs.append(async_dispatcher_connect(
+                    hass, SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, _request_verified_export,
+                ))
+            _start_metadata()
+            if frame_storage is not None:
+                await _start(_hass)
+
+    @callback
+    def _request_verified_export(entry_id, generation) -> None:
+        if (entry_id == entry.entry_id and generation[0] == storage.enrollment
+                and entry.runtime_data is runtime and not runtime.retiring and not hass.is_stopping):
+            primary.exporter.async_request()
+
+    if storage is None:
+        runtime.unsubs.append(async_at_started(hass, _start))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
-    except Exception:
+    except BaseException:
         await _async_teardown(hass, entry, runtime)
         raise
+    if frame_storage is not None:
+        if runtime.retiring or hass.is_stopping:
+            await _async_teardown(hass, entry, runtime)
+            raise ConfigEntryNotReady("Frame runtime stopped during platform startup")
+        _publish()
+    if storage is not None:
+        runtime.unsubs.append(async_at_started(hass, _start_enrolled))
 
     # Frames set up before the library failed as not ready, and loaded frames
     # may hold an old runtime: set each of those up again once. A frame that
     # already attached to this runtime (it set up during the await above) is
     # left alone.
-    _reload_detached_frames(hass, runtime, include_retry=True)
+    if storage is None or frame_storage is not None:
+        _reload_detached_frames(hass, runtime, include_retry=True)
     return True
 
 
 def _focus_backfill(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    db_path: str,
+    primary: PrimaryState,
     frames: dict[str, FrameSyncView],
 ) -> FocusBackfill:
     """The primary's smart-crop back-fill, using the library's AI settings."""
@@ -361,7 +505,10 @@ def _focus_backfill(
         # The frames' TV and HA windows: these get their box before re-upload.
         return needed_set([(view.playlist(), view.windows()) for view in frames.values()])
 
-    return FocusBackfill(hass, db_path, _analyzer, on_status=_status, priority=_window_names)
+    return FocusBackfill(
+        hass, primary.db_path, _analyzer, on_status=_status, priority=_window_names,
+        primary=primary if primary.writer is not None else None, settings=lambda: _focus_settings(entry),
+    )
 
 
 def _focus_settings(entry: ConfigEntry) -> tuple:
@@ -427,15 +574,89 @@ def _reload_detached_frames(
 
 async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime) -> None:
     """Stop the sync and the primary's duties and drop the runtime."""
-    while runtime.unsubs:
-        runtime.unsubs.pop()()
-    await runtime.sync.async_stop()
-    data = hass.data.get(DOMAIN, {})
-    if data.get(LIBRARY_RUNTIME_KEY) is runtime:
-        data.pop(LIBRARY_RUNTIME_KEY)
-    if runtime.primary is not None:
-        data.pop(SHARE_CONTEXT_KEY, None)
-    entry.runtime_data = None
+    runtime.retiring = True
+    enrolled = runtime.primary is not None and runtime.primary.writer is not None
+    try:
+        if enrolled:
+            await _async_stop_enrolled(hass, runtime)
+        elif runtime.primary is not None and runtime.primary.inbox_coordination is not None:
+            await runtime.primary.inbox_coordination.async_shutdown()
+        if runtime.verified_artwork is not None:
+            # Let an admitted lease settle before dropping the runtime.
+            async with curator_lock(hass):
+                pass
+    finally:
+        while runtime.unsubs:
+            runtime.unsubs.pop()()
+        if not enrolled:
+            await runtime.sync.async_stop()
+        data = hass.data.get(DOMAIN, {})
+        if data.get(LIBRARY_RUNTIME_KEY) is runtime:
+            data.pop(LIBRARY_RUNTIME_KEY)
+            if runtime.primary is not None:
+                data.pop(SHARE_CONTEXT_KEY, None)
+        entry.runtime_data = None
+
+
+async def _async_stop_enrolled(hass, runtime):
+    """Reject new work and settle this runtime even if HA skips entry unload."""
+    runtime.retiring = True
+
+    errors = []
+
+    async def settle(*jobs, cancelled_ok=False):
+        for result in await asyncio.gather(*jobs, return_exceptions=True):
+            if isinstance(result, asyncio.CancelledError) and cancelled_ok:
+                continue
+            if isinstance(result, BaseException):
+                errors.append(result)
+
+    async def stop_metadata():
+        tasks = tuple(task for task in (runtime.backfill_task, runtime.focus_task) if task is not None)
+        for task in tasks:
+            if not task.cancelling():
+                task.cancel()
+        await settle(*tasks, cancelled_ok=True)
+
+    async def drain_writer_then_metadata():
+        # Retirement blocks new writes. Do not cancel a backfill task while
+        # it still owns an admitted write and must verify and publish ready.
+        await settle(runtime.primary.writer.async_shutdown())
+        await stop_metadata()
+
+    async def drain_frames():
+        if runtime.stop_watcher is not None:
+            try:
+                runtime.stop_watcher()
+            except Exception as err:
+                errors.append(err)
+        if runtime.discovery_task is not None:
+            runtime.discovery_task.cancel()
+            await settle(runtime.discovery_task, cancelled_ok=True)
+        await settle(runtime.sync.async_stop())
+        if runtime.frame_storage is not None:
+            await settle(runtime.saved_rotations.async_stop())
+            # Retirement prevents new setup owners. Each owner includes rollback.
+            await settle(*runtime.frame_setups, cancelled_ok=True)
+            from . import _async_quiesce_frame
+
+            attached = [
+                entry.runtime_data for entry in frame_entries(hass) if _attached(entry, runtime)
+            ]
+            await settle(*(_async_quiesce_frame(frame) for frame in attached))
+
+    async def stop():
+        await settle(drain_writer_then_metadata(), drain_frames())
+        await settle(runtime.cache.async_stop(), runtime.primary.digest_cache.async_close())
+        if errors:
+            primary, *secondary = errors
+            for err in secondary:
+                primary.add_note(f"Additional Library shutdown failure: {err!r}")
+            raise primary
+
+    if runtime.stop_task is None:
+        runtime.stop_task = asyncio.create_task(stop())
+    await async_settle(runtime.stop_task)
 
 
 async def async_unload_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -473,10 +694,17 @@ async def _async_library_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     runtime: LibraryRuntime | None = entry.runtime_data
     if runtime is None:
         return
+    primary = runtime.primary
+    data = hass.data.get(DOMAIN, {})
+    context = data.get(SHARE_CONTEXT_KEY)
     if _snapshot(entry) != runtime.snapshot:
+        if runtime.frame_storage is not None:
+            runtime.retiring = True
+        if primary is not None and context is not None and context.enrolled and context.primary is primary:
+            primary.digest_cache.revoke_authority()
+            data.pop(SHARE_CONTEXT_KEY, None)
         hass.config_entries.async_schedule_reload(entry.entry_id)
         return
-    primary = runtime.primary
     if primary is None:
         return
     if runtime.focus is not None and _focus_settings(entry) != runtime.focus_settings:
@@ -484,10 +712,10 @@ async def _async_library_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     keys = keys_from_options(entry.options)
     removed = {key.key_id for key in primary.keys} - {key.key_id for key in keys}
     primary.keys = keys
-    data = hass.data.get(DOMAIN, {})
-    context = data.get(SHARE_CONTEXT_KEY)
-    if context is not None:
+    if context is not None and context.keys != keys:
         # Revocation applies to the very next request.
+        if context.enrolled:
+            primary.digest_cache.revoke_authority()
         data[SHARE_CONTEXT_KEY] = dataclasses.replace(context, keys=list(keys))
     if runtime.last_seen is not None:
         for key_id in removed:

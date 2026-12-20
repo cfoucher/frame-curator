@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from .async_settlement import async_settle
 from .share_client import ShareClient, SourceError
 
 _LOGGER = logging.getLogger(__name__)
@@ -89,6 +90,8 @@ class FrameCache:
         root: Path,
         cap_bytes: int = 4 * 1024**3,
         thumb_cap_bytes: int = 200 * 1024**2,
+        *,
+        validate_storage=None,
     ) -> None:
         self.root = Path(root)
         self.thumb_dir = self.root / _THUMBS
@@ -97,6 +100,9 @@ class FrameCache:
         # One download per (kind, name) at a time: concurrent requests for the
         # same thumbnail would otherwise share one ``.part`` path.
         self._locks: dict[tuple[str, str], list] = {}
+        self._validate_storage = validate_storage
+        self._downloads: set[asyncio.Task] = set()
+        self._closed = False
 
     # -- paths --------------------------------------------------------------
 
@@ -108,10 +114,15 @@ class FrameCache:
 
     def has(self, name: str) -> bool:
         """Blocking: True when the full image is cached."""
-        return self.path(name).is_file()
+        path = self.path(name)
+        if self._validate_storage is not None:
+            self._validate_storage(name)
+        return path.is_file()
 
     def names(self) -> set[str]:
         """Blocking: names of every cached full image, from one directory listing."""
+        if self._validate_storage is not None:
+            self._validate_storage()
         return {entry.name for entry in _cache_files(self.root)}
 
     # -- downloads ----------------------------------------------------------
@@ -121,11 +132,32 @@ class FrameCache:
     ) -> None:
         """Download a full image into the cache, verified and atomic."""
         final = self.path(name)
+        if self._validate_storage is None:
+            await self._fetch(client, name, final, size, sha256)
+            return
+        if self._closed:
+            raise SourceError("Frame cache is closing")
+        task = asyncio.create_task(self._fetch(client, name, final, size, sha256))
+        self._downloads.add(task)
+        try:
+            await async_settle(task)
+        finally:
+            self._downloads.discard(task)
+
+    async def _fetch(self, client, name, final, size, sha256):
         async with self._lock("image", name):
             await self._verified_download(client, "image", name, final, size, sha256)
 
+    async def async_stop(self) -> None:
+        """Reject new downloads and keep admitted ones owned through cleanup."""
+        self._closed = True
+        if self._downloads:
+            await asyncio.gather(*self._downloads, return_exceptions=True)
+
     async def thumb(self, client: ShareClient, name: str) -> Path:
         """Return the cached thumbnail, fetching it on a miss."""
+        if self._validate_storage is not None:
+            raise SourceError("Enrolled Frames serve thumbnails from the source")
         final = self.thumb_path(name)
         async with self._lock("thumb", name):
             if await asyncio.to_thread(_touch_if_present, final):
@@ -147,6 +179,9 @@ class FrameCache:
         sha256: str | None,
     ) -> None:
         part = final.with_name(f"{final.name}.{os.getpid()}{_PART_SUFFIX}")
+        if self._validate_storage is not None:
+            # Leave an unexpected path alone, including during error cleanup.
+            await asyncio.to_thread(self._validate_storage, final.name, part.name)
         try:
             await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
             limit = size if size is not None else (THUMB_MAX_BYTES if kind == "thumb" else None)
@@ -166,6 +201,8 @@ class FrameCache:
         priority first) until the cache fits, with a warning.
         In-flight ``.part`` files and thumbnails are never touched.
         """
+        if self._validate_storage is not None:
+            self._validate_storage()
         wanted = set(keep)
         removed: list[str] = []
         sizes: dict[str, int] = {}
@@ -218,7 +255,11 @@ class FrameCache:
 
     def sweep_parts(self) -> None:
         """Blocking: remove stale ``.part`` files left by an earlier run."""
-        for directory in (self.root, self.thumb_dir):
+        directories = (self.root, self.thumb_dir)
+        if self._validate_storage is not None:
+            self._validate_storage()
+            directories = (self.root,)
+        for directory in directories:
             try:
                 with os.scandir(directory) as entries:
                     stale = [

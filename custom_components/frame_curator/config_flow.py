@@ -51,6 +51,7 @@ from .const import (
     CONF_FOCUS_BACKFILL,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_MODEL,
+    CONF_INBOX_COORDINATION_DIR,
     CONF_INBOX_DIR,
     CONF_INTERNAL_KEY,
     CONF_IP_CONTROL_PORT,
@@ -319,6 +320,10 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         adopt it. The copy runs here, before the entry exists, so a failure
         leaves no half-adopted entry: the form comes back with ``adopt_failed``.
         """
+        from .primary_writer import enrolled_writes_required
+
+        if enrolled_writes_required(self.hass):
+            return self.async_abort(reason="already_configured")
         src_dir = self.hass.config.path(LEGACY_DB_DIR)
         dst_dir = self.hass.config.path(DB_DIR)
         offer = await self.hass.async_add_executor_job(adoption.library_adoption_offered, src_dir, dst_dir)
@@ -394,9 +399,11 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_frame(self, user_input: dict | None = None):
         """Pair a TV. A frame needs the library first."""
+        from .enrolled_frames import frame_library_available
+
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
-        if library_entry(self.hass) is None:
+        if not frame_library_available(self.hass):
             return self.async_abort(reason="library_required")
         _LOGGER.debug("Flow step_frame: user_input=%s", bool(user_input))
         errors: dict[str, str] | None = None
@@ -452,6 +459,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         return OptionsFlowHandler(config_entry)
 
     async def async_step_pairing(self, user_input: dict | None = None):
+        from .enrolled_frames import frame_library_available
+        from .primary_writer import enrolled_writes_required
+
         _LOGGER.debug(
             "Flow step_pairing: host=%s port=%s token_present=%s submitted=%s",
             self._host,
@@ -460,15 +470,20 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             bool(user_input),
         )
         errors: dict[str, str] = {}
+        enrolled = enrolled_writes_required(self.hass)
+        if enrolled and not frame_library_available(self.hass):
+            return self.async_abort(reason="library_required")
         if user_input is not None:
             assert self._host and self._port
             # Use a persistent token_file path to guarantee we can read the token after acceptance
             safe_host = str(self._host).replace("/", "_").replace(".", "_")
-            token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
-            try:
-                os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
-            except Exception:  # noqa: BLE001
-                pass
+            token_file_path = None
+            if not enrolled:
+                token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+                try:
+                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
             _LOGGER.debug("Pairing token_file_path=%s", token_file_path)
             result = await async_try_connect(self._host, self._port, self._token, token_file_path=token_file_path)
             if result.result == RESULT_SUCCESS:
@@ -508,6 +523,11 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def async_step_encrypted_pairing(self, user_input: dict | None = None):
+        from .enrolled_frames import frame_library_available
+        from .primary_writer import enrolled_writes_required
+
+        if enrolled_writes_required(self.hass) and not frame_library_available(self.hass):
+            return self.async_abort(reason="library_required")
         _LOGGER.debug("Flow step_encrypted_pairing: host=%s submitted=%s", self._host, bool(user_input))
         errors: dict[str, str] = {}
         if self._encrypted_auth is None and self._host:
@@ -543,6 +563,13 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def _async_finish_frame(self, data: dict[str, Any]):
         """After pairing: offer the 2.x frame databases, if any, then create the entry."""
+        from .enrolled_frames import frame_library_available
+        from .primary_writer import enrolled_writes_required
+
+        if enrolled_writes_required(self.hass):
+            if not frame_library_available(self.hass):
+                return self.async_abort(reason="library_required")
+            return self.async_create_entry(title=self._name or self._host, data=data)
         self._frame_data = data
         found = await self.hass.async_add_executor_job(
             adoption.scan_frame_dbs, self.hass.config.path(LEGACY_DB_DIR)
@@ -563,6 +590,10 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_frame_adopt(self, user_input: dict | None = None):
         """Choose a 2.x frame database to adopt (copied at the entry's first setup)."""
+        from .primary_writer import enrolled_writes_required
+
+        if enrolled_writes_required(self.hass):
+            return self.async_abort(reason="library_required")
         candidates = self._frame_candidates
         if user_input is not None:
             data = dict(self._frame_data)
@@ -602,14 +633,22 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_reauth_confirm(self, user_input: dict | None = None):
         """Re-pair with the TV and update the stored token."""
+        from .enrolled_frames import frame_library_available
+        from .primary_writer import enrolled_writes_required
+
+        enrolled = enrolled_writes_required(self.hass)
+        if enrolled and not frame_library_available(self.hass):
+            return self.async_abort(reason="library_required")
         errors: dict[str, str] = {}
         if user_input is not None and self._host:
             safe_host = str(self._host).replace("/", "_").replace(".", "_")
-            token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
-            try:
-                os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
-            except Exception:  # noqa: BLE001
-                pass
+            token_file_path = None
+            if not enrolled:
+                token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+                try:
+                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
             # Re-pair without the old token to force a fresh acceptance + token.
             result = await async_try_connect(self._host, self._port or 8002, None, token_file_path=token_file_path)
             if result.result == RESULT_SUCCESS:
@@ -682,15 +721,19 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         duid) per TV, so the second source aborts with ``already_in_progress``.
         The probe is quiet: discovery runs unasked and logs at debug only.
         """
+        from .enrolled_frames import frame_library_available
+
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
-        if library_entry(self.hass) is None:
+        if not frame_library_available(self.hass):
             return self.async_abort(reason="library_required")
         host = _normalize_host(raw_host)
         if not host:
             return self.async_abort(reason="cannot_connect")
 
         port, info = await async_probe_device_info(host, quiet=True)
+        if not frame_library_available(self.hass):
+            return self.async_abort(reason="library_required")
         if not port:
             return self.async_abort(reason="cannot_connect")
         self._host = host
@@ -915,9 +958,15 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_form(step_id="ai", data_schema=vol.Schema(_ai_fields(self._options())))
 
     async def async_step_folders(self, user_input: dict | None = None):
+        options = self._options()
         if user_input is not None:
-            return self._save(user_input)
-        return self.async_show_form(step_id="folders", data_schema=vol.Schema(_folder_fields(self._options())))
+            options.update(user_input)
+            if options.get(CONF_INBOX_COORDINATION_DIR) == "":
+                options.pop(CONF_INBOX_COORDINATION_DIR)
+            return self.async_create_entry(title="", data=options)
+        fields = _folder_fields(options)
+        fields[vol.Optional(CONF_INBOX_COORDINATION_DIR, default=options.get(CONF_INBOX_COORDINATION_DIR, ""))] = _TEXT
+        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields))
 
     async def async_step_client_keys_add(self, user_input: dict | None = None):
         errors: dict[str, str] = {}

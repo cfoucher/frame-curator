@@ -223,7 +223,7 @@ The primary uses these folders on its Home Assistant filesystem. The library and
 
 | Folder | Purpose |
 |---|---|
-| `/media/frame/inbox` | Drop new images here. **Process Inbox** validates and moves them to the library, optionally adding AI tags. |
+| `/media/frame/inbox` | Drop new images and optional tag files here. **Process Inbox** validates and imports them. |
 | `/media/frame/library` | Permanent storage for processed images. Served to every box through the share API. |
 | `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
@@ -234,16 +234,97 @@ An artwork is identified by its file name (`<slug>.jpg`) on every box. Import ma
 
 ### Workflow
 1. Under the library's **Configure → AI tagging → Provider**, choose **Without AI (local import)** or a cloud provider.
-2. Drop images into the inbox and run **Process Inbox**. Images are validated and moved to the library. Without AI, tags and descriptions remain empty and no image is sent to a cloud service.
-3. The next sync puts the new images into every box's replica. Images that match a frame's rule are appended to the end of its playlist. Untagged images do not match tag rules such as `nature` or `winter`.
+2. Drop images into the inbox and run **Process Inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
+3. The next sync puts the new images into every box's replica. Images that match a frame's rule go to the end of its playlist. Rules, filters and clients use the combined list of specified and AI tags.
 
 **Sync Library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
+
+### Supply tags with a new image
+
+For either import action, put a UTF-8 JSON file next to the image. Use its exact
+file name, including the extension, followed by `.tags.json`. For example,
+`woodland.jpg` takes `woodland.jpg.tags.json`:
+
+```json
+{"tags": ["Nature", "Winter Woods"]}
+```
+
+Use one `tags` field with a list of up to 50 strings. An empty list is valid.
+The file may be at most 64 KiB. Frame Curator collapses whitespace, converts
+tags to lowercase and removes duplicates. Each cleaned tag must have 1 to 80
+characters, no commas, and valid UTF-8. Use a readable regular file in an
+allowed local folder. Symbolic links do not qualify.
+
+Put the tag file in place before the image so an import can find the pair.
+**Process Inbox** moves a valid pair to the library under the same final
+image name. Both file names must be free. A registered image reserves its name
+even when its file is missing.
+Both actions delete a valid tag file only after they save the library entry.
+The imported image keeps its original bytes.
+
+An invalid tag file produces a warning and stays in place. The image can
+still import with AI tags if a provider is active. If AI analysis fails, the
+image and tag file stay in place for a retry. If the image reaches the library
+but the metadata save fails, run **Sync Library** to recover the pair.
+If another entry claims the name during import, **Process Inbox** returns the
+incoming pair to the inbox or logs its private recovery path.
+For registered images, **Sync Library** deletes a valid leftover tag file only
+if the entry already has all of its specified tags. It leaves other tag files
+and warns. Sync ignores tag files without an image.
+If a file changes during import, run the action again when the pair is ready.
+A warning gives the recovery path if a replacement cannot return to its original name.
+If you use [shared Inbox coordination](#shared-inbox-coordination), follow its
+recovery rules before you repeat an action.
+
+### Shared Inbox coordination
+
+An external publisher can coordinate with **Process Inbox** and **Sync Library**.
+The library primary's **Configure → Library and inbox folders** form has an
+optional **Inbox coordination folder** field. Leave it blank for the default
+behavior. Frame Curator does not create or enroll a gate.
+
+Version 1 uses one trusted directory per Inbox and Library pair. Put the gate
+outside both media roots. Use a local Linux ext4 directory and the same
+effective user for all participants. The directory belongs to that user and
+must not allow group or other users to write. Provision regular mode `0600`
+files `gate.lock` and `gate.state`. Do not use symlinks in the directory path,
+and do not replace the directory or `gate.lock` while participants can run.
+
+Each participant opens the same lock inode for read and write. It takes an
+exclusive, nonblocking `flock` before reading `gate.state`. The state file
+contains exactly `frame-curator-coordination-v1 <state>` followed by one
+newline. Enroll with `producer-hold` until the publisher verifies its work.
+Under the lock, a participant changes `ready` to its own hold before it acts.
+It releases the hold only after it verifies safe completion. To update the
+state, sync a new file, replace `gate.state` in the same directory, and sync
+the directory.
+
+Both actions fail before work if the gate is busy, unavailable, or on
+`producer-hold` or `consumer-hold`. The publisher owns producer recovery.
+A consumer hold requires explicit reconciliation of the files, claims, and
+exact database rows under the same lock. Do not rerun an import, clear a hold,
+or disable coordination to bypass an unresolved error. If a state update
+cannot confirm a hold, stop all participants and reconcile before re-enrollment.
+
+The gate covers the two named actions and only coordinates participants that
+use the agreement. Do not run other writers that can claim a reserved name or
+change affected rows during a coordinated operation. Manual image deposits
+remain valid. Publish complete images under unrelated names without
+overwrites. Before rollout, validate the effective identities, mount layout,
+publication and restoration operations, and crash recovery on the target.
+
+With coordination enabled, **Process Inbox** syncs the destination image,
+its tag file if present, and the Library directory before it claims the
+source image. A sync error before the claim leaves the original Inbox pair
+in place and retains the hold. The file sync and the database commit do not
+form one transaction. Test power-loss recovery across the actual Inbox,
+Library, database, and gate mounts before rollout.
 
 ### Tag local imports later
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.
 
-Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This explicitly sends registered images without tags to the selected cloud provider. Existing tags, favourites and files are preserved. Normal library sync does not reclassify existing entries. Provider charges may apply.
+Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favourites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
 
 ```yaml
 action: frame_curator.tag_untagged
@@ -433,6 +514,14 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
 
+**Manage rotation.** Open the gear on the card. Use **Find a tag** to filter the library rows. Select a tag name to open its pictures. Each row shows its photo count and has **+** and **−** buttons for the selected group. A photo that matches any group can join the rotation. Select a term in the group to remove it, or use **Clear group** to remove all terms in that group. The rule preview shows the draft and its photo count. **Discard all edits** restores the applied rule without a write.
+
+Open **Saved rotations**, **Playback**, or **Frame settings** to see its controls. **Playback** shows the current picture and its position, with **Previous**, **Next**, and **Shuffle**. **Frame settings** contains **Trim TV now**.
+
+**A tag gallery.** **Add to rotation** adds the tag as a separate OR group in the shared draft. It selects an equivalent group if one exists, or fills the first empty group. It keeps the other draft edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the draft unchanged.
+
+Use the arrow beside **Add to rotation** to show or hide the group controls and the rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and rotation builder share the same draft. **Discard all edits** restores the frame's applied rule, including when you made edits in another view. Only **Apply to rotation** writes the draft to the frame.
+
 **A picture.** Select a photo to open it:
 
 - **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the picture was opened from, in its order. They don't add to the Back history. A counter such as *12 / 45* shows by the title.
@@ -510,10 +599,23 @@ tap_action:
 ```
 
 - The picture opens in the card's [window](#one-dashboard-per-frame) with a fresh Back and Forward history.
-- `open: current` (also the default when `open` is left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
+- `open: current` (also the default when both `open` and `gallery` are left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
 - `open: <file name>` opens that library item.
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
 - An Art Library card for that frame must be loaded on the page (the same dashboard view); it is the card that handles the event.
+
+Use `gallery.tag` to open the Art Library's tag grid from another card:
+
+```yaml
+tap_action:
+  action: fire-dom-event
+  frame_curator:
+    frame: media_player.example
+    gallery:
+      tag: collection-name
+```
+
+Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and draft intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
 The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 
@@ -755,7 +857,8 @@ AI's subject box. A manual choice always wins over the AI. Frames upload the
 new crop the next time they show or fill the image, and trim the old copy.
 
 #### process_inbox
-Scan the inbox, validate each image, move it to the library, and register it. Without AI leaves tags empty; a selected cloud provider adds tags.
+Scan the inbox, validate each image, move it to the library, and register it.
+Import [specified tags](#supply-tags-with-a-new-image) with or without an AI provider.
 ```yaml
 action: frame_curator.process_inbox
 target:
@@ -776,7 +879,7 @@ target:
 Reconcile the library folder with the library database:
 1. **Deduplicates** the database (removes duplicate entries, keeps newest)
 2. **Removes stale entries**: database records whose files no longer exist on disk
-3. **Adds untracked images**: files in the library folder that are not yet in the database; imported locally without tags in **Without AI** mode, or tagged by the selected cloud provider
+3. **Adds untracked images**: imports [specified tags](#supply-tags-with-a-new-image) from tag files and adds AI tags if a cloud provider is active.
 ```yaml
 action: frame_curator.sync_library
 target:
@@ -906,7 +1009,12 @@ The library entry has one device, *Frame Curator library*:
 
 ## Backup and restore of tags
 
-The AI tags cost money to produce, so the primary keeps a plain JSON copy of the library next to the images, in the export folder (by default `.export` beside the library folder, for example `/media/frame/.export/`):
+The primary keeps a plain JSON copy of the library next to the images, in the export folder (by default `.export` beside the library folder, for example `/media/frame/.export/`).
+Format 2 preserves specified tags, AI tags and the AI classification timestamp.
+Frame Curator 4 can also restore format 1 exports. It treats legacy tags as AI tags.
+Frame Curator 3.5.1 cannot restore format 2.
+The JSON export contains library rows only. Keep separate backups of the media,
+Home Assistant settings, and SQLite databases for frame state and rollback.
 
 - `library.json`: always the latest. It is rewritten about 30 seconds after an import or tag change, and nightly.
 - `library-YYYYMMDD.json`: one per day; the newest 30 are kept.
@@ -941,6 +1049,75 @@ run it again with `replace_live: true`. The live database is first copied to
 **Outside Home Assistant.** The export lives on the same storage as the images. If that is a NAS, take daily snapshots of the dataset (for example a TrueNAS periodic snapshot task on the library dataset, keeping 30) and copy `library.json` to another machine. Home Assistant backups usually exclude `/media`.
 
 ---
+
+## Upgrading from 3.5.1 to 4.0
+
+### Before the upgrade
+
+1. Pause Frame Curator imports, automations that write to the library, and any
+   external publishers. On the 3.5.1 primary, run `frame_curator.export_now`.
+   Request the action response. For example, use this action in a script and
+   inspect `export_result` in the script trace:
+
+   ```yaml
+   action: frame_curator.export_now
+   response_variable: export_result
+   ```
+
+   Continue only if the response contains `exported: true`. If it contains
+   `exported: false`, or the action fails or returns no response, stop. Resolve
+   the problem and run the action again. An existing `library.json` may be from
+   an earlier export. After `exported: true`, open `library.json` at the returned
+   `path` and confirm it has `"format": 1` and the expected library rows.
+2. Copy that export to backup storage outside the active export folder.
+   The first successful format 2 export can replace `library.json` and its
+   dated copy. Keep the saved format 1 export until you no longer need a
+   3.5.1 rollback.
+3. Stop Home Assistant on each box you plan to upgrade. Save its configuration
+   (including `.storage`) and the complete `<config>/frame_curator/` directory.
+   Keep the primary's `art_library.db`, plus each box's frame and replica
+   databases. Take a cold copy or snapshot of the directory, including any
+   SQLite sidecar files. Keep a matching snapshot or copy of the configured
+   Library and Inbox folders, including originals and pending tag files.
+   Include media on external storage, which a Home Assistant backup may omit.
+   Keep the backups separate from the active paths.
+
+### Start version 4
+
+1. Install 4.0.0 and restart Home Assistant after you confirm the backups are
+   readable. On the primary, the first start migrates the library's SQLite
+   schema. Existing tags go into the AI tag field because the old schema did
+   not record their origin. A separate specified tag field starts empty.
+2. Confirm the card uses `/frame_curator/frame-curator-card.js?v=4.0.0`.
+   If you manage Lovelace resources in YAML, update the resource URL there.
+   Check Library Sync, a sample of tags and pictures, and your frames'
+   playlists before you resume imports and publishers.
+3. Leave **Inbox coordination folder** blank for the default import workflow.
+   To use a shared gate, follow [Shared Inbox coordination](#shared-inbox-coordination).
+   The upgrade does not enroll a Primary writer or enable its Frame mode.
+   Both require explicit offline setup. Frame mode requires writer enrollment
+   and its own opt-in. Ordinary Frame use does not require either.
+
+### Roll back to 3.5.1
+
+1. Stop Home Assistant on the affected boxes and stop external publishers or
+   other library writers. Save a separate copy of the version 4 state if you
+   need to keep any changes made since the upgrade.
+2. Restore the matching pre-upgrade configuration, SQLite directory and media
+   to their original paths. Restore the database directory as a set so no
+   version 4 SQLite sidecars remain. Put the saved format 1 export back as
+   `library.json` and keep version 4 exports out of the active export folder.
+3. Reinstall 3.5.1 while Frame Curator is stopped, or restore its files from
+   the pre-upgrade backup. Start Home Assistant with the restored data.
+   If you manage the card resource in YAML, use `?v=3.5.1` again.
+   Check Library Sync, pictures, tags and playlists before resuming publishers.
+
+Do not start 3.5.1 on the upgraded databases. A format 2 export cannot replace
+the pre-upgrade backup. If you only need to recover library rows on 3.5.1 after
+restoring the corresponding media, use the saved format 1 export. Run
+`frame_curator.library_restore` into a check database first and read the
+result before choosing `replace_live`. The export does not restore images,
+Home Assistant settings, playlists, per-frame favourites or saved rotations.
 
 ## Upgrading from 3.0 to 3.1
 

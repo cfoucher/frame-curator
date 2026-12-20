@@ -28,13 +28,14 @@ class SamsungFrameRuntimeData:
     # The Art Mode poll (created at frame setup; 3.3.0 rotation counts on it).
     coordinator: DataUpdateCoordinator[dict[str, Any]] | None = None
     # 2.1.0: stops the background TV connect loop (set by frame setup).
-    stop_tv_connect: Callable[[], None] | None = None
+    stop_tv_connect: Callable[[], asyncio.Task | None] | None = None
     # 2.1.0: retry the TV now (Reset TV connection, set_artmode, the Art Mode
     # switch); a no-op once the TV has answered.
     kick_tv_connect: Callable[[], None] | None = None
     # 2.1.1: the running Art Mode on sequence (wake and retries), shared by
     # the Art Mode switch and set_artmode so only one runs per frame.
     art_on_task: asyncio.Task | None = None
+    stop_task: asyncio.Task | None = None
 
 
 type SamsungFrameConfigEntry = ConfigEntry[SamsungFrameRuntimeData]

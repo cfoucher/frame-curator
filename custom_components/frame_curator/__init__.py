@@ -14,6 +14,7 @@ from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
+    ConfigEntryError,
     ConfigEntryNotReady,
     HomeAssistantError,
     ServiceValidationError,
@@ -150,6 +151,11 @@ def _send_magic_packet(mac: str, broadcast_ips: list[str] | None = None) -> None
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate old config entries to version 4 (see ``migration.py``)."""
+    from .primary_writer import enrolled_writes_required
+
+    if roles.entry_kind(entry) != KIND_LIBRARY and entry.version < 4 and enrolled_writes_required(hass):
+        _LOGGER.error("Frame migration requires offline maintenance before writer enrollment")
+        return False
     return await migration.async_migrate_entry(hass, entry)
 
 
@@ -598,21 +604,34 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     # Register Services
     async def async_service_handler(call: ServiceCall) -> None:
         """Handle service calls."""
+        from .primary_writer import enrolled_writes_required, refuse_uncovered_write
+
+        primary_action = call.service in ("process_inbox", "sync_library", "tag_untagged")
+        if call.service == "purge_database" and enrolled_writes_required(hass):
+            await _async_guard_purge(call)
+        elif not primary_action:
+            refuse_uncovered_write(hass, call.service.replace("_", " "))
         # These act on the authoritative table and the mount: primary only.
         library = roles.library_entry(hass)
         if library is not None and library.data.get(CONF_ROLE) == ROLE_CLIENT:
             raise ServiceValidationError("Only available on the library primary")
-        targets = await async_resolve_action_targets(hass, call)
+        if primary_action and enrolled_writes_required(hass):
+            # These actions belong to the enrolled Primary, independently of a TV.
+            owners = [(library, None)]
+        else:
+            owners = [
+                (target.entry, target.runtime.client)
+                for target in await async_resolve_action_targets(hass, call)
+            ]
         if call.service == "purge_database" and library is not None:
             # The empty table replicates to every box: confirm, and keep a
             # fresh export to restore from before deleting anything.
             await _async_guard_purge(call)
-        for target in targets:
-            client = target.runtime.client
+        for entry, client in owners:
             if call.service == "process_inbox":
                 from .curator import ContentCurator
 
-                curator = ContentCurator(hass, target.entry, client)
+                curator = ContentCurator(hass, entry, client)
                 result = await curator.async_process_inbox()
 
                 if result.get("error"):
@@ -628,19 +647,11 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
-                from .curator import ContentCurator
-
-                result = await ContentCurator(hass, target.entry, client).async_tag_untagged()
-                error = f" {result['error']}" if result.get("error") else ""
-                persistent_notification.async_create(
-                    hass,
-                    f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}",
-                    title="Frame Curator",
-                )
+                await _async_tag_untagged(entry, client)
             elif call.service == "sync_library":
                 from .curator import ContentCurator
 
-                curator = ContentCurator(hass, target.entry, client)
+                curator = ContentCurator(hass, entry, client)
                 result = await curator.async_sync_library(
                     confirm_bulk_delete=bool(call.data.get("confirm_bulk_delete", False))
                 )
@@ -672,12 +683,26 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     title="Frame Curator",
                 )
 
+    async def _async_tag_untagged(entry, client) -> None:
+        from .curator import ContentCurator
+
+        result = await ContentCurator(hass, entry, client).async_tag_untagged()
+        error = f" {result['error']}" if result.get("error") else ""
+        persistent_notification.async_create(
+            hass,
+            f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}",
+            title="Frame Curator",
+        )
+
     async def _async_guard_purge(call: ServiceCall) -> None:
         """Refuse a purge without confirmation, or when the export fails."""
         from .curator import ISSUE_BULK_DELETE_BLOCKED
         from .export import ExportScheduler
+        from .primary_writer import PURGE_REFUSAL, enrolled_writes_required, refuse_uncovered_write
 
         if not call.data.get("confirm_bulk_delete", False):
+            if enrolled_writes_required(hass):
+                raise ServiceValidationError(f"Purge requires confirm_bulk_delete. Enrolled purge is unavailable: {PURGE_REFUSAL}")
             ir.async_create_issue(
                 hass,
                 DOMAIN,
@@ -690,6 +715,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 "Purge Database empties the library on every box. Nothing was "
                 "deleted; run it again with confirm_bulk_delete enabled"
             )
+        refuse_uncovered_write(hass, "Purge Database", reason=PURGE_REFUSAL)
         primary = _require_primary()
         exporter = getattr(primary, "exporter", None)
         if not isinstance(exporter, ExportScheduler):
@@ -747,6 +773,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
         from . import crop as crop_mod
         from . import library_db
+        from .primary_crop import async_set_enrolled_crop
+        from .primary_writer import refuse_uncovered_write
 
         primary = _require_primary()
         name = call.data["name"]
@@ -754,6 +782,16 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         window = call.data.get("crop")
         if action == "crop" and window is None:
             raise ServiceValidationError("set_crop needs crop: [x0, y0, x1, y1] fractions")
+        if writer := getattr(primary, "writer", None):
+            focus = await async_set_enrolled_crop(hass, primary, writer, name, action, window)
+            if primary.exporter is not None:
+                primary.exporter.async_request()
+            runtime = roles.library_runtime(hass)
+            if (runtime is not None and runtime.primary is primary
+                    and runtime.frame_storage is not None and not runtime.retiring):
+                runtime.sync.request_run()
+            return {"name": name, "focus": focus}
+        refuse_uncovered_write(hass, "Crop without active admission")
 
         def _write() -> dict | None:
             with closing(sqlite3.connect(primary.db_path)) as conn, conn:
@@ -821,18 +859,35 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
         from .const import DB_DIR
         from .export import RESTORE_CHECK_FILE, restore_export
+        from .primary_writer import WriterBlocked, enrolled_writes_required, refuse_uncovered_write
         from .replica import REPLICA_FILE
 
+        enrolled = enrolled_writes_required(hass)
+        replace_live = bool(call.data.get("replace_live", False))
+        if enrolled and replace_live:
+            raise WriterBlocked(
+                "Live restore requires offline maintenance: stop all participants, keep a verified backup, "
+                "reconcile the restored database and enroll with a fresh enrollment ID before restart"
+            )
         primary = _require_primary()
-        source = call.data.get("source") or str(Path(primary.export_dir) / "library.json")
+        source = call.data.get("source")
         # 2.1.5: the check database is `check_db`; `target` (the 2.1.4 name,
         # easy to confuse with the action's target:) still works, deprecated.
         legacy = call.data.get("target")
         if legacy is not None:
             _deprecated_restore_target(bool(call.data.get("check_db")))
-        target = (
-            call.data.get("check_db") or legacy or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
-        )
+        target = call.data.get("check_db") or legacy
+        if enrolled:
+            from .primary_recovery import async_restore_check
+
+            if (writer := getattr(primary, "writer", None)) is None:
+                raise WriterBlocked("Restore check requires a current enrolled Primary")
+            try:
+                return await async_restore_check(hass, writer, source or None, target or None)
+            except (ValueError, OSError, sqlite3.Error) as err:
+                raise ServiceValidationError(f"Restore check failed: {err}") from err
+        source = source or str(Path(primary.export_dir) / "library.json")
+        target = target or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
         try:
             source_path = ensure_allowed_local_path(hass, source)
             target_path = ensure_allowed_local_path(hass, target)
@@ -842,26 +897,23 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         replica = Path(hass.config.path(DB_DIR, REPLICA_FILE)).resolve()
         if target_path in (live, replica):
             raise ServiceValidationError("The restore target must not be a live database")
-        replace_live = bool(call.data.get("replace_live", False))
-
-        async def _restore():
-            return await hass.async_add_executor_job(
-                restore_export,
-                source_path,
-                target_path,
-                primary.library_dir,
-                live if replace_live else None,
-            )
+        args = (restore_export, source_path, target_path, primary.library_dir, live if replace_live else None)
 
         try:
-            if not replace_live:
-                return await _restore()
-            # Under the curator lock: a concurrent Sync Library would delete
-            # restored rows whose files it had already found missing.
-            from .curator import _curator_lock
+            if not replace_live and not any(
+                target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
+            ):
+                return await hass.async_add_executor_job(*args)
+            # A custom check target can replace an image or sidecar. Both
+            # media roots participate in the same guard as live restore.
+            from .library_guard import async_run_library_job, curator_lock
 
-            async with _curator_lock(hass):
-                return await _restore()
+            async with curator_lock(hass):
+                refuse_uncovered_write(hass, "Restore and check output")
+                runtime = roles.library_runtime(hass)
+                if _require_primary() is not primary or getattr(runtime, "retiring", False) is True:
+                    raise ServiceValidationError("The library primary changed before restore")
+                return await async_run_library_job(hass, *args)
         except ValueError as err:
             # ExportFormatError and json.JSONDecodeError.
             raise ServiceValidationError(f"Cannot restore from {source}: {err}") from err
@@ -995,6 +1047,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     )
 
     async def async_fav_handler(call: ServiceCall) -> None:
+        from .primary_writer import UNLINK_REFUSAL, refuse_uncovered_write
+
+        refuse_uncovered_write(hass, "Direct artwork unlink", reason=UNLINK_REFUSAL)
         targets = await async_resolve_action_targets(hass, call)
         for target in targets:
             client = target.runtime.client
@@ -1016,23 +1071,78 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up a library entry or a frame entry."""
+    from .primary_writer import ENROLLMENT_OPTION, enrolled_writes_required
+
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_setup_library
 
-        clear_adoption_paths(hass, entry)
+        if ENROLLMENT_OPTION not in entry.options and not enrolled_writes_required(hass):
+            clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
-    # A frame migrated from version 3 creates the library entry from its
-    # stashed settings; the new entry is set up before this returns.
-    await migration.async_ensure_library(hass, entry)
-    if roles.library_runtime(hass) is None:
+    frame_path = None
+    library = roles.library_runtime(hass)
+    if enrolled_writes_required(hass):
+        from .enrolled_frames import FRAME_RUNTIME_OPTION, refuse_migration
+
+        primary_entry = roles.library_entry(hass)
+        if primary_entry is None or primary_entry.options.get(FRAME_RUNTIME_OPTION) is not True:
+            raise ConfigEntryError("Frame setup is disabled while the Primary uses writer enrollment")
+        refuse_migration(entry)
+        if library is None or library.frame_storage is None or library.retiring or hass.is_stopping:
+            raise ConfigEntryNotReady("Enrolled Frame library is not ready")
+        data, options = entry.data, entry.options
+        try:
+            frame_path = await hass.async_add_executor_job(
+                library.frame_storage.frame_path, hass, entry.entry_id,
+            )
+        except ServiceValidationError as err:
+            raise ConfigEntryNotReady(str(err)) from err
+        if (
+            roles.library_runtime(hass) is not library or library.retiring or hass.is_stopping
+            or entry.data is not data or entry.options is not options
+        ):
+            raise ConfigEntryNotReady("Enrolled Frame setup changed during preflight")
+    else:
+        # A v3 Frame may first need to create its own library entry.
+        await migration.async_ensure_library(hass, entry)
+        library = roles.library_runtime(hass)
+    if library is None:
         # Library setup reloads waiting frames once it is loaded.
         raise ConfigEntryNotReady("library entry not loaded")
+    setup_done = None
     try:
-        ok = await _async_setup_frame(hass, entry)
-    except BaseException:
+        if frame_path is None:
+            ok = await _async_setup_frame(hass, entry)
+        else:
+            from .async_settlement import async_settle
+
+            # Stop owns this setup until the outer entry setup finishes rollback.
+            setup_done = asyncio.get_running_loop().create_future()
+            library.frame_setups.add(setup_done)
+            setup_task = asyncio.create_task(
+                _async_setup_frame(hass, entry, library=library, frame_path=frame_path)
+            )
+            ok = await async_settle(setup_task)
+            if ok:
+                entry.async_on_unload(entry.add_update_listener(async_update_options))
+    except BaseException as err:
         # A failed setup is never unloaded: turn its verbose logging off here.
-        _set_verbose_logging(entry.entry_id, False)
+        try:
+            if isinstance(err, asyncio.CancelledError) and setup_done is not None:
+                runtime = getattr(entry, "runtime_data", None)
+                if runtime is not None and library.frames.get(entry.entry_id) is runtime.frame:
+                    cleanup = asyncio.create_task(_async_discard_enrolled_frame(hass, entry, runtime))
+                    try:
+                        await async_settle(cleanup)
+                    except Exception:  # noqa: BLE001 - preserve the setup cancellation
+                        _LOGGER.exception("Frame %s: cleanup after cancelled setup failed", entry.title)
+        finally:
+            _set_verbose_logging(entry.entry_id, False)
         raise
+    finally:
+        if setup_done is not None:
+            setup_done.set_result(None)
+            library.frame_setups.discard(setup_done)
     if not ok:
         _set_verbose_logging(entry.entry_id, False)
     return ok
@@ -1049,7 +1159,7 @@ async def _async_current_content_id(client) -> str | None:
     return str(content_id) if content_id else None
 
 
-async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
+async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry, *, library=None, frame_path=None) -> bool:
     """Set up one frame (TV) entry."""
     _LOGGER.info("Setting up Frame Curator for host=%s", entry.data.get("host"))
 
@@ -1104,7 +1214,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # after authenticated startup succeeds.
     host = entry.data.get("host")
     safe_host = str(host).replace("/", "_").replace(".", "_")
-    token_file_path = hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+    token_file_path = None if frame_path else hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
     client = SamsungFrameClient(hass, host, entry.data.get("token"), token_file_path=token_file_path, port=entry.data.get("port"))
 
     # Persist a refreshed token whenever the TV (re)issues one during normal
@@ -1124,7 +1234,8 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     client.set_resize_mode(entry.options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE))
     # Uploads from these folders are library items: the frame cache, plus the
     # library folders uploads came from before the frame cache existed.
-    library = roles.library_runtime(hass)
+    if library is None:
+        library = roles.library_runtime(hass)
     library_config = roles.library_entry(hass)
     name_dirs = [
         str(library.cache.root) if library is not None else str(CACHE_DIR),
@@ -1136,19 +1247,27 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # Previews read the uploaded file from the frame cache, not the TV.
     client.set_cache_dir(library.cache.root if library is not None else CACHE_DIR)
 
-    # 3.0: copy the 2.x frame database chosen in the config flow first, so
-    # the prepare below keeps it instead of seeding a new one.
-    await async_adopt_frame_database(hass, entry)
-    # 3.1: once adopted (or the frame database was already there, which
-    # also sets ``adopted``), the source path is no longer stored.
-    clear_adoption_paths(hass, entry)
-
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
-        entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
+        if frame_path is None:
+            # Preserve legacy adoption and seeding. The enrolled branch
+            # never copies or migrates the authoritative database.
+            await async_adopt_frame_database(hass, entry)
+            clear_adoption_paths(hass, entry)
+            entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
+        else:
+            entry_db_path, local_db_path = frame_path, library.primary.db_path
         client.set_db_path(entry_db_path)
-        client.set_local_db_path(local_db_path)
-        await client.async_initialize_database()
+        if frame_path is None:
+            client.set_local_db_path(local_db_path)
+            await client.async_initialize_database()
+        else:
+            client.set_local_db_path(local_db_path, read_only=True)
+            await client.async_initialize_database(frame_only=True)
+            if library.retiring or hass.is_stopping:
+                raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
+    except (ConfigEntryError, ConfigEntryNotReady):
+        raise
     except Exception as err:  # noqa: BLE001
         raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
     if library is None:
@@ -1159,7 +1278,10 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # background (no pairing flow) and give it a short probe: an awake TV is
     # usually connected before the platforms start; an asleep one is retried
     # with back-off while the frame DB, playlist and card work without it.
-    probe = {"active": True, "stopped": False}
+    probe = {
+        "active": True, "stopped": False,
+        "retiring": lambda: frame_path is not None and library.retiring,
+    }
     wake = asyncio.Event()
     loop_state: dict = {"task": None}
 
@@ -1173,11 +1295,12 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
 
     connect_task = _start_loop()
 
-    def _stop_connect_loop() -> None:
+    def _stop_connect_loop() -> asyncio.Task | None:
         probe["stopped"] = True
         task = loop_state["task"]
         if task is not None and not task.done():
             task.cancel()
+        return task
 
     def _kick_connect_loop() -> None:
         """Retry the TV now, unless it already answered or reauth owns it."""
@@ -1192,30 +1315,36 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         wake.clear()
         _start_loop()
 
-    await asyncio.wait({connect_task}, timeout=TV_PROBE_SECONDS)
-    probe["active"] = False
-    if connect_task.done() and not connect_task.cancelled() and connect_task.result() == _CONNECT_AUTH:
-        # A rejection during the probe: HA starts the reauth flow.
-        raise ConfigEntryAuthFailed(f"{entry.data.get('host')} rejected the saved authentication")
-    if not client.tv_ready:
-        _LOGGER.info(
-            "Frame %s: TV not answering; set up without it and retrying in the background",
-            entry.data.get("host"),
-        )
     try:
+        await asyncio.wait({connect_task}, timeout=TV_PROBE_SECONDS)
+        probe["active"] = False
+        if connect_task.done() and not connect_task.cancelled() and connect_task.result() == _CONNECT_AUTH:
+            raise ConfigEntryAuthFailed(f"{entry.data.get('host')} rejected the saved authentication")
+        if not client.tv_ready:
+            _LOGGER.info(
+                "Frame %s: TV not answering; set up without it and retrying in the background",
+                entry.data.get("host"),
+            )
         ok = await _async_setup_frame_runtime(
-            hass, entry, client, library, entry_db_path, local_db_path, name_dirs
+            hass, entry, client, library, entry_db_path, local_db_path, name_dirs,
+            stop_connect=_stop_connect_loop, enrolled=frame_path is not None,
         )
     except BaseException:
         _stop_connect_loop()
+        if frame_path is not None:
+            await _async_reset_tv(client, close=True)
+            await client.async_disconnect()
         raise
-    entry.runtime_data.stop_tv_connect = _stop_connect_loop
     entry.runtime_data.kick_tv_connect = _kick_connect_loop
-    entry.async_on_unload(_stop_connect_loop)
-    # 2.1.1: an unload stops a running Art Mode on sequence.
-    from .art_mode_on import abort_art_mode_on
+    if frame_path is None:
+        def _cancel_connect_on_unload() -> None:
+            _stop_connect_loop()
 
-    entry.async_on_unload(partial(abort_art_mode_on, entry.runtime_data))
+        entry.async_on_unload(_cancel_connect_on_unload)
+        # Enrolled unload already stops Art Mode in _async_quiesce_frame.
+        from .art_mode_on import abort_art_mode_on
+
+        entry.async_on_unload(partial(abort_art_mode_on, entry.runtime_data))
     return ok
 
 
@@ -1241,16 +1370,20 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
     """
     attempt = 0
     while True:
+        if probe.get("retiring", lambda: False)():
+            return "stopped"
         try:
             await client.async_connect_and_pair()
         except auth_error as err:
             _LOGGER.debug("Frame %s: saved token rejected: %r", client.host, err)
-            if not probe["active"]:
+            if not probe["active"] and not probe.get("retiring", lambda: False)():
                 entry.async_start_reauth(hass)
             return _CONNECT_AUTH
         except Exception as err:  # noqa: BLE001 - asleep or off the network
             _LOGGER.debug("Frame %s: TV not answering: %r", client.host, err)
         else:
+            if probe.get("retiring", lambda: False)():
+                return "stopped"
             if client.token and client.token != entry.data.get("token"):
                 _LOGGER.info("Token updated for host=%s; persisting", entry.data.get("host"))
                 hass.config_entries.async_update_entry(entry, data={**entry.data, "token": client.token})
@@ -1275,7 +1408,8 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
 
 
 async def _async_setup_frame_runtime(
-    hass, entry, client, library, entry_db_path, local_db_path, name_dirs
+    hass, entry, client, library, entry_db_path, local_db_path, name_dirs, *,
+    stop_connect=None, enrolled=False,
 ) -> bool:
     """The TV-independent part of frame setup: runtime, Art Mode poll, platforms."""
     if entry.data.get(migration.CONF_MIGRATE_FRAME_DATA):
@@ -1297,11 +1431,21 @@ async def _async_setup_frame_runtime(
     frame.set_windows(windows_from_options(entry.options))
     try:
         await frame.async_load()
+
+        def register() -> bool:
+            if enrolled and (library.retiring or hass.is_stopping):
+                return False
+            entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame, stop_tv_connect=stop_connect)
+            library.register_frame(entry.entry_id, frame)
+            return True
+
+        attached = await library.sync.async_attach_frame(frame, register) if enrolled else register()
     except Exception as err:  # noqa: BLE001
         await client.async_disconnect()
         raise ConfigEntryNotReady(f"Frame playlist could not be loaded: {err}") from err
-    entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame)
-    library.register_frame(entry.entry_id, frame)
+    if not attached:
+        await frame.async_shutdown()
+        raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
     try:
         _remove_superseded_entities(hass, entry)
         # 3.1, once: entity IDs follow the new names before the platforms add
@@ -1318,25 +1462,33 @@ async def _async_setup_frame_runtime(
         async def _save_seen_on_stop(_event) -> None:
             await frame.async_save_seen()
 
-        entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
+        if not enrolled:
+            entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except Exception:
-        library.unregister_frame(entry.entry_id)
-        try:
-            await frame.async_shutdown()
-            await client.async_disconnect()
-        finally:
-            entry.runtime_data = None
+    except BaseException:
+        if enrolled:
+            try:
+                await _async_discard_enrolled_frame(hass, entry, entry.runtime_data)
+            except Exception:  # noqa: BLE001 - preserve the setup error
+                _LOGGER.exception("Could not clean up Frame %s after setup failed", entry.title)
+        else:
+            library.unregister_frame(entry.entry_id)
+            try:
+                await frame.async_shutdown()
+                await client.async_disconnect()
+            finally:
+                entry.runtime_data = None
         raise
     # The cache window follows this frame from now on.
     library.sync.request_run()
     # 2.1.0: a handshake that finished after the probe but before runtime.frame
     # existed skipped the connect loop's fill; fill now (requests coalesce).
-    if getattr(client, "tv_ready", False) is True:
+    if getattr(client, "tv_ready", False) is True and getattr(library, "retiring", False) is not True:
         frame.request_fill()
 
     # Register update listener to reload entry when options change
-    entry.async_on_unload(entry.add_update_listener(async_update_options))
+    if not enrolled:
+        entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     return True
 
@@ -1379,6 +1531,38 @@ async def _async_reset_tv(client, *, close: bool) -> None:
         _LOGGER.debug("TV connection reset during unload failed", exc_info=True)
 
 
+async def _async_quiesce_frame(runtime) -> None:
+    """Stop one enrolled Frame once, even if its own entry unloads concurrently."""
+    from .art_mode_on import abort_art_mode_on
+    from .async_settlement import async_settle
+
+    connect_task = runtime.stop_tv_connect() if runtime.stop_tv_connect else None
+    if runtime.stop_task is None:
+        async def stop():
+            abort_art_mode_on(runtime)
+            await _async_reset_tv(runtime.client, close=True)
+            if connect_task is not None:
+                await asyncio.gather(connect_task, return_exceptions=True)
+            await runtime.frame.async_shutdown()
+            await runtime.client.async_disconnect()
+
+        runtime.stop_task = asyncio.create_task(stop())
+    await async_settle(runtime.stop_task)
+
+
+async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
+    """Undo Frame registration and platform setup after failure or cancellation."""
+    runtime.frame.library.unregister_frame(entry.entry_id)
+    try:
+        await _async_quiesce_frame(runtime)
+    finally:
+        try:
+            if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+                _LOGGER.error("Could not unload Frame %s platforms after setup failed", entry.title)
+        finally:
+            entry.runtime_data = None
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Unload a library entry or a frame entry."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
@@ -1389,7 +1573,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     _LOGGER.info("Unloading Frame Curator")
     _set_verbose_logging(entry.entry_id, False)
 
+    from .enrolled_frames import frame_storage_for
+
     runtime = entry.runtime_data
+    if runtime.frame is not None and frame_storage_for(runtime.frame.library) is not None:
+        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+            return False
+        await _async_quiesce_frame(runtime)
+        runtime.frame.library.unregister_frame(entry.entry_id)
+        entry.runtime_data = None
+        return True
     if runtime.stop_tv_connect:
         runtime.stop_tv_connect()
     # A stuck TV worker must not hang the unload (or a reload): abort every

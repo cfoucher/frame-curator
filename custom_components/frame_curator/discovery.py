@@ -253,7 +253,13 @@ async def async_scan_tvs(hass: HomeAssistant) -> list[FoundTV]:
         return []
 
     tasks = [asyncio.ensure_future(_async_probe(host)) for host in hosts]
-    done, pending = await asyncio.wait(tasks, timeout=PROBE_SECONDS)
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=PROBE_SECONDS)
+    except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     for task in pending:
         task.cancel()
     if pending:
