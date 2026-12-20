@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import socket as _socket
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic, sleep
@@ -1408,7 +1409,9 @@ class SamsungFrameClient:
         if available:
             await self._db_write_job(self._mark_off_tv, [], available)
 
-    async def async_delete_content(self, content_ids: list[str]) -> list[str]:
+    async def async_delete_content(
+        self, content_ids: list[str], *, still_valid: Callable[[], bool] | None = None
+    ) -> list[str]:
         """Delete uploads from the TV in one call; never the image shown now.
 
         When the current image cannot be read nothing is deleted. Returns the
@@ -1452,7 +1455,7 @@ class SamsungFrameClient:
 
         async with self._art_lock:
             # An upload ahead of this trim may have opened the breaker.
-            if self.uploads_paused:
+            if self.uploads_paused or (still_valid is not None and not still_valid()):
                 return []
             deleted, available = await self._async_run_blocking_contained(
                 _delete, 2 * ART_OPERATION_TIMEOUT_SECONDS
@@ -2176,12 +2179,14 @@ class SamsungFrameClient:
         crop_fp: str | None = None,
         accept_legacy: bool = False,
         on_selected=None,
+        still_valid: Callable[[], bool] | None = None,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
         With ``select=False`` (prefetch) the image is uploaded or reused but
         the TV keeps showing what it shows now. ``on_selected`` runs only for
         an acknowledged selection, before tracking that upload.
+        A queued prefetch can withdraw its request under the Art lock.
         """
         self._check_upload_breaker()
         if source_file:
@@ -2259,6 +2264,8 @@ class SamsungFrameClient:
         if source_file and self._db_path:
             async with self._art_lock:
                 self._check_upload_breaker()
+                if still_valid is not None and not still_valid():
+                    return None
                 existing_content_id = await _reuse_existing_upload()
             if existing_content_id:
                 return existing_content_id
@@ -2341,6 +2348,8 @@ class SamsungFrameClient:
 
         async with self._art_lock:
             self._check_upload_breaker()
+            if still_valid is not None and not still_valid():
+                return None
             # Another caller may have uploaded this source while preprocessing.
             existing_content_id = await _reuse_existing_upload()
             if existing_content_id:

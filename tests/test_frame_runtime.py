@@ -101,7 +101,7 @@ def tv():
     client.async_get_artmode_status = AsyncMock(return_value="on")
     client.async_select_content = AsyncMock(return_value=True)
     client.async_upload_image = AsyncMock(return_value="MY_NEW")
-    client.async_delete_content = AsyncMock(side_effect=lambda ids: list(ids))
+    client.async_delete_content = AsyncMock(side_effect=lambda ids, **kwargs: list(ids))
     client.async_reconcile_on_tv = AsyncMock(return_value=None)
     return client
 
@@ -1057,7 +1057,8 @@ async def test_fill_and_trim_follow_plan(hass, frame, tv, library):
     assert call.args[0] == b"B"
     assert call.kwargs["select"] is False
     assert call.kwargs["source_file"] == str(library.cache.path("b.jpg"))
-    tv.async_delete_content.assert_awaited_once_with(["MY_C", "MY_X"])
+    tv.async_delete_content.assert_awaited_once()
+    assert tv.async_delete_content.await_args.args == (["MY_C", "MY_X"],)
     tv.async_select_content.assert_not_awaited()
     assert frame.playlist().cursor == 0
 
@@ -1581,6 +1582,44 @@ async def test_delete_content_spares_current_and_updates_rows(hass, tmp_path):
     assert rows["MY_A"][0] == 1
     assert rows["MY_B"][0] == 0
     assert rows["MY_C"][0] == 1
+
+
+@pytest.mark.parametrize("operation", ["fill", "trim"])
+async def test_queued_window_work_rechecks_after_display(hass, frame, library, tmp_path, monkeypatch, operation):
+    client = await _client(hass, tmp_path)
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await _set_playlist(runtime, _SIX, 0)
+    runtime.set_windows(WindowConfig(tv=1, ha=0, back=0))
+    for letter in "ace" if operation == "fill" else "abce":
+        _mark_uploaded(runtime, f"{letter}.jpg", f"MY_{letter.upper()}")
+    _cache(library, "b.jpg", _jpeg())
+    state = _state(available=list(_rows(client)))
+    queued = asyncio.Event()
+    acquire = client._art_lock.acquire
+
+    async def signal_queue():
+        if client._art_lock.locked():
+            queued.set()
+        return await acquire()
+
+    monkeypatch.setattr(client._art_lock, "acquire", signal_queue)
+    try:
+        with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+            async with client._art_lock:
+                pending = asyncio.create_task(
+                    runtime._fill() if operation == "fill" else runtime._trim(keep_playlist_uploads=False)
+                )
+                await asyncio.wait_for(queued.wait(), 3)
+                if operation == "fill":
+                    with patch.object(client, "async_upload_image", side_effect=UploadTimeoutError("lost ack")):
+                        assert not await runtime.display("b.jpg")
+                else:
+                    await _set_playlist(runtime, _SIX, 2)
+            await pending
+        assert state["uploads"] == 0
+        assert state["deleted"] == []
+    finally:
+        await runtime.async_shutdown()
 
 
 async def test_queued_trim_stops_when_upload_pause_starts(hass, tmp_path):
@@ -2127,7 +2166,7 @@ async def test_successive_ticks_keep_fallback_art_after_fill_and_trim(frame, tv,
     tv.uploads_paused = paused
     tv.async_upload_image.side_effect = UploadTimeoutError("upload hung")
 
-    def delete(content_ids):
+    def delete(content_ids, **kwargs):
         with closing(sqlite3.connect(frame.db_path)) as conn, conn:
             conn.executemany(
                 "UPDATE art_library SET on_tv=0 WHERE content_id=?", [(cid,) for cid in content_ids]
@@ -2141,7 +2180,8 @@ async def test_successive_ticks_keep_fallback_art_after_fill_and_trim(frame, tv,
         assert frame.playlist().cursor == cursor
         await frame._fill_task
 
-    tv.async_delete_content.assert_awaited_once_with(["MY_X"])
+    tv.async_delete_content.assert_awaited_once()
+    assert tv.async_delete_content.await_args.args == (["MY_X"],)
     if paused:
         tv.async_upload_image.assert_not_awaited()
     else:

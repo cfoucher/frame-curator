@@ -1255,6 +1255,7 @@ class FrameRuntime:
                     matte=matte,
                     source_file=str(path),
                     select=False,
+                    still_valid=lambda name=name: not self._closed and name not in self._skip_next_fill,
                     **await self._upload_kwargs(name),
                 )
                 if not uploaded:
@@ -1277,6 +1278,17 @@ class FrameRuntime:
         if self._closed:
             return
         # Planned again: the cursor may have moved during the uploads.
+        playlist, windows = self._playlist, self._windows
+
+        def still_valid() -> bool:
+            # A queued selection can finish on the TV before its cursor commits.
+            return (
+                not self._closed
+                and not self._display_lock.locked()
+                and self._playlist is playlist
+                and self._windows == windows
+            )
+
         keep_playlist_uploads = keep_playlist_uploads or self._uploads_paused()
         plan = await self._plan(keep_playlist_uploads=keep_playlist_uploads)
         if plan.upload and not keep_playlist_uploads:
@@ -1293,7 +1305,7 @@ class FrameRuntime:
                 break
             batch = targets[start : start + TRIM_BATCH]
             try:
-                deleted += len(await self.client.async_delete_content(batch) or ())
+                deleted += len(await self.client.async_delete_content(batch, still_valid=still_valid) or ())
             except (sqlite3.Error, frame_store.StaleGeneration):
                 raise
             except Exception as err:  # noqa: BLE001
