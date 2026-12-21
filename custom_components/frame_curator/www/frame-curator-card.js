@@ -229,6 +229,7 @@ class FrameCuratorCard extends HTMLElement {
     this._drag = null;        // { name } while a playlist tile is dragged
     this._cropEdit = null;    // { id, window } unsaved crop in the photo popup
     this._cropDrag = null;    // the crop window being dragged
+    this._photoTags = null;   // tag draft for the open photo
     // 3.4.0 saved rotations (one list per Home Assistant), in the builder.
     this._saved = null;       // [{name, rule}] once fetched
     this._savedError = "";
@@ -3212,6 +3213,15 @@ class FrameCuratorCard extends HTMLElement {
         .pill.on { border-color: var(--primary-color); color: var(--primary-color); }
         .pill[disabled] { opacity: 0.55; cursor: default; }
         .tags { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+        .photo-tag-editor { margin-block: 10px; padding: 12px; border-radius: 8px;
+          border: 1px solid var(--divider-color); }
+        .photo-tag-editor .row { flex-wrap: wrap; }
+        .photo-tag-editor .pill, .photo-tag-editor input { min-height: 44px; }
+        .photo-tag-editor .pill { max-width: 100%; overflow-wrap: anywhere; }
+        .photo-tag-editor input { box-sizing: border-box; width: 100%; min-width: 0; padding: 6px;
+          border: 1px solid var(--divider-color); border-radius: 4px;
+          background: var(--card-background-color); color: var(--primary-text-color); font: inherit; }
+        .photo-tag-editor :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .tchip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--divider-color);
           border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; color: var(--secondary-text-color); }
         .tchip.inc { border-color: var(--primary-color); color: var(--primary-color); }
@@ -3553,6 +3563,7 @@ class FrameCuratorCard extends HTMLElement {
       this.shadowRoot.addEventListener("input", (event) => {
         this._onSavedInput(event);
         const field = event.target;
+        if (field?.id === "photo-tag-input") this._photoTagInput(field.value);
         if (this._builder && field?.classList?.contains("manager-search")) {
           this._nav.cur.search = String(field.value ?? "");
           const query = this._managerQuery();
@@ -3566,6 +3577,12 @@ class FrameCuratorCard extends HTMLElement {
         this._applyTagFilter();
       });
       const root = this.shadowRoot;
+      root.addEventListener("submit", (event) => {
+        if (event.target?.classList?.contains("photo-tag-editor")) {
+          event.preventDefault();
+          this._photoTagAction("photo-tag-add");
+        }
+      });
       root.addEventListener("change", (event) => {
         this._onChange(event);
         this._settingsEditDone(event);
@@ -3919,6 +3936,7 @@ class FrameCuratorCard extends HTMLElement {
   // The card's view state from the current entry.
   _applyCur() {
     const cur = this._nav.cur;
+    this._photoTags = null;
     const kind = cur ? cur.kind : null;
     this._builder = kind === "builder";
     if (this._builder) this._scroll.builder = cur.scrollTop || 0;
@@ -4285,10 +4303,12 @@ class FrameCuratorCard extends HTMLElement {
         <div class="row">
           <button class="pill" data-act="fav" data-id="${this._esc(item.id)}">${item.fav ? "♥ Unfavorite" : "♡ Favorite"}</button>
           ${exceptionButtons}
+          ${this._canEditPhotoTags() ? `<button class="pill" data-act="photo-tag-edit" aria-expanded="${!!this._photoTags}"${this._photoTags ? ' aria-controls="photo-tag-editor"' : ""}>Edit tags</button>` : ""}
           <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Send to Frame</button>
           ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
           <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
         </div>
+        ${this._photoTagEditorHtml()}
         ${this._groupControlsHtml({ light: true })}
         <div class="tags">
           <span class="tchip ${cur.fav ? "inc" : ""} ${cur.favExc ? "exc" : ""}">favorites<button class="tb" data-act="fav-inc" title="Only favorites in this group">+</button><button class="tb" data-act="fav-exc" title="Exclude favorites from this group">−</button></span>
@@ -4305,6 +4325,107 @@ class FrameCuratorCard extends HTMLElement {
         ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
         <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>
       </div>`;
+  }
+
+  _canEditPhotoTags() {
+    return !!(this._index?.frame?.tag_edit && this._lightbox && !this._lightbox.missing);
+  }
+
+  _photoTagEditorHtml() {
+    const edit = this._photoTags;
+    if (!edit || !this._canEditPhotoTags()) return "";
+    const suggestions = this._index.tags.filter(({ tag }) => !edit.tags?.has(tag));
+    const disabled = edit.busy ? " disabled" : "";
+    return `<form class="photo-tag-editor" id="photo-tag-editor" aria-label="Edit photo tags">
+      ${edit.error ? `<p role="alert">${this._esc(edit.error)}</p>` : ""}
+      ${edit.busy ? `<p role="status">${edit.tags ? "Saving tags…" : "Loading tags…"}</p>` : ""}
+      ${edit.tags ? `
+        <div class="row" aria-label="Photo tags">
+          ${[...edit.tags].map((tag) => `<button type="button" class="pill" data-act="photo-tag-remove"
+            data-tag="${this._esc(tag)}" aria-label="Remove ${this._esc(tag)}"${disabled}>${this._esc(tag)} ×</button>`).join("")}
+        </div>
+        <label for="photo-tag-input">New tag</label>
+        <input id="photo-tag-input" list="photo-tag-suggestions" value="${this._esc(edit.input)}"${disabled}>
+        <datalist id="photo-tag-suggestions">${suggestions.map(({ tag }) => `<option value="${this._esc(tag)}">`).join("")}</datalist>
+        <div class="row">
+          <button type="submit" class="pill"${disabled}>Add tag</button>
+          <button type="button" class="pill" data-act="photo-tag-save"${disabled}>Save tags</button>
+        </div>` : ""}
+      <button type="button" class="pill" data-act="photo-tag-cancel">Cancel</button>
+    </form>`;
+  }
+
+  _photoTagInput(value) {
+    if (this._photoTags) this._photoTags.input = value;
+  }
+
+  _focusPhotoTagField(selector) {
+    this._paintWindow(true);
+    this.shadowRoot.querySelector(selector)?.focus({ preventScroll: true });
+  }
+
+  async _requestPhotoTags(edit, changes) {
+    const scope = this._frameScope;
+    edit.busy = true;
+    edit.error = "";
+    this._paintWindow(true);
+    try {
+      const reply = await this._hass.callService(DOMAIN, "update_tags", { name: edit.name, ...changes }, undefined, false, true);
+      if (!Array.isArray(reply?.response?.tags)) throw new Error("The Library did not return photo tags");
+      if (scope !== this._frameScope) return;
+      if (changes) this._scheduleRefresh();
+      if (this._photoTags !== edit) return;
+      const tags = reply.response.tags.map((tag) => tag.trim().replace(/\s+/g, " ").toLowerCase());
+      if (changes) {
+        this._lightbox.tags = tags;
+        this._photoTags = null;
+        this._focusPhotoTagField('[data-act="photo-tag-edit"]');
+      } else {
+        edit.original = new Set(tags);
+        edit.tags = new Set(tags);
+        edit.busy = false;
+        this._focusPhotoTagField("#photo-tag-input");
+      }
+    } catch (err) {
+      if (scope !== this._frameScope || this._photoTags !== edit) return;
+      edit.busy = false;
+      edit.error = this._errorText(err);
+      this._focusPhotoTagField(edit.tags ? "#photo-tag-input" : '[data-act="photo-tag-cancel"]');
+    }
+  }
+
+  _photoTagAction(action, tag) {
+    if (!this._canEditPhotoTags()) return;
+    const edit = this._photoTags;
+    if (action === "photo-tag-cancel" || (action === "photo-tag-edit" && edit)) {
+      this._photoTags = null;
+      this._focusPhotoTagField('[data-act="photo-tag-edit"]');
+      return;
+    }
+    if (action === "photo-tag-edit") {
+      this._photoTags = { name: this._lightbox.id, input: "", tags: null };
+      this._requestPhotoTags(this._photoTags);
+      return;
+    }
+    if (!edit?.tags || edit.busy) return;
+    if (action === "photo-tag-remove") edit.tags.delete(tag);
+    else {
+      const typed = edit.input.trim().replace(/\s+/g, " ").toLowerCase();
+      if (typed.includes(",") || [...typed].length > 80) {
+        edit.error = "Use tags of 1 to 80 characters without commas.";
+        this._focusPhotoTagField("#photo-tag-input");
+        return;
+      }
+      if (typed) edit.tags.add(typed);
+      edit.input = "";
+    }
+    edit.error = "";
+    if (action === "photo-tag-save") {
+      const add = [...edit.tags].filter((value) => !edit.original.has(value));
+      const remove = [...edit.original].filter((value) => !edit.tags.has(value));
+      if (add.length || remove.length) this._requestPhotoTags(edit, { add, remove });
+      else this._photoTagAction("photo-tag-cancel");
+    } else this._focusPhotoTagField("#photo-tag-input");
   }
 
   // ---- smart crop (2.0.4) ----
@@ -4676,6 +4797,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!item) return false;
     this._lastOpenAction = null;
     this._cropEdit = null; // unsaved crop changes are dropped
+    this._photoTags = null;
     this._ensureLoaded(id); // the grid it came from follows past the loaded pages
     // 3.4.0: within the list, no history entry; the picture entry moves.
     const cur = this._nav.cur;
@@ -4714,6 +4836,11 @@ class FrameCuratorCard extends HTMLElement {
   _onWindowKey(event) {
     if (!this._windowOpen() || event.defaultPrevented) return;
     if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (event.key === "Escape" && this._photoTags) {
+      event.preventDefault();
+      this._photoTagAction("photo-tag-cancel");
+      return;
+    }
     // An open saved-rotations dialog takes Escape first: it cancels.
     if (event.key === "Escape" && this._savedDialogVisible()) {
       event.preventDefault();
@@ -4779,7 +4906,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest(".panel.light") || target.closest(".cropwin")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".photo-tag-editor")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
@@ -4929,6 +5056,7 @@ class FrameCuratorCard extends HTMLElement {
     if (button) {
       if (button.disabled) return;
       const act = button.dataset.act;
+      if (act.startsWith("photo-tag-")) { this._photoTagAction(act, button.dataset.tag); return; }
       if (act.startsWith("b-") || act === "fav-inc" || act === "fav-exc" || act === "clear"
           || act === "g-select" || act === "g-add" || act === "g-del"
           || act === "pic-include" || act === "pic-exclude") {

@@ -353,6 +353,7 @@ class CardIndex:
                     # edit crops (the library primary; clients are read-only).
                     "fit": mode,
                     "crop_edit": getattr(library, "primary", None) is not None,
+                    "tag_edit": getattr(library, "primary", None) is not None,
                     # 3.5.0: the saved rotation this frame is on, or None.
                     "saved": frame.saved_link(),
                 },
