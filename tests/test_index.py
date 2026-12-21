@@ -142,6 +142,7 @@ async def test_index_shape_and_flags(hass, ws, frame, library, hass_client_no_au
         # 2.0.4: the frame's fit mode; crops are edited on the primary only.
         "fit": "smart",
         "crop_edit": False,
+        "tag_edit": False,
         # 3.5.0: the saved rotation the frame is on (none here).
         "saved": None,
     }
@@ -152,6 +153,7 @@ async def test_index_shape_and_flags(hass, ws, frame, library, hass_client_no_au
     assert a["title"] == "a"
     assert a["tags"] == ["nature", "sky"]
     assert a["processed_at"] == "2026-01-01T00:00:00"
+    assert a["revision"] == 1
     assert a["cached"] is False
     assert items["b c.jpg"]["cached"] is True
     assert items["d.png"]["tags"] == ["city", "nature"]

@@ -5,10 +5,12 @@ import { DOMAIN, FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard, 
 
 async function openPhoto(tagEdit, service) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const index = makeIndex("entryA", { frame: { tag_edit: tagEdit } });
+  index.items.find((item) => item.id === "b.jpg").revision = 1;
   const hass = makeHass({
     display: a.display,
     full: a.full,
-    indexes: { entryA: makeIndex("entryA", { frame: { tag_edit: tagEdit } }) },
+    indexes: { entryA: index },
     service,
   });
   const { card } = await mountCard(hass);
@@ -56,14 +58,17 @@ test("client photo actions do not offer tag editing", async () => {
   card.disconnectedCallback();
 });
 
-for (const change of ["deleted", "replaced"]) test(`an index refresh discards the draft for a ${change} photo`, async () => {
+for (const change of ["deleted", "replaced", "revised"]) test(`an index refresh discards the draft for a ${change} photo`, async () => {
   const { card, hass } = await openPhoto(true, async () => ({ response: { tags: ["winter"] } }));
   click(card, "photo-tag-edit");
   await flush();
   card._photoTagInput("collection");
-  const items = change === "deleted" ? [] : [
-    { id: "b.jpg", title: "Replacement", processed_at: "2026-12-21T00:00:00+00:00", tags: ["summer"] },
-  ];
+  const original = card._lightbox;
+  const items = {
+    deleted: [],
+    replaced: [{ ...original, processed_at: "2026-12-21T00:00:00+00:00" }],
+    revised: [{ ...original, revision: 2 }],
+  }[change];
   const refreshed = makeIndex("entryA", { frame: { tag_edit: true }, items });
   card._setIndex(refreshed);
   assert.doesNotMatch(card._lightboxHtml(), /Save tags/);
