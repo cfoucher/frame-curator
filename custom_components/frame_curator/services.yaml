@@ -215,6 +215,8 @@ set_rule:
         Frame to it.
         Left out, the Frame links to a saved rotation whose rule is exactly
         this rule, and otherwise to none. An unknown ID changes nothing.
+        When applying a saved rotation by ID, the card also sends the optional
+        verify_saved_rule flag to refuse the apply if the saved rule changed.
       required: false
       selector:
         text:
@@ -222,9 +224,10 @@ set_rule:
 toggle_favorite:
   name: Toggle Favorite
   description: >-
-    Toggle an artwork as this Frame's favourite. Favourites stay on the TV and
-    match "favorites" in the rotation rule. Without a name the playlist's
-    current artwork is used.
+    Toggle an artwork as this frame's favourite. Frame Curator stores favourites
+    per configured frame in Home Assistant and uses them for "favorites" in the
+    rotation rule. The TV's own favourites are separate. Omit the name to use
+    the current playlist artwork.
   target:
     entity:
       domain: media_player
@@ -315,11 +318,11 @@ sync_library:
 
 library_restore:
   name: "Restore Library From Export"
-  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. Replaces the live library only when asked; the live database is first copied to art_library.db.pre-restore and every client then resyncs fully."
+  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. When you request live replacement, Frame Curator backs up the live database to art_library.db.pre-restore and each client resyncs. With offline writer enrollment, live restore requires offline maintenance."
   fields:
     source:
       name: "Source"
-      description: "Export file to restore. Defaults to library.json in the export folder."
+      description: "Path to your export file. Defaults to library.json in the export folder."
       example: "/media/frame/.export/library-20261201.json"
       selector:
         text:
@@ -338,40 +341,40 @@ library_restore:
 
 export_now:
   name: "Export Library Now"
-  description: "Primary only. Writes the library export (library.json and today's dated copy) now. An export whose rows or tagged rows dropped by more than 20 or 5% is written to a library-suspect file instead and raises a repair issue."
+  description: "Primary only. Attempts a library export now. If the existing library.json is unreadable or the total or tagged row count fell by more than 20 rows or 5%, Frame Curator keeps it, writes a library-suspect file and raises a repair issue. The optional response contains exported and path. Offline writer enrollment requires a pinned export directory."
   fields:
     accept_export_shrink:
-      name: "Accept a shrunken library"
-      description: "Write library.json even though the library shrank sharply, after a deliberate removal. Today's dated copy is still never replaced by one with fewer rows."
+      name: "Override export protection"
+      description: "Allow replacement after a deliberate removal or when the baseline is unreadable. Preserve and inspect an unreadable baseline first. Frame Curator never replaces a dated copy with one that has fewer rows."
       default: false
       selector:
         boolean:
 
 update_tags:
-  name: "Update Photo Tags"
-  description: "Edit one photo on the Library primary. Supply its exact Library file name or opaque content ID. Removing a tag hides it even if AI suggests it again. Explicitly adding the tag, including via a new identical Inbox file's sidecar, restores it. Omit both lists to read tags."
+  name: "Update photo tags"
+  description: "Edit one photo on the Library primary. Supply exactly one selector: Library file name or Content ID. Removed tags stay hidden until you add them again. Omit both lists to read tags."
   fields:
     name:
-      name: "Library File Name"
-      description: "Exact, case-sensitive file name with extension. Do not include directories. Supply either this field or Content ID."
+      name: "Library file name"
+      description: "Exact, case-sensitive file name with extension, up to 255 characters. Do not include a path. Supply either this field or Content ID."
       example: "forest-at-dawn.jpg"
       selector:
         text:
     content_id:
       name: "Content ID"
-      description: "Opaque local-… identifier from the media browser. Supply either this field or Library File Name."
+      description: "Library ID: local- followed by 64 lowercase hexadecimal characters. Supply either this field or the Library file name."
       selector:
         text:
     add:
       name: "Add"
-      description: "Tags to add as specified tags or restore after removal."
+      description: "Up to 50 tags to add as specified tags or restore after removal."
       example: '["winter", "landscape"]'
       selector:
         text:
           multiple: true
     remove:
       name: "Remove"
-      description: "Tags to remove and keep hidden from AI. Removing an absent tag does nothing. Remove wins if a tag appears in both lists."
+      description: "Up to 50 tags to remove. Remove wins if a tag appears in both lists."
       example: '["summer"]'
       selector:
         text:
@@ -404,7 +407,7 @@ set_crop:
 
 purge_database:
   name: "Purge Database"
-  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync Library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete, and first writes the library export; if that export fails or is refused, nothing is deleted."
+  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync Library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export. Unavailable with offline writer enrollment."
   target:
     entity:
       domain: media_player
@@ -418,7 +421,7 @@ purge_database:
 
 delete_art:
   name: "Delete Art"
-  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected."
+  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected. Unavailable with offline writer enrollment."
   target:
     entity:
       domain: media_player

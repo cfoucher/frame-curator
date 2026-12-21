@@ -92,7 +92,7 @@
       },
       "reconfigure_connection": {
         "title": "TV Connection",
-        "description": "Update the TV's IP address (e.g. after a DHCP change). It must be the same TV.",
+        "description": "Update the host or display name. The host must point to the same TV.",
         "data": {
           "host": "Host",
           "name": "Name"
@@ -420,23 +420,23 @@
   "services": {
     "update_tags": {
       "name": "Update photo tags",
-      "description": "Edit one photo on the Library primary. Removed tags stay hidden until you add them again.",
+      "description": "Edit one photo on the Library primary. Supply exactly one selector: Library file name or Content ID. Removed tags stay hidden until you add them again. Omit both lists to read tags.",
       "fields": {
         "name": {
           "name": "Library file name",
-          "description": "Use the exact file name, including its extension. Supply either this field or Content ID."
+          "description": "Exact, case-sensitive file name with extension, up to 255 characters. Do not include a path. Supply either this field or Content ID."
         },
         "content_id": {
           "name": "Content ID",
-          "description": "Use the opaque local content ID or supply the Library file name instead."
+          "description": "Library ID: local- followed by 64 lowercase hexadecimal characters. Supply either this field or the Library file name."
         },
         "add": {
           "name": "Add",
-          "description": "Tags to add or restore after removal."
+          "description": "Up to 50 tags to add as specified tags or restore after removal."
         },
         "remove": {
           "name": "Remove",
-          "description": "Tags to remove and keep hidden from AI. An explicit add or a sidecar for an identical Inbox image restores them."
+          "description": "Up to 50 tags to remove. Remove wins if a tag appears in both lists."
         }
       }
     }
