@@ -980,10 +980,14 @@ target:
 ```
 > **Note:** A cloud provider needs its API key in the library options.
 > With or without AI, imports accept JPEG, PNG, WebP, GIF, BMP and, when Pillow
-> supports it, AVIF. Originals can be up to 200 MiB and 150 megapixels. Thumbnails,
-> TV previews, and upload conversion accept images up to 40 megapixels.
+> supports it, AVIF. Originals can be up to 200 MiB. JPEGs can be up to 150
+> megapixels. Other formats can be up to 40 megapixels. The action leaves
+> files that exceed these limits in the Inbox and logs the file name and limit.
+> Thumbnail, TV preview, upload, and AI rendering reduce large JPEGs as they
+> decode them and use at most 40 megapixels of decoded pixels.
 > AI tagging sends a JPEG copy up to 2,048 pixels on the long edge and checks
-> its size against the provider's limit. The original stays in the library.
+> its size against the provider's limit. The AI copy, thumbnail, and TV upload
+> use the image's EXIF orientation. The original stays in the library.
 
 Process Inbox, Sync Library and Tag Untagged run once per library even if you
 target several frames. An AI error skips the image and names it in the run's

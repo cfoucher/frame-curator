@@ -117,8 +117,16 @@ async def test_enrolled_tag_edit_does_not_mutate_a_replacement_photo(hass, enrol
     assert storage.state.read_bytes() == READY
 
 
-async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, enrolled_service, monkeypatch):
+@pytest.mark.parametrize("replace_original", [False, True])
+async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, enrolled_service, monkeypatch, replace_original):
     storage, entry, image, _ = enrolled_service
+    if replace_original:
+        old_bytes = image.read_bytes()
+        _edit(storage, "UPDATE local_art SET file_size=?, sha256=? WHERE name='art.png'", (
+            len(old_bytes), hashlib.sha256(old_bytes).hexdigest(),
+        ))
+        Image.new("RGB", (24, 15), "green").save(image)
+        assert image.stat().st_size != len(old_bytes)
     duplicate = storage.inbox / "duplicate.png"
     tag_file = storage.inbox / "duplicate.png.tags.json"
     duplicate.write_bytes(image.read_bytes())

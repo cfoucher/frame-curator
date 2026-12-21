@@ -374,7 +374,7 @@ class EnrolledImports:
         if any(not _same_entry(path, None) for path in result.absent):
             raise OSError("The duplicate Inbox pair did not settle as planned")
 
-    async def _analyze(self, scan, images, failures, analyzer, api_key):
+    async def _analyze(self, scan, images, failures, analyzer, api_key, candidates=None):
         succeeded = skipped = merged = 0
         action = failures.action
         inbox = action == "Process Inbox"
@@ -387,16 +387,15 @@ class EnrolledImports:
                 pair, image = await async_run_library_job(
                     self.hass, self._prepare_pair, path, version, action,
                 )
-            except Exception:
+            except Exception as err:
                 skipped += 1
-                _LOGGER.warning("%s: Could not prepare '%s' for import", action, path.name)
+                _LOGGER.warning("%s: Could not prepare '%s' for import: %s", action, path.name, err)
                 continue
             self.writer._require_current()
-            if inbox:
+            if candidates is not None:
                 try:
                     duplicate = await async_run_library_job(
-                        self.hass, curator._find_inbox_duplicate, self.hass, self.storage.database,
-                        self.library, path, image,
+                        self.hass, curator._find_inbox_duplicate, self.hass, candidates, path, image,
                     )
                 except (OSError, ValueError, sqlite3.Error) as err:
                     skipped += 1
@@ -435,6 +434,8 @@ class EnrolledImports:
             if saved is None:
                 skipped += 1
             else:
+                if candidates is not None:
+                    candidates.setdefault(saved.version.st_size, {})[saved.path] = saved.version
                 succeeded += 1
         return succeeded, skipped, merged
 
@@ -446,8 +447,17 @@ class EnrolledImports:
         if error:
             return {"count": 0, "error": error}
         scan = await self.hass.async_add_executor_job(self._scan, True)
+        if not scan.images:
+            return {"count": 0, "skipped": 0}
+        try:
+            candidates = await async_run_library_job(
+                self.hass, curator._snapshot_inbox_candidates, self.hass, self.storage.database, self.library,
+            )
+        except (OSError, ValueError, sqlite3.Error) as err:
+            _LOGGER.warning("Process Inbox: Could not inspect registered library images: %s", err)
+            return {"count": 0, "error": "Could not read registered library names. Nothing was moved."}
         failures = AnalysisFailures("Process Inbox")
-        count, skipped, merged = await self._analyze(scan, scan.images, failures, analyzer, api_key)
+        count, skipped, merged = await self._analyze(scan, scan.images, failures, analyzer, api_key, candidates)
         summary = {"count": count, "skipped": skipped}
         if merged:
             summary["merged_duplicates"] = merged

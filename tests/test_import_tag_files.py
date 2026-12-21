@@ -1582,33 +1582,51 @@ async def test_inbox_keeps_tags_when_share_updates_ctime_on_close(hass, tmp_path
     assert not _sidecar(library / source.name).exists()
 
 
-async def test_inbox_duplicate_search_only_stats_matching_or_unknown_metadata(hass, tmp_path, monkeypatch):
+async def test_inbox_duplicate_search_uses_current_size_once_per_batch(hass, tmp_path, monkeypatch):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     original = library / "original.png"
-    data = _image(original)
+    old_data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(old_data))
+    with metadata_connection(api.local_db_path, "rw") as conn:
+        conn.execute("UPDATE local_art SET sha256 = ? WHERE name = ?", (
+            hashlib.sha256(old_data).hexdigest(), original.name,
+        ))
+    Image.new("RGB", (12, 9), "blue").save(original)
+    data = original.read_bytes()
+    assert len(data) != len(old_data)
     (inbox / "copy.png").write_bytes(data)
+    (inbox / "copy-again.png").write_bytes(data)
     other_size = library / "different-size.png"
     other_size.write_bytes(data + b"padding")
     other_digest = library / "different-digest.png"
     other_digest.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
-    for path in (original, other_size, other_digest):
+    for path in (other_size, other_digest):
         await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
-    with metadata_connection(api.local_db_path, "rw") as conn:
-        conn.execute("UPDATE local_art SET file_size = NULL WHERE name = ?", (original.name,))
-        conn.execute("UPDATE local_art SET sha256 = ? WHERE name = ?", (
-            hashlib.sha256(other_digest.read_bytes()).hexdigest(), other_digest.name,
-        ))
     lstat = Path.lstat
-    unrelated_stats = []
+    other_size_stats = []
 
     def observed(path, *args, **kwargs):
-        if path in (other_size, other_digest):
-            unrelated_stats.append(path.name)
+        if path == other_size:
+            other_size_stats.append(path.name)
         return lstat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "lstat", observed)
+    assert (await curator.async_process_inbox())["merged_duplicates"] == 2
+    assert other_size_stats == [other_size.name]
+    assert set(library.iterdir()) == {original, other_size, other_digest}
+    assert not list(inbox.iterdir())
+
+
+async def test_inbox_merges_duplicates_registered_earlier_in_the_batch(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    data = _image(inbox / "art.png")
+    copy = inbox / "copy.png"
+    copy.write_bytes(data)
+    _sidecar(copy).write_bytes(TAG_BYTES)
+
     assert (await curator.async_process_inbox())["merged_duplicates"] == 1
-    assert unrelated_stats == []
+    assert set(library.iterdir()) == {library / "art.png"}
+    assert _row(api)["specified_tags"] == "land scape,winter"
 
 
 @pytest.mark.parametrize("error", [errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV])

@@ -81,17 +81,17 @@ def _is_jpeg(data: bytes) -> bool:
 
 
 @pytest.fixture(scope="module")
-def camera_jpeg():
-    """A 42 MP camera photo with a small compressed footprint."""
+def over_limit_png():
+    """A 42 MP PNG with a small compressed footprint."""
     with io.BytesIO() as buffer:
-        Image.new("L", (7000, 6000), 120).save(buffer, "JPEG")
+        Image.new("1", (7000, 6000)).save(buffer, "PNG")
         return buffer.getvalue()
 
 
 @pytest.mark.parametrize("kind", ["over-limit", "unsupported"])
 @pytest.mark.parametrize("renderer", ["thumbnail", "preview", "focus", "upload"])
-async def test_renderers_reject_unsafe_input(hass, tmp_path, camera_jpeg, caplog, kind, renderer):
-    data = camera_jpeg if kind == "over-limit" else _image_bytes("TIFF")
+async def test_renderers_reject_unsafe_input(hass, tmp_path, over_limit_png, caplog, kind, renderer):
+    data = over_limit_png if kind == "over-limit" else _image_bytes("TIFF")
     rejection = ValueError if kind == "over-limit" else UnidentifiedImageError
     if renderer == "thumbnail":
         original = tmp_path / "camera.jpg"

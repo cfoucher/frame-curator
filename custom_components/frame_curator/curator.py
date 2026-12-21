@@ -69,7 +69,7 @@ from .file_access import (
     same_file_identity_and_attributes,
     same_file_version,
 )
-from .image_access import UnsafeImageError, open_image
+from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
 from .inbox_coordination import CoordinationBlocked, require_local_fence
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
@@ -86,7 +86,6 @@ ISSUE_LIBRARY_UNREADABLE = "library_unreadable"
 ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
 
 MAX_LIBRARY_IMAGE_BYTES = 200 * 1024 * 1024
-MAX_LIBRARY_IMAGE_PIXELS = 150_000_000
 AI_TAGGING_EDGE = 2048
 _OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
 _UNSUPPORTED_LINK_ERRORS = {errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV}
@@ -137,7 +136,7 @@ def _read_library_image(hass, path: Path) -> ValidatedImage:
         raise UnsafeImageError("Image exceeds the library input size limit")
 
     with BytesIO(data) as source, open_image(source, max_pixels=MAX_LIBRARY_IMAGE_PIXELS) as image:
-        width, height = image.size
+        width, height = display_dimensions(image)
         image.verify()
     return ValidatedImage(width, height, len(data), data, version)
 
@@ -923,27 +922,39 @@ class _MergedInboxDuplicate:
     changed: bool
 
 
-def _find_inbox_duplicate(hass, db_path, library: Path, source: Path, image: ValidatedImage) -> _InboxDuplicate | None:
-    """Filter on stored metadata, then verify live bytes of each candidate."""
-    digest = _ImportDigest.from_bytes(image.original)
-    if source.parent == library or ensure_allowed_local_path(hass, library) != library:
-        return None
+type _InboxCandidates = dict[int, dict[Path, os.stat_result]]
+
+
+def _snapshot_inbox_candidates(hass, db_path, library: Path) -> _InboxCandidates:
+    """Group registered images by current file size, keeping their stat versions."""
+    candidates: _InboxCandidates = {}
+    if db_path is None or ensure_allowed_local_path(hass, library) != library:
+        return candidates
     with metadata_connection(db_path) as conn:
         paths = conn.execute(
-            "SELECT name, file_path FROM local_art WHERE name IS NOT NULL "
-            "AND (file_size IS NULL OR file_size = ?) "
-            "AND (sha256 IS NULL OR sha256 = ?) ORDER BY name",
-            (digest.size, digest.digest.hex()),
+            "SELECT name, file_path FROM local_art WHERE name IS NOT NULL",
         ).fetchall()
     for name, raw_path in paths:
         path = library / name
-        if path.name != name or str(path) != raw_path or path == source or not is_library_image(name):
+        if path.name != name or str(path) != raw_path or not is_library_image(name):
             continue
         try:
             version = path.lstat()
         except FileNotFoundError:
             continue
-        if not stat.S_ISREG(version.st_mode) or version.st_size != digest.size or not has_exact_entry_name(path):
+        if stat.S_ISREG(version.st_mode):
+            candidates.setdefault(version.st_size, {})[path] = version
+    return candidates
+
+
+def _find_inbox_duplicate(hass, candidates: _InboxCandidates, source: Path, image: ValidatedImage) -> _InboxDuplicate | None:
+    """Check live bytes only for images of the same size in this batch."""
+    matches = candidates.get(image.file_size)
+    if not matches:
+        return None
+    digest = _ImportDigest.from_bytes(image.original)
+    for path, version in sorted(matches.items()):
+        if path.parent == source.parent or not has_exact_entry_name(path):
             continue
         try:
             version = _verify_import_transition(hass, path, version, digest)
@@ -1429,8 +1440,12 @@ class ContentCurator:
 
         try:
             reserved_names = await self.api.async_get_reserved_local_art_names()
+            db_path = getattr(self.api, "local_db_path", None)
+            candidates = await async_run_library_job(
+                self.hass, _snapshot_inbox_candidates, self.hass, db_path, library_dir,
+            )
         except Exception as err:
-            _LOGGER.error("Process Inbox: Could not read registered library names: %s", err)
+            _LOGGER.error("Process Inbox: Could not inspect registered library images: %s", err)
             return {"count": 0, "error": "Could not read registered library names. Nothing was moved."}
 
         _LOGGER.info("Process Inbox: Found %d images in '%s'. Processing images...", len(files), self._inbox_dir)
@@ -1449,7 +1464,7 @@ class ContentCurator:
                 image, tag_file = await async_executor_job(
                     self.hass, _read_import_pair, self.hass, source_path, "Process Inbox"
                 )
-                if await self._async_merge_inbox_duplicate(library_dir, source_path, image, tag_file):
+                if await self._async_merge_inbox_duplicate(db_path, candidates, source_path, image, tag_file):
                     processed_count += 1
                     merged_duplicates += 1
                     continue
@@ -1474,10 +1489,14 @@ class ContentCurator:
                 self._async_import_inbox_pair(source_path, library_dir, image, tag_file, result, analyzer is not None, reserved_names),
                 name=f"Frame Curator inbox import: {filename}",
             )
-            if await async_wait_for_library_job(operation):
-                processed_count += 1
-            else:
+            saved = await async_wait_for_library_job(operation)
+            if saved is None:
                 skipped_count += 1
+            else:
+                if db_path is not None:
+                    path, version = saved
+                    candidates.setdefault(version.st_size, {})[path] = version
+                processed_count += 1
 
         _LOGGER.info(
             "Process Inbox: Finished. Processed: %d, Merged duplicates: %d, Skipped: %d, Total: %d",
@@ -1489,11 +1508,10 @@ class ContentCurator:
         failures.add_to_summary(summary)
         return summary
 
-    async def _async_merge_inbox_duplicate(self, library, source, image, tag_file):
-        db_path = getattr(self.api, "local_db_path", None)
-        if db_path is None:
+    async def _async_merge_inbox_duplicate(self, db_path, candidates, source, image, tag_file):
+        if not candidates:
             return False
-        match = await async_run_library_job(self.hass, _find_inbox_duplicate, self.hass, db_path, library, source, image)
+        match = await async_run_library_job(self.hass, _find_inbox_duplicate, self.hass, candidates, source, image)
         if match is None:
             return False
         try:
@@ -1517,7 +1535,7 @@ class ContentCurator:
     async def _async_import_inbox_pair(
         self, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None,
         result: dict, ai_succeeded: bool, reserved_names: set[str],
-    ) -> bool:
+    ) -> tuple[Path, os.stat_result] | None:
         """Move and register one validated image, then resolve its file claims."""
         try:
             tags = ",".join(result.get("tags", []))
@@ -1528,7 +1546,7 @@ class ContentCurator:
         except Exception as err:
             self._mark_unconfirmed()
             _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
-            return False
+            return None
 
         try:
             try:
@@ -1539,7 +1557,7 @@ class ContentCurator:
                 self._mark_unconfirmed()
                 await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
                 _LOGGER.warning("Process Inbox: Library copy changed for '%s': %s", source.name, err)
-                return False
+                return None
 
             await self.api.async_add_local_art(
                 file_path=str(pending.dest),
@@ -1559,7 +1577,7 @@ class ContentCurator:
             await async_run_library_job(self.hass, _rollback_inbox_import, self.hass, pending)
             _LOGGER.warning("Process Inbox: Registration conflict for '%s': %s", source.name, err)
             reserved_names.add(pending.dest.name.casefold())
-            return False
+            return None
         except asyncio.CancelledError:
             # The registration can cancel before or after commit. Leave a
             # single recoverable library pair for Sync Library in both cases.
@@ -1578,7 +1596,7 @@ class ContentCurator:
                 err,
                 recovery,
             )
-            return False
+            return None
 
         reserved_names.add(pending.dest.name.casefold())
         await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, True)
@@ -1588,7 +1606,7 @@ class ContentCurator:
             )
             self._evidence.absent.update((source, tag_file_path(source)))
         await async_index_new_file(self.hass, str(pending.dest))
-        return True
+        return pending.dest, pending.created[pending.dest].version
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""

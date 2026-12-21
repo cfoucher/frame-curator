@@ -25,7 +25,7 @@ from .const import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_MODEL,
 )
-from .image_access import MAX_RENDER_IMAGE_PIXELS, open_image
+from .image_access import MAX_LIBRARY_IMAGE_PIXELS, MAX_RENDER_IMAGE_PIXELS, open_image
 from .rules import normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
@@ -358,15 +358,17 @@ def downscale_for_focus(
     image_bytes: bytes,
     max_edge: int = FOCUS_MAX_EDGE,
     *,
-    max_pixels: int = MAX_RENDER_IMAGE_PIXELS,
+    max_pixels: int = MAX_LIBRARY_IMAGE_PIXELS,
     always_copy: bool = False,
 ) -> bytes:
     """Blocking: make a bounded JPEG or keep an already-small input."""
-    from PIL import Image
+    from PIL import Image, ImageOps
 
-    with open_image(BytesIO(image_bytes), max_pixels=max_pixels) as image:
-        if not always_copy and max(image.size) <= max_edge:
+    with open_image(BytesIO(image_bytes), max_pixels=max_pixels, render_size=(max_edge, max_edge)) as image:
+        drafted = image.format == "JPEG" and image.decoderconfig
+        if not always_copy and not drafted and max(image.size) <= max_edge:
             return image_bytes
+        ImageOps.exif_transpose(image, in_place=True)
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)
         with image.convert("RGB") as small, BytesIO() as out:
             small.save(out, format="JPEG", quality=85)

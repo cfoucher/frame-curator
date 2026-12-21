@@ -2251,13 +2251,28 @@ class SamsungFrameClient:
         """
         import io
 
+        from PIL import ImageOps
+
         from .image_access import open_image
 
         mode = self._resize_mode
 
         def _process() -> bytes:
-            with open_image(io.BytesIO(image_bytes)) as im:
-                chosen = placement or crop_mod.place(im.width, im.height, None, mode)
+            with open_image(io.BytesIO(image_bytes), render_size=(crop_mod.TARGET_W, crop_mod.TARGET_H)) as im:
+                raw_size = im.size
+                ImageOps.exif_transpose(im, in_place=True)
+                chosen = placement
+                # Older rows can contain dimensions from the unrotated header.
+                # Their crop or resize may stretch the transposed image.
+                if raw_size != im.size and chosen is not None:
+                    width, height = im.size
+                    if chosen.window is not None:
+                        x0, y0, x1, y1 = chosen.window
+                        width *= x1 - x0
+                        height *= y1 - y0
+                    if (chosen.kind == "resize" or chosen.window is not None) and not crop_mod._ratio_matches(width, height):
+                        chosen = None
+                chosen = chosen or crop_mod.place(im.width, im.height, None, mode)
                 return crop_mod.to_jpeg(crop_mod.render(im, chosen))
 
         return await asyncio.to_thread(_process)

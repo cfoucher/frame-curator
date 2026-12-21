@@ -353,7 +353,9 @@ async def test_inbox_batch_uses_distinct_ai_error_categories(hass, responses, sk
     assert ("error" in result) is stopped
     assert result["skipped_images"] == skipped
     considered = names[: names.index(skipped[-1]) + 1] if stopped else names
-    assert sorted(path.name for path in library.iterdir()) == sorted(set(considered) - set(skipped))
+    imported = set(considered) - set(skipped)
+    assert {path.name for path in library.iterdir()} == imported
+    assert {path.name for path in inbox.iterdir()} == set(names) - imported
 
 
 async def test_openai_uses_detected_png_mime_type():

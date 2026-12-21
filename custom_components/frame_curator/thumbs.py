@@ -79,8 +79,7 @@ def _file_sha256(handle):
 def _render_jpeg(src, dest, edge, quality):
     from PIL import Image, ImageOps
 
-    with _RENDER_SLOTS, open_image(src) as opened:
-        opened.draft("RGB", (edge, edge))
+    with _RENDER_SLOTS, open_image(src, render_size=(edge, edge)) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
         image.thumbnail((edge, edge), Image.LANCZOS)
         if isinstance(dest, Path):
