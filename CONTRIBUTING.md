@@ -57,6 +57,25 @@ passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,
 uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and SHA-only
 GitHub Actions updates. Major updates wait for a manual merge.
 
+GitHub disables scheduled workflows in public repositories after 60 days
+without repository activity. If Auto-merge stops, re-enable it in the Actions
+tab and select **Run workflow** once (or run `gh workflow run dependabot.yml`).
+
+To use `cfoucher-bot` in another repository:
+
+1. In GitHub, go to **Settings → Applications → cfoucher-bot → Configure**.
+   Add the repository to the App installation.
+2. Add the Actions secrets `CFOUCHER_BOT_CLIENT_ID` (the App's Client ID) and
+   `CFOUCHER_BOT_PRIVATE_KEY` (the private key). The key lives only in Actions
+   secrets. If you do not have a copy, generate a new key in the App settings.
+3. Copy `tools/dependabot_automerge.py`, `tests/test_dependabot_automerge.py`,
+   and `.github/workflows/dependabot.yml`. Enable repository auto-merge.
+   Set a ruleset that requires a review and the repository's checks.
+4. Run Auto-merge once and confirm that the App token step succeeds.
+
+If someone exposes a key, generate a new key. Update both repositories'
+private-key secrets, then delete the old key in the App settings.
+
 ### Coverage gate
 
 The initial measured floor is **68%** and must not be lowered to make a change

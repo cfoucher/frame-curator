@@ -97,6 +97,8 @@ def commit(message, login="dependabot[bot]", parents=1) -> dict:
 
 def test_classify_update():
     assert dam.classify_update("7.0.0", "7.1.0") == "minor"
+    assert dam.classify_update("7", "7.1") == "minor"
+    assert dam.classify_update("7.0", "7.1") == "minor"
     assert dam.classify_update("v7.0.1", "v7.0.2") == "patch"
     assert dam.classify_update("6", "7") == "major"
     assert dam.classify_update("7", "7.0.1") == "minor"

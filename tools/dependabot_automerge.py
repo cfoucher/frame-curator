@@ -97,7 +97,7 @@ def classify_update(old: str, new: str) -> str:
 
     if old_parts[0] != new_parts[0]:
         return "major"
-    if len(old_parts) < 2 or len(new_parts) < 2 or old_parts[1] != new_parts[1]:
+    if len(old_parts) < 2 or old_parts[1] != new_parts[1]:
         return "minor"
     return "patch"
 
