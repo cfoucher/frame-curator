@@ -623,6 +623,22 @@ async def test_default_restore_removes_only_its_stale_sidecar(hass, tmp_path, su
     assert other.read_bytes() == b"keep"
 
 
+@pytest.mark.parametrize("suffix", [".part", "-wal"])
+async def test_default_restore_reports_directory_in_place_of_sidecar(hass, tmp_path, suffix):
+    db = await _restore_setup(hass, tmp_path)
+    check = db.with_name("restore-check.db")
+    sidecar = check.with_name(check.name + suffix)
+    sidecar.mkdir()
+
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+
+    assert str(sidecar) in str(error.value)
+    assert "Remove this directory" in str(error.value)
+    assert sidecar.is_dir()
+    assert not check.exists()
+
+
 async def test_custom_and_default_restore_checks_use_the_same_permissions(hass, tmp_path):
     db = await _restore_setup(hass, tmp_path)
     default = db.with_name("restore-check.db")

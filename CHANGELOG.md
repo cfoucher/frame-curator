@@ -9,7 +9,8 @@ smoke checks and historical release notes.
 
 ### Changed
 
-- If the Inbox and Library overlap, choose separate folders in the Library options to use Process Inbox and Tag Untagged.
+- The setup and folder forms reject overlapping Inbox and Library folders.
+  If the folders overlap, choose separate folders in the Library options to use Process Inbox and Tag Untagged.
 
 ### Fixed
 

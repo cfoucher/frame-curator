@@ -485,7 +485,11 @@ def restore_export(
         # The reusable default owns these names. SQLite will not open them
         # during this restore, so discard remnants from earlier versions.
         for suffix in _CHECK_SIDECARS:
-            target.with_name(target.name + suffix).unlink(missing_ok=True)
+            sidecar = target.with_name(target.name + suffix)
+            try:
+                sidecar.unlink(missing_ok=True)
+            except IsADirectoryError as err:
+                raise OSError(f"Restore check sidecar is a directory: {sidecar}. Remove this directory and try again.") from err
     # Use a private staging directory so SQLite never opens a pre-existing
     # file or one of its sidecars while rebuilding the check.
     with TemporaryDirectory(prefix=".restore-", dir=target.parent) as staging:

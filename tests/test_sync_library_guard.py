@@ -159,10 +159,10 @@ async def test_sync_reports_failed_database_cleanup(hass, tmp_path, monkeypatch,
     if cleanup == "duplicate":
         get_db = client._get_db
 
-        def refuse_write(*, write=False, frame_only=False):
+        def refuse_write(*, write=False, frame_only=False, db_path=None):
             if write and not frame_only:
                 raise sqlite3.OperationalError("test write failure")
-            return get_db(write=write, frame_only=frame_only)
+            return get_db(write=write, frame_only=frame_only, db_path=db_path)
 
         monkeypatch.setattr(client, "_get_db", refuse_write)
     entry = SimpleNamespace(options={"library_dir": str(library), "inbox_dir": str(tmp_path / "inbox")})
