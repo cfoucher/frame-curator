@@ -1,6 +1,7 @@
 """Local import and explicit later tagging using the real library database."""
 
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -40,6 +41,44 @@ async def prepare(hass, tmp_path):
     await api.async_initialize_database()
     entry = SimpleNamespace(options={"ai_provider": "none", "inbox_dir": str(inbox), "library_dir": str(library)})
     return ContentCurator(hass, entry, api), api, inbox, library
+
+
+@pytest.mark.parametrize("ai_enabled", [False, True])
+async def test_camera_photo_import_keeps_original_and_sends_only_a_small_jpeg(hass, tmp_path, ai_enabled):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    photo = inbox / "camera.jpg"
+    Image.new("L", (7000, 6000), 120).save(photo, "JPEG")
+    original = photo.read_bytes()
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    if ai_enabled:
+        curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / photo.name).read_bytes() == original
+    assert not photo.exists()
+    with api._get_db() as conn:
+        row = conn.execute("SELECT width, height, file_size FROM local_art").fetchone()
+        assert tuple(row) == (7000, 6000, len(original))
+    if ai_enabled:
+        (payload,) = analyzer.analyze_image.await_args.args
+        with Image.open(BytesIO(payload)) as sent:
+            assert sent.format == "JPEG"
+            assert sent.size == (2048, 1755)
+    else:
+        analyzer.analyze_image.assert_not_awaited()
+
+
+async def test_tag_untagged_logs_unreadable_image_name_and_error_type(hass, tmp_path, caplog):
+    curator, api, _, library = await prepare(hass, tmp_path)
+    photo = library / "deleted.png"
+    await api.async_add_local_art(str(photo), "", "", 4, 3, 50)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert (await curator.async_tag_untagged())["skipped"] == 1
+    assert "deleted.png" in caplog.text
+    assert "FileNotFoundError" in caplog.text
+    analyzer.analyze_image.assert_not_awaited()
 
 
 @pytest.mark.parametrize("source", ["inbox", "library"])
@@ -146,7 +185,9 @@ async def test_later_tagging_failure_keeps_files_and_allows_retry(hass, tmp_path
         before = dict(conn.execute("SELECT * FROM local_art").fetchone())
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"error": "Rate limited", "batch_fatal": True}))
     curator._build_analyzer = lambda: (analyzer, "key", None)
-    assert await curator.async_tag_untagged() == {"tagged": 0, "skipped": 1, "error": "Rate limited"}
+    assert await curator.async_tag_untagged() == {
+        "tagged": 0, "skipped": 1, "error": "Rate limited", "skipped_images": ["art.png"],
+    }
     assert (library / "art.png").exists()
     assert len(await api.async_get_untagged_local_art_paths()) == 1
     with api._get_db() as conn:

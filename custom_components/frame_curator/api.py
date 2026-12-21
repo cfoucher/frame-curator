@@ -2249,20 +2249,16 @@ class SamsungFrameClient:
         (centre crop), 'fit' (black bars) or 'blur' (blurred sides). See
         ``crop.py``.
         """
-        try:
-            from PIL import Image
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.error("Pillow not available: %s", err)
-            raise
+        import io
+
+        from .image_access import open_image
 
         mode = self._resize_mode
 
         def _process() -> bytes:
-            with Image.open(io.BytesIO(image_bytes)) as im:  # type: ignore
+            with open_image(io.BytesIO(image_bytes)) as im:
                 chosen = placement or crop_mod.place(im.width, im.height, None, mode)
                 return crop_mod.to_jpeg(crop_mod.render(im, chosen))
-
-        import io
 
         return await asyncio.to_thread(_process)
     async def async_upload_image(

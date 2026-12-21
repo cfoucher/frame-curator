@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from homeassistant.setup import async_setup_component
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from custom_components.frame_curator import (
     curator,
@@ -29,7 +29,7 @@ from custom_components.frame_curator import (
 from custom_components.frame_curator import (
     image as image_platform,
 )
-from custom_components.frame_curator.ai import detect_image_mime
+from custom_components.frame_curator.ai import detect_image_mime, downscale_for_focus
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.const import DOMAIN
@@ -41,6 +41,7 @@ from custom_components.frame_curator.share_api import (
 )
 from custom_components.frame_curator.share_auth import new_key
 from custom_components.frame_curator.share_client import ShareClient
+from custom_components.frame_curator.thumbs import render_thumb
 
 
 def _pillow_writes(fmt: str) -> bool:
@@ -77,6 +78,38 @@ def _image_bytes(fmt: str, size=(160, 90)) -> bytes:
 
 def _is_jpeg(data: bytes) -> bool:
     return data.startswith(b"\xff\xd8\xff")
+
+
+@pytest.fixture(scope="module")
+def camera_jpeg():
+    """A 42 MP camera photo with a small compressed footprint."""
+    with io.BytesIO() as buffer:
+        Image.new("L", (7000, 6000), 120).save(buffer, "JPEG")
+        return buffer.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["over-limit", "unsupported"])
+@pytest.mark.parametrize("renderer", ["thumbnail", "preview", "focus", "upload"])
+async def test_renderers_reject_unsafe_input(hass, tmp_path, camera_jpeg, caplog, kind, renderer):
+    data = camera_jpeg if kind == "over-limit" else _image_bytes("TIFF")
+    rejection = ValueError if kind == "over-limit" else UnidentifiedImageError
+    if renderer == "thumbnail":
+        original = tmp_path / "camera.jpg"
+        original.write_bytes(data)
+        destination = tmp_path / "camera-thumb.jpg"
+        caplog.set_level("DEBUG", logger="custom_components.frame_curator.thumbs")
+        assert not render_thumb(original, destination)
+        assert not destination.exists()
+        assert "camera.jpg" in caplog.text
+    elif renderer == "preview":
+        assert image_platform._shrink_jpeg(data) == data
+    elif renderer == "focus":
+        with pytest.raises(rejection):
+            downscale_for_focus(data)
+    else:
+        client = SamsungFrameClient(hass, "frame.local")
+        with pytest.raises(rejection):
+            await client.async_preprocess_image(data)
 
 
 # -- one shared set of library suffixes ----------------------------------------
@@ -229,9 +262,8 @@ def test_the_ai_payload_is_a_format_every_provider_reads(hass, tmp_path, suffix,
     path = tmp_path / f"art{suffix}"
     data = _image_bytes(fmt)
     path.write_bytes(data)
-    image = curator._read_and_validate_ai_image(hass, Path(path))
-    assert detect_image_mime(image.data) in ("image/jpeg", "image/png", "image/webp")
+    image = curator._read_library_image(hass, Path(path))
+    assert detect_image_mime(curator._ai_payload(image.original, curator._analyzer_limits(None))) == "image/jpeg"
     assert (image.width, image.height) == (160, 90)
     assert image.file_size == len(data), "the library keeps the original's size"
-    if fmt in ("PNG", "WEBP"):
-        assert image.data == data, "formats the providers read are sent as they are"
+    assert image.original == data

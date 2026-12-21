@@ -14,18 +14,19 @@ import logging
 import os
 import sqlite3
 import stat
+import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from io import BytesIO
+from math import isqrt
 from pathlib import Path
 from tempfile import mkdtemp
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
-from PIL import Image
 
 from . import library_db
 from .ai import (
@@ -33,8 +34,10 @@ from .ai import (
     DEFAULT_MAX_IMAGE_DIMENSION,
     DEFAULT_MAX_IMAGE_PIXELS,
     AIProviderSpec,
+    AnalysisFailures,
+    async_analyze_tags,
     create_analyzer,
-    detect_image_mime,
+    downscale_for_focus,
     get_provider_spec,
 )
 from .api import LocalArtConflictError, SamsungFrameClient
@@ -56,7 +59,6 @@ from .const import (
 )
 from .file_access import (
     LIBRARY_IMAGE_SUFFIXES,
-    LIBRARY_PILLOW_FORMATS,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     has_exact_entry_name,
@@ -67,6 +69,7 @@ from .file_access import (
     same_file_identity_and_attributes,
     same_file_version,
 )
+from .image_access import UnsafeImageError, open_image
 from .inbox_coordination import CoordinationBlocked, require_local_fence
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
@@ -82,10 +85,11 @@ _LOGGER = logging.getLogger(__name__)
 ISSUE_LIBRARY_UNREADABLE = "library_unreadable"
 ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
 
-MAX_AI_IMAGE_BYTES = DEFAULT_MAX_IMAGE_BYTES
-MAX_AI_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
-MAX_AI_IMAGE_DIMENSION = DEFAULT_MAX_IMAGE_DIMENSION
+MAX_LIBRARY_IMAGE_BYTES = 200 * 1024 * 1024
+MAX_LIBRARY_IMAGE_PIXELS = 150_000_000
+AI_TAGGING_EDGE = 2048
 _OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP}
+_UNSUPPORTED_LINK_ERRORS = {errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV}
 _PRIMARY_CHANGED = "The library primary changed before this operation"
 
 
@@ -100,10 +104,6 @@ def _tag_media(conn, media, *args):
     return library_db.tag_local_art(conn, str(media.path), *args, provenance_only_when_unchanged=True)
 
 
-class UnsafeAIImageError(ValueError):
-    """Raised when an image is unsafe to submit to an AI provider."""
-
-
 class _ImportFileChangedError(OSError):
     """An import path no longer holds the version this operation inspected."""
 
@@ -113,10 +113,9 @@ class _ImportDigestMismatch(_ImportFileChangedError):
 
 
 @dataclass(frozen=True, slots=True)
-class ValidatedAIImage:
-    """Validated image payload and metadata passed through the curator."""
+class ValidatedImage:
+    """Original bytes, dimensions, and file version passed through the curator."""
 
-    data: bytes
     width: int
     height: int
     file_size: int
@@ -124,49 +123,33 @@ class ValidatedAIImage:
     version: os.stat_result
 
 
-def _read_and_validate_ai_image(
-    hass,
-    path: Path,
-    max_bytes: int = MAX_AI_IMAGE_BYTES,
-    max_pixels: int = MAX_AI_IMAGE_PIXELS,
-    max_dimension: int = MAX_AI_IMAGE_DIMENSION,
-) -> ValidatedAIImage:
-    """Read and validate an AI input while running in HA's executor."""
+def _read_library_image(hass, path: Path) -> ValidatedImage:
+    """Read and validate a library original in HA's executor."""
     trusted_path = ensure_allowed_local_path(hass, path)
     with open_regular_local_file(trusted_path) as file_handle:
         version = os.fstat(file_handle.fileno())
-        if version.st_size > max_bytes:
-            raise UnsafeAIImageError("Image exceeds the input size limit")
-        data = file_handle.read(max_bytes + 1)
+        if version.st_size > MAX_LIBRARY_IMAGE_BYTES:
+            raise UnsafeImageError("Image exceeds the library input size limit")
+        data = file_handle.read(MAX_LIBRARY_IMAGE_BYTES + 1)
         if not same_file_version(version, trusted_path.lstat()):
-            raise UnsafeAIImageError("Image changed while it was read")
-    if len(data) > max_bytes:
-        raise UnsafeAIImageError("Image exceeds the input size limit")
+            raise UnsafeImageError("Image changed while it was read")
+    if len(data) > MAX_LIBRARY_IMAGE_BYTES:
+        raise UnsafeImageError("Image exceeds the library input size limit")
 
-    try:
-        detect_image_mime(data)
-        provider_reads = True
-    except ValueError:
-        # 2.1.2: GIF, BMP or AVIF: decoded with the library's Pillow
-        # decoders only, then sent to the provider as JPEG.
-        provider_reads = False
-    with Image.open(BytesIO(data), formats=LIBRARY_PILLOW_FORMATS) as image:
+    with BytesIO(data) as source, open_image(source, max_pixels=MAX_LIBRARY_IMAGE_PIXELS) as image:
         width, height = image.size
-        if width <= 0 or height <= 0 or width > max_dimension or height > max_dimension or width * height > max_pixels:
-            raise UnsafeAIImageError("Image dimensions exceed the input limit")
         image.verify()
-
-    payload = data if provider_reads else _ai_jpeg(data)
-    # The width, height and size recorded are the original file's.
-    return ValidatedAIImage(payload, width, height, len(data), data, version)
+    return ValidatedImage(width, height, len(data), data, version)
 
 
-def _ai_jpeg(data: bytes) -> bytes:
-    """Blocking: a JPEG copy for an AI provider (first frame, RGB)."""
-    with Image.open(BytesIO(data), formats=LIBRARY_PILLOW_FORMATS) as image:
-        out = BytesIO()
-        image.convert("RGB").save(out, "JPEG", quality=90)
-    return out.getvalue()
+def _ai_payload(original: bytes, limits: tuple[int, int, int], max_edge: int = AI_TAGGING_EDGE) -> bytes:
+    """Blocking: encode a separate, bounded JPEG for the selected provider."""
+    max_bytes, max_pixels, max_dimension = limits
+    edge = min(max_edge, max_dimension, isqrt(max_pixels))
+    payload = downscale_for_focus(original, edge, max_pixels=MAX_LIBRARY_IMAGE_PIXELS, always_copy=True)
+    if len(payload) > max_bytes:
+        raise UnsafeImageError("JPEG copy exceeds the AI provider's input size limit")
+    return payload
 
 
 def library_image_files(directory: Path) -> list[Path]:
@@ -210,9 +193,9 @@ def _is_registered_image_alias(
 def _analyzer_limits(analyzer) -> tuple[int, int, int]:
     """Return provider limits while supporting simple analyzer test adapters."""
     return (
-        getattr(analyzer, "max_image_bytes", MAX_AI_IMAGE_BYTES),
-        getattr(analyzer, "max_image_pixels", MAX_AI_IMAGE_PIXELS),
-        getattr(analyzer, "max_image_dimension", MAX_AI_IMAGE_DIMENSION),
+        getattr(analyzer, "max_image_bytes", DEFAULT_MAX_IMAGE_BYTES),
+        getattr(analyzer, "max_image_pixels", DEFAULT_MAX_IMAGE_PIXELS),
+        getattr(analyzer, "max_image_dimension", DEFAULT_MAX_IMAGE_DIMENSION),
     )
 
 
@@ -299,10 +282,10 @@ def _check_import_pair(hass, image: Path, version: os.stat_result, tag_file: Tag
 
 
 def _read_import_pair(
-    hass, path: Path, operation: str, *limits: int
-) -> tuple[ValidatedAIImage, TagFile | None]:
+    hass, path: Path, operation: str,
+) -> tuple[ValidatedImage, TagFile | None]:
     """Blocking: validate the image before taking a snapshot of its tag file."""
-    image = _read_and_validate_ai_image(hass, path, *limits)
+    image = _read_library_image(hass, path)
     tag_file = _load_import_tags(hass, path, operation)
     _check_import_pair(hass, path, image.version, tag_file)
     return image, tag_file
@@ -318,10 +301,10 @@ def _check_sync_import_pair(
 
 
 def _read_sync_import_pair(
-    hass, path: Path, scanned_version: os.stat_result, case_variants: tuple[Path, ...], *limits: int,
-) -> tuple[ValidatedAIImage, TagFile | None]:
+    hass, path: Path, scanned_version: os.stat_result, case_variants: tuple[Path, ...],
+) -> tuple[ValidatedImage, TagFile | None]:
     """Match the opened image to the one selected by the scan."""
-    image, tag_file = _read_import_pair(hass, path, "Sync Library", *limits)
+    image, tag_file = _read_import_pair(hass, path, "Sync Library")
     if not same_file_version(scanned_version, image.version):
         raise _ImportFileChangedError(f"File changed since the scan: {path.name}")
     if case_variants:
@@ -365,14 +348,48 @@ def _discard_empty_claim_directory(path: Path) -> None:
             _LOGGER.warning("Could not remove import claim directory '%s': %s", path, err)
 
 
+def _rename_noreplace(source: Path, destination: Path) -> None:
+    """Rename with the destination check and move in one operation."""
+    if os.name == "nt":
+        os.rename(source, destination)
+        return
+    if sys.platform != "linux":
+        raise OSError(errno.ENOTSUP, "Exclusive rename unavailable")
+
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    # AT_FDCWD means resolve either relative path from the current directory.
+    at_fdcwd, rename_noreplace = -100, 1
+    args = (at_fdcwd, os.fsencode(source), at_fdcwd, os.fsencode(destination), rename_noreplace)
+    if hasattr(libc, "renameat2"):
+        result = libc.renameat2(*args)
+    else:
+        # Some Linux C libraries lack the wrapper (including musl versions).
+        # These are the Linux architectures supported by Home Assistant.
+        syscall = {"x86_64": 316, "aarch64": 276}.get(os.uname().machine)
+        if syscall is None:
+            raise OSError(errno.ENOSYS, "Exclusive rename unavailable")
+        result = libc.syscall(ctypes.c_long(syscall), *args)
+    if result != 0:
+        number = ctypes.get_errno()
+        raise OSError(number, os.strerror(number), destination)
+
+
 def _restore_claim(claimed: Path, path: Path) -> bool:
     """Restore without overwriting a newer file. Keep the claim if we cannot."""
     try:
-        os.link(claimed, path, follow_symlinks=False)
+        try:
+            os.link(claimed, path, follow_symlinks=False)
+        except OSError as err:
+            if err.errno not in _UNSUPPORTED_LINK_ERRORS:
+                raise
+            _rename_noreplace(claimed, path)
+        else:
+            _discard_private_file(claimed)
     except OSError as err:
         _LOGGER.warning("Could not restore '%s' without overwriting another file. Check '%s': %s", path, claimed, err)
         return False
-    _discard_private_file(claimed)
     return True
 
 
@@ -528,7 +545,7 @@ def _sync_import_directory(path: Path) -> None:
 
 
 def _copy_import_pair(
-    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+    hass, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None,
     reserved_names: set[str], library_claims: Path,
 ) -> tuple[Path, dict[Path, _ImportOutput]]:
     """Copy into a free library name, including names reserved in the database."""
@@ -606,7 +623,7 @@ class _PendingInboxImport:
 
 
 def _move_import_pair(
-    hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None, reserved_names: set[str],
+    hass, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None, reserved_names: set[str],
     coordinated: bool, *, recheck_source=None,
 ) -> _PendingInboxImport:
     """Prepare both recovery directories before writing either destination."""
@@ -743,7 +760,7 @@ def _recheck_new_recovery_file(hass, path: Path, output: _ImportOutput) -> os.st
 
 
 def _preserve_after_failed_claim(
-    hass, source: Path, image: ValidatedAIImage, tag: TagFile | None, source_claims: Path,
+    hass, source: Path, image: ValidatedImage, tag: TagFile | None, source_claims: Path,
 ) -> None:
     """Prove the source survived the failed rename before removing any Library copy."""
     try:
@@ -906,13 +923,18 @@ class _MergedInboxDuplicate:
     changed: bool
 
 
-def _find_inbox_duplicate(hass, db_path, library: Path, source: Path, image: ValidatedAIImage) -> _InboxDuplicate | None:
-    """Use live Library bytes. A stored size or digest can predate a replacement."""
+def _find_inbox_duplicate(hass, db_path, library: Path, source: Path, image: ValidatedImage) -> _InboxDuplicate | None:
+    """Filter on stored metadata, then verify live bytes of each candidate."""
     digest = _ImportDigest.from_bytes(image.original)
     if source.parent == library or ensure_allowed_local_path(hass, library) != library:
         return None
     with metadata_connection(db_path) as conn:
-        paths = conn.execute("SELECT name, file_path FROM local_art WHERE name IS NOT NULL ORDER BY name").fetchall()
+        paths = conn.execute(
+            "SELECT name, file_path FROM local_art WHERE name IS NOT NULL "
+            "AND (file_size IS NULL OR file_size = ?) "
+            "AND (sha256 IS NULL OR sha256 = ?) ORDER BY name",
+            (digest.size, digest.digest.hex()),
+        ).fetchall()
     for name, raw_path in paths:
         path = library / name
         if path.name != name or str(path) != raw_path or path == source or not is_library_image(name):
@@ -1416,50 +1438,30 @@ class ContentCurator:
         processed_count = 0
         merged_duplicates = 0
         skipped_count = 0
-        batch_error = None
+        failures = AnalysisFailures("Process Inbox")
         limits = _analyzer_limits(analyzer)
 
         for source_path in files:
             filename = source_path.name
 
-            # 1. Analyze (Atomic: Stop here if fails)
+            # Validate the original and check for duplicates before any AI call.
             try:
                 image, tag_file = await async_executor_job(
-                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox", *limits
+                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox"
                 )
                 if await self._async_merge_inbox_duplicate(library_dir, source_path, image, tag_file):
                     processed_count += 1
                     merged_duplicates += 1
                     continue
-                result = await analyzer.analyze_image(
-                    image.data,
-                    prompt="Describe this image",
-                    api_key=api_key,
-                ) if analyzer is not None else {"tags": [], "description": ""}
+                result = {}
+                if analyzer is not None:
+                    payload = await async_executor_job(self.hass, _ai_payload, image.original, limits)
+                    result = await async_analyze_tags(analyzer, payload, api_key)
 
                 if "error" in result:
-                    error_str = str(result["error"])
-                    provider_name = result.get("provider", "AI provider")
-                    if result.get("batch_fatal"):
-                        _LOGGER.warning(
-                            "Process Inbox: %s stopped the batch while processing '%s': %s. "
-                            "Stopping. %d images processed so far, %d remaining.",
-                            provider_name,
-                            filename,
-                            error_str,
-                            processed_count,
-                            len(files) - processed_count - skipped_count - 1,
-                        )
-                        skipped_count += 1
-                        batch_error = error_str
-                        break
-                    _LOGGER.warning(
-                        "Process Inbox: %s analysis failed for '%s': %s. Skipping this image.",
-                        provider_name,
-                        filename,
-                        error_str,
-                    )
                     skipped_count += 1
+                    if failures.record(filename, result):
+                        break
                     continue
 
             except Exception as e:
@@ -1484,8 +1486,7 @@ class ContentCurator:
         summary = {"count": processed_count, "skipped": skipped_count}
         if merged_duplicates:
             summary["merged_duplicates"] = merged_duplicates
-        if batch_error:
-            summary["error"] = batch_error
+        failures.add_to_summary(summary)
         return summary
 
     async def _async_merge_inbox_duplicate(self, library, source, image, tag_file):
@@ -1514,7 +1515,7 @@ class ContentCurator:
             exporter.async_request()
 
     async def _async_import_inbox_pair(
-        self, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
+        self, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None,
         result: dict, ai_succeeded: bool, reserved_names: set[str],
     ) -> bool:
         """Move and register one validated image, then resolve its file claims."""
@@ -1820,7 +1821,7 @@ class ContentCurator:
             await self._async_clean_registered_tag_file(image_path, db_path, version)
         added_count = 0
         skipped_count = 0
-        batch_error = None
+        failures = AnalysisFailures("Sync Library")
 
         if missing_files and analyzer_err:
             _LOGGER.warning(
@@ -1837,34 +1838,17 @@ class ContentCurator:
                 registration_attempted = False
                 try:
                     image, tag_file = await async_executor_job(
-                        self.hass, _read_sync_import_pair, self.hass, path, version, variants, *limits
+                        self.hass, _read_sync_import_pair, self.hass, path, version, variants
                     )
 
-                    result = await analyzer.analyze_image(
-                        image.data,
-                        prompt="Describe this image",
-                        api_key=api_key,
-                    ) if analyzer is not None else {"tags": [], "description": ""}
+                    result = {}
+                    if analyzer is not None:
+                        payload = await async_executor_job(self.hass, _ai_payload, image.original, limits)
+                        result = await async_analyze_tags(analyzer, payload, api_key)
                     if "error" in result:
-                        error_str = str(result["error"])
-                        provider_name = result.get("provider", "AI provider")
-                        if result.get("batch_fatal"):
-                            _LOGGER.warning(
-                                "Sync Library: %s stopped the batch: %s. %d images added so far.",
-                                provider_name,
-                                error_str,
-                                added_count,
-                            )
-                            skipped_count += 1
-                            batch_error = error_str
-                            break
                         skipped_count += 1
-                        _LOGGER.warning(
-                            "Sync Library: %s failed for '%s': %s",
-                            provider_name,
-                            os.path.basename(path),
-                            error_str,
-                        )
+                        if failures.record(path.name, result):
+                            break
                         continue
 
                     tags = ",".join(result.get("tags", []))
@@ -1919,8 +1903,7 @@ class ContentCurator:
             warnings.append(analyzer_err)
         if warnings:
             summary["warning"] = " ".join(warnings)
-        if batch_error:
-            summary["error"] = batch_error
+        failures.add_to_summary(summary)
         return summary
 
     async def async_tag_untagged(self):
@@ -1947,6 +1930,7 @@ class ContentCurator:
             return summary
         limits = _analyzer_limits(analyzer)
         executor = self.hass.async_add_executor_job
+        failures = AnalysisFailures("Tag Untagged")
 
         def current():
             if primary is not None:
@@ -1961,6 +1945,7 @@ class ContentCurator:
             else await self.api.async_get_untagged_local_art_paths()
         )
         for item in rows:
+            name = item
             try:
                 if primary is None:
                     path = Path(item)
@@ -1973,7 +1958,9 @@ class ContentCurator:
                         summary["skipped"] += 1
                         continue
                     path = media.path
-                image = await executor(_read_and_validate_ai_image, self.hass, path, *limits)
+                name = path.name
+                image = await executor(_read_library_image, self.hass, path)
+                payload = await executor(_ai_payload, image.original, limits)
                 if primary is not None:
                     if not current():
                         summary["error"] = _PRIMARY_CHANGED
@@ -1981,11 +1968,10 @@ class ContentCurator:
                     if not same_file_version(image.version, media.version):
                         summary["skipped"] += 1
                         continue
-                result = await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
+                result = await async_analyze_tags(analyzer, payload, api_key)
                 if "error" in result:
                     summary["skipped"] += 1
-                    if result.get("batch_fatal"):
-                        summary["error"] = str(result["error"])
+                    if failures.record(name, result):
                         break
                     continue
                 tags = ",".join(result.get("tags", []))
@@ -2002,8 +1988,9 @@ class ContentCurator:
                 summary["tagged" if tagged else "skipped"] += 1
             except WriterUncertain:
                 raise
-            except Exception:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001
                 # Do not expose provider payloads or credentials in errors.
-                _LOGGER.warning("Tag Untagged: could not process a library image")
+                _LOGGER.warning("Tag Untagged: Could not process '%s' (%s)", name, type(err).__name__)
                 summary["skipped"] += 1
+        failures.add_to_summary(summary)
         return summary

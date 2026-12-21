@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import hashlib
 import os
 import sqlite3
 import sys
@@ -95,8 +96,6 @@ async def test_inbox_duplicate_can_restore_an_explicitly_supplied_tag(hass, tmp_
 
 
 async def test_inbox_does_not_trust_a_stale_digest_or_reuse_a_tombstone(hass, tmp_path):
-    import hashlib
-
     curator, api, inbox, library = await prepare(hass, tmp_path)
     original = library / "original.png"
     data = _image(original)
@@ -880,7 +879,7 @@ async def test_sync_defers_case_variant_that_changes_before_import(hass, tmp_pat
         def max_image_bytes(self):
             if stage == "handoff" and not changed:
                 change_file()
-            return curator_module.MAX_AI_IMAGE_BYTES
+            return curator_module.DEFAULT_MAX_IMAGE_BYTES
 
     analyzer = Analyzer()
     analyzer.analyze_image = analyze_image
@@ -1564,3 +1563,52 @@ async def test_inbox_keeps_tags_when_share_updates_ctime_on_close(hass, tmp_path
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert (library / source.name).read_bytes() == original
     assert not _sidecar(library / source.name).exists()
+
+
+async def test_inbox_duplicate_search_only_stats_matching_or_unknown_metadata(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    (inbox / "copy.png").write_bytes(data)
+    other_size = library / "different-size.png"
+    other_size.write_bytes(data + b"padding")
+    other_digest = library / "different-digest.png"
+    other_digest.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    for path in (original, other_size, other_digest):
+        await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    with metadata_connection(api.local_db_path, "rw") as conn:
+        conn.execute("UPDATE local_art SET file_size = NULL WHERE name = ?", (original.name,))
+        conn.execute("UPDATE local_art SET sha256 = ? WHERE name = ?", (
+            hashlib.sha256(other_digest.read_bytes()).hexdigest(), other_digest.name,
+        ))
+    lstat = Path.lstat
+    unrelated_stats = []
+
+    def observed(path, *args, **kwargs):
+        if path in (other_size, other_digest):
+            unrelated_stats.append(path.name)
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", observed)
+    assert (await curator.async_process_inbox())["merged_duplicates"] == 1
+    assert unrelated_stats == []
+
+
+@pytest.mark.parametrize("error", [errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV])
+@pytest.mark.parametrize("occupied", [False, True])
+def test_restore_claim_falls_back_without_overwriting(tmp_path, monkeypatch, error, occupied):
+    claim = tmp_path / "private" / "photo.jpg"
+    claim.parent.mkdir()
+    claim.write_bytes(b"original")
+    path = tmp_path / "photo.jpg"
+
+    def unsupported(*args, **kwargs):
+        # Model a new file that appears after the hard-link attempt begins.
+        if occupied:
+            path.write_bytes(b"new image")
+        raise OSError(error, "hard links unavailable")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    assert curator_module._restore_claim(claim, path) is not occupied
+    assert path.read_bytes() == (b"new image" if occupied else b"original")
+    assert claim.exists() is occupied

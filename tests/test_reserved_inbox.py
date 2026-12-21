@@ -470,8 +470,8 @@ async def test_reserved_batch_invalidates_prepared_manual_ai_dispatch(
     reserved_ai, release_reserved = asyncio.Event(), asyncio.Event()
     manual_ai = []
 
-    def prepare_then_pause(self, path, version, action, limits):
-        pair = read_pair(self, path, version, action, limits)
+    def prepare_then_pause(self, path, version, action):
+        pair = read_pair(self, path, version, action)
         if action != "Reserved Inbox":
             prepared.set()
             assert release_manual.wait(15)

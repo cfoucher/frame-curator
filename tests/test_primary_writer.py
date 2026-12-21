@@ -652,6 +652,26 @@ async def _import_service(hass, service, **options):
     await hass.services.async_call(DOMAIN, service, options, blocking=True)
 
 
+@pytest.mark.parametrize("service", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_enrolled_library_action_with_two_targets_runs_once(hass, enrolled_service, monkeypatch, service):
+    from homeassistant.components import persistent_notification
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    targets = []
+    for _ in range(2):
+        entry = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
+        entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(client=None)
+        targets.append(registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id)
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await _import_service(hass, service, entity_id=targets)
+
+    assert len(notifications) == 1
+
+
 @pytest.mark.parametrize("service", ["process_inbox", "sync_library"])
 async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     hass, enrolled_fixture, monkeypatch, service,
@@ -670,7 +690,9 @@ async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     calls = []
 
     async def analyze(data, *, prompt, api_key):
-        assert data == image.read_bytes()
+        with Image.open(io.BytesIO(data)) as payload:
+            assert payload.format == "JPEG"
+            assert payload.size == (9, 13)
         assert api_key == "offline-credential"
         assert curator_lock(hass).available()
         assert _available_elsewhere(storage.lock)

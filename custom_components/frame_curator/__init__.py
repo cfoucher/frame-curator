@@ -634,6 +634,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 (target.entry, target.runtime.client)
                 for target in await async_resolve_action_targets(hass, call)
             ]
+            if primary_action and library is not None:
+                # Every selected frame uses the same authoritative library.
+                owners = owners[:1]
         if call.service == "purge_database" and library is not None:
             # The empty table replicates to every box: confirm, and keep a
             # fresh export to restore from before deleting anything.
@@ -646,18 +649,20 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 result = await curator.async_process_inbox()
                 merged = result.get("merged_duplicates", 0)
                 merged_message = f" Merged {merged} byte-identical Inbox images." if merged else ""
+                failed_images = _ai_skips(result)
 
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
                         f"Inbox processing stopped: {result['error']} "
-                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}",
+                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}{failed_images}",
                         title="Frame Curator",
                     )
                 else:
                     persistent_notification.async_create(
                         hass,
-                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped.{merged_message}",
+                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped."
+                        f"{merged_message}{failed_images}",
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
@@ -669,11 +674,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 result = await curator.async_sync_library(
                     confirm_bulk_delete=bool(call.data.get("confirm_bulk_delete", False))
                 )
+                failed_images = _ai_skips(result)
 
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Library sync stopped: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped).",
+                        f"Library sync stopped: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped)."
+                        f"{failed_images}",
                         title="Frame Curator",
                     )
                 else:
@@ -686,7 +693,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         f"{result['stale_removed']} stale removed, "
                         f"{duplicates} "
                         f"{'duplicate' if duplicates == 1 else 'duplicates'} removed."
-                        f"{warning}",
+                        f"{warning}{failed_images}",
                         title="Frame Curator",
                     )
             elif call.service == "purge_database":
@@ -697,6 +704,10 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     title="Frame Curator",
                 )
 
+    def _ai_skips(result: dict) -> str:
+        names = result.get("skipped_images")
+        return f" Skipped after AI errors: {', '.join(names)}." if names else ""
+
     async def _async_tag_untagged(entry, client) -> None:
         from .curator import ContentCurator
 
@@ -704,7 +715,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         error = f" {result['error']}" if result.get("error") else ""
         persistent_notification.async_create(
             hass,
-            f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}",
+            f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}{_ai_skips(result)}",
             title="Frame Curator",
         )
 

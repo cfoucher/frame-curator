@@ -148,7 +148,9 @@ async def test_enrolled_tag_service_preserves_existing_metadata(hass, enrolled_s
     class Analyzer:
         async def analyze_image(self, data, **kwargs):
             _assert_off_gate(hass, storage)
-            assert data == image.read_bytes()
+            with Image.open(io.BytesIO(data)) as payload:
+                assert payload.format == "JPEG"
+                assert payload.size == (8, 11)
             calls.append(data)
             if change == "image":
                 Image.new("RGB", (8, 11), "green").save(image)
@@ -598,7 +600,7 @@ async def test_enrolled_ai_does_not_send_after_settings_or_runtime_changes_durin
     storage, entry, _, _ = enrolled_service
     runtime = entry.runtime_data
     calls = []
-    real_read = curator._read_and_validate_ai_image
+    real_read = curator._read_library_image
     real_executor = hass.async_add_executor_job
 
     def executor(function, *args):

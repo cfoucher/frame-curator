@@ -9,6 +9,7 @@ from typing import Literal
 
 from . import curator, library_db
 from . import inbox_coordination as gate
+from .ai import AnalysisFailures, async_analyze_tags
 from .file_access import is_enrolled_image_name, is_single_link_regular_file, same_file_version
 from .library_guard import async_run_library_job
 from .primary_writer import WriterBlocked, WriterUncertain, _require_media_version
@@ -99,11 +100,11 @@ class _ReservedInbox:
         self._check_batch()
         return epoch
 
-    def _prepare_images(self, limits):
+    def _prepare_images(self):
         self._check_batch()
         prepared = {}
         for name, (version, sidecar) in self.inventory.items():
-            pair, image = self.imports._prepare_pair(self.imports.inbox / name, version, "Reserved Inbox", limits)
+            pair, image = self.imports._prepare_pair(self.imports.inbox / name, version, "Reserved Inbox")
             if sidecar is not None and (pair.tags is None or not same_file_version(sidecar, pair.tags.version)):
                 raise WriterBlocked("The reserved sidecar could not be confirmed")
             if sidecar is None and pair.tag_version is not None:
@@ -123,9 +124,9 @@ class _ReservedInbox:
         analyzer, api_key, unavailable = state.content._build_analyzer()
         if unavailable:
             return epoch, {}, dict.fromkeys(self.inventory, "ai_unavailable")
-        inputs = await async_run_library_job(
-            state.hass, self._prepare_images, curator._analyzer_limits(analyzer),
-        )
+        inputs = await async_run_library_job(state.hass, self._prepare_images)
+        limits = curator._analyzer_limits(analyzer)
+        failures = AnalysisFailures("Reserved Inbox")
         commits, kept = {}, {}
         stopped = False
         for name, (pair, image) in inputs.items():
@@ -137,13 +138,16 @@ class _ReservedInbox:
                 continue
             if analyzer is not None:
                 try:
-                    result = await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
-                except Exception:
+                    payload = await async_run_library_job(state.hass, curator._ai_payload, image.original, limits)
+                except (OSError, ValueError):
                     kept[name] = "analysis_failed"
                     continue
+                self._require_options()
+                state.writer._require_current()
+                result = await async_analyze_tags(analyzer, payload, api_key)
                 if "error" in result:
                     kept[name] = "analysis_failed"
-                    stopped = bool(result.get("batch_fatal"))
+                    stopped = failures.record(name, result)
                     continue
             commits[name] = (pair, image, result, analyzer is not None)
         return epoch, commits, kept
