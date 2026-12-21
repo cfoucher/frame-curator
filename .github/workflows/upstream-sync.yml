@@ -53,7 +53,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Port upstream commits
-        uses: pullfrog/pullfrog@v0
+        uses: pullfrog/pullfrog@4aeccc0c8870c753276f7abe6a646b3cec818780 # v0
         with:
           model: opencode-go/deepseek-v4.1-flash
           timeout: 50m
