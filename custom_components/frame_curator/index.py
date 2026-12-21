@@ -241,6 +241,7 @@ def build_index_data(
                 "title": _title(name),
                 "tags": tags,
                 "processed_at": row["processed_at"],
+                "revision": row["revision"],
                 # 2.1.0, optional for older cards: last shown on this frame.
                 "last_shown": shown.get(name),
                 "cached": name in cached,

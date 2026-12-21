@@ -947,6 +947,35 @@ def _duplicate_sidecar_version(path):
     return version if has_exact_entry_name(path) else None
 
 
+def _restore_duplicate_claims(hass, source, private_image, tag_file) -> None:
+    """Restore the sidecar first. Keep the private pair if either link fails."""
+    if tag_file is None:
+        _restore_claim(private_image, source)
+        return
+    sidecar = tag_file_path(source)
+    private_tag = tag_file_path(private_image)
+    try:
+        os.link(private_tag, sidecar, follow_symlinks=False)
+    except OSError as err:
+        _LOGGER.warning("Process Inbox: Kept duplicate claim at '%s': %s", private_image.parent, err)
+        return
+    try:
+        os.link(private_image, source, follow_symlinks=False)
+    except OSError as err:
+        _LOGGER.warning("Process Inbox: Kept duplicate claim at '%s': %s", private_image.parent, err)
+        # Remove only the sidecar link this operation created. If it cannot
+        # be removed safely, leave it without publishing its image.
+        try:
+            published = sidecar.lstat()
+            if os.path.samestat(published, private_tag.lstat()):
+                _remove_import_file(hass, sidecar, published, tag_file.data, refresh_ctime=True)
+        except (OSError, UnsafeLocalPathError) as err:
+            _LOGGER.warning("Process Inbox: Could not clear sidecar link for '%s': %s", source.name, err)
+        return
+    _discard_private_file(private_image)
+    _discard_private_file(private_tag)
+
+
 def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *, coordinated=False, recheck=None):
     """Claim the pair before commit, then delete only under a fresh target proof."""
     path = duplicate.path
@@ -959,6 +988,7 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
     private_tag = tag_file_path(private_image) if tag_file is not None else None
     private_version = private_tag_version = None
     may_have_committed = False
+    recovery = None
 
     def require_expected_sidecar():
         current = _duplicate_sidecar_version(sidecar)
@@ -986,15 +1016,21 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
                 private_tag_version = _claim_import_file(
                     hass, sidecar, tag_file.version, private_tag, tag_file.data, refresh_ctime=True,
                 )
-            require_expected_sidecar()
-            _require_current_file(hass, path, version)
             if coordinated:
                 _sync_import_directory(claims)
                 _sync_import_directory(source.parent)
+            private_version = _refresh_cleanup_version(hass, private_image, private_version, image.original)
+            if private_tag is not None:
+                private_tag_version = _refresh_cleanup_version(hass, private_tag, private_tag_version, tag_file.data)
+            require_expected_sidecar()
+            _require_current_file(hass, path, version)
             changed = library_db.update_specified_tags(conn, row, tag_file.tags if tag_file is not None else [], [])
             expected = _duplicate_row(conn, path)
             may_have_committed = True
 
+        # Allocate and sync a private recovery pair before unlinking any
+        # claim. A failed final check must not depend on free disk space.
+        recovery = _save_inbox_recovery(hass, source, image.original, tag_file)
         with database(write=True) as conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
@@ -1010,20 +1046,26 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
             private_image.unlink()
             _require_current_file(hass, path, version)
             require_expected_sidecar()
+            # Release the reserved recovery copy only after the final check
+            # while other Library writers are still excluded.
+            _discard_private_file(recovery)
+            if tag_file is not None:
+                _discard_private_file(tag_file_path(recovery))
+            _discard_empty_claim_directory(recovery.parent)
     except Exception:
         if may_have_committed:
-            # Keep the image out of future Inbox scans: replaying this same
-            # sidecar could undo an explicit removal made after the commit.
+            # Do not put a possibly committed sidecar back in the public Inbox.
+            _LOGGER.warning("Process Inbox: Check the duplicate recovery pair at '%s'", recovery or claims)
+        elif private_version is not None:
             try:
-                if not os.path.lexists(private_image):
-                    _write_exclusive(hass, private_image, image.original, image.version, {})
-                if private_tag is not None and not os.path.lexists(private_tag):
-                    _write_exclusive(hass, private_tag, tag_file.data, tag_file.version, {})
-            finally:
-                _LOGGER.warning("Process Inbox: Check the duplicate recovery pair at '%s'", claims)
-        elif private_version is not None and (private_tag_version is None or not os.path.lexists(sidecar)):
-            if _restore_claim(private_image, source) and private_tag_version is not None:
-                _restore_claim(private_tag, sidecar)
+                _refresh_cleanup_version(hass, private_image, private_version, image.original)
+                if private_tag_version is not None:
+                    _refresh_cleanup_version(hass, private_tag, private_tag_version, tag_file.data)
+                elif tag_file is not None:
+                    _refresh_cleanup_version(hass, sidecar, tag_file.version, tag_file.data)
+                _restore_duplicate_claims(hass, source, private_image, tag_file if private_tag_version else None)
+            except (OSError, UnsafeLocalPathError) as err:
+                _LOGGER.warning("Process Inbox: Kept duplicate claim at '%s': %s", claims, err)
         raise
     finally:
         _discard_empty_claim_directory(claims)

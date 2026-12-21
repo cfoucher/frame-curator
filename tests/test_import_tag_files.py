@@ -137,7 +137,10 @@ async def test_failed_duplicate_tag_commit_leaves_both_inbox_files_for_retry(has
     assert _row(api)["specified_tags"] == ""
 
 
-@pytest.mark.parametrize("race", ["target_replaced", "late_sidecar", "unreadable_target", "claim_unavailable"])
+@pytest.mark.parametrize("race", [
+    "target_replaced", "target_replaced_no_space", "late_sidecar", "unreadable_target", "claim_unavailable",
+    "claimed_image_changed", "rollback_link_failed",
+])
 async def test_duplicate_merge_preserves_the_original_inbox_pair_when_uncertain(hass, tmp_path, monkeypatch, race):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     original = library / "original.png"
@@ -152,6 +155,10 @@ async def test_duplicate_merge_preserves_the_original_inbox_pair_when_uncertain(
     open_file = curator_module.open_regular_local_file
     rename = Path.rename
     unlink = Path.unlink
+    link = os.link
+    write = curator_module._write_exclusive
+    fail_recovery_write = False
+    links = 0
 
     def read(path, *args, **kwargs):
         if race == "unreadable_target" and path == original:
@@ -162,31 +169,66 @@ async def test_duplicate_merge_preserves_the_original_inbox_pair_when_uncertain(
         moved = rename(path, target)
         if race == "late_sidecar" and path == duplicate:
             sidecar.write_bytes(TAG_BYTES)
+        if race == "claimed_image_changed" and path == sidecar:
+            _image(target.parent / duplicate.name, "blue")
         return moved
 
     def unlink_sidecar(path, *args, **kwargs):
+        nonlocal fail_recovery_write
         result = unlink(path, *args, **kwargs)
         if race == "target_replaced" and path.name.endswith(".tags.json"):
             _image(original, "blue")
+        if race == "target_replaced_no_space" and path.name == duplicate.name and path.parent.name.startswith(".frame-curator-"):
+            _image(original, "blue")
+            fail_recovery_write = True
         return result
 
     def unavailable(*args, **kwargs):
         raise OSError(errno.ENOSPC, "Cannot claim the source pair")
 
+    def write_unless_full(*args, **kwargs):
+        if fail_recovery_write:
+            unavailable()
+        return write(*args, **kwargs)
+
+    def fail_second_link(*args, **kwargs):
+        nonlocal links
+        links += 1
+        if links == 2:
+            raise OSError(errno.EIO, "Cannot restore both files")
+        return link(*args, **kwargs)
+
     monkeypatch.setattr(curator_module, "open_regular_local_file", read)
     monkeypatch.setattr(Path, "rename", rename_source)
     monkeypatch.setattr(Path, "unlink", unlink_sidecar)
+    monkeypatch.setattr(curator_module, "_write_exclusive", write_unless_full)
     if race == "claim_unavailable":
         monkeypatch.setattr(curator_module, "mkdtemp", unavailable)
+    if race == "rollback_link_failed":
+        monkeypatch.setattr(os, "link", fail_second_link)
+        with metadata_connection(api.local_db_path, "rw") as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_tag_edit BEFORE UPDATE OF specified_tags ON local_art "
+                "BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
+            )
+    if race == "claimed_image_changed":
+        with api._get_db(write=True) as conn:
+            conn.execute("UPDATE local_art SET suppressed_tags='land scape'")
 
     summary = await curator.async_process_inbox()
     assert summary == {"count": 0, "skipped": 1}
-    recovered = list(inbox.rglob("copy.png"))
-    assert len(recovered) == 1
-    assert recovered[0].read_bytes() == data
-    assert _sidecar(recovered[0]).read_bytes() == TAG_BYTES
-    if race == "claim_unavailable":
+    if race != "claimed_image_changed":
+        assert any(
+            photo.read_bytes() == data and _sidecar(photo).is_file() and _sidecar(photo).read_bytes() == TAG_BYTES
+            for photo in inbox.rglob("copy.png")
+        )
+    if race in ("claim_unavailable", "claimed_image_changed", "rollback_link_failed"):
         assert _row(api)["specified_tags"] == "winter"
+    if race == "claimed_image_changed":
+        assert _row(api)["suppressed_tags"] == "land scape"
+    if race == "rollback_link_failed":
+        assert not duplicate.exists()
+        assert not sidecar.exists()
     if race == "target_replaced":
         from custom_components.frame_curator import library_db
 

@@ -934,7 +934,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._lightbox) {
       const id = this._lightbox.id;
       const photo = data.items.find((i) => i.id === id);
-      if (!photo || !data.frame.tag_edit) this._photoTags = null;
+      if (!photo || !data.frame.tag_edit || photo.revision !== this._lightbox.revision
+          || photo.processed_at !== this._lightbox.processed_at) this._photoTags = null;
       this._lightbox = photo || { ...this._lightbox, missing: true };
     }
     const saved = this._frameSaved();
