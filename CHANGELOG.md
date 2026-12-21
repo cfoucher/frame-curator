@@ -5,6 +5,20 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 4.1.0 (2026-12-21)
+
+### Changed
+
+- Manage rotation uses tabs for rule groups and separate sections for saved rotations,
+  playback and frame settings. On phones, it opens full screen with an expandable
+  rule summary and dedicated Require and Exclude buttons for each tag.
+- The editor compares rules without regard to case or tag and group order. The card
+  shows when the applied rule or edits match a saved rotation. **Apply to rotation**
+  and **Discard all edits** are available only when the rule differs from the applied rule.
+- **Save as…** saves the rules shown in the editor without applying them to that frame.
+  If you replace a saved rotation, other frames that follow it can still switch to
+  the replacement.
+
 ## 4.0.1 (2026-12-21)
 
 ### Fixed
