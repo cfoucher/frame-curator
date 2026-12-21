@@ -775,18 +775,10 @@ def _same_row(expected: ArtworkEvidence, current: ArtworkEvidence) -> bool:
 
 
 def _write_tags(conn: sqlite3.Connection, current: ArtworkEvidence, missing: list[str]) -> tuple[TagMatch, int]:
-    specified = ",".join(part for part in (current.specified_tags, *missing) if part)
-    combined = library_db.combine_tags(specified, current.ai_tags)
-    revision = current.revision
-    if combined == current.combined_tags:
-        conn.execute("UPDATE local_art SET specified_tags=? WHERE rowid=?", (specified, current._version.rowid))
-    else:
-        revision = library_db.max_revision(conn) + 1
-        conn.execute(
-            "UPDATE local_art SET specified_tags=?, tags=? WHERE rowid=?",
-            (specified, combined, current._version.rowid),
-        )
-    return TagMatch(current.name, combined, specified, current.ai_tags), revision
+    row = conn.execute("SELECT rowid, * FROM local_art WHERE rowid=?", (current._version.rowid,)).fetchone()
+    library_db.update_specified_tags(conn, row, missing, [], preserve_revision=True)
+    stored = _exact_row(conn, current.name)
+    return _origins(stored), stored["revision"]
 
 
 def _add_specified(

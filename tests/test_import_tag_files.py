@@ -17,6 +17,7 @@ from PIL import Image
 
 from custom_components.frame_curator import curator as curator_module
 from custom_components.frame_curator import tag_files
+from custom_components.frame_curator.primary_metadata import metadata_connection
 
 from .test_inbox_coordination import READY, call, provision_gate, setup_actions
 from .test_local_import import prepare
@@ -58,6 +59,191 @@ def _attach_analyzer(curator, *, response=None, side_effect=None):
 def _row(api):
     with api._get_db() as conn:
         return dict(conn.execute("SELECT * FROM local_art").fetchone())
+
+
+async def test_inbox_duplicate_can_restore_an_explicitly_supplied_tag(hass, tmp_path):
+    from custom_components.frame_curator import library_db
+
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "trees,collection", "Original", 4, 3, len(data),
+                                  specified_tags="collection,winter")
+    with api._get_db(write=True) as conn:
+        row = conn.execute("SELECT rowid, * FROM local_art").fetchone()
+        assert library_db.update_specified_tags(conn, row, [], ["collection"])
+    before = _row(api)
+    for filename, sidecar, expected in (
+        ("copy.png", b'{"tags":["winter"]}', "winter,trees"),
+        ("another.png", b'{"tags":["collection","gallery"]}', "winter,collection,gallery,trees"),
+    ):
+        duplicate = inbox / filename
+        duplicate.write_bytes(data)
+        _sidecar(duplicate).write_bytes(sidecar)
+        _attach_analyzer(curator, side_effect=AssertionError("A duplicate needs no AI analysis"))
+        result = await curator.async_process_inbox()
+        assert (result["count"], result["merged_duplicates"], result["skipped"]) == (1, 1, 0)
+        assert not duplicate.exists()
+        assert not _sidecar(duplicate).exists()
+        assert _row(api)["tags"] == expected
+    assert _row(api)["revision"] > before["revision"]
+    assert _row(api)["suppressed_tags"] == ""
+    assert _row(api)["ai_tags"] == "trees,collection"
+    assert _row(api)["description"] == "Original"
+    assert list(library.iterdir()) == [original]
+    assert original.read_bytes() == data
+
+
+async def test_inbox_does_not_trust_a_stale_digest_or_reuse_a_tombstone(hass, tmp_path):
+    import hashlib
+
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(data))
+    with api._get_db(write=True) as conn:
+        conn.execute("UPDATE local_art SET sha256=?", (hashlib.sha256(data).hexdigest(),))
+    _image(original, "blue")
+
+    duplicate = inbox / original.name
+    duplicate.write_bytes(data)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / "original_1.png").read_bytes() == data
+    with api._get_db(write=True) as conn:
+        conn.execute("DELETE FROM local_art WHERE name='original_1.png'")
+    # An unregistered file with a tombstone is not a duplicate target.
+    (inbox / "fresh.png").write_bytes(data)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / "fresh.png").read_bytes() == data
+
+
+async def test_failed_duplicate_tag_commit_leaves_both_inbox_files_for_retry(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(data))
+    duplicate = inbox / "copy.png"
+    duplicate.write_bytes(data)
+    _sidecar(duplicate).write_bytes(TAG_BYTES)
+    with metadata_connection(api.local_db_path, "rw") as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_tag_edit BEFORE UPDATE OF specified_tags ON local_art "
+            "BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
+        )
+
+    assert await curator.async_process_inbox() == {"count": 0, "skipped": 1}
+    assert duplicate.read_bytes() == original.read_bytes() == data
+    assert _sidecar(duplicate).read_bytes() == TAG_BYTES
+    assert _row(api)["specified_tags"] == ""
+
+
+@pytest.mark.parametrize("race", [
+    "target_replaced", "target_replaced_no_space", "late_sidecar", "unreadable_target", "claim_unavailable",
+    "claimed_image_changed", "rollback_link_failed",
+])
+async def test_duplicate_merge_preserves_the_original_inbox_pair_when_uncertain(hass, tmp_path, monkeypatch, race):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(data), specified_tags="winter")
+    duplicate = inbox / "copy.png"
+    duplicate.write_bytes(data)
+    sidecar = _sidecar(duplicate)
+    if race != "late_sidecar":
+        sidecar.write_bytes(TAG_BYTES)
+
+    open_file = curator_module.open_regular_local_file
+    rename = Path.rename
+    unlink = Path.unlink
+    link = os.link
+    write = curator_module._write_exclusive
+    fail_recovery_write = False
+    links = 0
+
+    def read(path, *args, **kwargs):
+        if race == "unreadable_target" and path == original:
+            raise OSError(errno.EIO, "Cannot read the candidate")
+        return open_file(path, *args, **kwargs)
+
+    def rename_source(path, target):
+        moved = rename(path, target)
+        if race == "late_sidecar" and path == duplicate:
+            sidecar.write_bytes(TAG_BYTES)
+        if race == "claimed_image_changed" and path == sidecar:
+            _image(target.parent / duplicate.name, "blue")
+        return moved
+
+    def unlink_sidecar(path, *args, **kwargs):
+        nonlocal fail_recovery_write
+        result = unlink(path, *args, **kwargs)
+        if race == "target_replaced" and path.name.endswith(".tags.json"):
+            _image(original, "blue")
+        if race == "target_replaced_no_space" and path.name == duplicate.name and path.parent.name.startswith(".frame-curator-"):
+            _image(original, "blue")
+            fail_recovery_write = True
+        return result
+
+    def unavailable(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "Cannot claim the source pair")
+
+    def write_unless_full(*args, **kwargs):
+        if fail_recovery_write:
+            unavailable()
+        return write(*args, **kwargs)
+
+    def fail_second_link(*args, **kwargs):
+        nonlocal links
+        links += 1
+        if links == 2:
+            raise OSError(errno.EIO, "Cannot restore both files")
+        return link(*args, **kwargs)
+
+    monkeypatch.setattr(curator_module, "open_regular_local_file", read)
+    monkeypatch.setattr(Path, "rename", rename_source)
+    monkeypatch.setattr(Path, "unlink", unlink_sidecar)
+    monkeypatch.setattr(curator_module, "_write_exclusive", write_unless_full)
+    if race == "claim_unavailable":
+        monkeypatch.setattr(curator_module, "mkdtemp", unavailable)
+    if race == "rollback_link_failed":
+        monkeypatch.setattr(os, "link", fail_second_link)
+        with metadata_connection(api.local_db_path, "rw") as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_tag_edit BEFORE UPDATE OF specified_tags ON local_art "
+                "BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
+            )
+    if race == "claimed_image_changed":
+        with api._get_db(write=True) as conn:
+            conn.execute("UPDATE local_art SET suppressed_tags='land scape'")
+
+    summary = await curator.async_process_inbox()
+    assert summary == {"count": 0, "skipped": 1}
+    if race != "claimed_image_changed":
+        assert any(
+            photo.read_bytes() == data and _sidecar(photo).is_file() and _sidecar(photo).read_bytes() == TAG_BYTES
+            for photo in inbox.rglob("copy.png")
+        )
+    if race in ("claim_unavailable", "claimed_image_changed", "rollback_link_failed"):
+        assert _row(api)["specified_tags"] == "winter"
+    if race == "claimed_image_changed":
+        assert _row(api)["suppressed_tags"] == "land scape"
+    if race == "rollback_link_failed":
+        assert not duplicate.exists()
+        assert not sidecar.exists()
+    if race == "target_replaced":
+        from custom_components.frame_curator import library_db
+
+        with api._get_db(write=True) as conn:
+            row = conn.execute("SELECT rowid, * FROM local_art").fetchone()
+            assert library_db.update_specified_tags(conn, row, [], ["land scape"])
+        _image(original)
+        assert await curator.async_process_inbox() == {"count": 0}
+        assert _row(api)["specified_tags"] == "winter"
+        fresh = inbox / "fresh.png"
+        fresh.write_bytes(data)
+        _sidecar(fresh).write_bytes(TAG_BYTES)
+        monkeypatch.setattr(Path, "unlink", unlink)
+        assert (await curator.async_process_inbox())["merged_duplicates"] == 1
+        assert _row(api)["suppressed_tags"] == ""
 
 
 @pytest.fixture(params=["inbox", "library"])

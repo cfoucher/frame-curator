@@ -416,7 +416,46 @@
       }
     }
   },
+  "services": {
+    "update_tags": {
+      "name": "Foto-Tags bearbeiten",
+      "description": "Bearbeite ein Foto auf der primären Bibliothek. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst.",
+      "fields": {
+        "name": {
+          "name": "Bibliotheksdateiname",
+          "description": "Verwende den exakten Dateinamen mit Erweiterung. Gib entweder diesen Namen oder die Inhalts-ID an."
+        },
+        "content_id": {
+          "name": "Inhalts-ID",
+          "description": "Verwende die lokale Inhalts-ID oder gib stattdessen den Bibliotheksdateinamen an."
+        },
+        "add": {
+          "name": "Hinzufügen",
+          "description": "Tags zum Hinzufügen oder Wiederherstellen."
+        },
+        "remove": {
+          "name": "Entfernen",
+          "description": "Tags zum Entfernen und Ausblenden von KI-Vorschlägen. Erneutes Hinzufügen oder eine Tag-Datei für ein identisches Bild stellt sie wieder her."
+        }
+      }
+    }
+  },
   "exceptions": {
+    "tag_photo_selector": {
+      "message": "Gib genau einen Bibliotheksdateinamen oder eine Inhalts-ID an."
+    },
+    "tag_photo_name": {
+      "message": "Verwende den exakten Bibliotheksdateinamen ohne Pfad."
+    },
+    "tag_photo_id": {
+      "message": "Verwende eine undurchsichtige lokale Inhalts-ID."
+    },
+    "tag_photo_tags": {
+      "message": "Verwende Tags mit 1 bis 80 Zeichen ohne Kommas."
+    },
+    "tag_photo_unknown": {
+      "message": "Unbekanntes Bibliotheksbild: {photo}"
+    },
     "rule_too_long_to_edit": {
       "message": "Diese Rotationsregel ist länger als 255 Zeichen; bearbeite sie in der Frame-Curator-Karte oder verwende die Aktion `frame_curator.set_rule`."
     }

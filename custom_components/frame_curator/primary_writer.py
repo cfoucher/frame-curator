@@ -247,7 +247,13 @@ def _compare_schema(actual, expected):
         if (kind, name) not in present:
             raise WriterBlocked("Primary schema needs offline migration")
         if kind == "table":
-            if columns(actual, name) != columns(expected, name):
+            actual_columns = columns(actual, name)
+            expected_columns = columns(expected, name)
+            # Suppression did not exist in earlier enrolled databases. Only
+            # an admitted tag edit needs to add the missing optional column.
+            if name == "local_art" and not any(col[0] == "suppressed_tags" for col in actual_columns):
+                expected_columns = {col for col in expected_columns if col[0] != "suppressed_tags"}
+            if actual_columns != expected_columns:
                 raise WriterBlocked("Primary schema needs offline migration")
         elif present[kind, name] != sql:
             raise WriterBlocked("Primary schema needs offline migration")

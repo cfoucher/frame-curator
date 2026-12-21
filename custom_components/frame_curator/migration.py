@@ -61,6 +61,7 @@ from .library_db import (
     combine_tags,
     ensure_library_schema,
     has_playlist_marker,
+    tag_suppression_sql,
 )
 from .playlist import Playlist
 from .rules import known_tags, normalize_tag, parse_rule, picture_id, rule_matches, validate_rule
@@ -297,8 +298,9 @@ def _library_selection(library_db: str) -> _LibrarySelection:
             return selection
         if "legacy_playlist_marker" not in columns:
             ensure_library_schema(conn)
-        for name, tags, favourite, specified, ai, legacy_marker in conn.execute(
-            "SELECT name, tags, is_favorite, specified_tags, ai_tags, legacy_playlist_marker "
+        for name, tags, favourite, specified, ai, legacy_marker, suppressed in conn.execute(
+            "SELECT name, tags, is_favorite, specified_tags, ai_tags, legacy_playlist_marker, "
+            f"{tag_suppression_sql(conn)} "
             "FROM local_art ORDER BY processed_at, name"
         ):
             if name is None:
@@ -307,7 +309,7 @@ def _library_selection(library_db: str) -> _LibrarySelection:
             if legacy_marker != LegacyPlaylistMarker.NONE:
                 selection.markers.append(name)
             if legacy_marker == LegacyPlaylistMarker.COPIED_TAG and has_playlist_marker(ai):
-                tags = combine_tags(specified, _without_marker(ai))
+                tags = combine_tags(specified, _without_marker(ai), suppressed)
             selection.rows.append((name, tags, favourite))
     return selection
 
@@ -448,8 +450,8 @@ def _migrate_selection(
     if marked:
         with sqlite_connection(library_db) as conn:
             ensure_library_schema(conn)
-            for name, specified, ai, legacy_marker in conn.execute(
-                "SELECT name, specified_tags, ai_tags, legacy_playlist_marker FROM local_art "
+            for name, specified, ai, legacy_marker, suppressed in conn.execute(
+                "SELECT name, specified_tags, ai_tags, legacy_playlist_marker, suppressed_tags FROM local_art "
                 "WHERE legacy_playlist_marker <> 0 AND name IS NOT NULL"
             ).fetchall():
                 if name not in marked:
@@ -459,7 +461,7 @@ def _migrate_selection(
                     stripped += conn.execute(
                         "UPDATE local_art SET tags = ?, ai_tags = ?, legacy_playlist_marker = 0 "
                         "WHERE name = ?",
-                        (combine_tags(specified, ai), ai, name),
+                        (combine_tags(specified, ai, suppressed), ai, name),
                     ).rowcount
                 else:
                     conn.execute("UPDATE local_art SET legacy_playlist_marker = 0 WHERE name = ?", (name,))

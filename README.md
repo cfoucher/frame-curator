@@ -271,6 +271,13 @@ For registered images, **Sync Library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
 
+When the Inbox image is byte-identical to a registered Library image,
+**Process Inbox** keeps the Library image. It adds any tags from the Inbox
+sidecar to that image and consumes the processed Inbox pair.
+If Frame Curator cannot confirm cleanup after a duplicate merge, it keeps
+the recoverable pair in a private claim directory. Later Inbox scans ignore
+that pair so they do not apply the same tag edit again.
+
 If a read fails because a file changed, wait until the pair is stable.
 Retry only if the pair remains in place and no unresolved claims or holds remain.
 
@@ -848,7 +855,45 @@ when the current artwork cannot be read. Run `trim_tv` (or press
 
 These actions run on the primary only and fail with a clear error on a client.
 The ones with a `target` take a frame's media player, resolved like the frame
-actions above; `set_crop`, `export_now` and `library_restore` take no target.
+actions above; `set_crop`, `update_tags`, `export_now` and `library_restore` take no target.
+
+#### update_tags
+
+Edit a photo on the Library primary. In the card, open the photo and select
+**Edit tags**. The editor suggests tags from the Library. Use **Save tags**
+to apply the changes.
+
+```yaml
+action: frame_curator.update_tags
+data:
+  name: "forest-at-dawn.jpg"
+  add: ["winter collection"]
+  remove: ["summer collection"]
+response_variable: photo_tags
+```
+
+Supply exactly one photo selector:
+
+| Field | Value |
+|---|---|
+| `name` | Exact, case-sensitive Library file name with its extension. Paths and unknown names are rejected. |
+| `content_id` | Opaque `local-…` identifier, as used by `delete_art`. |
+| `add` | Optional list of tags to add as specified tags. |
+| `remove` | Optional list of tags to remove from this photo, including tags also supplied by AI. |
+
+Tag edits ignore capitalization and repeated whitespace. Each list accepts
+up to 50 tags. Each normalized tag must contain 1 to 80 characters and no commas.
+Remove wins if both lists contain the same tag. Adding an existing specified
+tag or removing an absent tag succeeds without changing the photo.
+
+Removing a tag keeps it hidden after a Library sync or later AI classification.
+Frame Curator keeps the original AI tags separate. The tag returns only if you
+add it explicitly through the action, the card, or the sidecar for a new
+byte-identical Inbox file. An import of a different file does not affect this
+photo. Removing tags does not delete the photo.
+
+The optional response contains `name`, `tags` (the visible combined tags),
+`specified_tags`, and `ai_tags`. Omit both lists to read the current tags.
 
 #### set_crop
 Save how one library image fills the screen under **Smart** fit, the same as
@@ -866,8 +911,11 @@ AI's subject box. A manual choice always wins over the AI. Frames upload the
 new crop the next time they show or fill the image, and trim the old copy.
 
 #### process_inbox
-Scan the inbox, validate each image, move it to the library, and register it.
+Scan the Inbox, validate each image, and register new images in the Library.
 Import [specified tags](#supply-tags-with-a-new-image) with or without an AI provider.
+When a registered Library image has identical bytes, the action merges the
+Inbox sidecar tags into that photo without AI analysis or a second Library
+copy. The notification reports merged duplicates as part of the processed total.
 ```yaml
 action: frame_curator.process_inbox
 target:
@@ -1019,7 +1067,8 @@ The library entry has one device, *Frame Curator library*:
 ## Backup and restore of tags
 
 The primary keeps a plain JSON copy of the library next to the images, in the export folder (by default `.export` beside the library folder, for example `/media/frame/.export/`).
-Format 2 preserves specified tags, AI tags and the AI classification timestamp.
+Format 2 preserves specified tags, AI tags, the AI classification timestamp,
+and any per-photo tag suppressions.
 Frame Curator 4 can also restore format 1 exports. It treats legacy tags as AI tags.
 Frame Curator 3.5.1 cannot restore format 2.
 The JSON export contains library rows only. Keep separate backups of the media,

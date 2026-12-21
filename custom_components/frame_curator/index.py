@@ -241,6 +241,7 @@ def build_index_data(
                 "title": _title(name),
                 "tags": tags,
                 "processed_at": row["processed_at"],
+                "revision": row["revision"],
                 # 2.1.0, optional for older cards: last shown on this frame.
                 "last_shown": shown.get(name),
                 "cached": name in cached,
@@ -353,6 +354,7 @@ class CardIndex:
                     # edit crops (the library primary; clients are read-only).
                     "fit": mode,
                     "crop_edit": getattr(library, "primary", None) is not None,
+                    "tag_edit": getattr(library, "primary", None) is not None,
                     # 3.5.0: the saved rotation this frame is on, or None.
                     "saved": frame.saved_link(),
                 },

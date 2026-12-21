@@ -34,6 +34,7 @@ from .library_db import (
     LegacyPlaylistMarker,
     changes_since,
     ensure_library_schema,
+    ensure_tag_suppression_column,
     has_playlist_marker,
     is_iso_timestamp,
     legacy_ai_tagged_at,
@@ -296,6 +297,7 @@ def _valid_tag_fields(row: dict, version: int) -> bool:
     return (
         _valid_text(row.get("specified_tags"))
         and _valid_text(row.get("ai_tags"))
+        and _valid_text(row.get("suppressed_tags", ""))
         and (processed_at is None or is_iso_timestamp(processed_at))
         and "ai_tagged_at" in row
         and (tagged_at is None or is_iso_timestamp(tagged_at))
@@ -367,6 +369,9 @@ def sample_diff(export_rows: list[dict], target_rows: list[dict]) -> list[dict]:
 
 def _fill(conn: sqlite3.Connection, rows: list[dict], library_dir: str) -> None:
     """Replace every ``local_art`` row; the caller owns the transaction."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    ensure_tag_suppression_column(conn)
     conn.execute("DELETE FROM local_art")
     columns = ("file_path", *_INSERT_FIELDS)
     sql = (
@@ -415,6 +420,8 @@ def _restore_rows(document: dict) -> list[dict]:
     else:
         for row in rows:
             row.setdefault("legacy_playlist_marker", 0)
+    for row in rows:
+        row.setdefault("suppressed_tags", "")
     return rows
 
 

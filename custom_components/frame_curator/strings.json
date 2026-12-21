@@ -417,7 +417,46 @@
       }
     }
   },
+  "services": {
+    "update_tags": {
+      "name": "Update photo tags",
+      "description": "Edit one photo on the Library primary. Removed tags stay hidden until you add them again.",
+      "fields": {
+        "name": {
+          "name": "Library file name",
+          "description": "Use the exact file name, including its extension. Supply either this field or Content ID."
+        },
+        "content_id": {
+          "name": "Content ID",
+          "description": "Use the opaque local content ID or supply the Library file name instead."
+        },
+        "add": {
+          "name": "Add",
+          "description": "Tags to add or restore after removal."
+        },
+        "remove": {
+          "name": "Remove",
+          "description": "Tags to remove and keep hidden from AI. An explicit add or a sidecar for an identical Inbox image restores them."
+        }
+      }
+    }
+  },
   "exceptions": {
+    "tag_photo_selector": {
+      "message": "Supply exactly one Library file name or content ID."
+    },
+    "tag_photo_name": {
+      "message": "Use an exact Library file name without a path."
+    },
+    "tag_photo_id": {
+      "message": "Use an opaque local content ID."
+    },
+    "tag_photo_tags": {
+      "message": "Use tags of 1 to 80 characters without commas."
+    },
+    "tag_photo_unknown": {
+      "message": "Unknown Library image: {photo}"
+    },
     "rule_too_long_to_edit": {
       "message": "This rotation rule is longer than 255 characters; edit it in the Frame Curator card, or use the `frame_curator.set_rule` action."
     }
