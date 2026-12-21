@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,34 @@ def mock_case_insensitive_lookup(monkeypatch, requested, actual):
     monkeypatch.setattr(Path, "lstat", lambda path: path_lstat(Path(lookup(path))))
     monkeypatch.setattr(os, "open", lambda path, *args, **kw: open_file(lookup(path), *args, **kw))
     monkeypatch.setattr(os, "unlink", lambda path, *args, **kw: unlink(lookup(path), *args, **kw))
+
+
+def model_cold_tag_open(monkeypatch, tag_path, *, shift_mtime=False, on_open=None):
+    from custom_components.frame_curator import tag_files
+
+    lstat, open_file = Path.lstat, tag_files.open_regular_local_file
+    opened = []
+
+    def cold_lstat(path):
+        actual = lstat(path)
+        if path != tag_path or opened:
+            return actual
+        return os.stat_result(tuple(actual), {
+            "st_atime_ns": actual.st_atime_ns,
+            "st_mtime_ns": actual.st_mtime_ns + int(shift_mtime),
+            "st_ctime_ns": actual.st_ctime_ns + 1,
+        })
+
+    def settle_on_open(path):
+        if path == tag_path:
+            opened.append(path)
+            if on_open is not None:
+                on_open(len(opened))
+        return open_file(path)
+
+    monkeypatch.setattr(Path, "lstat", cold_lstat)
+    monkeypatch.setattr(tag_files, "open_regular_local_file", settle_on_open)
+    return opened
 
 
 @pytest.fixture
@@ -173,6 +202,72 @@ def test_replacement_during_read_is_retryable(hass, pair, monkeypatch):
     with pytest.raises(OSError, match="changed"):
         tag_files.read_tag_file_snapshot(hass, image)
     assert tags.read_bytes() == b'{"tags":["winter"]}'
+
+
+@pytest.mark.parametrize("shift_mtime", [False, True], ids=["ctime", "mtime-and-ctime"])
+def test_cold_tag_metadata_restarts_admission_once(hass, pair, monkeypatch, shift_mtime):
+    from custom_components.frame_curator.tag_files import read_tag_file_snapshot
+
+    image, tags = pair
+    payload = b'{"tags":["nature"]}'
+    tags.write_bytes(payload)
+    opened = model_cold_tag_open(monkeypatch, tags, shift_mtime=shift_mtime)
+    result = read_tag_file_snapshot(hass, image)
+    assert opened == [tags, tags]
+    assert result.data == payload and result.tags == ["nature"]
+    assert result.version.st_mtime_ns == tags.lstat().st_mtime_ns
+    assert result.version.st_ctime_ns == tags.lstat().st_ctime_ns
+
+
+@pytest.mark.parametrize("change", ["replacement-first", "replacement-second", "in-place-second"])
+def test_cold_tag_retry_does_not_accept_later_changes(hass, pair, monkeypatch, change):
+    from custom_components.frame_curator.tag_files import TagFileChangedError, read_tag_file_snapshot
+
+    image, tags = pair
+    payload = b'{"tags":["nature"]}'
+    replacement_bytes = b'{"tags":["winter"]}'
+    tags.write_bytes(payload)
+    before = tags.lstat()
+    alternate = tags.with_suffix(".new")
+    alternate.write_bytes(replacement_bytes)
+    os.utime(alternate, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    def mutate_on_open(attempt):
+        if change == "replacement-first" and attempt == 1 or change == "replacement-second" and attempt == 2:
+            alternate.replace(tags)
+        elif change == "in-place-second" and attempt == 2:
+            tags.write_bytes(replacement_bytes)
+            os.utime(tags, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    opened = model_cold_tag_open(monkeypatch, tags, on_open=mutate_on_open)
+    with pytest.raises(TagFileChangedError, match="changed"):
+        read_tag_file_snapshot(hass, image)
+    assert tags.read_bytes() == replacement_bytes
+    assert len(opened) == (1 if change == "replacement-first" else 2)
+
+
+def test_tag_metadata_change_after_read_does_not_start_a_new_admission(hass, pair, monkeypatch):
+    from custom_components.frame_curator import tag_files
+
+    image, tags = pair
+    payload = b'{"tags":["nature"]}'
+    tags.write_bytes(payload)
+    open_file = tag_files.open_regular_local_file
+    opened = []
+
+    @contextmanager
+    def change_on_close(path):
+        opened.append(path)
+        with open_file(path) as handle:
+            yield handle
+        before = path.lstat()
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10_000_000))
+
+    monkeypatch.setattr(tag_files, "open_regular_local_file", change_on_close)
+    with pytest.raises(tag_files.TagFileChangedError, match="changed"):
+        tag_files.read_tag_file_snapshot(hass, image)
+    assert opened == [tags]
+    assert tags.read_bytes() == payload
 
 
 @pytest.mark.parametrize("replace", [False, True], ids=["disappeared", "replaced-with-wrong-case"])

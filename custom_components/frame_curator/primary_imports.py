@@ -95,6 +95,7 @@ class _Registration:
     epoch: str
     row: sqlite3.Row
     specified: frozenset[str]
+    digest: curator._ImportDigest | None = None
 
 
 class EnrolledImports:
@@ -153,10 +154,14 @@ class EnrolledImports:
         self._require_image(path, version)
         tag_version = _exact_version(tag_file_path(path))
         image, tags = curator._read_import_pair(self.hass, path, action, *limits)
-        pair = _Pair(path, version, tag_version, tags)
+        # Only the tag reader can restart before it reads any bytes. A
+        # different snapshot at its first lookup is still a source change.
         if (not same_file_version(version, image.version)
-                or (tags is not None and (tag_version is None or not same_file_version(tag_version, tags.version)))):
+                or (tags is not None and (
+                    tag_version is None or not same_file_version(tag_version, tags.initial_version or tags.version)
+                ))):
             raise curator._ImportFileChangedError(f"File changed since the scan: {path.name}")
+        pair = _Pair(path, version, tags.version if tags is not None else tag_version, tags)
         pair.require_current()
         return pair, image
 
@@ -199,7 +204,10 @@ class EnrolledImports:
             if result is not None:
                 await scope.async_run_job(confirm)
             if isinstance(result, _Registration):
-                scope.check_before_ready(self._require_image, result.path, result.version)
+                if result.digest is None:
+                    scope.check_before_ready(self._require_image, result.path, result.version)
+                else:
+                    scope.check_before_ready(self._confirm_inbox_output, result.path, result.version, result.digest)
             return True
 
         result = await self.writer.async_commit(work, verify, expected_generation=self.generation)
@@ -251,6 +259,7 @@ class EnrolledImports:
                         recheck_source=pair.require_current,
                     )
                     path = pending.dest
+                    curator._refresh_inbox_outputs(self.hass, pending.created)
                     destination = _Pair(
                         path, pending.version, pending.dest_tag.version if pending.dest_tag else None, pending.dest_tag,
                     )
@@ -270,6 +279,10 @@ class EnrolledImports:
                 )
                 inserted = _row(conn, path)
             self._confirm_row(epoch, path, inserted, expected_tags)
+            if pending is not None:
+                curator._refresh_inbox_outputs(self.hass, pending.created)
+                tag = pending.dest_tag
+                destination = _Pair(path, pending.version, tag.version if tag else None, tag)
             destination.require_current()
         except LocalArtConflictError:
             if pending is None:
@@ -290,14 +303,24 @@ class EnrolledImports:
         else:
             curator._consume_tag_file(self.hass, path, pair.version, pair.tags, "Sync Library")
         retained = pair.tag_version if not inbox and pair.tags is None else None
-        self._confirm_consumption(path, destination.version, retained)
+        digest = None
+        if pending is None:
+            version = destination.version
+            self._confirm_consumption(path, version, retained)
+        else:
+            digest = curator._ImportDigest.from_bytes(image.original)
+            version = self._confirm_inbox_output(path, pending.version, digest, sync=True)
         self._confirm_row(epoch, path, inserted, expected_tags)
-        return _Registration(path, destination.version, epoch, inserted, frozenset(expected_tags))
+        return _Registration(path, version, epoch, inserted, frozenset(expected_tags), digest)
 
     def _confirm_inbox_rollback(self, epoch, pair, pending):
         restored = _exact_version(pair.path)
+        tag_path = tag_file_path(pair.path)
+        tag_version = pair.tag_version
+        if pair.tags is not None:
+            tag_version = curator._refresh_cleanup_version(self.hass, tag_path, pair.tags.version, pair.tags.data)
         if (restored is None or not same_file_version(restored, pair.version, ignore_ctime=True)
-                or not _same_entry(tag_file_path(pair.path), pair.tag_version)
+                or not _same_entry(tag_path, tag_version)
                 or not _same_entry(pending.dest, None) or not _same_entry(tag_file_path(pending.dest), None)):
             raise OSError("The Inbox registration conflict did not restore the original pair")
         with self._database(admitted=True) as conn:
@@ -319,6 +342,15 @@ class EnrolledImports:
         self._require_image(path, version)
         if sync:
             curator._sync_import_file(self.hass, path, version)
+
+    def _confirm_inbox_output(self, path, version, digest, *, sync=False):
+        if not _same_entry(tag_file_path(path), None):
+            raise OSError("The Library sidecar did not settle as planned")
+        version = curator._refresh_cleanup_version(self.hass, path, version, digest)
+        self._require_image(path, version)
+        if sync:
+            version = curator._sync_inbox_output(self.hass, path, version, digest)
+        return version
 
     async def _analyze(self, scan, images, action, analyzer, api_key):
         succeeded = skipped = 0

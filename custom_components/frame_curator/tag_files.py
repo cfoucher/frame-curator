@@ -15,6 +15,7 @@ from .file_access import (
     ensure_allowed_local_path,
     has_exact_entry_name,
     open_regular_local_file,
+    same_file_identity_and_attributes,
     same_file_version,
 )
 
@@ -37,6 +38,8 @@ class TagFile:
     tags: list[str]
     data: bytes
     version: os.stat_result
+    # The first pathname snapshot when admission restarted before reading.
+    initial_version: os.stat_result | None = None
 
 
 def tag_file_path(image: Path) -> Path:
@@ -62,11 +65,23 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
             return None
         if not stat.S_ISREG(version.st_mode) or version.st_size > MAX_TAG_FILE_BYTES:
             raise InvalidTagFile("Expected a regular file of at most 64 KiB")
+        initial_version = version
         try:
-            with open_regular_local_file(path) as handle:
-                if not same_file_version(version, os.fstat(handle.fileno())):
+            for attempt in range(2):
+                with open_regular_local_file(path) as handle:
+                    fd = handle.fileno()
+                    opened = os.fstat(fd)
+                    if same_file_version(version, opened):
+                        data = handle.read(MAX_TAG_FILE_BYTES + 1)
+                        if len(data) != version.st_size or not same_file_version(version, os.fstat(fd)):
+                            raise TagFileChangedError("Tag file changed while it was read")
+                        break
+                if attempt or not same_file_identity_and_attributes(version, opened):
                     raise TagFileChangedError("Tag file changed before it could be read")
-                data = handle.read(MAX_TAG_FILE_BYTES + 1)
+                # An open can settle a cold pathname snapshot. Trust nothing
+                # from that attempt until a fresh path and descriptor agree.
+                _check_version(hass, path, opened)
+                version = opened
         except TagFileChangedError:
             raise
         except (OSError, UnsafeLocalPathError):
@@ -87,7 +102,7 @@ def read_tag_file_snapshot(hass: HomeAssistant, image: Path) -> TagFile | None:
     except (OSError, RuntimeError, ValueError) as err:
         # Do not log the JSON or disclose a symlink target.
         raise InvalidTagFile("Unable to read a valid UTF-8 tag file") from err
-    return TagFile(tags, data, version)
+    return TagFile(tags, data, version, initial_version if initial_version is not version else None)
 
 
 def _check_version(hass: HomeAssistant, path: Path, version: os.stat_result, *, exact_name: bool = True) -> None:

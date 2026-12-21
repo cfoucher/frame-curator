@@ -5,6 +5,28 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## 4.0.1 (2026-12-21)
+
+### Fixed
+
+- Process Inbox and Sync Library can accept timestamp changes that some SMB
+  mounts report after Frame Curator closes or renames a file. Frame Curator
+  accepts the new timestamps only after it confirms the same file identity and
+  exact bytes.
+- If only the timestamps differ at the first open of a tag file, Frame Curator
+  can reopen it once before it reads any bytes. The file must stay stable
+  through that second open, read and close.
+
+### Before retrying a failed import
+
+- If a failure leaves pairs in both the Inbox and Library, or leaves a private
+  claim or recovery copy, pause imports and publishers. Preserve both pairs
+  and any private copies, including those in `.frame-curator-recovery-*`
+  directories in the Inbox. Use the logs and library rows to reconcile them
+  manually before you retry. Frame Curator does not infer ownership or
+  reconcile this state automatically. If you use a shared gate, follow the
+  [coordination recovery rules](README.md#shared-inbox-coordination).
+
 ## 4.0.0 (2026-12-21)
 
 ### Added
