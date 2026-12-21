@@ -546,7 +546,7 @@ test("the builder opens through the history", async () => {
   act(c, "builder");
   assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "builder", scrollTop: 0 } });
   assert.equal(c._builder, true);
-  assert.match(c.shadowRoot.innerHTML, /<div class="panel window builder">/);
+  assert.match(c.shadowRoot.innerHTML, /<div class="panel window builder"[^>]*>/);
   act(c, "close");
   assert.equal(c._builder, false);
 });
@@ -644,7 +644,7 @@ test("the saved list refresh after Back updates its panel without remounting the
   act(c, "manager-panel", { pane: "saved" });
   const before = c.shadowRoot.innerHTML;
   const list = { innerHTML: "", querySelector: () => null, contains: () => false };
-  const window = { innerHTML: "", className: "panel window builder" };
+  const window = { innerHTML: "", className: "panel window builder", setAttribute() {}, querySelector: () => null };
   const queries = { ".panel.window": window, "#manager-saved": list };
   c.shadowRoot.querySelector = (selector) => queries[selector] || null;
   act(c, "open-tag", { tag: "sea" });
@@ -679,7 +679,7 @@ test("one window: the same element is repainted in place between views, at one s
   act(c, "all");
   const full = c.shadowRoot.innerHTML;
   assert.equal((full.match(/class="overlay/g) || []).length, 1, "a single overlay");
-  assert.match(full, /<div class="overlay" data-panel="window">\s*<div class="panel window viewer">/);
+  assert.match(full, /<div class="overlay" data-panel="window">\s*<div class="panel window viewer"[^>]*>/);
   // One header holds Back, Forward and ×.
   assert.match(full, /<div class="panel-head[^"]*">\s*<button[^>]*data-act="nav-back"[^>]*>[\s\S]*?<button[^>]*data-act="nav-fwd"[^>]*>[\s\S]*?data-act="close"/);
   const css = (full.match(/\.panel\.window \{[^}]*\}/) || [""])[0];
@@ -687,7 +687,7 @@ test("one window: the same element is repainted in place between views, at one s
   assert.match(css, /[^-]height: 90vh/, "a fixed height, not a max-height");
 
   // The live window element: later views write into it.
-  const node = { className: "panel window viewer", innerHTML: "grid" };
+  const node = { className: "panel window viewer", innerHTML: "grid", setAttribute() {}, querySelector: () => null };
   c.shadowRoot.querySelector = (s) => (s === ".panel.window" ? node : null);
   const before = c.shadowRoot.innerHTML;
   tileClick(c, "b.jpg");

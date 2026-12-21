@@ -291,6 +291,7 @@ test("Update refused because the frame left the rotation says so and refreshes t
 function patchableDom(c) {
   const ids = c._visibleIds();
   const tile = () => ({
+    dataset: {},
     querySelector: (s) => (s === ".thead" || s === ".tfoot" ? { innerHTML: "" } : null),
     classList: { toggle() {} },
   });

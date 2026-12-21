@@ -347,7 +347,10 @@ test("a native tag chip uses the mounted index until manual Refresh", async () =
   button(c, "refresh");
   await flush();
   assert.deepEqual(gridIds(c), ["a.jpg"]);
-  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+  assert.deepEqual(hass.calls.ws.slice(before), [
+    { type: "config/entity_registry/get_entries", entity_ids: Object.keys(hass.entities) },
+    { type: "frame_curator/index", entry_id: "entryA" },
+  ]);
 });
 
 for (const failure of ["unavailable", "for the wrong entry", "rejected without a message"]) {

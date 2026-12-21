@@ -27,14 +27,14 @@ function items() {
   ];
 }
 
-async function card({ cropEdit = true, fit = "smart" } = {}) {
+async function card({ cropEdit = true, fit = "smart", mount = {} } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({
     display: a.display,
     full: a.full,
     indexes: { entryA: makeIndex("entryA", { items: items(), frame: { crop_edit: cropEdit, fit } }) },
   });
-  const { card: c } = await mountCard(hass);
+  const { card: c } = await mountCard(hass, {}, mount);
   return { c, hass };
 }
 
@@ -160,6 +160,166 @@ test("Show whole and Reset to AI", async () => {
   ]);
   html = open(c, "candy.jpg");
   assert.ok(html);
+});
+
+test("C11: the saved crop stays visible until the index reports it", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  const window = [0, 0.1, 1, 0.1 + H];
+  c._cropEdit = { id: "candy.jpg", window };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), window);
+  await c._load();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), window, "an old index may still be in flight");
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    const reply = await callWS(msg);
+    if (msg.type === "frame_curator/index") {
+      reply.items[0].crop.window = window.map((value) => Number(value.toFixed(4)));
+      reply.items[0].focus_source = "manual";
+    }
+    return reply;
+  };
+  await c._load();
+  assert.equal(c._cropEdit, null);
+});
+
+for (const action of ["whole", "reset"]) {
+  test(`M6: ${action} drops a draft window while it waits for confirmation`, async () => {
+    const { c } = await card();
+    open(c, "manual.jpg");
+    const previous = c._lightbox.crop.window;
+    c._cropEdit = { id: "manual.jpg", window: [0, 0.1, 1, 0.1 + H] };
+    click(c, `crop-${action}`, { id: "manual.jpg" });
+    await flush();
+    assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  });
+}
+
+test("M6: a failed confirming refresh restores the last index crop and reports the failure", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  const previous = c._lightbox.crop.window;
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  hass.callWS = async () => { throw new Error("index unavailable"); };
+  await c._load();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  assert.match(c._status, /confirm.*crop/i);
+});
+
+test("M6: a crop that the index never confirms expires after about ten seconds", async () => {
+  const timers = new Map();
+  const { c } = await card({ mount: { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } } });
+  open(c, "candy.jpg");
+  const previous = c._lightbox.crop.window;
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  for (const { fn, ms } of [...timers.values()]) if (ms >= 9000 && ms <= 11000) fn();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  assert.match(c._status, /confirm.*crop/i);
+});
+
+test("detaching after a crop save cancels its confirmation timer and index check", async () => {
+  const timers = new Map();
+  const { c } = await card({ mount: { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } } });
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  assert.match(c._status, /Crop saved/);
+  assert.ok([...timers.values()].some(({ ms }) => ms === 10000));
+  c.disconnectedCallback();
+  const remaining = [...timers.values()].filter(({ ms }) => ms === 10000 || ms === 1500);
+  for (const { fn } of remaining) fn();
+  assert.doesNotMatch(c._status, /confirm.*crop/i);
+  assert.deepEqual(remaining, [], "no crop confirmation timer or check remains");
+});
+
+for (const failure of [false, true]) {
+  test(`a late crop ${failure ? "error" : "success"} from before detach does not change a reattached card`, async () => {
+    const { c, hass } = await card();
+    let settle;
+    hass.callService = () => new Promise((resolve, reject) => {
+      settle = failure ? () => reject(new Error("late error")) : resolve;
+    });
+    open(c, "candy.jpg");
+    c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+    click(c, "crop-save", { id: "candy.jpg" });
+    await flush();
+    assert.ok(settle, "the crop service call is in flight");
+    c.disconnectedCallback();
+    c.connectedCallback();
+    settle();
+    await flush();
+    assert.equal(c._status, "");
+    assert.equal(c._refreshKind, null);
+  });
+}
+
+test("a failed crop check from before detach cannot expire a new crop save", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  let failCheck;
+  hass.callWS = () => new Promise((_, reject) => { failCheck = () => reject(new Error("old index read")); });
+  const checking = c._load();
+  await flush();
+  assert.ok(failCheck, "the first confirming read is in flight");
+  c.disconnectedCallback();
+  c.connectedCallback();
+  const newer = [0, 0.15, 1, 0.15 + H];
+  c._cropEdit = { id: "candy.jpg", window: newer };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  failCheck();
+  await checking;
+  assert.doesNotMatch(c._status, /confirm.*crop/i);
+  assert.deepEqual(c._cropWindowFor(c._lightbox), newer);
+});
+
+test("M6: an index crop within the server normalization tolerance confirms the edit", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.09985, 1, 0.09985 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    const reply = await callWS(msg);
+    if (msg.type === "frame_curator/index") {
+      reply.items[0].focus_source = "manual";
+      reply.items[0].crop.window = [0, 0.1, 1, 0.8813];
+    }
+    return reply;
+  };
+  await c._load();
+  assert.equal(c._cropEdit, null);
+});
+
+test("C14: crop ARIA values follow the crop window's free axis", async () => {
+  const { c } = await card();
+  const html = open(c, "candy.jpg");
+  assert.match(html, /role="slider"[^>]*aria-orientation="vertical"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"[^>]*aria-valuenow="0"/);
+  const aria = {};
+  const win = { style: {}, setAttribute: (name, value) => { aria[name] = String(value); } };
+  c.shadowRoot.dispatch("keydown", {
+    target: { closest: (s) => s === ".cropwin" ? win : null },
+    key: "ArrowDown",
+    preventDefault() {},
+  });
+  assert.equal(aria["aria-valuenow"], "9");
 });
 
 test("read-only on a client library and outside Smart fit", async () => {

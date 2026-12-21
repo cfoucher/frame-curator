@@ -11,6 +11,18 @@ smoke checks and historical release notes.
 
 - Complete the German text for photo tag edits and the Inbox coordination
   folder. Add missing field text to the Set Art Mode and Set Crop actions.
+- Use the keyboard to open artwork and reorder Current Rotation from a photo's
+  **Play next** and **Move to end** actions. The card keeps focus in its window
+  and returns focus to the dashboard control that opened it.
+- The window displays action feedback. A service confirmation appears after
+  the call succeeds. Touch controls are larger, and crop controls report their
+  position to screen readers.
+- The card keeps the open photo in place during refresh and keeps a saved crop
+  visible until the library index confirms it.
+- Refresh rechecks Home Assistant entities, so renamed controls can recover.
+  The card validates page sizes and keeps bounded history and cache data.
+  The browser caches metadata for libraries of 5,000 typical photos without
+  signed image URLs. Images and photo editing load with the current index.
 
 ## 4.1.0 (2026-12-21)
 
