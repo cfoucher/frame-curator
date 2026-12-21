@@ -120,7 +120,7 @@ class AIProviderSpec:
     credential_option: str
     model_option: str
     default_model: str
-    analyzer_type: type["ImageAnalyzer"]
+    analyzer_type: type[ImageAnalyzer]
 
 
 def detect_image_mime(image_bytes: bytes) -> str:

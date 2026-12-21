@@ -17,6 +17,33 @@ from custom_components.frame_curator.sync import LibrarySync
 
 pytest_plugins = ["tests.ha_fixtures"]
 
+_ALLOWED_SKIPS = {
+    (
+        "tests/test_restart_fence.py::test_restart_child",
+        "Skipped: invoked by a restart fixture in a fresh Python process",
+    ),
+}
+
+
+def pytest_addoption(parser):
+    parser.addoption("--strict-skips", action="store_true", help="Fail on skips outside the CI allow-list.")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Fail CI for unexpected skips, including reports from xdist workers."""
+    if not session.config.getoption("--strict-skips"):
+        return
+    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+    if terminal is None:
+        raise pytest.UsageError("--strict-skips requires the pytest terminal reporter")
+    for report in terminal.stats.get("skipped", ()):
+        details = report.longrepr
+        reason = details[2] if isinstance(details, tuple) else str(details)
+        if (report.nodeid, reason) not in _ALLOWED_SKIPS:
+            terminal.write_line(f"Unexpected skip: {report.nodeid} ({reason})", red=True)
+            if exitstatus == pytest.ExitCode.OK:
+                session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
 
 def pytest_configure(config):
     config.addinivalue_line(

@@ -215,7 +215,11 @@
         "title": "Ordner",
         "data": {
           "library_dir": "Bibliotheksordner",
-          "inbox_dir": "Eingangsordner"
+          "inbox_dir": "Eingangsordner",
+          "inbox_coordination_dir": "Koordinationsordner für den Eingang"
+        },
+        "data_description": {
+          "inbox_coordination_dir": "Optionaler absoluter Pfad zu einem vorhandenen gemeinsamen Koordinationsordner für den Eingang. Lass das Feld leer, wenn nicht alle Beteiligten dieselbe Koordinationssperre verwenden."
         }
       },
       "client_keys_add": {
@@ -419,23 +423,23 @@
   "services": {
     "update_tags": {
       "name": "Foto-Tags bearbeiten",
-      "description": "Bearbeite ein Foto auf der primären Bibliothek. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst.",
+      "description": "Bearbeite die Tags eines Fotos in der primären Bibliothek. Gib genau einen Bibliotheksdateinamen oder eine Inhalts-ID an. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst. Lass beide Listen weg, um die Tags nur zu lesen.",
       "fields": {
         "name": {
           "name": "Bibliotheksdateiname",
-          "description": "Verwende den exakten Dateinamen mit Erweiterung. Gib entweder diesen Namen oder die Inhalts-ID an."
+          "description": "Exakter Dateiname mit Erweiterung, maximal 255 Zeichen. Beachte die Groß- und Kleinschreibung und gib keinen Pfad an. Gib entweder dieses Feld oder die Inhalts-ID an."
         },
         "content_id": {
           "name": "Inhalts-ID",
-          "description": "Verwende die lokale Inhalts-ID oder gib stattdessen den Bibliotheksdateinamen an."
+          "description": "Bibliotheks-ID: local- gefolgt von 64 kleingeschriebenen Hexadezimalzeichen. Gib entweder dieses Feld oder den Bibliotheksdateinamen an."
         },
         "add": {
           "name": "Hinzufügen",
-          "description": "Tags zum Hinzufügen oder Wiederherstellen."
+          "description": "Bis zu 50 Tags, die du als vorgegebene Tags hinzufügen oder nach dem Entfernen wiederherstellen kannst."
         },
         "remove": {
           "name": "Entfernen",
-          "description": "Tags zum Entfernen und Ausblenden von KI-Vorschlägen. Erneutes Hinzufügen oder eine Tag-Datei für ein identisches Bild stellt sie wieder her."
+          "description": "Bis zu 50 Tags, die du entfernen und auch bei einer KI-Klassifizierung ausblenden kannst. Erneutes Hinzufügen stellt einen entfernten Tag wieder her, auch aus der Tag-Datei eines byte-identischen Bildes im Eingangsordner. Steht ein Tag in beiden Listen, wird er entfernt."
         }
       }
     }

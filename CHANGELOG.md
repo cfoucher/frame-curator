@@ -5,6 +5,13 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## 4.2.0 (unreleased)
+
+### Fixed
+
+- Complete the German text for photo tag edits and the Inbox coordination
+  folder. Add missing field text to the Set Art Mode and Set Crop actions.
+
 ## 4.1.0 (2026-12-21)
 
 ### Added
@@ -136,6 +143,10 @@ Frames remember which saved rotation they are on.
 - Save and Update from a frame need control of that frame's media player for
   non-admin users (otherwise `unauthorized`); a follower the user can't control
   stays as it is and is reported as "Not permitted".
+- **Builder tags open their pictures.** Clicking a tag's name in the builder
+  (or **favorites**) opens the grid of those pictures, as tag pills in the
+  picture view do. **Back** returns to the builder with the tag list where
+  you left it; **+** and **−** work as before.
 
 ### Fixed
 
@@ -145,6 +156,16 @@ Frames remember which saved rotation they are on.
   frame_curator_art_mode data" line instead of an "Unexpected error" traceback,
   and logs recovery when the TV answers again. Entity availability does not
   change.
+- **Frame settings line up with their labels.** Each setting's control now
+  sits right after its own label; before, it sat at the far end of its cell,
+  next to the following label.
+- **Saved rotations is usable again.** In the builder window the section was
+  squeezed to a thin strip by the tag list below it, hiding **Save current
+  as…** and the saved list. It now keeps its height (up to 30% of the screen,
+  then it scrolls).
+- **The builder opens at the top.** Opening the builder again after closing
+  the window with **×** started at an old scroll position of the tag list;
+  it now starts at the top.
 
 ### Upgrade note
 
@@ -165,30 +186,6 @@ Frames remember which saved rotation they are on.
   empty, and the first saved-rotation change there copies the file to
   `frame_curator.saved_rotations.corrupt-<time>` and then replaces it with
   only the new list. The backup keeps the old list.
-
-## 3.4.1 (unreleased)
-
-Fixes in the rotation builder.
-
-### Fixed
-
-- **Frame settings line up with their labels.** Each setting's control now
-  sits right after its own label; before, it sat at the far end of its cell,
-  next to the following label.
-- **Saved rotations is usable again.** In the builder window the section was
-  squeezed to a thin strip by the tag list below it, hiding **Save current
-  as…** and the saved list. It now keeps its height (up to 30% of the screen,
-  then it scrolls).
-- **The builder opens at the top.** Opening the builder again after closing
-  the window with **×** started at an old scroll position of the tag list;
-  it now starts at the top.
-
-### Changed
-
-- **Builder tags open their pictures.** Clicking a tag's name in the builder
-  (or **favorites**) opens the grid of those pictures, as tag pills in the
-  picture view do. **Back** returns to the builder with the tag list where
-  you left it; **+** and **−** work as before.
 
 ## 3.4.0 (2026-12-08)
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
@@ -1189,7 +1190,8 @@ async def test_platform_setup_failure_clears_partial_runtime(hass):
     client.async_disconnect.assert_awaited_once_with()
 
 
-async def test_config_entry_owns_and_cleans_up_its_runtime(hass):
+@pytest.mark.parametrize("remove", [False, True], ids=["unload", "remove"])
+async def test_config_entry_owns_and_cleans_up_its_runtime(hass, library_loaded, remove):
     """A loaded entry retains and disconnects its own Frame client."""
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     entry = MockConfigEntry(
@@ -1224,8 +1226,15 @@ async def test_config_entry_owns_and_cleans_up_its_runtime(hass):
         assert await async_setup_entry(hass, entry)
         assert entry.runtime_data.client is client
         assert entry.entry_id not in hass.data.get(DOMAIN, {})
-        assert await async_unload_entry(hass, entry)
+        if remove:
+            entry.mock_state(hass, ConfigEntryState.LOADED)
+            assert await hass.config_entries.async_remove(entry.entry_id) == {"require_restart": False}
+            assert hass.config_entries.async_get_entry(entry.entry_id) is None
+        else:
+            assert await async_unload_entry(hass, entry)
 
+    assert getattr(entry, "runtime_data", None) is None
+    library_loaded.unregister_frame.assert_called_once_with(entry.entry_id)
     client.async_disconnect.assert_awaited_once_with()
 
 

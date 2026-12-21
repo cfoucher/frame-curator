@@ -240,7 +240,7 @@ class _ImportDigest:
     digest: bytes
 
     @classmethod
-    def from_bytes(cls, data: bytes) -> "_ImportDigest":
+    def from_bytes(cls, data: bytes) -> _ImportDigest:
         return cls(len(data), hashlib.sha256(data).digest())
 
 

@@ -328,7 +328,7 @@ async def test_preview_keeps_legacy_local_art_join(hass, tmp_path, monkeypatch):
     assert art.thumbnail_calls == []
 
 
-def test_preview_deadline_bounds_a_trickling_websocket_frame():
+def test_preview_deadline_bounds_a_trickling_websocket_frame(monkeypatch):
     """The deadline holds inside one websocket recv, not only between SDK reads.
 
     websocket-client reads one frame in chunks (``frame_buffer.recv``) and
@@ -336,11 +336,10 @@ def test_preview_deadline_bounds_a_trickling_websocket_frame():
     only by the socket's silence timeout. A TV that trickles bytes kept one
     preview read alive for 45 minutes in the field.
     """
-    import time as _time
+    from custom_components.frame_curator import preview_deadline
 
-    from custom_components.frame_curator.preview_deadline import (
-        bound_preview_reads,
-    )
+    now = 0.0
+    monkeypatch.setattr(preview_deadline, "monotonic", lambda: now)
 
     class FrameBuffer:
         def __init__(self, recv_fn):
@@ -349,13 +348,16 @@ def test_preview_deadline_bounds_a_trickling_websocket_frame():
     class TricklingConnection:
         def __init__(self):
             self.timeouts = []
+            self.chunks = 0
             self.frame_buffer = FrameBuffer(self._recv)
 
         def settimeout(self, seconds):
             self.timeouts.append(seconds)
 
         def _recv(self, size):
-            _time.sleep(0.01)  # never silent long enough to hit a socket timeout
+            nonlocal now
+            now += 0.25  # never silent long enough to hit the initial socket timeout
+            self.chunks += 1
             return b"x"
 
         def recv(self):
@@ -370,8 +372,8 @@ def test_preview_deadline_bounds_a_trickling_websocket_frame():
             return "event", {"data": self.connection.recv()}
 
     art = Art()
-    bound_preview_reads(art, 0.2)
-    started = _time.monotonic()
+    preview_deadline.bound_preview_reads(art, 1.0)
     with pytest.raises(TimeoutError, match="deadline"):
         art._recv_frame()
-    assert _time.monotonic() - started < 2
+    assert art.connection.chunks == 4
+    assert art.connection.timeouts == [1.0, 1.0, 0.75, 0.5, 0.25]

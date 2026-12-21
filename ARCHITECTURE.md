@@ -222,6 +222,32 @@ ARCHITECTURE.md         # (this file)
 - **`thumbs.py`** — 420 px thumbnails beside the library and `sha256` in
   `local_art`, for new imports and as a one-time resumable backfill.
 
+### Primary writer, Inbox coordination, and supporting modules
+
+| Module | Responsibility |
+|---|---|
+| `primary_writer.py` | Admits enrolled Primary writes after it verifies storage and generation continuity. Owns the write lease and fences unfinished work. |
+| `primary_imports.py` | Prepares enrolled Inbox imports and Library scans outside the writer lease, then revalidates files and rows before it commits. |
+| `primary_recovery.py` | Exports the enrolled Library and runs restore checks in isolated outputs outside protected storage. |
+| `primary_metadata.py` | Captures a row and its file identity so metadata writers can commit only while that same row and file are current. |
+| `primary_tags.py` | Finds the authoritative photo by name or local content ID, reads its tags, and applies specified-tag and suppression changes. |
+| `primary_crop.py` | Prepares manual crop or reset metadata outside the writer lease and commits it against the verified photo version. |
+| `primary_share.py` | Gives share routes nonblocking read leases on a published enrolled Primary generation. |
+| `share_digest_cache.py` | Keeps bounded, runtime-local proofs that tie share digests to verified file versions. |
+| `thumbnail_storage.py` | Validates an isolated directory for enrolled thumbnails and reads or atomically publishes bounded thumbnail files relative to its descriptor. |
+| `enrolled_frames.py` | Admits and validates local frame databases separately from authoritative Primary storage. |
+| `inbox_coordination.py` | Implements the shared Inbox gate: validates storage, takes file locks, and records whether work can proceed or needs reconciliation. |
+| `inbox_handoff.py` | Publishes files into an enrolled Inbox for a local caller and records owner-bound receipts for later lookup. |
+| `reserved_inbox.py` | Imports only the exact Inbox files reserved by an enrolled local caller and returns a result for each file. |
+| `library_guard.py` | Serializes Library work and holds the curator lock until submitted executor jobs settle. |
+| `async_settlement.py` | Waits for executor and thread jobs to finish even if the caller receives repeated cancellations. |
+| `mountinfo.py` | Resolves Linux mount IDs and backing paths to find storage overlaps, including bind-mount aliases. |
+| `tag_files.py` | Reads and validates bounded `.tags.json` sidecars and checks their file versions before use. |
+| `verified_artwork.py` | Provides trusted in-process callers with bounded artwork identity reads and conditional specified-tag additions. |
+| `prepared_artwork.py` | Builds a reusable artwork identity view in bounded slices and validates the caller's lease on lookup. |
+| `discovery.py` | Finds Samsung TVs via cached and active SSDP, confirms them with the device-info probe, and offers unconfigured devices. |
+| `saved_links.py` | Checks frame-control permission and coordinates linking a frame and updating unchanged followers of a saved rotation. |
+
 ### Frame modules
 
 - **`frame_store.py`** — per-frame tables in `art_library_<entry>.db`.

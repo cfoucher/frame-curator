@@ -6,6 +6,7 @@ set_artmode:
       domain: media_player
   fields:
     enabled:
+      name: Enabled
       description: Whether Art Mode should be enabled.
       example: true
       required: true
@@ -392,6 +393,7 @@ set_crop:
         text:
     action:
       name: "Action"
+      description: "Set a manual window (crop), show the whole image (whole), or return to automatic focus (reset)."
       default: crop
       selector:
         select:

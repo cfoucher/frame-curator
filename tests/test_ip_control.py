@@ -272,39 +272,35 @@ async def test_aggregate_timeout_quarantines_worker_after_prompt_error():
     worker_finished = threading.Event()
 
     def slow_request():
-        release_worker.wait(timeout=1)
+        release_worker.wait(timeout=10)
         worker_finished.set()
         return {}
 
-    started = time.monotonic()
-    with pytest.raises(IPControlTransportError, match="timed out"):
-        await client._async_run_blocking_contained(
-            slow_request,
-            aggregate_timeout=0.001,
-            lock=host_lock,
-        )
+    try:
+        with pytest.raises(IPControlTransportError, match="timed out"):
+            await client._async_run_blocking_contained(
+                slow_request,
+                aggregate_timeout=0.001,
+                lock=host_lock,
+            )
+        assert not worker_finished.is_set()
+        assert host_lock.locked()
+        with pytest.raises(IPControlTransportError, match="timed out"):
+            await client._async_run_blocking_contained(
+                lambda: {},
+                aggregate_timeout=0.001,
+                lock=host_lock,
+            )
+        assert host_lock.locked()
+    finally:
+        release_worker.set()
 
-    assert time.monotonic() - started < 0.1
-    assert host_lock.locked()
-    with pytest.raises(IPControlTransportError, match="timed out"):
-        await client._async_run_blocking_contained(
-            lambda: {},
-            aggregate_timeout=0.001,
-            lock=host_lock,
-        )
-    assert host_lock.locked()
-
-    release_worker.set()
-    for _ in range(20):
-        if not host_lock.locked():
-            break
-        await asyncio.sleep(0.01)
-
+    await asyncio.wait_for(host_lock.acquire(), timeout=5)
+    host_lock.release()
     assert worker_finished.is_set()
-    assert not host_lock.locked()
     assert await client._async_run_blocking_contained(
         lambda: {},
-        aggregate_timeout=0.1,
+        aggregate_timeout=5,
         lock=host_lock,
     ) == {}
 
