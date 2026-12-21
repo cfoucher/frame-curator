@@ -48,7 +48,7 @@ On the primary, **Process Inbox** and **Sync Library** can send images to a clou
 | OpenAI | `gpt-4.1-mini` | [OpenAI API keys](https://platform.openai.com/api-keys) |
 | Anthropic | `claude-haiku-5-5` | [Anthropic Console](https://console.anthropic.com/settings/keys) |
 
-Only Gemini also returns the subject box used by the Smart image fit; OpenAI and Anthropic return tags and a description. The full image leaves Home Assistant when you use cloud tagging. Your provider may charge for requests. Custom model IDs must support image input.
+Only Gemini also returns the subject box used by the Smart image fit. OpenAI and Anthropic return tags and a description. Cloud tagging sends a JPEG copy up to 2,048 pixels on the long edge. Your provider may charge for requests. Custom model IDs must support image input.
 
 ## Documentation and support
 
