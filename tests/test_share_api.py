@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
@@ -18,6 +19,7 @@ from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     ShareContext,
     ShareImageView,
+    ShareLibraryView,
     ShareThumbView,
     get_share_context,
     register_share_views,
@@ -122,6 +124,30 @@ async def test_library_requires_key(primary_setup, hass_client_no_auth):
     assert (await get(client, "library", OTHER_KEY)).status == 401
     assert (await get(client, "image/a.jpg")).status == 401
     assert (await get(client, "thumb/a.jpg")).status == 401
+
+
+async def test_refused_share_keys_log_remote_address_once_per_interval(primary_setup, hass, caplog):
+    library = ShareLibraryView(hass)
+    image = ShareImageView(hass)
+    bad_key = "refused-share-secret"
+
+    def request(kind, remote):
+        return make_mocked_request(
+            "GET", PREFIX + kind, headers={"Authorization": f"Bearer {bad_key}"}
+        ).clone(remote=remote)
+
+    with patch("custom_components.frame_curator.share_api.monotonic", create=True) as clock:
+        clock.return_value = 100
+        assert (await library.get(request("library", "192.0.2.11"))).status == 401
+        assert (await image.get(request("image/a.jpg", "192.0.2.11"), "a.jpg")).status == 401
+        assert (await library.get(request("library", "192.0.2.12"))).status == 401
+        clock.return_value = 401
+        assert (await library.get(request("library", "192.0.2.11"))).status == 401
+
+    messages = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert sum("192.0.2.11" in message for message in messages) == 2
+    assert sum("192.0.2.12" in message for message in messages) == 1
+    assert bad_key not in caplog.text
 
 
 async def test_library_full_then_304(primary_setup, hass_client_no_auth):
