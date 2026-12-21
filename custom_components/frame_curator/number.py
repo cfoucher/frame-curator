@@ -5,6 +5,7 @@ from homeassistant.components.number import NumberEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -187,7 +188,8 @@ class SamsungFrameBrightness(_SamsungFrameArtSetting):
         self._value = await self._client.async_get_brightness()
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_set_brightness(int(value))
+        if not await self._client.async_set_brightness(int(value)):
+            raise HomeAssistantError("The TV did not confirm the brightness change")
         self._value = int(value)
         self.async_write_ha_state()
 
@@ -207,7 +209,8 @@ class SamsungFrameColorTemperature(_SamsungFrameArtSetting):
         self._value = await self._client.async_get_color_temperature()
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_set_color_temperature(int(value))
+        if not await self._client.async_set_color_temperature(int(value)):
+            raise HomeAssistantError("The TV did not confirm the color temperature change")
         self._value = int(value)
         self.async_write_ha_state()
 
@@ -232,6 +235,7 @@ class SamsungFrameMotionSensitivity(_SamsungFrameArtSetting):
             self._value = None
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_set_motion_sensitivity(int(value))
+        if not await self._client.async_set_motion_sensitivity(int(value)):
+            raise HomeAssistantError("The TV did not confirm the motion sensitivity change")
         self._value = int(value)
         self.async_write_ha_state()

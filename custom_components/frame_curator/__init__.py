@@ -54,7 +54,7 @@ from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
 )
-from .log_safety import install_credential_log_filters
+from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .targets import async_resolve_action_targets
@@ -474,12 +474,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         requested_matte = call.data.get("matte")
         if not path:
             return
-        _LOGGER.debug(
-            "Action upload_art called: path=%s matte=%s tags=%s",
-            path,
-            requested_matte,
-            tags,
-        )
+        _LOGGER.debug("Action upload_art called: source=%r", artwork_source_for_log(path))
         targets = await async_resolve_action_targets(hass, call)
 
         if is_local_media_identifier(path):
@@ -500,10 +495,12 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             source_file = path
 
         content_ids: list[str] = []
+        failures: list[str] = []
         for target in targets:
             client = target.runtime.client
+            host = getattr(client, "host", "?")
             matte = requested_matte or resolve_matte(target.entry.options)
-            _LOGGER.debug("upload_art: invoking client on host=%s", getattr(client, "host", "?"))
+            _LOGGER.debug("upload_art: invoking client on host=%s", host)
             try:
                 content_id = await client.async_upload_image(
                     image_bytes,
@@ -513,9 +510,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 )
                 if content_id:
                     content_ids.append(str(content_id))
+                else:
+                    failures.append(f"{host}: the TV returned no content ID")
                 # A one-off upload: the frame's next fill trims it.
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("upload_art failed on host=%s: %r", getattr(client, "host", "?"), err)
+                _LOGGER.warning("upload_art failed on host=%s: %r", host, err)
+                failures.append(f"{host}: {err or type(err).__name__}")
+        if failures:
+            raise HomeAssistantError("Upload failed on " + "; ".join(failures))
         if call.return_response:
             return {
                 "content_id": content_ids[0] if len(content_ids) == 1 else None,

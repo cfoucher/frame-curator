@@ -6,6 +6,7 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
@@ -237,12 +238,14 @@ class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
         val = await self._client.async_get_artmode_setting("brightness_sensor_setting")
         self._is_on = str(val).lower() in ("on", "1", "true") if val is not None else None
 
-    async def async_turn_on(self, **kwargs) -> None:
-        await self._client.async_set_brightness_sensor(True)
-        self._is_on = True
+    async def _async_set(self, enabled: bool) -> None:
+        if not await self._client.async_set_brightness_sensor(enabled):
+            raise HomeAssistantError("The TV did not confirm the auto-brightness change")
+        self._is_on = enabled
         self.async_write_ha_state()
 
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._async_set(True)
+
     async def async_turn_off(self, **kwargs) -> None:
-        await self._client.async_set_brightness_sensor(False)
-        self._is_on = False
-        self.async_write_ha_state()
+        await self._async_set(False)

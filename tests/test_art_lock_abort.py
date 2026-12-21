@@ -15,9 +15,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.frame_curator import api as api_module
-from custom_components.frame_curator import async_unload_entry, button
+from custom_components.frame_curator import async_unload_entry, button, number, switch
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
@@ -247,6 +248,52 @@ async def test_force_release_skips_the_old_holders_release(hass):
     assert lock.locked()
     lock.release()
     assert not lock.locked()
+
+
+async def test_select_refuses_tv_io_after_unload(hass, monkeypatch):
+    client = SamsungFrameClient(hass, "frame.local")
+    art = MagicMock()
+    art.available.return_value = [{"content_id": "MY_1"}]
+    open_art = MagicMock(return_value=art)
+    monkeypatch.setattr(client, "_make_tv", MagicMock())
+    monkeypatch.setattr(client, "_make_art", open_art)
+    await client.async_reset_connection(close=True)
+
+    with pytest.raises(api_module.TvOperationAborted):
+        await client.async_select_content("MY_1")
+    open_art.assert_not_called()
+
+
+@pytest.mark.parametrize(("entity_type", "method", "value", "sdk_method", "state"), [
+    (number.SamsungFrameBrightness, "async_set_native_value", (6,), "set_brightness", "native_value"),
+    (number.SamsungFrameColorTemperature, "async_set_native_value", (0,), "set_color_temperature", "native_value"),
+    (number.SamsungFrameMotionSensitivity, "async_set_native_value", (3,), "set_motion_sensitivity", "native_value"),
+    (switch.SamsungFrameBrightnessSensorSwitch, "async_turn_on", (), "set_brightness_sensor_setting", "is_on"),
+    (switch.SamsungFrameBrightnessSensorSwitch, "async_turn_off", (), "set_brightness_sensor_setting", "is_on"),
+])
+async def test_art_setting_refuses_failed_write_and_keeps_state(
+    hass, monkeypatch, entity_type, method, value, sdk_method, state
+):
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"})
+    client = SamsungFrameClient(hass, "frame.local")
+    art = SimpleNamespace(**{sdk_method: MagicMock(side_effect=TimeoutError("TV timed out"))})
+    monkeypatch.setattr(client, "_make_tv", MagicMock())
+    monkeypatch.setattr(client, "_make_art", MagicMock(return_value=art))
+    monkeypatch.setattr(client, "_close_art_connection", MagicMock())
+    entity = entity_type(entry, client)
+    write_state = MagicMock()
+    monkeypatch.setattr(entity, "async_write_ha_state", write_state)
+
+    with pytest.raises(HomeAssistantError, match="TV"):
+        await getattr(entity, method)(*value)
+    assert getattr(entity, state) is None
+    write_state.assert_not_called()
+
+    getattr(art, sdk_method).side_effect = None
+    getattr(art, sdk_method).return_value = {"event": "ok"}
+    await getattr(entity, method)(*value)
+    assert getattr(entity, state) == (value[0] if value else method == "async_turn_on")
+    write_state.assert_called_once()
 
 
 async def test_unload_with_a_stuck_worker_finishes_in_bounded_time(hass):

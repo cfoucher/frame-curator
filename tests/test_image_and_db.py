@@ -12,11 +12,30 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
+from custom_components.frame_curator import frame_store, library_db
 from custom_components.frame_curator.api import (
     DeviceUnavailableError,
     SamsungFrameClient,
 )
 from custom_components.frame_curator.file_access import media_identifier
+
+
+async def test_database_schema_is_checked_once_per_path_per_client_load(hass, tmp_path):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(tmp_path / "library.db"))
+
+    with (
+        patch.object(frame_store, "ensure_frame_schema", wraps=frame_store.ensure_frame_schema) as frame,
+        patch.object(library_db, "ensure_library_schema", wraps=library_db.ensure_library_schema) as library,
+    ):
+        await client.async_initialize_database(frame_only=True)
+        await asyncio.gather(client.async_get_library_data(), client.async_get_local_art_paths())
+        assert (frame.call_count, library.call_count) == (1, 1)
+
+        client.set_local_db_path(str(tmp_path / "another-library.db"))
+        await client.async_get_library_data()
+        assert (frame.call_count, library.call_count) == (1, 2)
 
 
 def _jpeg(width: int, height: int) -> bytes:
