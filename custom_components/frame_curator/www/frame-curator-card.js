@@ -937,7 +937,7 @@ class FrameCuratorCard extends HTMLElement {
     const saved = this._frameSaved();
     if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
         || previousSaved?.name !== saved?.name || previousSaved?.edited !== saved?.edited)) {
-      this._loadSaved();
+      this._loadSaved({ afterPending: true });
     }
   }
 
@@ -1912,9 +1912,16 @@ class FrameCuratorCard extends HTMLElement {
 
   // Fetch the list (each time the builder opens: another frame may have
   // changed it). Reuse only a request for the current frame scope.
-  _loadSaved() {
-    if (!this._hass || this._savedLoad) return this._savedLoad;
+  _loadSaved({ afterPending = false } = {}) {
+    if (!this._hass) return this._savedLoad;
     const scope = this._frameScope;
+    if (this._savedLoad) {
+      if (!afterPending) return this._savedLoad;
+      // A request that left before a rule change may carry the old list.
+      return this._savedLoad.then(() => {
+        if (scope === this._frameScope && this._builder) return this._loadSaved();
+      });
+    }
     const seq = this._savedRequest();
     this._savedLoad = (async () => {
       try {
@@ -2258,7 +2265,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedError = error;
       this._render();
       this._flasher(error, 4000);
-      this._loadSaved();
+      this._loadSaved({ afterPending: true });
       return;
     }
     // Only replace the draft if nobody edited it while the service ran.

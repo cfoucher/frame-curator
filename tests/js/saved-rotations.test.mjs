@@ -287,6 +287,31 @@ test("an index rule change refreshes the open editor's saved matches", async () 
   assert.match(section(c), /Applied to this frame/);
 });
 
+test("a saved list that started before a rule change is refreshed after it returns", async () => {
+  const { card: c, hass, store, changeIndex } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  const callWS = hass.callWS;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  hass.callWS = async (message) => {
+    const reply = await callWS(message);
+    if (message.type !== `${DOMAIN}/saved_rotations/list`) return reply;
+    hass.callWS = callWS;
+    started.resolve();
+    await release.promise;
+    return reply;
+  };
+  const pending = c._loadSaved();
+  await started.promise;
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "sea" });
+  changeIndex("sea");
+  await c._load();
+  release.resolve();
+  await pending;
+  await flush();
+  assert.equal(c._saved[0].rule, "sea");
+  assert.match(section(c), /Applied to this frame/);
+});
+
 test("stale Apply to frame refreshes the list after the server refuses it", async () => {
   const { card: c, store, hass } = await openBuilder({
     saved: [{ name: "Mine", rule: "sea" }],
