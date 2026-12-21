@@ -35,7 +35,7 @@ def pytest_sessionfinish(session, exitstatus):
         return
     terminal = session.config.pluginmanager.get_plugin("terminalreporter")
     if terminal is None:
-        return
+        raise pytest.UsageError("--strict-skips requires the pytest terminal reporter")
     for report in terminal.stats.get("skipped", ()):
         details = report.longrepr
         reason = details[2] if isinstance(details, tuple) else str(details)

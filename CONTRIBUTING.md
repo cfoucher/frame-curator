@@ -44,8 +44,10 @@ Feature branches run CI through their pull requests. Direct `main` pushes also
 run CI.
 
 Run the writer suites on Linux with the pytest temporary directory on ext4.
-They skip locally on other filesystems. CI uses `--strict-skips` and allows
-only the restart child test, which the restart fixture runs in a subprocess.
+The storage fixture in `tests/test_primary_writer.py` skips on other
+filesystems. The restart suites skip on non-Linux platforms. CI uses
+`--strict-skips` and allows only the restart child test, which the restart
+fixture runs in a subprocess.
 Use Node 24 for the card tests, as CI does.
 
 The fixtures in `tests/ha_fixtures.py` start real HA instances with temporary
