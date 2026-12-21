@@ -215,30 +215,50 @@ test("I1: unrelated registry entries never trigger a lookup for a partial result
   assert.equal(hass.calls.ws.length, before);
 });
 
-test("I1: relevant registry additions retry once immediately and coalesce within the throttle", async () => {
+async function throttledRegistry() {
   const a = frameRegistry(FRAME_A, "living", "a");
   const hass = hassFor({ display: { [FRAME_A.media_player]: a.display[FRAME_A.media_player] }, full: a.full });
   const timers = new Map();
   const { card } = await mountCard(hass, {}, { globals: {
+    Date: class extends Date { static now() { return 10_000; } },
     setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
     clearTimeout(timer) { timers.delete(timer); },
   } });
   const registry = { ...hass.entities };
   const requests = () => hass.calls.ws.filter(({ type }) => type === "config/entity_registry/get_entries");
-  const before = requests().length;
-  for (const key of ["next", "previous", "shuffle"]) {
+  const add = async (key) => {
     registry[a.ids[key]] = a.display[a.ids[key]];
     card.hass = { ...hass, entities: { ...registry } };
     await flush();
-  }
+  };
+  const pending = () => [...timers.values()].find(({ ms }) => ms > 0 && ms <= 1000);
+  return { card, ids: a.ids, requests, add, pending };
+}
+
+test("I1: relevant registry additions retry once immediately and coalesce within the throttle", async () => {
+  const { card, ids, requests, add, pending } = await throttledRegistry();
+  const before = requests().length;
+  for (const key of ["next", "previous", "shuffle"]) await add(key);
   assert.equal(requests().length, before + 1);
   assert.equal(card._entities.shuffle, undefined);
-  const trailing = [...timers.values()].find(({ ms }) => ms > 0 && ms <= 1000);
+  const trailing = pending();
   assert.ok(trailing);
   trailing.fn();
   await flush();
   assert.equal(requests().length, before + 2);
-  assert.equal(card._entities.shuffle, a.ids.shuffle);
+  assert.equal(card._entities.shuffle, ids.shuffle);
+});
+
+test("N3: detaching cancels the trailing entity registry retry", async () => {
+  const { card, requests, add, pending } = await throttledRegistry();
+  await add("next");
+  await add("previous");
+  assert.ok(pending(), "a trailing retry is scheduled");
+  const before = requests().length;
+  card.disconnectedCallback();
+  pending()?.fn();
+  await flush();
+  assert.equal(requests().length, before, "a detached card must not query the registry");
 });
 
 test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {

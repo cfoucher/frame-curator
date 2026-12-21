@@ -366,6 +366,8 @@ class FrameCuratorCard extends HTMLElement {
   disconnectedCallback() {
     this._detached = true;
     this._lastOpenAction = null;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
     this._syncScrollLock();
     // Removed with the window open: take our history entry off, so the
     // next browser Back is not swallowed (only if it is still on top).
