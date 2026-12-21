@@ -21,6 +21,33 @@ release (`requirements_test.lock`). Update the minimum test input and lock if
 the runtime floor changes. See [Contributing](../../CONTRIBUTING.md) for the
 lock commands.
 
+## Steps
+
+1. Create a release branch from `main`. Bump `version` in
+   `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
+   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
+   with the same summary the GitHub release will carry.
+2. Commit the bump:
+   `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
+   `git commit -m "chore(release): X.Y.Z"`
+3. Push the release branch and open a pull request to `main`. Merge the pull
+   request when it has the required approval and checks.
+4. Fetch `main`, then tag and push the pull request's merge commit:
+   `git fetch origin main`
+   `git tag -a vX.Y.Z <merge-commit-sha> -m "X.Y.Z"`
+   `git push origin vX.Y.Z`
+5. Check that the `Tests` and `Validate` workflows pass on the tagged commit
+   (`gh run list --repo cfoucher/frame-curator --branch main --commit <merge-commit-sha>`).
+   Then publish the GitHub release:
+   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
+   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
+   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
+   become a tab and a form feed (the published 2.1.0 notes lost `title` and
+   `frame_curator` that way).
+6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
+   Home Assistant.
+7. After the restart, run the [4.x smoke checklist](#4x-smoke-checklist).
+
 ## 4.x smoke checklist
 
 Use a test library with your own sample images and a frame available to your
@@ -380,33 +407,6 @@ After installing, verify:
   `false` while asleep;
 - an automation still calling `library_restore` with `target:` runs, and a
   repair asks to rename it.
-
-## Steps
-
-1. Create a release branch from `main`. Bump `version` in
-   `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
-   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
-   with the same summary the GitHub release will carry.
-2. Commit the bump:
-   `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
-   `git commit -m "chore(release): X.Y.Z"`
-3. Push the release branch and open a pull request to `main`. Merge the pull
-   request when it has the required approval and checks.
-4. Fetch `main`, then tag and push the pull request's merge commit:
-   `git fetch origin main`
-   `git tag -a vX.Y.Z <merge-commit-sha> -m "X.Y.Z"`
-   `git push origin vX.Y.Z`
-5. Check that the `Tests` and `Validate` workflows pass on the tagged commit
-   (`gh run list --repo cfoucher/frame-curator --branch main --commit <merge-commit-sha>`).
-   Then publish the GitHub release:
-   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
-   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
-   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
-   become a tab and a form feed (the published 2.1.0 notes lost `title` and
-   `frame_curator` that way).
-6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
-   Home Assistant.
-7. After the restart, run the [4.x smoke checklist](#4x-smoke-checklist).
 
 ## Wake-gate coupling
 

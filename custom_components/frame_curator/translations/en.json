@@ -436,7 +436,7 @@
         },
         "remove": {
           "name": "Remove",
-          "description": "Up to 50 tags to remove. Remove wins if a tag appears in both lists."
+          "description": "Up to 50 tags to remove and keep hidden from AI. An explicit add restores a removed tag, including from the sidecar of a byte-identical Inbox image. Remove wins if a tag appears in both lists."
         }
       }
     }

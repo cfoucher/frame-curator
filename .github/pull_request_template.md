@@ -2,7 +2,7 @@
 <!-- What does this change and why? -->
 
 ## Checklist
-See [Contributing](../CONTRIBUTING.md) for test environments and the coverage gate.
+See [Contributing](https://github.com/cfoucher/frame-curator/blob/main/CONTRIBUTING.md) for test environments and the coverage gate.
 
 - [ ] Ruff: `ruff check custom_components tests`
 - [ ] Card (node --test): `node --test "tests/js/*.test.mjs"`

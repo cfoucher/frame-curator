@@ -1338,7 +1338,7 @@ Feel free to check the [issues page](https://github.com/cfoucher/frame-curator/i
 > [!WARNING]
 > **Tested models**
 > The original project tested Art Mode on the **Q65LS03DAU** (2024, 65").
-> Wake-on-LAN from standby worked over Wi-Fi on the **QN55LS03BAFXZC**
+> Wake-on-LAN from full power-off worked over Wi-Fi on the **QN55LS03BAFXZC**
 > (2022, 55") with **Power On with Mobile** enabled. Available controls vary
 > by model and firmware.
 
