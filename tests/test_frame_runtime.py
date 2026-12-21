@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components import persistent_notification
+from homeassistant.components.persistent_notification.const import UpdateType
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from PIL import Image
 from samsungtvws.exceptions import ConnectionFailure
@@ -1356,6 +1359,43 @@ async def test_services_drive_the_frame(hass, services, tv, library):
         assert not hass.services.has_service(DOMAIN, removed)
     for added in ("playlist_next", "playlist_shuffle", "show_now", "trim_tv"):
         assert hass.services.has_service(DOMAIN, added)
+
+
+async def test_favorite_service_sets_the_requested_state_and_follows_the_rule(hass, services):
+    frame = services
+    assert await frame.set_rule("favorites, sky") is None
+    await frame.toggle_favorite("c.jpg")
+    assert frame.playlist().names == ["a.jpg", "c.jpg"]
+
+    for favorite, names in ((True, ["a.jpg", "c.jpg"]), (False, ["a.jpg"]), (False, ["a.jpg"])):
+        await hass.services.async_call(
+            DOMAIN, "toggle_favorite", {"name": "c.jpg", "favorite": favorite}, blocking=True
+        )
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            assert frame_store.favorites(conn) == ({"c.jpg"} if favorite else set())
+        assert frame.playlist().names == names
+
+    await hass.services.async_call(DOMAIN, "toggle_favorite", {"name": "c.jpg"}, blocking=True)
+    assert frame.playlist().names == ["a.jpg", "c.jpg"]
+
+
+async def test_favorite_service_replaces_the_frames_previous_notification(hass, services):
+    updates = []
+
+    @callback
+    def record(update_type, notifications):
+        updates.append((update_type, notifications))
+
+    unsubscribe = persistent_notification.async_register_callback(hass, record)
+    try:
+        for name in ("a.jpg", "b.jpg"):
+            await hass.services.async_call(DOMAIN, "toggle_favorite", {"name": name}, blocking=True)
+        await hass.async_block_till_done()
+    finally:
+        unsubscribe()
+    assert [update for update, _ in updates] == [UpdateType.ADDED, UpdateType.UPDATED]
+    assert list(updates[0][1]) == list(updates[1][1])
+    assert next(iter(updates[1][1].values()))["message"] == "Added to favorites: b.jpg"
 
 
 # -- the TV client -------------------------------------------------------------

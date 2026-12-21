@@ -126,6 +126,7 @@
       "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für diese Bibliotheksquelle. HTTP ist nur für private, Loopback- oder link-lokale IP-Adressen und Hostnamen mit der Endung .local erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen."
     },
@@ -270,6 +271,7 @@
     "error": {
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für diese Bibliotheksquelle. HTTP ist nur für private, Loopback- oder link-lokale IP-Adressen und Hostnamen mit der Endung .local erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "name_required": "Gib einen Namen ein.",
       "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen."
@@ -421,6 +423,20 @@
     }
   },
   "services": {
+    "toggle_favorite": {
+      "name": "Favorit umschalten",
+      "description": "Setze oder ändere einen Favoriten für die Rotation dieses Frames. Ohne Dateinamen gilt das aktuelle Bild der Wiedergabeliste.",
+      "fields": {
+        "name": {
+          "name": "Bild",
+          "description": "Der Dateiname des Bildes in der Bibliothek."
+        },
+        "favorite": {
+          "name": "Favorit",
+          "description": "Ein fügt das Bild hinzu. Aus entfernt es. Ohne Angabe wechselt der Status."
+        }
+      }
+    },
     "update_tags": {
       "name": "Foto-Tags bearbeiten",
       "description": "Bearbeite die Tags eines Fotos in der primären Bibliothek. Gib genau einen Bibliotheksdateinamen oder eine Inhalts-ID an. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst. Lass beide Listen weg, um die Tags nur zu lesen.",

@@ -969,19 +969,21 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         return frame
 
     async def async_toggle_favorite(call: ServiceCall) -> None:
+        favorite = call.data.get("favorite")
         for target in await async_resolve_action_targets(hass, call):
             frame = _frame(target)
             name = call.data.get("name") or playlist_current(frame.playlist())
             if not name:
                 raise ServiceValidationError("No artwork named and the playlist is empty")
             try:
-                new_state = await frame.toggle_favorite(name)
+                new_state = await frame.toggle_favorite(name, favorite)
             except (sqlite3.Error, StaleGeneration) as err:
                 raise HomeAssistantError(f"Could not save the favourite change: {err}") from err
             persistent_notification.async_create(
                 hass,
                 f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
                 title="Frame Curator",
+                notification_id=f"{DOMAIN}_favorite_{target.entry.entry_id}",
             )
 
     hass.services.async_register(
@@ -989,7 +991,11 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         "toggle_favorite",
         async_toggle_favorite,
         schema=vol.Schema(
-            {vol.Optional("name"): cv.string, vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list)}
+            {
+                vol.Optional("name"): cv.string,
+                vol.Optional("favorite"): bool,
+                vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
+            }
         ),
     )
 

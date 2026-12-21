@@ -1301,7 +1301,7 @@ class FrameCuratorCard extends HTMLElement {
     const wanted = !item.fav;
     this._setFav(item, wanted);
     this._update();
-    this._call("toggle_favorite", { name: item.id }).then(() => {
+    this._call("toggle_favorite", { name: item.id, favorite: wanted }).then(() => {
       if (scope === this._frameScope && item.fav === wanted) {
         this._flasher(wanted ? "Added to favorites" : "Removed from favorites");
       }

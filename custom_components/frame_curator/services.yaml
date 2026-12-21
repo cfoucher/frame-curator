@@ -225,7 +225,7 @@ set_rule:
 toggle_favorite:
   name: Toggle Favorite
   description: >-
-    Toggle an artwork as this frame's favourite. Frame Curator stores favourites
+    Set or toggle an artwork as this frame's favourite. Frame Curator stores favourites
     per configured frame in Home Assistant and uses them for "favorites" in the
     rotation rule. The TV's own favourites are separate. Omit the name to use
     the current playlist artwork.
@@ -239,6 +239,11 @@ toggle_favorite:
       example: "sunrise-over-hills.jpg"
       selector:
         text:
+    favorite:
+      name: Favorite
+      description: Turn on to add the artwork or off to remove it. Leave empty to toggle.
+      selector:
+        boolean:
 
 upload_art:
   name: Upload Art
@@ -246,7 +251,8 @@ upload_art:
     Upload an image and display it on the Frame. The integration preprocesses the
     image to 3840 × 2160 before sending it through the TV's internal Art API. When
     a response is requested, it returns the exact TV content ID and the list of
-    IDs for multiple targets.
+    IDs for multiple targets. If any upload fails, the action reports an error
+    after it tries every target.
   target:
     entity:
       domain: media_player
