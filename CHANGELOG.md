@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
-## 4.0.0 (unreleased)
+## 4.0.0 (2026-12-21)
 
 ### Added
 
