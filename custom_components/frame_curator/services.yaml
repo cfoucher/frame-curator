@@ -252,7 +252,8 @@ upload_art:
     image to 3840 × 2160 before sending it through the TV's internal Art API. When
     a response is requested, it returns the exact TV content ID and the list of
     IDs for multiple targets. If any upload fails, the action reports an error
-    after it tries every target.
+    after it tries every target. The error lists any successful uploads by host
+    and content ID.
   target:
     entity:
       domain: media_player

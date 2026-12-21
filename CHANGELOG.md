@@ -24,6 +24,7 @@ smoke checks and historical release notes.
   The browser caches metadata for libraries of 5,000 typical photos without
   signed image URLs. Images and photo editing load with the current index.
 - The **Upload Art** action tries every target and reports any failed upload.
+  If some uploads succeed, the error includes their hosts and content IDs.
   Debug logs no longer include private URL details such as query parameters.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
   controls report a failed change and keep their previous value.
@@ -32,9 +33,10 @@ smoke checks and historical release notes.
   state, or omit it to toggle.
 - The client library serves images with the type that matches their file
   extension. It refuses file names outside the supported image formats.
-- Client setup and source changes require HTTPS for hosts outside the local
-  HTTP exceptions. The library primary logs refused share requests at a
-  limited rate, with the remote address and without the share key.
+- Client setup and URL changes require HTTPS for public hosts. HTTP still
+  works for local names and addresses. You can change a client key without
+  changing an existing HTTP source URL. The library primary logs refused share
+  requests at a limited rate, with the remote address and without the share key.
 
 ## 4.1.0 (2026-12-21)
 

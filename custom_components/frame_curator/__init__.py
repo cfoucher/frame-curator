@@ -494,7 +494,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             image_bytes = await _async_read_image_bytes(hass, path)
             source_file = path
 
-        content_ids: list[str] = []
+        successes: list[tuple[str, str]] = []
         failures: list[str] = []
         for target in targets:
             client = target.runtime.client
@@ -509,16 +509,23 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     tags=tags,
                 )
                 if content_id:
-                    content_ids.append(str(content_id))
+                    successes.append((host, str(content_id)))
                 else:
                     failures.append(f"{host}: the TV returned no content ID")
                 # A one-off upload: the frame's next fill trims it.
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("upload_art failed on host=%s: %r", host, err)
-                failures.append(f"{host}: {err or type(err).__name__}")
+                error_type = type(err).__name__
+                _LOGGER.warning("upload_art failed on host=%s: %s", host, error_type)
+                failures.append(f"{host}: {error_type}")
         if failures:
-            raise HomeAssistantError("Upload failed on " + "; ".join(failures))
+            message = "Upload failed on " + "; ".join(failures)
+            if successes:
+                message += ". Upload succeeded on " + "; ".join(
+                    f"{host}: {content_id}" for host, content_id in successes
+                )
+            raise HomeAssistantError(message)
         if call.return_response:
+            content_ids = [content_id for _, content_id in successes]
             return {
                 "content_id": content_ids[0] if len(content_ids) == 1 else None,
                 "content_ids": content_ids,
@@ -993,7 +1000,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         schema=vol.Schema(
             {
                 vol.Optional("name"): cv.string,
-                vol.Optional("favorite"): bool,
+                vol.Optional("favorite"): cv.boolean,
                 vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
             }
         ),

@@ -1379,6 +1379,17 @@ async def test_favorite_service_sets_the_requested_state_and_follows_the_rule(ha
     assert frame.playlist().names == ["a.jpg", "c.jpg"]
 
 
+@pytest.mark.parametrize(("favorite", "expected"), [("on", True), ("true", True), ("off", False)])
+async def test_favorite_service_accepts_boolean_words(hass, services, favorite, expected):
+    if not expected:
+        await services.toggle_favorite("c.jpg")
+    await hass.services.async_call(
+        DOMAIN, "toggle_favorite", {"name": "c.jpg", "favorite": favorite}, blocking=True
+    )
+    with closing(sqlite3.connect(services.db_path)) as conn:
+        assert frame_store.favorites(conn) == ({"c.jpg"} if expected else set())
+
+
 async def test_favorite_service_replaces_the_frames_previous_notification(hass, services):
     updates = []
 

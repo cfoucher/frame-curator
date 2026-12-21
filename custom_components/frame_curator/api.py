@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 import socket as _socket
+import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
@@ -896,27 +897,33 @@ class SamsungFrameClient:
     @contextmanager
     def _get_db(self, *, write=False, frame_only=False, db_path=None):
         """Yield a library DB connection and always close it on exit."""
-        import sqlite3
-
         db_path = db_path or self._db_path
+        local_db_path = None if frame_only else self._local_db_path or db_path
         if self._local_db_read_only and write and not frame_only:
             refuse_uncovered_write(self.hass, "Legacy library write")
         if (write and frame_only) or self._local_db_read_only:
             validate_frame_write_path(self.hass, db_path)
         connect = sqlite_readonly if self._local_db_read_only and not write else sqlite_connection
-        with connect(db_path) as conn:
-            if not frame_only and self._local_db_path and self._local_db_path != db_path:
-                local_db = self._local_db_path
-                if self._local_db_read_only:
-                    local_db = Path(local_db).as_uri() + "?mode=ro"
-                conn.execute(
-                    "ATTACH DATABASE ? AS shared_local",
-                    (local_db,),
-                )
-            conn.row_factory = sqlite3.Row
-            if write and self._frame_generation is not None:
-                frame_store.begin_owned_write(conn, self._frame_generation)
-            yield conn
+        try:
+            with connect(db_path) as conn:
+                if local_db_path and local_db_path != db_path:
+                    local_db = local_db_path
+                    if self._local_db_read_only:
+                        local_db = Path(local_db_path).as_uri() + "?mode=ro"
+                    conn.execute(
+                        "ATTACH DATABASE ? AS shared_local",
+                        (local_db,),
+                    )
+                conn.row_factory = sqlite3.Row
+                if write and self._frame_generation is not None:
+                    frame_store.begin_owned_write(conn, self._frame_generation)
+                yield conn
+        except sqlite3.OperationalError as err:
+            if str(err).startswith("no such table"):
+                self._ready_frame_schemas.discard(db_path)
+                self._ready_local_schemas.discard(db_path)
+                self._ready_local_schemas.discard(local_db_path)
+            raise
 
     async def _ensure_db(self, *, frame_only=False) -> None:
         """Check each needed schema once per path for this loaded client."""
@@ -927,6 +934,15 @@ class SamsungFrameClient:
             if not frame_path:
                 return
             local_path = None if frame_only else self._local_db_path or frame_path
+            cached_paths = self._ready_frame_schemas & {frame_path}
+            if local_path is not None and local_path in self._ready_local_schemas:
+                cached_paths.add(local_path)
+            if cached_paths:
+                missing = await asyncio.to_thread(
+                    lambda: {path for path in cached_paths if not os.path.isfile(path)}
+                )
+                self._ready_frame_schemas.difference_update(missing)
+                self._ready_local_schemas.difference_update(missing)
             if frame_path in self._ready_frame_schemas:
                 frame_path = None
             if local_path in self._ready_local_schemas:

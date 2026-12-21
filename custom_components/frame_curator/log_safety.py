@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from os.path import basename
+from ntpath import basename
 from urllib.parse import urlsplit
 
 # Covers dict/JSON fields, escaped JSON inside TV frames, and query parameters.
@@ -32,7 +32,8 @@ def artwork_source_for_log(source: str) -> str:
     except ValueError:
         return "<invalid source>"
     if parts.scheme and parts.hostname:
-        return f"{parts.scheme}://{parts.hostname}/{basename(parts.path)}"
+        filename = basename(parts.path).partition(";")[0]
+        return f"{parts.scheme}://{parts.hostname}/{filename}"
     return basename(parts.path)
 
 

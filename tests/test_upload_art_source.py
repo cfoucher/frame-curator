@@ -499,9 +499,9 @@ async def test_upload_art_returns_real_tv_content_id(hass, upload_service):
     }
 
 
-@pytest.mark.parametrize("failure", [TimeoutError("TV timed out"), None])
+@pytest.mark.parametrize("failure", [TimeoutError("TV timed out: sig=private-value"), None])
 async def test_upload_art_reports_a_failed_target_after_attempting_the_others(
-    hass, upload_service, failure
+    hass, upload_service, failure, caplog
 ):
     if failure is not None:
         upload_service.async_upload_image.side_effect = failure
@@ -518,11 +518,14 @@ async def test_upload_art_reports_a_failed_target_after_attempting_the_others(
     source.write_bytes(b"JPEG")
     with patch(
         "custom_components.frame_curator.async_resolve_action_targets", return_value=targets
-    ), pytest.raises(HomeAssistantError, match=r"frame\.local"):
+    ), pytest.raises(HomeAssistantError, match=r"frame\.local") as error:
         await hass.services.async_call(
             DOMAIN, "upload_art", {"path": str(source)}, blocking=True, return_response=True
         )
     second.async_upload_image.assert_awaited_once()
+    assert "second-frame.local: SECOND-ID" in str(error.value)
+    assert "private-value" not in str(error.value)
+    assert "private-value" not in caplog.text
 
 
 async def test_upload_art_logs_only_the_source_scheme_host_and_filename(

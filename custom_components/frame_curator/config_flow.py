@@ -6,6 +6,7 @@ import logging
 import os
 from functools import partial
 from ipaddress import IPv6Address, ip_address, ip_network
+from socket import inet_aton
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -177,11 +178,12 @@ SOURCE_URL_PLACEHOLDERS = {"example_url": "https://frameart.example.com"}
 
 _PRIVATE_SOURCE_NETWORKS = tuple(
     ip_network(network)
-    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "100.64.0.0/10")
 )
+_LOCAL_SOURCE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localdomain")
 
 
-def _normalize_source_url(raw: str) -> tuple[str | None, str | None]:
+def _normalize_source_url(raw: str, *, saved_url: str = "") -> tuple[str | None, str | None]:
     """Return the primary's base URL without a trailing slash, or a form error."""
     url = (raw or "").strip().rstrip("/")
     try:
@@ -193,17 +195,26 @@ def _normalize_source_url(raw: str) -> tuple[str | None, str | None]:
         return None, "invalid_url"
     if parts.username is not None or parts.password is not None:
         return None, "invalid_url"
-    if parts.scheme == "http" and not _is_local_source_host(host):
+    if (
+        parts.scheme == "http"
+        and url != saved_url.strip().rstrip("/")
+        and not _is_local_source_host(host)
+    ):
         return None, "source_requires_https"
     return url, None
 
 
 def _is_local_source_host(host: str) -> bool:
-    """Allow local IP literals and mDNS names without a DNS lookup."""
+    """Allow local IP literals and local host names without a DNS lookup."""
+    name = host.removesuffix(".")
     try:
-        address = ip_address(host)
+        address = ip_address(name)
     except ValueError:
-        return host.removesuffix(".").endswith(".local")
+        try:
+            # The socket layer also accepts legacy numeric IPv4 spellings.
+            address = ip_address(inet_aton(name))
+        except OSError:
+            return bool(name) and ("." not in name or name.endswith(_LOCAL_SOURCE_SUFFIXES))
     if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     return address.is_loopback or address.is_link_local or any(
@@ -211,12 +222,14 @@ def _is_local_source_host(host: str) -> bool:
     )
 
 
-async def _async_validate_source(hass, raw_url: str, key: str) -> tuple[str | None, str | None]:
+async def _async_validate_source(
+    hass, raw_url: str, key: str, *, saved_url: str = ""
+) -> tuple[str | None, str | None]:
     """Check a library source with one change-set request.
 
     Return ``(url, None)`` when the source answers, else ``(None, error)``.
     """
-    url, error = _normalize_source_url(raw_url)
+    url, error = _normalize_source_url(raw_url, saved_url=saved_url)
     if url is None:
         return None, error
     key = (key or "").strip()
@@ -1084,7 +1097,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             url, error = await _async_validate_source(
-                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY]
+                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY],
+                saved_url=self._options().get(CONF_SOURCE_URL) or "",
             )
             if error is None:
                 return self._save(

@@ -264,6 +264,80 @@ async def test_select_refuses_tv_io_after_unload(hass, monkeypatch):
     open_art.assert_not_called()
 
 
+@pytest.fixture
+def blocked_select(hass, monkeypatch):
+    """A fake TV whose select waits for the tracked socket to close."""
+    client = SamsungFrameClient(hass, "frame.local")
+    started = asyncio.Event()
+    closed = asyncio.Event()
+    left, right = socket.socketpair()
+
+    class Art:
+        connection = _BlockingConnection(left)
+
+        def available(self):
+            return [{"content_id": "MY_1"}]
+
+        def select_image(self, *_args, **_kwargs):
+            hass.loop.call_soon_threadsafe(started.set)
+            try:
+                self.connection.sock.recv(1)
+                raise ConnectionError("TV connection closed")
+            finally:
+                hass.loop.call_soon_threadsafe(closed.set)
+
+        def close(self):
+            self.connection.close()
+
+    art = Art()
+    monkeypatch.setattr(client, "_make_tv", lambda **_: SimpleNamespace(
+        art=lambda: art, close=lambda: None
+    ))
+    with left, right:
+        yield client, started, closed, right
+
+
+async def test_select_times_out_and_closes_its_socket(blocked_select, monkeypatch):
+    client, started, closed, peer = blocked_select
+    wait_worker = client._wait_worker
+
+    async def shorter_wait(worker, giveup, timeout):
+        if timeout == 30:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            timeout = 0.01
+        return await wait_worker(worker, giveup, timeout)
+
+    monkeypatch.setattr(client, "_wait_worker", shorter_wait)
+    select = asyncio.create_task(client.async_select_content("MY_1"))
+    try:
+        done, _ = await asyncio.wait({select}, timeout=6)
+        assert select in done, "hung select did not reach its 30-second deadline"
+        with pytest.raises(TimeoutError, match="select timed out after 30 s"):
+            select.result()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+        assert not client._art_lock.locked()
+    finally:
+        peer.close()
+        await asyncio.gather(select, return_exceptions=True)
+
+
+async def test_reset_aborts_a_hung_select_and_closes_its_socket(blocked_select):
+    client, started, closed, peer = blocked_select
+    select = asyncio.create_task(client.async_select_content("MY_1"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert await client.async_reset_connection()
+        done, _ = await asyncio.wait({select}, timeout=2)
+        assert select in done, "reset did not stop the hung select"
+        with pytest.raises((api_module.TvOperationAborted, ConnectionError)):
+            select.result()
+        await asyncio.wait_for(closed.wait(), timeout=5)
+        assert not client._art_lock.locked()
+    finally:
+        peer.close()
+        await asyncio.gather(select, return_exceptions=True)
+
+
 @pytest.mark.parametrize(("entity_type", "method", "value", "sdk_method", "state"), [
     (number.SamsungFrameBrightness, "async_set_native_value", (6,), "set_brightness", "native_value"),
     (number.SamsungFrameColorTemperature, "async_set_native_value", (0,), "set_color_temperature", "native_value"),

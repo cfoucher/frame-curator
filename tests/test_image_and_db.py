@@ -38,6 +38,36 @@ async def test_database_schema_is_checked_once_per_path_per_client_load(hass, tm
         assert (frame.call_count, library.call_count) == (1, 2)
 
 
+@pytest.mark.parametrize("missing_db", ["frame.db", "library.db"])
+async def test_database_schema_is_rechecked_when_the_file_disappears(hass, tmp_path, missing_db):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(tmp_path / "library.db"))
+    await client.async_initialize_database()
+    path = tmp_path / missing_db
+    path.unlink()
+
+    await client.async_initialize_database()
+
+    table = "art_library" if missing_db == "frame.db" else "local_art"
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+
+
+async def test_database_schema_is_rechecked_after_a_missing_table_error(hass, tmp_path):
+    path = tmp_path / "library.db"
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(path))
+    await client.async_initialize_database()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE local_art")
+
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        await client.async_get_local_art_paths()
+    assert await client.async_get_local_art_paths() == []
+
+
 def _jpeg(width: int, height: int) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), (10, 20, 30)).save(buf, "JPEG")

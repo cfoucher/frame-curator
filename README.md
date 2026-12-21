@@ -406,9 +406,13 @@ The share API is read-only and has three endpoints under `/api/frame_curator/sha
 
 ## Exposing the share API behind a reverse proxy
 
-Use a URL the client can reach. For client setup or source changes, use HTTPS
-unless the host is a private, loopback or link-local IP address or a `.local`
-name. To provide remote access, a reverse proxy can expose only the share API
+Use a URL the client can reach. For a new or changed source URL, use HTTPS for
+public hosts. HTTP is allowed for private, loopback, link-local, IPv6 unique
+local and carrier-grade NAT (`100.64.0.0/10`) IP addresses. HTTP also works for
+`localhost`, single-label names such as `nas`, and names that end in `.local`,
+`.lan`, `.home.arpa`, `.internal` or `.localdomain`. You can change the client
+key while keeping an existing HTTP source URL. To provide remote access, a
+reverse proxy can expose only the share API
 prefix, `/api/frame_curator/share/`. In this nginx example, substitute your host
 name, certificate paths and primary address:
 
@@ -825,7 +829,8 @@ When `response_variable` is requested, `upload_result.content_id` contains the
 exact TV content ID for a single target and `upload_result.content_ids` contains
 all returned IDs when multiple Frames are targeted.
 If any upload fails, the action reports an error after it tries every target.
-Any successful uploads stay on their target TVs.
+Any successful uploads stay on their target TVs. The error includes their
+host names and content IDs.
 
 Repeated calls with the same path or URL reuse the image already stored on the
 target Frame instead of uploading another copy. The integration verifies the

@@ -46,7 +46,7 @@
           "source_key": "Client key"
         },
         "data_description": {
-          "source_url": "The primary's public address, for example {example_url}.",
+          "source_url": "An address that the client can reach, for example {example_url}.",
           "source_key": "The key created in the primary's library options (Add a client key)."
         }
       },
@@ -123,7 +123,7 @@
       "ip_control_cannot_connect": "Cannot reach Samsung IP Control on ports 1516 or 1515. Enable IP Remote on the TV, keep normal TV viewing active, and check access from Home Assistant to these ports. Art/remote control can still work on ports 8001/8002. Existing credentials have not been changed.",
       "invalid_auth": "The primary refused this client key.",
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
-      "source_requires_https": "Use HTTPS for this library source. HTTP is allowed only for private, loopback or link-local IP addresses and .local host names.",
+      "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
       "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or untick the option to start with an empty library."
     },
@@ -244,12 +244,13 @@
       },
       "source": {
         "title": "Primary URL and key",
+        "description": "To change the client key for an existing HTTP source, keep its URL unchanged.",
         "data": {
           "source_url": "Primary URL",
           "source_key": "Client key"
         },
         "data_description": {
-          "source_url": "The primary's public address, for example {example_url}.",
+          "source_url": "An address that the client can reach, for example {example_url}.",
           "source_key": "The key created in the primary's library options (Add a client key)."
         }
       },
@@ -268,7 +269,7 @@
     "error": {
       "invalid_auth": "The primary refused this client key.",
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
-      "source_requires_https": "Use HTTPS for this library source. HTTP is allowed only for private, loopback or link-local IP addresses and .local host names.",
+      "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
       "name_required": "Enter a name.",
       "name_in_use": "A key with this name already exists."
