@@ -677,6 +677,14 @@ Copy the example, including the bundled card, for each additional frame. Use tha
 
 Domain: `frame_curator`
 
+Any authenticated Home Assistant user, admin or not, can call every Frame
+Curator action, including deleting photo files, purging, restoring, and
+importing. Saving or updating a saved rotation from a frame checks permission
+to control that frame. Renaming and deleting a saved rotation do not.
+Automations and scripts run without a user. Keep Home Assistant accounts
+limited to trusted people. Do not give untrusted accounts dashboards that
+expose these controls.
+
 Every frame action below is resolved to a loaded Frame at call time. If exactly one
 Frame is loaded, `target` may be omitted. If two or
 more Frames are loaded, provide a `media_player` under `target`; otherwise Home

@@ -22,8 +22,9 @@ environment for each lock. For the latest stable target:
 test_env="$(mktemp -d)"
 python3.14 -m venv "$test_env"
 "$test_env/bin/python" -m pip install -r requirements_test.lock
-"$test_env/bin/ruff" check custom_components tests
+"$test_env/bin/ruff" check custom_components tests tools .github/upstream-sync
 "$test_env/bin/python" -m pytest --cov=custom_components.frame_curator --cov-fail-under=68
+node --test "tests/js/*.test.mjs"
 ```
 
 Repeat with a fresh environment and `requirements_test_minimum.lock` for the
@@ -41,6 +42,11 @@ CI runs Ruff and the Node tests once. It runs the full Python suite for both HA
 releases. The **Validate** workflow runs **hassfest** and **HACS** checks.
 Feature branches run CI through their pull requests. Direct `main` pushes also
 run CI.
+
+Run the writer suites on Linux with the pytest temporary directory on ext4.
+They skip locally on other filesystems. CI uses `--strict-skips` and allows
+only the restart child test, which the restart fixture runs in a subprocess.
+Use Node 24 for the card tests, as CI does.
 
 The fixtures in `tests/ha_fixtures.py` start real HA instances with temporary
 config directories and loopback HTTP and WebSocket listeners. The tests
@@ -69,6 +75,8 @@ and authenticated views) over tests coupled to private helpers.
 ### Conventions
 - Keep new code in the style of the surrounding file.
 - Bump `manifest.json` `version` for user‑facing changes.
+- The version tests read `manifest.json`. A release does not need a separate
+  version edit in the tests.
 - Manifest keys must be ordered `domain`, `name`, then alphabetical (hassfest).
 - Add/adjust a test under `tests/` when you change pure logic (config/options
   flow, migration, helpers, DB, image processing).
