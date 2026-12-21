@@ -1468,7 +1468,7 @@ class ContentCurator:
         return summary
 
     async def _async_merge_inbox_duplicate(self, library, source, image, tag_file):
-        db_path = self.api.local_db_path
+        db_path = getattr(self.api, "local_db_path", None)
         if db_path is None:
             return False
         match = await async_run_library_job(self.hass, _find_inbox_duplicate, self.hass, db_path, library, source, image)
