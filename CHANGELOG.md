@@ -7,6 +7,12 @@ are in [`docs/local/release.md`](docs/local/release.md).
 
 ## 4.1.0 (2026-12-21)
 
+### Added
+
+- Use **Edit tags** in a photo's actions on the Library primary. Automations can
+  add or remove tags with `frame_curator.update_tags` by Library file name or
+  opaque content ID. Removed tags stay hidden until you add them again.
+
 ### Changed
 
 - Manage rotation uses tabs for rule groups and separate sections for saved rotations,
@@ -19,6 +25,8 @@ are in [`docs/local/release.md`](docs/local/release.md).
 - **Save as…** saves the rules shown in the editor without applying them to that frame.
   If you replace a saved rotation, other frames that follow it can still switch to
   the replacement.
+- **Process Inbox** keeps a single Library copy of byte-identical images. It adds
+  tags from a duplicate's Inbox sidecar to the existing photo and reports the merge.
 
 ## 4.0.1 (2026-12-21)
 
