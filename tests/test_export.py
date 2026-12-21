@@ -81,6 +81,25 @@ def _rows(path: Path) -> list[dict]:
         return changes_since(conn, None, None).rows
 
 
+def test_export_and_restore_preserve_tag_suppression(tmp_path):
+    from custom_components.frame_curator.library_db import update_specified_tags
+
+    db = tmp_path / "library.db"
+    _make_db(db, "/media/library")
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("UPDATE local_art SET ai_tags='nature,forest' WHERE name='img0.jpg'")
+        row = conn.execute("SELECT rowid, * FROM local_art WHERE name='img0.jpg'").fetchone()
+        assert update_specified_tags(conn, row, [], ["nature"])
+    exported = write_export(str(db), tmp_path / "exports", NOW)
+    restored = tmp_path / "restored.db"
+    restore_export(exported, restored, "/media/library")
+    with closing(sqlite3.connect(restored)) as conn:
+        assert conn.execute(
+            "SELECT tags, ai_tags, suppressed_tags FROM local_art WHERE name='img0.jpg'"
+        ).fetchone() == ("forest", "nature,forest", "nature")
+
+
 def test_export_round_trip_restore_matches(tmp_path):
     library_dir = str(tmp_path / "FrameArt" / "library")
     db = tmp_path / "art_library.db"
@@ -97,7 +116,7 @@ def test_export_round_trip_restore_matches(tmp_path):
     assert data["format"] == 2
     assert datetime.fromisoformat(data["generated"]) == NOW
     shared_rows = [
-        {k: v for k, v in row.items() if k not in (*_TAG_ORIGIN_FIELDS, "legacy_playlist_marker")}
+        {k: v for k, v in row.items() if k not in (*_TAG_ORIGIN_FIELDS, "legacy_playlist_marker", "suppressed_tags")}
         for row in data["rows"]
     ]
     assert shared_rows == _rows(db)

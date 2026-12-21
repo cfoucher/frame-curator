@@ -347,6 +347,36 @@ export_now:
       selector:
         boolean:
 
+update_tags:
+  name: "Update Photo Tags"
+  description: "Edit one photo on the Library primary. Supply its exact Library file name or opaque content ID. Removing a tag hides it even if AI suggests it again. Explicitly adding the tag, including via a new identical Inbox file's sidecar, restores it. Omit both lists to read tags."
+  fields:
+    name:
+      name: "Library File Name"
+      description: "Exact, case-sensitive file name with extension. Do not include directories. Supply either this field or Content ID."
+      example: "forest-at-dawn.jpg"
+      selector:
+        text:
+    content_id:
+      name: "Content ID"
+      description: "Opaque local-… identifier from the media browser. Supply either this field or Library File Name."
+      selector:
+        text:
+    add:
+      name: "Add"
+      description: "Tags to add as specified tags or restore after removal."
+      example: '["winter", "landscape"]'
+      selector:
+        text:
+          multiple: true
+    remove:
+      name: "Remove"
+      description: "Tags to remove and keep hidden from AI. Removing an absent tag does nothing. Remove wins if a tag appears in both lists."
+      example: '["summer"]'
+      selector:
+        text:
+          multiple: true
+
 set_crop:
   name: "Set Crop"
   description: "Primary only. Choose how a library image fills the Frame in Smart fit: a manual 16:9 window (crop), the whole image with blurred sides (whole), or back to the AI's subject box (reset). A manual choice wins over the AI and reaches every box with the next library sync; frames re-upload the image the next time they show or fill it."

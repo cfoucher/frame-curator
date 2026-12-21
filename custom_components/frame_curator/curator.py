@@ -12,6 +12,7 @@ import errno
 import hashlib
 import logging
 import os
+import sqlite3
 import stat
 from collections import Counter
 from collections.abc import Callable
@@ -883,6 +884,99 @@ class _CommitEvidence:
     digest: _ImportDigest | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _InboxDuplicate:
+    path: Path
+    version: os.stat_result
+    digest: _ImportDigest
+
+
+@dataclass(frozen=True, slots=True)
+class _MergedInboxDuplicate:
+    duplicate: _InboxDuplicate
+    epoch: str
+    row: sqlite3.Row
+    absent: tuple[Path, ...]
+    changed: bool
+
+
+def _find_inbox_duplicate(hass, db_path, library: Path, source: Path, image: ValidatedAIImage) -> _InboxDuplicate | None:
+    """Use live Library bytes. A stored size or digest can predate a replacement."""
+    digest = _ImportDigest.from_bytes(image.original)
+    if source.parent == library or ensure_allowed_local_path(hass, library) != library:
+        return None
+    with metadata_connection(db_path) as conn:
+        paths = conn.execute("SELECT name, file_path FROM local_art WHERE name IS NOT NULL ORDER BY name").fetchall()
+    for name, raw_path in paths:
+        path = library / name
+        if path.name != name or str(path) != raw_path or path == source:
+            continue
+        try:
+            version = path.lstat()
+            if not stat.S_ISREG(version.st_mode) or version.st_size != digest.size:
+                continue
+            version = _verify_import_transition(hass, path, version, digest)
+            if not has_exact_entry_name(path):
+                continue
+        except (OSError, ValueError):
+            continue
+        return _InboxDuplicate(path, version, digest)
+    return None
+
+
+def _duplicate_row(conn, path):
+    conn.row_factory = sqlite3.Row
+    return conn.execute(
+        "SELECT rowid, * FROM local_art WHERE name=? AND file_path=?", (path.name, str(path)),
+    ).fetchone()
+
+
+def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *, coordinated=False, recheck=None):
+    """Commit the sidecar tags before consuming the exact Inbox pair."""
+    path = duplicate.path
+    add = tag_file.tags if tag_file is not None else []
+    with database(write=True) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        epoch = library_db.current_epoch(conn)
+        if (row := _duplicate_row(conn, path)) is None:
+            raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
+        if recheck is not None:
+            recheck()
+        _check_import_pair(hass, source, image.version, tag_file)
+        version = _verify_import_transition(hass, path, duplicate.version, duplicate.digest, ctime_only=True)
+        if coordinated:
+            version = _sync_inbox_output(hass, path, version, duplicate.digest)
+            _sync_import_directory(path.parent)
+        changed = library_db.update_specified_tags(conn, row, add, [])
+        expected = _duplicate_row(conn, path)
+
+    def check_target():
+        _require_current_file(hass, path, version)
+
+    sidecar = tag_file_path(source)
+    with database(write=True) as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if library_db.current_epoch(conn) != epoch or _duplicate_row(conn, path) != expected:
+            raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
+        check_target()
+        if tag_file is None and _load_import_tags(hass, source, "Process Inbox") is not None:
+            raise _ImportFileChangedError(f"New tag file for {source.name}")
+
+        def remove_sidecar():
+            check_target()
+            if tag_file is not None:
+                _remove_import_file(
+                    hass, sidecar, tag_file.version, tag_file.data, companion=check_target, refresh_ctime=True,
+                )
+
+        _remove_import_file(hass, source, image.version, image.original, companion=remove_sidecar, refresh_ctime=True)
+    _LOGGER.info("Process Inbox: Merged duplicate '%s' into '%s'", source.name, path.name)
+    absent = (source, sidecar) if tag_file is not None else (source,)
+    return _MergedInboxDuplicate(replace(duplicate, version=version), epoch, expected, absent, changed)
+
+
 @dataclass(slots=True)
 class _CoordinationEvidence:
     """Verify the changes that a coordinated operation attempted."""
@@ -904,6 +998,15 @@ class _CoordinationEvidence:
         self.absent.add(tag_file_path(image))
         if self.expected_paths is not None:
             self.expected_paths.add(str(image))
+
+    def record_duplicate(self, merged: _MergedInboxDuplicate) -> None:
+        match = merged.duplicate
+        db_key = str(match.path)
+        self.committed = [entry for entry in self.committed if entry.db_key != db_key]
+        self.committed.append(_CommitEvidence(
+            match.path, db_key, match.version, frozenset(known_tags([merged.row["specified_tags"]])), match.digest,
+        ))
+        self.absent.update(merged.absent)
 
     def check_roots(self, hass, configured_roots, sync: bool) -> None:
         current = {}
@@ -1193,6 +1296,7 @@ class ContentCurator:
         _LOGGER.info("Process Inbox: Found %d images in '%s'. Processing images...", len(files), self._inbox_dir)
 
         processed_count = 0
+        merged_duplicates = 0
         skipped_count = 0
         batch_error = None
         limits = _analyzer_limits(analyzer)
@@ -1205,6 +1309,10 @@ class ContentCurator:
                 image, tag_file = await async_executor_job(
                     self.hass, _read_import_pair, self.hass, source_path, "Process Inbox", *limits
                 )
+                if await self._async_merge_inbox_duplicate(library_dir, source_path, image, tag_file):
+                    processed_count += 1
+                    merged_duplicates += 1
+                    continue
                 result = await analyzer.analyze_image(
                     image.data,
                     prompt="Describe this image",
@@ -1237,7 +1345,7 @@ class ContentCurator:
                     continue
 
             except Exception as e:
-                _LOGGER.error("Process Inbox: Failed to analyze '%s': %s", filename, e)
+                _LOGGER.error("Process Inbox: Failed to process '%s': %s", filename, e)
                 skipped_count += 1
                 continue
 
@@ -1251,11 +1359,41 @@ class ContentCurator:
             else:
                 skipped_count += 1
 
-        _LOGGER.info("Process Inbox: Finished. Processed: %d, Skipped: %d, Total: %d", processed_count, skipped_count, len(files))
+        _LOGGER.info(
+            "Process Inbox: Finished. Processed: %d, Merged duplicates: %d, Skipped: %d, Total: %d",
+            processed_count, merged_duplicates, skipped_count, len(files),
+        )
         summary = {"count": processed_count, "skipped": skipped_count}
+        if merged_duplicates:
+            summary["merged_duplicates"] = merged_duplicates
         if batch_error:
             summary["error"] = batch_error
         return summary
+
+    async def _async_merge_inbox_duplicate(self, library, source, image, tag_file):
+        db_path = self.api.local_db_path
+        if db_path is None:
+            return False
+        match = await async_run_library_job(self.hass, _find_inbox_duplicate, self.hass, db_path, library, source, image)
+        if match is None:
+            return False
+        try:
+            merged = await async_run_library_job(
+                self.hass, partial(_merge_inbox_duplicate, coordinated=self._evidence is not None),
+                self.hass, lambda *, write: metadata_connection(db_path, "rw" if write else "ro"),
+                match, source, image, tag_file,
+            )
+        except Exception:
+            self._mark_unconfirmed()
+            raise
+        if self._evidence is not None:
+            self._evidence.record_duplicate(merged)
+        self._request_duplicate_export(merged)
+        return True
+
+    def _request_duplicate_export(self, merged: _MergedInboxDuplicate) -> None:
+        if merged.changed and self._primary_is_current() and (exporter := getattr(self._primary, "exporter", None)):
+            exporter.async_request()
 
     async def _async_import_inbox_pair(
         self, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,

@@ -17,6 +17,7 @@ from PIL import Image
 
 from custom_components.frame_curator import curator as curator_module
 from custom_components.frame_curator import tag_files
+from custom_components.frame_curator.primary_metadata import metadata_connection
 
 from .test_inbox_coordination import READY, call, provision_gate, setup_actions
 from .test_local_import import prepare
@@ -58,6 +59,82 @@ def _attach_analyzer(curator, *, response=None, side_effect=None):
 def _row(api):
     with api._get_db() as conn:
         return dict(conn.execute("SELECT * FROM local_art").fetchone())
+
+
+async def test_inbox_duplicate_can_restore_an_explicitly_supplied_tag(hass, tmp_path):
+    from custom_components.frame_curator import library_db
+
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "trees,collection", "Original", 4, 3, len(data),
+                                  specified_tags="collection,winter")
+    with api._get_db(write=True) as conn:
+        row = conn.execute("SELECT rowid, * FROM local_art").fetchone()
+        assert library_db.update_specified_tags(conn, row, [], ["collection"])
+    before = _row(api)
+    for filename, sidecar, expected in (
+        ("copy.png", b'{"tags":["winter"]}', "winter,trees"),
+        ("another.png", b'{"tags":["collection","gallery"]}', "winter,collection,gallery,trees"),
+    ):
+        duplicate = inbox / filename
+        duplicate.write_bytes(data)
+        _sidecar(duplicate).write_bytes(sidecar)
+        _attach_analyzer(curator, side_effect=AssertionError("A duplicate needs no AI analysis"))
+        result = await curator.async_process_inbox()
+        assert (result["count"], result["merged_duplicates"], result["skipped"]) == (1, 1, 0)
+        assert not duplicate.exists()
+        assert not _sidecar(duplicate).exists()
+        assert _row(api)["tags"] == expected
+    assert _row(api)["revision"] > before["revision"]
+    assert _row(api)["suppressed_tags"] == ""
+    assert _row(api)["ai_tags"] == "trees,collection"
+    assert _row(api)["description"] == "Original"
+    assert list(library.iterdir()) == [original]
+    assert original.read_bytes() == data
+
+
+async def test_inbox_does_not_trust_a_stale_digest_or_reuse_a_tombstone(hass, tmp_path):
+    import hashlib
+
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(data))
+    with api._get_db(write=True) as conn:
+        conn.execute("UPDATE local_art SET sha256=?", (hashlib.sha256(data).hexdigest(),))
+    _image(original, "blue")
+
+    duplicate = inbox / original.name
+    duplicate.write_bytes(data)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / "original_1.png").read_bytes() == data
+    with api._get_db(write=True) as conn:
+        conn.execute("DELETE FROM local_art WHERE name='original_1.png'")
+    # An unregistered file with a tombstone is not a duplicate target.
+    (inbox / "fresh.png").write_bytes(data)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / "fresh.png").read_bytes() == data
+
+
+async def test_failed_duplicate_tag_commit_leaves_both_inbox_files_for_retry(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(data))
+    duplicate = inbox / "copy.png"
+    duplicate.write_bytes(data)
+    _sidecar(duplicate).write_bytes(TAG_BYTES)
+    with metadata_connection(api.local_db_path, "rw") as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_tag_edit BEFORE UPDATE OF specified_tags ON local_art "
+            "BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END"
+        )
+
+    assert await curator.async_process_inbox() == {"count": 0, "skipped": 1}
+    assert duplicate.read_bytes() == original.read_bytes() == data
+    assert _sidecar(duplicate).read_bytes() == TAG_BYTES
+    assert _row(api)["specified_tags"] == ""
 
 
 @pytest.fixture(params=["inbox", "library"])

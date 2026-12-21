@@ -633,17 +633,20 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
                 curator = ContentCurator(hass, entry, client)
                 result = await curator.async_process_inbox()
+                merged = result.get("merged_duplicates", 0)
+                merged_message = f" Merged {merged} byte-identical Inbox images." if merged else ""
 
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Inbox processing stopped: {result['error']} ({result['count']} processed, {result.get('skipped', 0)} skipped).",
+                        f"Inbox processing stopped: {result['error']} "
+                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}",
                         title="Frame Curator",
                     )
                 else:
                     persistent_notification.async_create(
                         hass,
-                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped.",
+                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped.{merged_message}",
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
@@ -742,6 +745,27 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         ) or primary is None:
             raise ServiceValidationError("Only available on the library primary")
         return primary
+
+    async def async_update_tags(call: ServiceCall):
+        """Edit the specified tags on one photo, or return its tags."""
+        from .primary_tags import async_update_tags as update_tags
+
+        _require_primary()
+        return await update_tags(hass, roles.library_runtime(hass), **call.data)
+
+    tag_list = vol.All([vol.All(str, vol.Length(max=1024))], vol.Length(max=50))
+    hass.services.async_register(
+        DOMAIN,
+        "update_tags",
+        async_update_tags,
+        schema=vol.Schema({
+            vol.Optional("name"): vol.All(str, vol.Length(min=1, max=255)),
+            vol.Optional("content_id"): str,
+            vol.Optional("add", default=list): tag_list,
+            vol.Optional("remove", default=list): tag_list,
+        }),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
     async def async_export_now(call: ServiceCall):
         """Write the library export now; optionally past the shrink protection."""

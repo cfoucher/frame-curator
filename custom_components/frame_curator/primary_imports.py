@@ -199,6 +199,10 @@ class EnrolledImports:
             self.evidence.check_roots(self.hass, self.roots, True)
             if isinstance(result, _Registration):
                 self._confirm_row(result.epoch, result.path, result.row, result.specified)
+            elif isinstance(result, curator._MergedInboxDuplicate):
+                self._confirm_row(
+                    result.epoch, result.duplicate.path, result.row, known_tags([result.row["specified_tags"]]),
+                )
 
         async def verify(scope):
             if result is not None:
@@ -208,6 +212,8 @@ class EnrolledImports:
                     scope.check_before_ready(self._require_image, result.path, result.version)
                 else:
                     scope.check_before_ready(self._confirm_inbox_output, result.path, result.version, result.digest)
+            elif isinstance(result, curator._MergedInboxDuplicate):
+                scope.check_before_ready(self._confirm_duplicate_cleanup, result)
             return True
 
         result = await self.writer.async_commit(work, verify, expected_generation=self.generation)
@@ -352,12 +358,28 @@ class EnrolledImports:
             version = curator._sync_inbox_output(self.hass, path, version, digest)
         return version
 
+    def _merge_duplicate(self, pair, image, duplicate):
+        pair.require_current()
+        self._require_image(pair.path, pair.version)
+        self._require_image(duplicate.path, duplicate.version)
+        return curator._merge_inbox_duplicate(
+            self.hass, lambda *, write: self._database(write=write, admitted=True),
+            duplicate, pair.path, image, pair.tags, coordinated=True, recheck=pair.require_current,
+        )
+
+    def _confirm_duplicate_cleanup(self, result):
+        match = result.duplicate
+        self._require_image(match.path, match.version)
+        if any(not _same_entry(path, None) for path in result.absent):
+            raise OSError("The duplicate Inbox pair did not settle as planned")
+
     async def _analyze(self, scan, images, action, analyzer, api_key):
-        succeeded = skipped = 0
+        succeeded = skipped = merged = 0
+        inbox = action == "Process Inbox"
         limits = curator._analyzer_limits(analyzer)
         for path, version in images:
             if self.content._options() != self.options:
-                return succeeded, skipped, "Primary import configuration changed"
+                return succeeded, skipped, merged, "Primary import configuration changed"
             try:
                 pair, image = await async_run_library_job(
                     self.hass, self._prepare_pair, path, version, action, limits,
@@ -367,10 +389,23 @@ class EnrolledImports:
                 _LOGGER.warning("%s: Could not prepare '%s' for import", action, path.name)
                 continue
             self.writer._require_current()
+            if inbox:
+                duplicate = await async_run_library_job(
+                    self.hass, curator._find_inbox_duplicate, self.hass, self.storage.database, self.library, path, image,
+                )
+                if duplicate is not None:
+                    saved = await self._commit(self._merge_duplicate, pair, image, duplicate, require_options=True)
+                    if saved is None:
+                        skipped += 1
+                    else:
+                        self.content._request_duplicate_export(saved)
+                        merged += 1
+                        succeeded += 1
+                    continue
             if analyzer is not None:
                 await self.writer.async_check_ready(expected_generation=self.generation)
             if self.content._options() != self.options:
-                return succeeded, skipped, "Primary import configuration changed"
+                return succeeded, skipped, merged, "Primary import configuration changed"
             try:
                 result = (await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
                           if analyzer is not None else {})
@@ -381,18 +416,18 @@ class EnrolledImports:
             if "error" in result:
                 skipped += 1
                 if result.get("batch_fatal"):
-                    return succeeded, skipped, str(result["error"])
+                    return succeeded, skipped, merged, str(result["error"])
                 _LOGGER.warning("%s: Analysis failed for '%s'", action, path.name)
                 continue
             saved = await self._commit(
-                self._register, scan.epoch, pair, image, result, analyzer is not None, action == "Process Inbox",
+                self._register, scan.epoch, pair, image, result, analyzer is not None, inbox,
                 require_options=True,
             )
             if saved is None:
                 skipped += 1
             else:
                 succeeded += 1
-        return succeeded, skipped, None
+        return succeeded, skipped, merged, None
 
     async def async_process(self):
         self.generation = await self.writer.async_check_ready()
@@ -402,8 +437,10 @@ class EnrolledImports:
         if error:
             return {"count": 0, "error": error}
         scan = await self.hass.async_add_executor_job(self._scan, True)
-        count, skipped, error = await self._analyze(scan, scan.images, "Process Inbox", analyzer, api_key)
+        count, skipped, merged, error = await self._analyze(scan, scan.images, "Process Inbox", analyzer, api_key)
         summary = {"count": count, "skipped": skipped}
+        if merged:
+            summary["merged_duplicates"] = merged
         if error:
             summary["error"] = error
         return summary
@@ -524,7 +561,7 @@ class EnrolledImports:
             if error:
                 warnings.append(error)
             else:
-                summary["added"], summary["skipped"], error = await self._analyze(
+                summary["added"], summary["skipped"], _, error = await self._analyze(
                     scan, additions, "Sync Library", analyzer, api_key,
                 )
                 if error:
