@@ -8,7 +8,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
-from custom_components.frame_curator.api import TvAsleepError
+from custom_components.frame_curator.api import SamsungFrameClient, TvAsleepError
 from custom_components.frame_curator.const import DOMAIN
 from tests.ha_helpers import MockConfigEntry
 
@@ -499,7 +499,9 @@ async def test_upload_art_returns_real_tv_content_id(hass, upload_service):
     }
 
 
-@pytest.mark.parametrize("failure", [TimeoutError("TV timed out: sig=private-value"), None])
+@pytest.mark.parametrize("failure", [
+    TimeoutError("TV timed out: https://render.local/art.jpg?sig=private-value"), None,
+])
 async def test_upload_art_reports_a_failed_target_after_attempting_the_others(
     hass, upload_service, failure, caplog
 ):
@@ -524,7 +526,35 @@ async def test_upload_art_reports_a_failed_target_after_attempting_the_others(
         )
     second.async_upload_image.assert_awaited_once()
     assert "second-frame.local: SECOND-ID" in str(error.value)
+    if failure is not None:
+        assert "frame.local: TimeoutError" in str(error.value)
     assert "private-value" not in str(error.value)
+    assert "private-value" not in caplog.text
+
+
+@pytest.mark.parametrize(("paused", "message"), [
+    (False, "The TV is asleep or off the network"),
+    (True, "uploads paused after repeated timeouts (50 s left)"),
+])
+async def test_upload_art_keeps_safe_user_facing_errors(hass, upload_service, caplog, paused, message):
+    url = "https://render.local/art.jpg?sig=private-value"
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    session = _FakeSession(_FakeResponse(b"JPEGDATA"))
+
+    async def asleep(*_args, **_kwargs):
+        raise TvAsleepError from TimeoutError(f"TV timed out for {url}")
+
+    client = SamsungFrameClient(hass, "frame.local")
+    client._upload_paused_until = 1050.0
+    upload_service.async_upload_image.side_effect = client.async_upload_image if paused else asleep
+    with (
+        patch("custom_components.frame_curator.api.monotonic", return_value=1000.0),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await hass.services.async_call(DOMAIN, "upload_art", {"path": url}, blocking=True)
+
+    assert str(error.value) == f"Upload failed on frame.local: {message}"
     assert "private-value" not in caplog.text
 
 

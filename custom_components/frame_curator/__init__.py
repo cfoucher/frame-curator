@@ -516,7 +516,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             except Exception as err:  # noqa: BLE001
                 error_type = type(err).__name__
                 _LOGGER.warning("upload_art failed on host=%s: %s", host, error_type)
-                failures.append(f"{host}: {error_type}")
+                # Lower-level errors can include the signed artwork source.
+                detail = str(err) if isinstance(err, HomeAssistantError) else error_type
+                failures.append(f"{host}: {detail}")
         if failures:
             message = "Upload failed on " + "; ".join(failures)
             if successes:

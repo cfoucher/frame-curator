@@ -182,7 +182,7 @@ class UploadTimeoutError(TimeoutError):
     """An upload attempt timed out; the TV may still hold the bytes."""
 
 
-class UploadCircuitOpen(Exception):
+class UploadCircuitOpen(HomeAssistantError):
     """Uploads are paused after repeated timeouts."""
 
 
