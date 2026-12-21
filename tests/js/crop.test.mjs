@@ -226,6 +226,69 @@ test("M6: a crop that the index never confirms expires after about ten seconds",
   assert.match(c._status, /confirm.*crop/i);
 });
 
+test("detaching after a crop save cancels its confirmation timer and index check", async () => {
+  const timers = new Map();
+  const { c } = await card({ mount: { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } } });
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  assert.match(c._status, /Crop saved/);
+  assert.ok([...timers.values()].some(({ ms }) => ms === 10000));
+  c.disconnectedCallback();
+  const remaining = [...timers.values()].filter(({ ms }) => ms === 10000 || ms === 1500);
+  for (const { fn } of remaining) fn();
+  assert.doesNotMatch(c._status, /confirm.*crop/i);
+  assert.deepEqual(remaining, [], "no crop confirmation timer or check remains");
+});
+
+for (const failure of [false, true]) {
+  test(`a late crop ${failure ? "error" : "success"} from before detach does not change a reattached card`, async () => {
+    const { c, hass } = await card();
+    let settle;
+    hass.callService = () => new Promise((resolve, reject) => {
+      settle = failure ? () => reject(new Error("late error")) : resolve;
+    });
+    open(c, "candy.jpg");
+    c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+    click(c, "crop-save", { id: "candy.jpg" });
+    await flush();
+    assert.ok(settle, "the crop service call is in flight");
+    c.disconnectedCallback();
+    c.connectedCallback();
+    settle();
+    await flush();
+    assert.equal(c._status, "");
+    assert.equal(c._refreshKind, null);
+  });
+}
+
+test("a failed crop check from before detach cannot expire a new crop save", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  let failCheck;
+  hass.callWS = () => new Promise((_, reject) => { failCheck = () => reject(new Error("old index read")); });
+  const checking = c._load();
+  await flush();
+  assert.ok(failCheck, "the first confirming read is in flight");
+  c.disconnectedCallback();
+  c.connectedCallback();
+  const newer = [0, 0.15, 1, 0.15 + H];
+  c._cropEdit = { id: "candy.jpg", window: newer };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  failCheck();
+  await checking;
+  assert.doesNotMatch(c._status, /confirm.*crop/i);
+  assert.deepEqual(c._cropWindowFor(c._lightbox), newer);
+});
+
 test("M6: an index crop within the server normalization tolerance confirms the edit", async () => {
   const { c, hass } = await card();
   open(c, "candy.jpg");

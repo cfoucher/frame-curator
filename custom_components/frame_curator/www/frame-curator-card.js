@@ -74,6 +74,7 @@ const HISTORY_LIMIT = 50;
 const INDEX_CACHE_PREFIX = "frame_curator.index.v3:";
 const INDEX_CACHE_LIMIT = 1_500_000; // characters per frame
 const ENTITY_RETRY_MS = 1000;
+const ENTITY_LOOKUP_TIMEOUT_MS = 5000;
 const CROP_CONFIRM_MS = 10000;
 const FOCUSABLE = "button, input, select, textarea, a[href], summary, [tabindex]";
 // Frame settings: unique-ID suffix, label, kind, section and optional unit.
@@ -185,6 +186,8 @@ class FrameCuratorCard extends HTMLElement {
     this._frameScope = { entryId: null }; // survives rediscovery of the same entry
     this._entities = {};      // unique-ID suffix -> entity_id, plus library_sync
     this._entitiesFor = null; // entry_id the entities were resolved for
+    this._entityRetryStep = 0;
+    this._detachEpoch = 0;
     // 3.4.0: one window, and its view history. An entry is one of
     // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
     // or {kind: "builder", scrollTop}. _view, _lightbox and _builder follow `cur`.
@@ -284,6 +287,7 @@ class FrameCuratorCard extends HTMLElement {
     clearTimeout(this._entityRetryTimer);
     this._entityRetryTimer = null;
     this._entityRetryAt = 0;
+    this._entityRetryStep = 0;
     this._frames = null;
     this._frame = null;
     this._frameScope = { entryId: null };
@@ -348,6 +352,10 @@ class FrameCuratorCard extends HTMLElement {
     this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
+    if (this._frame && this._entityRetryStep && this._entityRetryTimer == null
+        && this._entityLookup?.frame !== this._frame) {
+      this._scheduleEntityRetry(RETRY_DELAYS[this._entityRetryStep - 1]);
+    }
     const pendingRefresh = this._refreshTimer === null ? this._refreshKind : null;
     if (pendingRefresh === "library_sync" || (!this._index && !this._loading)) this._load();
     if (pendingRefresh && pendingRefresh !== "library_sync") this._scheduleRefresh(pendingRefresh);
@@ -365,9 +373,14 @@ class FrameCuratorCard extends HTMLElement {
 
   disconnectedCallback() {
     this._detached = true;
+    this._detachEpoch += 1;
     this._lastOpenAction = null;
     clearTimeout(this._entityRetryTimer);
     this._entityRetryTimer = null;
+    clearTimeout(this._cropConfirmTimer);
+    this._cropConfirmTimer = null;
+    if (this._cropEdit?.savedAction) this._cropEdit = null;
+    if (this._refreshKind === "crop") this._cancelScheduledRefresh();
     this._syncScrollLock();
     // Removed with the window open: take our history entry off, so the
     // next browser Back is not swallowed (only if it is still on top).
@@ -506,8 +519,11 @@ class FrameCuratorCard extends HTMLElement {
   _scheduleRefresh(kind = "index") {
     // An active load or the next attach can take a ready library refresh.
     if (this._libraryRefreshReady() && (this._loading || this._detached)) return;
-    // A playlist tick can reset the timer without losing another reason to load.
-    if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
+    // A crop check can share another refresh, but only a crop-only check is
+    // cancelled on detach. A playlist tick can also share a queued refresh.
+    const replace = this._refreshKind === null || (kind !== "crop"
+      && (kind !== "playlist" || this._refreshKind === "crop"));
+    if (this._refreshKind !== "library_sync" && replace) {
       this._refreshKind = kind;
     }
     if (this._detached && this._refreshKind === "library_sync") {
@@ -804,6 +820,7 @@ class FrameCuratorCard extends HTMLElement {
     this._error = null;
     this._update();
     let scope = this._frameScope;
+    const epoch = this._detachEpoch;
     try {
       const frame = await this._resolveFrame();
       if (!frame || this._frame !== frame) return;
@@ -827,14 +844,20 @@ class FrameCuratorCard extends HTMLElement {
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
       this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
+      if (epoch === this._detachEpoch && this._lightbox) {
+        this._confirmCrop(this._lightbox.missing ? null : this._lightbox);
+      }
       this._successfulIndexRead = read;
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
-      this._expireCrop(this._cropEdit);
+      if (epoch === this._detachEpoch) this._expireCrop(this._cropEdit);
       // The pinned frame's entry is gone (removed, or re-added under a new
       // entry): resolve the frame and its entities again on the next load.
       if (err && err.code === "not_found") {
+        clearTimeout(this._entityRetryTimer);
+        this._entityRetryTimer = null;
+        this._entityRetryStep = 0;
         this._frame = null;
         this._frames = null;
         this._entitiesFor = null;
@@ -892,8 +915,12 @@ class FrameCuratorCard extends HTMLElement {
         ? pending.then(() => { if (this._frame === frame) return this._resolveEntities(); })
         : pending;
     }
-    if (!this._refreshEntities && this._entitiesFor === frame.entry_id) return Promise.resolve();
+    if (!this._refreshEntities && (this._entitiesFor === frame.entry_id || this._entityRetryStep)) {
+      return Promise.resolve();
+    }
     this._refreshEntities = false;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
     const request = { frame };
     request.promise = this._findEntities(frame).finally(() => {
       if (this._entityLookup === request) this._entityLookup = null;
@@ -903,6 +930,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _watchEntities(previous, hass) {
+    if (this._detached || this._entityRetryStep) return;
     const registryChanged = previous.entities !== hass.entities;
     const missing = Object.values(this._entities).some((id) =>
       (previous.states?.[id] && !hass.states?.[id])
@@ -926,14 +954,20 @@ class FrameCuratorCard extends HTMLElement {
     if (!couldAddEntity) return;
     const delay = (this._entityRetryAt || 0) - Date.now();
     if (delay <= 0) this._recheckEntities();
-    else this._entityRetryTimer = setTimeout(() => this._recheckEntities(), delay);
+    else this._scheduleEntityRetry(delay);
+  }
+
+  _scheduleEntityRetry(delay) {
+    if (this._detached) return;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = setTimeout(() => this._recheckEntities(), delay);
   }
 
   _recheckEntities() {
     clearTimeout(this._entityRetryTimer);
     this._entityRetryTimer = null;
     const frame = this._frame;
-    if (!frame) return;
+    if (!frame || this._detached) return;
     this._entityRetryAt = Date.now() + ENTITY_RETRY_MS;
     const previous = this._entities;
     this._refreshEntities = true;
@@ -945,6 +979,7 @@ class FrameCuratorCard extends HTMLElement {
   async _findEntities(frame) {
     const entryId = frame.entry_id;
     const hass = this._hass;
+    let failed = false;
     let display;
     if (hass.entities && Object.keys(hass.entities).length) {
       display = Object.entries(hass.entities).map(([id, e]) => ({
@@ -952,11 +987,14 @@ class FrameCuratorCard extends HTMLElement {
       }));
     } else {
       try {
-        const result = await hass.callWS({ type: "config/entity_registry/list_for_display" });
+        const result = await this._withTimeout(
+          hass.callWS({ type: "config/entity_registry/list_for_display" }),
+          ENTITY_LOOKUP_TIMEOUT_MS, "entity registry list timeout");
         display = ((result && result.entities) || []).map((e) => ({
           id: e.ei, platform: e.pl, device: e.di,
         }));
       } catch (err) {
+        failed = true;
         display = [];
       }
     }
@@ -964,10 +1002,9 @@ class FrameCuratorCard extends HTMLElement {
     const found = {};
     if (ours.length) {
       try {
-        const entries = await hass.callWS({
-          type: "config/entity_registry/get_entries",
-          entity_ids: ours.map((e) => e.id),
-        });
+        const entries = await this._withTimeout(
+          hass.callWS({ type: "config/entity_registry/get_entries", entity_ids: ours.map((e) => e.id) }),
+          ENTITY_LOOKUP_TIMEOUT_MS, "entity registry lookup timeout");
         const prefix = `${entryId}_`;
         for (const [id, entry] of Object.entries(entries || {})) {
           const uid = entry && entry.unique_id;
@@ -980,6 +1017,7 @@ class FrameCuratorCard extends HTMLElement {
           }
         }
       } catch (err) {
+        failed = true;
         // No unique IDs: the media player's device and default entity IDs.
         const player = ours.find((e) => e.id === this._frameEntity());
         const device = player && player.device;
@@ -999,7 +1037,14 @@ class FrameCuratorCard extends HTMLElement {
       }
     }
     if (this._frame !== frame) return;
-    this._entitiesFor = entryId;
+    this._entitiesFor = failed ? null : entryId;
+    if (failed) {
+      const step = Math.min(this._entityRetryStep, RETRY_DELAYS.length - 1);
+      this._entityRetryStep = step + 1;
+      this._scheduleEntityRetry(RETRY_DELAYS[step]);
+    } else {
+      this._entityRetryStep = 0;
+    }
     this._entitiesPartial = !found.library_sync || FRAME_ENTITY_SUFFIXES.some((suffix) => !found[suffix]);
     const keys = Object.keys(found);
     if (keys.length === Object.keys(this._entities).length && keys.every((key) => found[key] === this._entities[key])) return;
@@ -1067,7 +1112,6 @@ class FrameCuratorCard extends HTMLElement {
       if (!photo || !data.frame.tag_edit || photo.revision !== this._lightbox.revision
           || photo.processed_at !== this._lightbox.processed_at) this._photoTags = null;
       this._lightbox = photo || { ...this._lightbox, missing: true };
-      this._confirmCrop(photo);
     }
     const saved = this._frameSaved();
     if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
@@ -4883,13 +4927,15 @@ class FrameCuratorCard extends HTMLElement {
     }
     const done = { crop: "Crop saved", whole: "Shown whole", reset: "Back to the AI crop" }[action];
     const scope = this._frameScope;
+    const epoch = this._detachEpoch;
     const edit = this._cropEdit;
     const entry = this._nav.cur;
+    const current = () => !this._detached && epoch === this._detachEpoch && scope === this._frameScope;
     Promise.resolve()
       .then(() => this._hass.callService(DOMAIN, "set_crop", data, undefined, false))
       .then(
         () => {
-          if (scope !== this._frameScope) return;
+          if (!current()) return;
           if (this._nav.cur === entry && this._lightbox?.id === id && this._cropEdit === edit
               && (edit || data.crop)) {
             this._clearCropEdit();
@@ -4900,9 +4946,9 @@ class FrameCuratorCard extends HTMLElement {
             this._update();
           }
           this._flasher(`${done}; the Frame updates the next time it shows this image`, 4000);
-          this._scheduleRefresh();
+          this._scheduleRefresh("crop");
         },
-        (err) => { if (scope === this._frameScope) this._flasher(`Crop failed: ${this._errorText(err)}`, 4000); },
+        (err) => { if (current()) this._flasher(`Crop failed: ${this._errorText(err)}`, 4000); },
       );
   }
 
@@ -4929,7 +4975,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _expireCrop(edit) {
-    if (!edit?.savedAction || edit !== this._cropEdit) return;
+    if (this._detached || !edit?.savedAction || edit !== this._cropEdit) return;
     this._clearCropEdit();
     this._update();
     this._flasher("Could not confirm the crop. Showing the last value from the library.", 4000);

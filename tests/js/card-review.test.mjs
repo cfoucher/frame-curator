@@ -261,6 +261,88 @@ test("N3: detaching cancels the trailing entity registry retry", async () => {
   assert.equal(requests().length, before, "a detached card must not query the registry");
 });
 
+for (const failure of ["rejected", "timed out"]) {
+  test(`a ${failure} registry lookup backs off and recovers a renamed entity`, async () => {
+    const a = frameRegistry(FRAME_A, "living", "a");
+    const original = a.ids.next;
+    const renamed = "button.advance_art";
+    const display = { ...a.display, [renamed]: { ...a.display[original], entity_id: renamed } };
+    delete display[original];
+    const timers = new Map();
+    let attempts = 0;
+    const hass = hassFor({
+      display,
+      getEntries: () => {
+        attempts += 1;
+        if (attempts === 1 && failure === "timed out") return new Promise(() => {});
+        if (attempts < 3) throw new Error("registry temporarily unavailable");
+        return { [renamed]: { ...a.full[original], entity_id: renamed } };
+      },
+    });
+    const { card } = await mountCard(hass, {}, { globals: {
+      setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+      clearTimeout(timer) { timers.delete(timer); },
+    } });
+    assert.equal(attempts, 1);
+    if (failure === "timed out") {
+      const [deadline] = timers.values();
+      assert.ok(deadline, "a stalled registry request has a deadline");
+      deadline.fn();
+      await card._loadPromise;
+    }
+    assert.equal(card._entities.next, undefined);
+    assert.ok(card._index, "the library still loads while discovery backs off");
+    await card._load();
+    assert.equal(attempts, 1, "an index refresh respects the registry backoff");
+    const [first] = timers.values();
+    assert.ok(first, "the card schedules a retry without a registry change");
+    first.fn();
+    await flush();
+    assert.equal(attempts, 2);
+    const [second] = timers.values();
+    assert.ok(second?.ms > first.ms, "the delay increases after another failure");
+    second.fn();
+    await flush();
+    assert.equal(card._entities.next, renamed);
+    assert.equal(timers.size, 0);
+    await card._load();
+    assert.equal(attempts, 3, "the successful partial result can be cached");
+  });
+}
+
+test("reattaching during an entity retry does not queue another lookup after success", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const timers = new Map();
+  let attempts = 0;
+  let finishRetry;
+  const hass = hassFor({
+    display: a.display,
+    getEntries: () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("registry temporarily unavailable");
+      return new Promise((resolve) => { finishRetry = () => resolve(a.full); });
+    },
+  });
+  const { card } = await mountCard(hass, {}, { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } });
+  card.disconnectedCallback();
+  assert.equal(timers.size, 0);
+  card.connectedCallback();
+  const [retry] = timers.values();
+  assert.ok(retry, "reattach resumes discovery");
+  retry.fn();
+  await flush();
+  assert.ok(finishRetry, "the registry retry is in flight");
+  card.disconnectedCallback();
+  card.connectedCallback();
+  finishRetry();
+  await flush();
+  for (const { fn } of [...timers.values()]) fn();
+  assert.equal(attempts, 2);
+});
+
 test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {
   const a = frameRegistry(FRAME_A, "living", "a");
   const lib = librarySyncRegistry();
