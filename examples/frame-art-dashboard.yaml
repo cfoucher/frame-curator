@@ -5,7 +5,7 @@
 #   2. Open it, select the pencil, then the three-dot menu -> "Raw configuration editor".
 #   3. Paste this file.
 #   4. Find and replace YOUR_FRAME with your frame's entity ID prefix, for example
-#      living_room_frame (look up media_player.<prefix> under Settings -> Entities).
+#      samsung_frame (look up media_player.<prefix> under Settings -> Entities).
 #
 # For a second frame, paste the file again into a new dashboard and replace
 # YOUR_FRAME with that frame's prefix. The custom:frame-curator-card card is
@@ -25,8 +25,8 @@
 # - Art Mode: on wakes a sleeping TV first when Wake-on-LAN or the power-key
 #   fallback is set in the frame's Configure -> Connection & Power.
 # - The Display card's brightness, colour temperature, motion and
-#   auto-brightness rows exist only while the frame's "Show Art-Mode setting
-#   entities" option is on (the default).
+#   auto-brightness rows require "Show Art-Mode setting entities" (on by
+#   default). Omit rows for entities your TV or frame options do not expose.
 
 title: Frame Art
 views:

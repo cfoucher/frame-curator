@@ -355,8 +355,8 @@ or modify any WebSocket Art Mode behavior.
 
 ### `curator.py` — `ContentCurator`
 
-Owns the `/media/frame/inbox` → `/media/frame/library` pipeline. Built fresh per
-service call. See [§6 flows](#process-inbox).
+Owns the import pipeline from the configured Inbox to the configured Library.
+Built fresh per service call. See [Process Inbox](#process-inbox).
 
 ### `ai.py`
 
@@ -426,7 +426,11 @@ table; they read the replica.
 |---|---|
 | `file_path` (PK) | absolute path on the primary's filesystem |
 | `name` | the file name, the artwork's identity on every box |
-| `tags` | comma-separated tags (real tags only; no marker tag) |
+| `tags` | comma-separated visible tags, combined from specified and AI tags with duplicates and suppressions removed |
+| `specified_tags` | comma-separated tags from a sidecar or an explicit tag edit |
+| `ai_tags` | comma-separated tags from AI classification |
+| `ai_tagged_at` | classification timestamp, or null if not classified |
+| `suppressed_tags` | comma-separated per-photo removals that stay hidden until explicitly added again |
 | `description` | AI description text |
 | `processed_at` | ISO timestamp; new matching items are appended in this order |
 | `width`, `height`, `file_size` | probed metadata |
@@ -606,20 +610,23 @@ The `upload_art` service obtains the source bytes, then calls
    Assistant's optional service response enabled, callers receive `content_id`
    for a single target and `content_ids` for all targets.
 
-### Process Inbox {#process-inbox}
+### Process Inbox
 
 `ContentCurator.async_process_inbox()`:
 
-1. Build the analyzer via `_build_analyzer()`; bail with a notification if no
-   key/provider is configured.
-2. List images in `/media/frame/inbox`.
-3. For each: validate bytes/dimensions and **analyze first** through the selected
-   provider. Provider-wide authentication, configuration, rate-limit, timeout,
-   and availability failures stop the batch; image-specific failures skip one file.
-4. Only after a successful analysis: **move** the file to
-   `/media/frame/library` (unique-name collision handling), then write the row
-   into `local_art`. This ordering guarantees a file is never moved without a
-   successful tag, and never lost if the DB write fails (recoverable via Sync).
+1. Use the configured provider or **Without AI (local import)**. Missing
+   tagging configuration or credentials can stop the run before the scan.
+2. List images in the configured Inbox. Validate each image and read its
+   optional tag sidecar.
+3. If a registered Library image has identical bytes, merge the specified
+   tags into that row before any AI request. Consume the Inbox files after
+   the merge and its cleanup checks.
+4. For a new image, call the selected provider if AI tagging is enabled.
+   Provider-wide failures stop the batch; image-specific failures skip the
+   image. Without AI, the import uses the specified tags and an empty description.
+5. Put the original image bytes and any valid sidecar in the Library under a
+   unique name and register the image in `local_art`. If the transaction or
+   cleanup cannot be confirmed, follow the [Inbox recovery guidance](README.md#supply-tags-with-a-new-image).
 
 ### Sync Library
 
@@ -791,9 +798,9 @@ provider constant in `const.py`, and add its option(s) to the options flow in
 
 ## 9. Services, entities & the dashboard
 
-Service schemas live in `services.yaml`; handlers, the thumbnail view, and the
-WebSocket command are registered once in domain `async_setup()` (a single
-source of truth). Every Frame action resolves its entity target through
+`services.yaml` supplies action labels, descriptions and selectors for the UI.
+Domain `async_setup()` registers the Python handlers and validation schemas,
+the thumbnail view, and the WebSocket command. Every Frame action resolves its entity target through
 `targets.async_resolve_action_targets()` to a loaded ConfigEntry runtime. With
 exactly one loaded Frame, a missing target selects it for backward
 compatibility; with zero or multiple loaded Frames, or an invalid/unloaded

@@ -25,7 +25,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - A **Samsung Frame TV** on the same local network as the Home Assistant that controls it.
 - (Optional) A **Google Gemini, OpenAI, or Anthropic API key** for automatic image tagging on the primary. Only Gemini also returns the subject box for the smart crop.
 - (Optional) The TV's **MAC address**, with **Power On with Mobile** enabled on the TV, to wake a sleeping TV. See [Wake-on-LAN](#wake-on-lan).
-- (Clients only) A primary reachable over HTTPS, see [Exposing the share API behind a reverse proxy](#exposing-the-share-api-behind-a-reverse-proxy).
+- (Clients only) A reachable primary and a client key. For remote HTTPS access, see [Exposing the share API behind a reverse proxy](#exposing-the-share-api-behind-a-reverse-proxy).
 
 ---
 
@@ -62,7 +62,7 @@ Frame Curator is installed as a custom repository. Use the **Open in Home Assist
 
 ### Method 2: Manual installation
 1. Download the latest [release](https://github.com/cfoucher/frame-curator/releases/latest).
-2. Copy the `custom_components/frame_curator/` folder into your Home Assistant `/config/custom_components/` directory.
+2. Copy the `custom_components/frame_curator/` folder into `custom_components/` in your Home Assistant configuration directory (often `/config`).
 3. Restart Home Assistant.
 
 The integration's domain is `frame_curator` and its display name is **Frame Curator**. Since 3.0.0 the domain is no longer the forked project's; upgrading from 2.x is a clean reinstall that keeps your library and frame data (see the [3.0.0 changelog entry](CHANGELOG.md)).
@@ -78,7 +78,7 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 | Holds the images | yes, in the library folder | no |
 | Tags images (AI or none) | yes | never |
 | Serves the share API | yes | no |
-| Reads the library from | its own share API, over loopback | the primary's public URL, with a client key |
+| Reads the library from | its own share API, over loopback | the primary's URL, with a client key |
 | Stores | the library, thumbnails and the export | only what its frames will show soon |
 | Library options | AI tagging, folders, client keys | primary URL and key, cache cap, sync interval |
 
@@ -88,7 +88,7 @@ The sync runs on the library's timer (default every 15 minutes) and, on the prim
 
 A client stores only the files of its frames' prefetch windows: about 30 files per frame with the default windows (around 80 MB). The cache cap in the client's options (default 4 GB) is a safety limit only. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
 
-`process_inbox`, `sync_library`, `tag_untagged`, `set_crop`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
+`process_inbox`, `sync_library`, `tag_untagged`, `update_tags`, `set_crop`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
 
 ---
 
@@ -98,8 +98,8 @@ A client stores only the files of its frames' prefetch windows: about 30 files p
 
 1. Open **Settings → Devices & services → Add integration → Frame Curator**.
 2. Choose **Add the library**, then the role:
-   - **Primary**: enter the library and inbox folders (defaults `/media/frame/library` and `/media/frame/inbox`) and, optionally, an AI provider and key.
-   - **Client**: enter the primary's public URL (for example `https://frameart.example.com`) and the client key the primary's owner created for you. The flow checks both with one request before it saves anything.
+   - **Primary**: enter the library and inbox folders (defaults `/media/frame/library` and `/media/frame/inbox`) and, optionally, an AI provider and key. Change the paths if you use a different location.
+   - **Client**: enter a primary URL the client can reach (for example `https://frame.example`) and a client key from the primary. The flow checks both before it saves. The client needs its own cache space and does not need the primary's media mount.
 
 There can be only one library entry per Home Assistant. To change it later, open the library entry's **Configure**.
 
@@ -113,7 +113,7 @@ The TV must be on (or in Art Mode) to be found on the network. Frame Curator fin
 
 1. If your TV is on, Home Assistant usually discovers it: look for a **Discovered** card titled **Frame Curator: <TV name>** under **Settings → Devices & services** and select **Add** (**Configure** on older Home Assistant versions). Frame Curator also looks for TVs each time the library is set up (at every start), so a TV that was found before the library existed is offered again. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
 2. In **Add a frame**, pick your TV from the dropdown of Samsung TVs found on the network (listed as name, model and IP address), or type its IP address or host name if it isn't listed. Then enter a name (default "Samsung Frame"). Frames are listed first; a TV that reports it is not a Frame is listed last and marked "— not a Frame". TVs that are already set up are not listed, but TVs you ignored are. Looking for TVs takes a few seconds (up to about 4.5) before the form appears.
-3. Follow the prompt on your TV to "Allow" the connection. The TV lists the client as **Frame Curator**.
+3. Follow the prompt on your TV to **Allow** the connection. The TV lists the client as **Frame Curator**. If the setup form asks for a PIN, enter the PIN shown on the TV.
    - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
 4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
@@ -122,7 +122,7 @@ Repeat for every TV. Each frame is its own config entry and device with its own 
 
 If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
-If the TV's IP later changes, use **Reconfigure → TV Connection** on the frame to update it (no need to delete and re-add); discovery also updates it automatically.
+Use **Reconfigure → TV Connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically.
 
 ### Pair optional IP Control
 
@@ -184,14 +184,14 @@ A Frame in standby (screen off) does not answer the network until it is woken. T
 
 1. On the TV, turn on **Power On with Mobile**. On most Frame models it is under **Settings → General → Network → Expert Settings**; the path varies by model and firmware. Keep the TV on a wired or stable Wi-Fi connection, and leave energy-saving options that cut the network in standby off.
 2. Give the TV a fixed address in your router, and enter its **TV MAC address** under the frame's **Configure → Connection & Power**.
-3. Turn on **Send Wake-on-LAN before turning Art Mode on**. Frame Curator sends the magic packet itself (UDP ports 9 and 7, to 255.255.255.255 and to the `.255` address of the TV's /24); the `wake_on_lan` integration is not needed. Home Assistant and the TV must share a network segment, because broadcast packets do not cross routers or most VLANs.
+3. Turn on **Send Wake-on-LAN before turning Art Mode on**. Frame Curator sends UDP broadcasts on ports 9 and 7 to `255.255.255.255` and, for a TV with an IPv4 address, to that address with the last octet set to `255`. You do not need the `wake_on_lan` integration. Use a network segment where Home Assistant's broadcasts reach the TV.
 
 With Wake-on-LAN set (or the power-key fallback), the **Art Mode** switch stays available while the TV sleeps. **On** checks whether the TV is awake; if not, it sends the packet and waits up to 60 seconds for the TV to answer. It then turns Art Mode on and reads the state back, retrying every 4 seconds for up to 45 seconds. The worst case is about 145 seconds, and the switch and `set_artmode` report a clear error if the TV does not wake or does not enter Art Mode. One sequence runs per frame: a second tap joins the running one, and **Reset TV connection** cancels it.
 
 ### Library options
 Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
-- **Client:** **Primary URL and key**, **Cache and sync** (cache safety cap in GB, sync interval in minutes).
+- **Client:** **Primary URL and key**, **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes).
 
 #### Cloud tagging providers
 
@@ -219,7 +219,7 @@ Model/API references: [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/
 
 ## 📂 Folder structure (primary)
 
-The primary uses these folders on its Home Assistant filesystem. The library and inbox paths are set in the library options; thumbnails and the export sit next to the library folder.
+The table shows the default paths on the primary. Set the library and inbox paths in the library options. Thumbnails and the export sit next to the library folder. Substitute your configured paths in examples that use these defaults. `<config>` means your Home Assistant configuration directory, often `/config`.
 
 | Folder | Purpose |
 |---|---|
@@ -230,7 +230,14 @@ The primary uses these folders on its Home Assistant filesystem. The library and
 
 Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/frame_curator/` (the replica, each frame's database and, on the primary, `art_library.db`).
 
-An artwork is identified by its file name (`<slug>.jpg`) on every box. Import makes names unique; do not rename library files afterwards.
+An artwork is identified by its file name (`<filename.ext>`) on every box. Import makes names unique and keeps the original extension. Do not rename library files after import.
+
+**Storage checklist**
+
+- Use local storage or mount your NAS or SMB share where the primary's Home Assistant can see it. Use paths that resolve inside `/media`, the Home Assistant configuration directory, or a configured Home Assistant media directory.
+- Check that Home Assistant can list the folders and create, read, rename and remove files in both locations.
+- Publish complete, stable files. If you use a tag sidecar, put it in place before the finished image.
+- If an import fails, check the mount and permissions before retrying. Preserve any private claim or recovery copies until you reconcile the import.
 
 ### Workflow
 1. Under the library's **Configure → AI tagging → Provider**, choose **Without AI (local import)** or a cloud provider.
@@ -274,9 +281,9 @@ and warns. Sync ignores tag files without an image.
 When the Inbox image is byte-identical to a registered Library image,
 **Process Inbox** keeps the Library image. It adds any tags from the Inbox
 sidecar to that image and consumes the processed Inbox pair.
-If Frame Curator cannot confirm cleanup after a duplicate merge, it keeps
-the recoverable pair in a private claim directory. Later Inbox scans ignore
-that pair so they do not apply the same tag edit again.
+If the database may already contain the merge, Frame Curator leaves the
+Inbox pair out of public scans and logs a private claim or recovery path.
+Preserve the files at that path and reconcile the merge before you retry.
 
 If a read fails because a file changed, wait until the pair is stable.
 Retry only if the pair remains in place and no unresolved claims or holds remain.
@@ -297,6 +304,9 @@ An external publisher can coordinate with **Process Inbox** and **Sync Library**
 The library primary's **Configure → Library and inbox folders** form has an
 optional **Inbox coordination folder** field. Leave it blank for the default
 behavior. Frame Curator does not create or enroll a gate.
+
+These storage rules apply to the optional gate. Regular imports do not need
+an ext4 gate or a shared effective user.
 
 Version 1 uses one trusted directory per Inbox and Library pair. Put the gate
 outside both media roots. Use a local Linux ext4 directory and the same
@@ -334,6 +344,17 @@ source image. A sync error before the claim leaves the original Inbox pair
 in place and retains the hold. The file sync and the database commit do not
 form one transaction. Test power-loss recovery across the actual Inbox,
 Library, database, and gate mounts before rollout.
+
+### Offline writer enrollment
+
+**Advanced — not covered by support.** Primary writer enrollment is separate
+from the optional Inbox gate. Enrollment requires offline maintenance, a
+cold start and storage validation. The library options do not offer it.
+The enrolled Frame runtime requires a separate opt-in.
+
+With Primary writer enrollment active, `purge_database` and `delete_art` are
+unavailable. Exports require a pinned export directory. Live library restore
+requires offline maintenance.
 
 ### Tag local imports later
 
@@ -385,7 +406,7 @@ The share API is read-only and has three endpoints under `/api/frame_curator/sha
 
 ## Exposing the share API behind a reverse proxy
 
-Clients outside your network reach the primary through a reverse proxy over HTTPS. Expose **only** the share API prefix, `/api/frame_curator/share/`, and nothing else of Home Assistant. A sample nginx server block (replace the host name, certificate paths and the primary's LAN address, shown here as the documentation address `192.0.2.10`):
+Use a URL the client can reach. A client on the same network can use the primary's local URL. If you need remote access over HTTPS, a reverse proxy can expose only the share API prefix, `/api/frame_curator/share/`. In this nginx example, substitute your host name, certificate paths and primary address:
 
 ```nginx
 # In the http {} context: one request bucket per client IP.
@@ -394,7 +415,7 @@ limit_req_zone $binary_remote_addr zone=frameart:10m rate=10r/s;
 server {
     listen 443 ssl;
     http2 on;
-    server_name frameart.example.com;
+    server_name frame.example;
 
     ssl_certificate     /etc/nginx/certs/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/privkey.pem;
@@ -421,7 +442,7 @@ Keep the URI part in `proxy_pass`. With it, nginx forwards the normalised path
 with the location prefix replaced by that URI, so a request using `..` or
 encoded segments cannot reach any Home Assistant route outside the share API.
 
-Home Assistant rejects proxied requests unless it trusts the proxy. Add an `http:` block to the primary's `configuration.yaml` with the proxy's LAN address, then restart Home Assistant:
+Home Assistant rejects proxied requests unless it trusts the proxy. Add these settings to the `http:` block in the primary's `configuration.yaml` (or create the block). Substitute the proxy's address, then restart Home Assistant:
 
 ```yaml
 http:
@@ -489,7 +510,7 @@ A rule with many exceptions can pass 255 characters, the most a Home Assistant e
 - The frame stores the whole rule; the playlist, the card, saved rotations and `frame_curator.set_rule` all use it, at any length.
 - The **Rotation rule** entity (`text.<frame>_rotation_rule`) shows a rule of 255 characters or less as is. A longer rule shows shortened, ending in `…`; the attribute `full_rule` holds the whole rule (kept out of the recorder history), and `full_length` its length.
 - While the rule is longer than 255 characters, editing the entity (its edit box or `text.set_value`) is refused with: *This rotation rule is longer than 255 characters; edit it in the Frame Curator card, or use the `frame_curator.set_rule` action.* That keeps a shortened rule, with its exceptions cut off, from replacing the real one. Once the rule is 255 characters or less, the entity can be edited again.
-- Templates can read the whole rule: `{{ state_attr('text.living_room_frame_rotation_rule', 'full_rule') }}`.
+- Templates can read the whole rule: `{{ state_attr('text.samsung_frame_rotation_rule', 'full_rule') }}`.
 
 ---
 
@@ -501,7 +522,7 @@ Each card is pinned to one frame:
 
 ```yaml
 type: custom:frame-curator-card
-frame: media_player.living_room_frame
+frame: media_player.samsung_frame
 title: ""
 ```
 
@@ -530,7 +551,7 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 
 **Manage rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
 
-Select a condition chip to remove that tag, or use **Clear tags** to clear the group. On phones and tablets, open **⋮** for group actions. The footer shows the rule and photo count. Select it to expand the rule. **Discard all edits** restores the applied rule without a write. **Apply to rotation** writes your edits. Both buttons are disabled when the rules match.
+Select a condition chip to remove that tag, or use **Clear tags** to clear the group. On phones and tablets, open **⋮** for group actions. Select the footer to expand the rule and photo count. The footer says **Current rotation:** when the rules match and **Edited — not applied** when they differ. **Discard all edits** restores the applied rule without a write. **Apply to rotation** writes your edits. Both buttons are disabled when the rules match.
 
 Open **Saved rotations**, **Playback**, or **Frame settings** from the toolbar. On phones and tablets, use **Groups**, **Saved**, **Playback**, and **Frame**. Playback shows the current picture and position, with **Previous**, **Next**, and **Shuffle**. Frame settings groups controls under **Rotation**, **Display**, and **Cache**, with **Trim TV now** under Cache.
 
@@ -550,25 +571,31 @@ Expand the rule in Manage rotation to show **Included** and **Excluded** rows of
 
 #### Saved rotations
 
-The builder's **Saved rotations** section keeps rules under a name:
+**Manage rotation.** The **Saved rotations** section keeps rules under a name:
 
 - **Save as…** asks for a name (1–40 characters) and saves the rule shown in the editor, including picture exceptions. It does not apply edits to this frame. A name already in use requires confirmation. Other loaded frames on the replaced rotation switch to the new rule if their rule has no edits. You cannot save an empty rule.
 - **Apply to frame** sets the frame's rule to the saved rule and loads it into the editor.
 - **Rename** keeps every frame's link. **Delete** asks for confirmation. On phones and tablets, open **⋮** on the row for these actions.
 
-Each frame remembers which saved rotation its rule came from. The current rotation view says **Xmas** (the rule equals the saved one), **Xmas (edited)** (it differs) or **Unsaved rule**. Its header shows only the buttons for that state:
+Manage rotation compares rules without regard to case or tag and group order.
+Below the frame name, it shows **Current rotation · Saved as** with the matching
+name, **Current rotation isn't saved**, or **Edits match** with a name when
+the draft matches a saved rule. Saved rows show **Applied to this frame** or
+**Matches edits** when their rules match.
+
+**Current rotation playlist.** Each frame remembers which saved rotation its
+rule came from. This view works with the applied rule. Its header shows only
+the controls for the current link state:
 
 | State | Buttons |
 |---|---|
-| **Xmas** | Delete "Xmas" |
-| **Xmas (edited)** | Update "Xmas", Save as new…, Delete "Xmas" |
+| **Xmas** (the rule matches the link) | Delete "Xmas" |
+| **Xmas (edited)** (the rule differs from the link) | Update "Xmas", Save as new…, Delete "Xmas" |
 | **Unsaved rule** | Save as… |
 
 - **Delete "Xmas"** removes the saved rotation from the list. Frames keep their pictures and show **Unsaved rule**.
 - **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
 - **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
-
-Manage rotation compares rules without regard to case or tag and group order. The status below the frame name shows a saved match for the current rule or your edits. Saved rows show **Applied to this frame** or **Matches edits** when their rules match.
 
 Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
 
@@ -587,13 +614,14 @@ The card file also registers `custom:frame-curator-interval-row`, a row for an *
 ```yaml
 type: entities
 entities:
-  - entity: switch.living_room_frame_rotation
+  - entity: switch.samsung_frame_rotation
   - type: custom:frame-curator-interval-row
-    entity: number.living_room_frame_rotation_interval
+    entity: number.samsung_frame_rotation_interval
     name: Interval   # optional; default: the entity's name
 ```
 
 - `entity` is required and must be the frame's `number.…_rotation_interval`.
+- `icon` is optional. It defaults to the entity's icon or `mdi:timer-outline`.
 - A value that is not a preset, for example 45 set from an automation, shows as **Custom (45 min)** and stays selected.
 - While the number has no value the row shows **—**; while it is unavailable, or missing, the dropdown is disabled too.
 - Unlike a normal entity row, clicking the row does not open the more-info dialog. Use the number entity itself (Settings → Entities) for its history.
@@ -604,14 +632,14 @@ Another card can open this card's photo popup with Home Assistant's `fire-dom-ev
 
 ```yaml
 type: picture-entity
-entity: image.living_room_frame_art_preview
+entity: image.samsung_frame_art_preview
 show_state: false
 show_name: false
 tap_action:
   action: fire-dom-event
   frame_curator:
     open: current
-    frame: media_player.living_room_frame
+    frame: media_player.samsung_frame
 ```
 
 - The picture opens in the card's [window](#one-dashboard-per-frame) with a fresh Back and Forward history.
@@ -633,15 +661,15 @@ tap_action:
 
 Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and edits intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
-The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
+The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses Home Assistant's built-in cards and the bundled card and interval row. You do not need a separate frontend add-on.
 
 To create a frame's dashboard:
 
 1. **Settings → Dashboards → Add dashboard → New dashboard from scratch**, named after the frame.
 2. Open it, select the pencil, then **⋮ → Raw configuration editor**, and paste the example.
-3. Replace every `YOUR_FRAME` with the frame's entity ID prefix, for example `living_room_frame` (from `media_player.living_room_frame`).
+3. Replace `YOUR_FRAME` with the frame's entity ID prefix, for example `samsung_frame` (from `media_player.samsung_frame`). Omit controls that your TV or frame options do not expose.
 
-Repeat for each frame with its own prefix.
+Copy the example, including the bundled card, for each additional frame. Use that frame's prefix.
 
 ---
 
@@ -735,7 +763,7 @@ Upload and immediately display an image from your HA filesystem, an opaque
 30-second timeout and a 20 MiB size limit. The upload is a one-off: the frame's
 next fill removes it from the TV once something else is shown.
 
-Local file:
+Local file (substitute your artwork path):
 ```yaml
 action: frame_curator.upload_art
 target:
@@ -750,7 +778,7 @@ action: frame_curator.upload_art
 target:
   entity_id: media_player.samsung_frame
 data:
-  path: https://render-host.local/example.jpg
+  path: https://frame.example/example.jpg
   tags: "dashboard, morning"
 response_variable: upload_result
 ```
@@ -761,8 +789,8 @@ Assistant's `configuration.yaml`, then restart Home Assistant:
 ```yaml
 homeassistant:
   allowlist_external_urls:
-    - "https://render-host.local/"
-    - "http://192.168.68.20:8080/"
+    - "https://frame.example/"
+    - "http://192.0.2.20:8080/"
 ```
 
 Optional fields: `matte` (`{style}_{color}` such as `shadowbox_polar`, or
@@ -773,7 +801,8 @@ library folder set on the library entry (2.1.5; earlier versions always used
 name is looked up in the client's frame cache, which holds only the art its
 frames need; for anything else pass a full path or a URL.
 
-Local paths must reside in `/media` or `/config`. Home Assistant fetches remote
+Local paths must resolve inside `/media`, the Home Assistant configuration
+directory, or a configured Home Assistant media directory. Home Assistant fetches remote
 URLs directly from its network, rejects embedded credentials and non-HTTP(S)
 schemes, and rechecks every redirect against `allowlist_external_urls`. Keep the
 allowed prefix as narrow as your renderer permits. The 30-second timeout and
@@ -809,8 +838,10 @@ It also takes an optional `saved_link`: `keep`, or the ID of a saved rotation.
 `keep` leaves the frame's link as it is (a frame with no link still gets linked
 when the rule is exactly a saved rotation's). Left out, the frame links to a saved rotation whose rule is exactly equal (the
 current link first), or to none, which shows as **Unsaved rule** in the card.
-An unknown ID returns the error "No saved rotation with that ID". The card uses
-`saved_link`; automations normally leave it out.
+An unknown ID returns the error "No saved rotation with that ID". When the
+card applies a saved rotation by ID, it sends `verify_saved_rule: true` to
+refuse the apply if the saved rule no longer matches. Automations normally
+omit both optional fields.
 Writing `text.<frame>_rotation_rule` does the same as `set_rule` for a rule of
 up to 255 characters, and is refused while the current rule is longer (see
 [Long rules](#long-rules)). Images that still match keep their place; newly
@@ -831,9 +862,10 @@ An empty rule, or one that matches nothing, leaves the playlist unchanged and
 returns the reason in `error`.
 
 #### toggle_favorite
-Toggle an artwork as this Frame's favourite. Favourites stay on the TV and match
-`favorites` in the rotation rule. Without `name`, the playlist's current artwork
-is used.
+Toggle an artwork as this frame's favourite. Frame Curator stores favourites
+per configured frame in Home Assistant and uses them for `favorites` in the
+rotation rule. The TV's own favourites are separate. Omit `name` to use the
+current playlist artwork.
 ```yaml
 action: frame_curator.toggle_favorite
 target:
@@ -876,8 +908,8 @@ Supply exactly one photo selector:
 
 | Field | Value |
 |---|---|
-| `name` | Exact, case-sensitive Library file name with its extension. Paths and unknown names are rejected. |
-| `content_id` | Opaque `local-…` identifier, as used by `delete_art`. |
+| `name` | Exact, case-sensitive Library file name with its extension, up to 255 characters. Paths and unknown names are rejected. |
+| `content_id` | Library ID: `local-` followed by 64 lowercase hexadecimal characters. |
 | `add` | Optional list of tags to add as specified tags. |
 | `remove` | Optional list of tags to remove from this photo, including tags also supplied by AI. |
 
@@ -998,7 +1030,7 @@ Each frame creates the following entities (where `samsung_frame` is the frame's 
 
 On the device page the entities are grouped: **Controls** (Art mode, Rotation, Next, Previous, Shuffle), **Configuration** (the settings, including Art mode brightness and color temperature) and **Diagnostic** (Trim TV now, Reset TV connection). Entity names follow the Home Assistant language (English and German). The IDs below are the defaults for a new frame.
 
-> **Entity IDs and areas.** On recent Home Assistant versions, a new entity ID starts with the device's area name when the device has an area, for example `switch.living_room_samsung_frame_rotation` or `sensor.living_room_frame_curator_library_images`. The IDs in these tables are the ones you get without an area. Look up yours, or rename them, in each entity's settings.
+> **Entity IDs and areas.** On recent Home Assistant versions, a new entity ID starts with the device's area name when the device has an area, for example `switch.gallery_samsung_frame_rotation` or `sensor.gallery_frame_curator_library_images`. The IDs in these tables are the ones you get without an area. Look up yours, or rename them, in each entity's settings.
 
 ### Media player
 | Entity | Description |
@@ -1074,20 +1106,35 @@ Frame Curator 3.5.1 cannot restore format 2.
 The JSON export contains library rows only. Keep separate backups of the media,
 Home Assistant settings, and SQLite databases for frame state and rollback.
 
-- `library.json`: always the latest. It is rewritten about 30 seconds after an import or tag change, and nightly.
+- `library.json`: the latest accepted export. Frame Curator attempts an export about 30 seconds after an import or tag change, and nightly.
 - `library-YYYYMMDD.json`: one per day; the newest 30 are kept.
 
-**Shrink protection.** If the library lost more than 20 entries or 5% of its rows (or of its tagged rows) since the last export, the new state goes to a `library-suspect-<timestamp>.json` file instead, the previous `library.json` is kept, and a repair issue explains what happened. If the removal was deliberate, run:
+**Export protection.** Frame Curator keeps the existing `library.json` in
+either case:
+
+- The total or tagged row count fell by more than 20 rows or 5% since the last export.
+- The existing `library.json` cannot be read or parsed.
+
+Frame Curator writes the new snapshot to `library-suspect-<timestamp>.json`
+and raises a repair issue. Check the suspect copy and the library before
+overriding the guard. If the baseline is unreadable, preserve and inspect it
+first. To accept the new export after those checks, run:
 
 ```yaml
 action: frame_curator.export_now
 data:
   accept_export_shrink: true
+response_variable: export_result
 ```
 
-`export_now` without data writes the export immediately. A dated copy is never replaced by one with fewer rows. An export that cannot be written raises a repair issue; the database is unaffected.
+`export_now` attempts an export immediately. Without data, both guards
+apply. Request the optional response to check `{exported, path}`:
+`exported: true` returns the path to `library.json`. If the action returns
+`exported: false`, the export did not complete and `path` is `null`. The action
+can also raise an error, for example if no primary is loaded. Frame Curator
+never replaces a dated copy with one that has fewer rows.
 
-**Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff:
+**Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff. Substitute your export path or omit `source` to use `library.json`:
 
 ```yaml
 action: frame_curator.library_restore
@@ -1104,7 +1151,10 @@ a warning and raises a repair, so rename it in your automations. To replace the 
 run it again with `replace_live: true`. The live database is first copied to
 `art_library.db.pre-restore`, and every client then resyncs in full.
 
-**Outside Home Assistant.** The export lives on the same storage as the images. If that is a NAS, take daily snapshots of the dataset (for example a TrueNAS periodic snapshot task on the library dataset, keeping 30) and copy `library.json` to another machine. Home Assistant backups usually exclude `/media`.
+**Outside Home Assistant.** The export folder defaults to the storage that
+holds the images. Keep a copy of `library.json` on separate storage. If the
+library is on a NAS with snapshot support, you can also schedule snapshots.
+Check whether your Home Assistant backup includes your media and any mounts.
 
 ---
 
@@ -1142,19 +1192,17 @@ run it again with `replace_live: true`. The live database is first copied to
 
 ### Start version 4
 
-1. Install 4.0.1 and restart Home Assistant after you confirm the backups are
+1. Install a supported 4.x release and restart Home Assistant after you confirm the backups are
    readable. On the primary, the first start migrates the library's SQLite
    schema. Existing tags go into the AI tag field because the old schema did
    not record their origin. A separate specified tag field starts empty.
-2. Confirm the card uses `/frame_curator/frame-curator-card.js?v=4.0.1`.
-   If you manage Lovelace resources in YAML, update the resource URL there.
+2. Confirm `/frame_curator/frame-curator-card.js` has a `?v=` query that
+   matches the installed Frame Curator version. If you manage Lovelace
+   resources in YAML, update the resource URL there.
    Check Library Sync, a sample of tags and pictures, and your frames'
    playlists before you resume imports and publishers.
 3. Leave **Inbox coordination folder** blank for the default import workflow.
    To use a shared gate, follow [Shared Inbox coordination](#shared-inbox-coordination).
-   The upgrade does not enroll a Primary writer or enable its Frame mode.
-   Both require explicit offline setup. Frame mode requires writer enrollment
-   and its own opt-in. Ordinary Frame use does not require either.
 
 ### Roll back to 3.5.1
 
@@ -1192,7 +1240,7 @@ Update through the Marketplace and restart. Settings are kept, including the rot
 
 - An entity ID you changed yourself is left as it is, and a rename whose new ID is already taken is skipped with a warning in the log.
 - **The rename does not rewrite your automations, scripts or dashboards.** Change their references to the six old IDs above yourself.
-- `select.<frame>_slideshow_interval`, `number.<frame>_gallery_page`, `sensor.<frame>_art_library` and the `change_gallery_page` action are removed. Replace an interval select row with the [interval row](#rotation-interval-row); the library's image count is now `sensor.frame_curator_library_images`. That is the ID without an area: on recent Home Assistant versions, a new entity ID starts with the device's area name when the device has one (for example `sensor.living_room_frame_curator_library_images`). Check or rename it in the entity's settings.
+- `select.<frame>_slideshow_interval`, `number.<frame>_gallery_page`, `sensor.<frame>_art_library` and the `change_gallery_page` action are removed. Replace an interval select row with the [interval row](#rotation-interval-row); the library's image count is now `sensor.frame_curator_library_images`. That is the ID without an area: on recent Home Assistant versions, a new entity ID starts with the device's area name when the device has one (for example `sensor.gallery_frame_curator_library_images`). Check or rename it in the entity's settings.
 
 ## Upgrading from 2.x to 3.0
 
@@ -1288,12 +1336,11 @@ Feel free to check the [issues page](https://github.com/cfoucher/frame-curator/i
 ---
 
 > [!WARNING]
-> **TV Model Compatibility**
-> Samsung's internal Art Mode APIs vary significantly between models and production years, so some controls may not work on every Frame. Frame Curator is confirmed working on:
-> - **QN55LS03BAFXZC** (The Frame 2022, 55", Wi-Fi). Wake-on-LAN from full power-off over Wi-Fi is confirmed on this model with **Power On with Mobile** enabled on the TV.
-> - **Q65LS03DAU** (The Frame 2024, 65"), the original project's test TV.
->
-> Your mileage may vary on other models and years.
+> **Tested models**
+> The original project tested Art Mode on the **Q65LS03DAU** (2024, 65").
+> Wake-on-LAN from full power-off worked over Wi-Fi on the **QN55LS03BAFXZC**
+> (2022, 55") with **Power On with Mobile** enabled. Available controls vary
+> by model and firmware.
 
 ## ⚖️ License & third-party notices
 

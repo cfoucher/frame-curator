@@ -19,20 +19,21 @@ project's domain); the product and display name is **Frame Curator**.
 | **Rule** (rotation rule) | Comma-separated OR groups of `+tag` and `-tag` terms, plus `favorites`, plus **picture exceptions** `+#id` / `-#id` (3.4.0). No length limit; stored in the frame's `frame_state`. |
 | **Picture ID** | `#` and the first 8 hex characters of the SHA-1 of an artwork name (`pid` in the card's index), the same on every box. |
 | **Exception** | A rotation-level `+#id` (always include) or `-#id` (always exclude) term. An exclusion wins; a stale ID matches nothing. |
-| **Saved rotation** | A named rule with a permanent `id` in the box's saved-rotations store, shared by its frames, never synced between boxes. **Switch to** sets it as the frame's rule. |
+| **Saved rotation** | A named rule with a permanent `id` in the box's saved-rotations store, shared by its frames, never synced between boxes. **Apply to frame** sets it as the frame's rule. |
 | **Linked rotation** | The saved rotation a frame's rule came from, stored in the frame's own database (`saved_id`) with the rule. The card shows `Xmas`, `Xmas (edited)` (rule differs from the saved one) or `Unsaved rule` (no link). **Update** makes unchanged frames on a saved rotation follow its new rule. |
 | **Window** | The card's single overlay (3.4.0): a view stack of grids, a picture and the builder, with Back and Forward. Replaces the separate viewer and photo popup (*lightbox* in code). |
-| **Playlist** | A frame's ordered list of artwork names, built from its rule; the **cursor** marks the current item. The card calls it *Current Rotation*. |
+| **Playlist** | A frame's ordered list of artwork names, built from its rule. The **cursor** marks the current item. The card calls it *Current rotation*. |
 | **Rotation** | The frame's advance through its playlist: each picture moves on after it has been **seen** (Art Mode on, that picture on screen) for the **rotation interval** minutes, with at least 5 minutes per Art Mode session (3.3.0). Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |
 | **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. Since 3.1 their entities are named **Cache on TV** and **Cache in HA**. |
 | **Fill / Trim** | Uploading the TV window's missing items; deleting tracked uploads the frame no longer needs. |
-| **Artwork name** | The library file name (`<slug>.jpg`), an artwork's identity on every box. |
+| **Artwork name** | The library file name (`<filename.ext>`), an artwork's identity on every box. Import keeps the original extension. |
 | **Specified tags** | Tags a person or automation adds, or tags from an import tag file. Later AI classification preserves them. |
 | **AI tags** | Tags from the AI provider. The primary records when the AI classified each image. |
 | **Combined tags** | Specified tags followed by AI tags, with duplicates and suppressed tags removed. Rules, filters and the share API use this list. |
 | **Suppressed tags** | Tags explicitly removed from one artwork. Reclassification leaves them hidden. An explicit add clears suppression for that tag. |
-| **Tag file** | A `<image file name>.tags.json` file next to an image. Both import actions accept it and consume it after they save the entry. |
-| **Content ID** | The TV's ID for one upload (`MY-C…`). |
+| **Tag file** | A `<image file name>.tags.json` sidecar. Both import actions accept it. For a registered image, **Sync Library** consumes a valid leftover sidecar only if the row already contains all its specified tags. |
+| **Local content ID** | The library artwork ID used by Home Assistant Media and actions such as `update_tags`: `local-` followed by 64 lowercase hexadecimal characters. |
+| **TV content ID** | The ID the TV assigns to one upload (`MY-C…`). |
 | **Image fit** | A frame's rule for non-16:9 images: Smart, Center Crop, Fit Black or Fit Blurred (`resize_mode` in code). See [ADR 0001](docs/adr/0001-image-fit-modes.md). |
 | **Focus** | An image's smart-crop data: the AI subject box (Gemini) and/or a manual crop or Show whole. |
 | **Back-fill** | The primary's background job that asks Gemini for the focus of images tagged before 2.0.4. |
