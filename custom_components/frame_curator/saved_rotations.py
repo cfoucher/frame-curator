@@ -608,6 +608,10 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
 
     user = connection.user
     entry_id = msg.get("entry_id")
+    follow_origin = msg.get("follow_origin", True)
+    if not follow_origin and not entry_id:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "follow_origin requires a frame entry_id")
+        return
     # What the frame was when Save was pressed (refused early if the user may
     # not control it). Only a frame playing the saved rule then is linked (and
     # so is the origin of an overwrite), and only if its rule and link are
@@ -642,7 +646,7 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 failed.append(problem)
         followed: list[str] = []
         if old_rule is not None and old_rule != msg["rule"]:
-            skip = origin if msg.get("follow_origin", True) else entry_id
+            skip = origin if follow_origin else entry_id
             followed, more = await async_follow(
                 hass, saved_id, old_rule, msg["rule"], skip, lambda t: may_control(hass, user, t.entry),
                 admitted=saved._admitted_followers,

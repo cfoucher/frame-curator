@@ -255,6 +255,51 @@ test("an existing name asks before it overwrites; Replace overwrites", async () 
   assert.equal(c._savedDialog, null);
 });
 
+test("Replace retains its original frame ID if the frame disappears before confirmation", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(c._savedDialog.kind, "overwrite");
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    if (message.type === `${DOMAIN}/index`) throw { code: "not_found" };
+    return callWS(message);
+  };
+  await c._load();
+  assert.equal(c._frame, null);
+  act(c, "saved-ok");
+  await flush();
+  const overwrite = savedWs(hass, "save")[1];
+  assert.equal(overwrite.entry_id, "entryA");
+  assert.equal(overwrite.follow_origin, false);
+});
+
+test("an index rule change refreshes the open editor's saved matches", async () => {
+  const { card: c, store, changeIndex } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "sea" });
+  changeIndex("sea");
+  await c._load();
+  await flush();
+  assert.equal(c._saved[0].rule, "sea");
+  assert.match(section(c), /Applied to this frame/);
+});
+
+test("stale Apply to frame refreshes the list after the server refuses it", async () => {
+  const { card: c, store, hass } = await openBuilder({
+    saved: [{ name: "Mine", rule: "sea" }],
+    service: () => ({ response: { error: "The saved rotation changed. Review it and apply again." } }),
+  });
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "winter" });
+  act(c, "saved-switch", { name: "Mine" });
+  await flush();
+  assert.equal(serviceCalls(hass, DOMAIN, "set_rule")[0].data.verify_saved_rule, true);
+  assert.equal(c._saved[0].rule, "winter");
+  assert.match(section(c), /The saved rotation changed/);
+});
+
 test("Cancel on the overwrite question keeps the old rule", async () => {
   const { card: c, hass, store } = await openBuilder({ rule: "sea", saved: [{ name: "Mine", rule: "winter" }] });
   act(c, "saved-save");
@@ -437,7 +482,7 @@ test("Switch to calls set_rule with the exact saved rule, then refreshes and loa
   await flush();
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc", saved_link: "id-Beach" });
+  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc", saved_link: "id-Beach", verify_saved_rule: true });
   assert.deepEqual(calls[0].target, { entity_id: FRAME_A.media_player });
   assert.equal(calls[0].returnResponse, true);
   assert.ok(indexCalls() > before, "the index is refreshed");

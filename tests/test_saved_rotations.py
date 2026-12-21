@@ -969,6 +969,16 @@ async def test_editor_overwrite_keeps_its_frame_rule_and_updates_other_followers
         await _unload(hass, living, hall)
 
 
+async def test_overwrite_cannot_exclude_origin_without_a_frame_id(client, ws):
+    saved = client.runtime_data.saved_rotations
+    await ws.ok("save", name="Xmas", rule="festive")
+
+    assert await ws.error(
+        "save", name="Xmas", rule="sea", overwrite=True, follow_origin=False
+    ) == "invalid_format"
+    assert saved.list()[0]["rule"] == "festive"
+
+
 async def test_overwrite_from_a_draft_leaves_an_edited_origin_alone(hass, client, ws):
     (living, hall), xmas = await _linked_pair(hass, client, ws)
     try:

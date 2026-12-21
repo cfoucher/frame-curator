@@ -1011,10 +1011,22 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         hass.services.async_register(DOMAIN, service, async_playlist_action, schema=schema)
 
     async def async_set_rule(call: ServiceCall):
-        error = None
-        count = 0
+        rule = call.data["rule"]
         link = call.data.get("saved_link", FrameRuntime.LINK_AUTO)
         targets = await async_resolve_action_targets(hass, call)
+
+        async def apply_rule():
+            error = None
+            count = 0
+            for target in targets:
+                frame = _frame(target)
+                frame_error = await frame.set_rule(rule, link=link)
+                error = error or frame_error
+                count += len(frame.playlist().names)
+            if error:
+                _LOGGER.info("set_rule: %s", error)
+            return {"error": error, "count": count}
+
         if link not in (FrameRuntime.LINK_AUTO, FrameRuntime.LINK_KEEP):
             library = roles.library_runtime(hass)
             saved = getattr(library, "saved_rotations", None)
@@ -1022,14 +1034,17 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 error = "No saved rotation with that ID"
                 _LOGGER.info("set_rule: %s", error)
                 return {"error": error, "count": 0}
-        for target in targets:
-            frame = _frame(target)
-            frame_error = await frame.set_rule(call.data["rule"], link=link)
-            error = error or frame_error
-            count += len(frame.playlist().names)
-        if error:
-            _LOGGER.info("set_rule: %s", error)
-        return {"error": error, "count": count}
+            if call.data.get("verify_saved_rule"):
+                from .async_settlement import async_settle
+
+                # Keep the saved write and the apply in order, even if a
+                # replacement is waiting for this frame's writer.
+                async with saved.follow_lock:
+                    rotation = saved.get(link)
+                    if rotation is None or rotation["rule"] != rule:
+                        return {"error": "The saved rotation changed. Review it and apply again.", "count": 0}
+                    return await async_settle(asyncio.create_task(apply_rule()))
+        return await apply_rule()
 
     hass.services.async_register(
         DOMAIN,
@@ -1040,6 +1055,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 vol.Required("rule"): cv.string,
                 # For the dashboard card: "keep" or a saved rotation's id.
                 vol.Optional("saved_link"): cv.string,
+                vol.Optional("verify_saved_rule"): bool,
                 vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
             }
         ),

@@ -908,6 +908,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _setIndex(data, appliedBeforeFetch, awaitingBeforeFetch) {
+    const previousRule = this._index?.frame?.rule;
+    const previousSaved = this._frameSaved();
     this._index = this._prepare(data);
     this._draftFollowsIndex();
     const rule = this._index.frame.rule;
@@ -931,6 +933,11 @@ class FrameCuratorCard extends HTMLElement {
     if (this._lightbox) {
       const id = this._lightbox.id;
       this._lightbox = data.items.find((i) => i.id === id) || this._lightbox;
+    }
+    const saved = this._frameSaved();
+    if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
+        || previousSaved?.name !== saved?.name || previousSaved?.edited !== saved?.edited)) {
+      this._loadSaved();
     }
   }
 
@@ -1993,7 +2000,7 @@ class FrameCuratorCard extends HTMLElement {
     this._ensureSelection();
     if (this._builder) this._nav.cur.pane = "saved";
     if (!this._validateDraftSave()) return;
-    this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true });
+    this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true, fromEntry: this._frameScope.entryId });
   }
 
   _validateDraftSave() {
@@ -2011,6 +2018,7 @@ class FrameCuratorCard extends HTMLElement {
     const dialog = this._savedDialog;
     if (!dialog || dialog.busy || !this._hass) return;
     const scope = this._frameScope;
+    const entry = dialog.fromDraft && dialog.fromEntry ? { entry_id: dialog.fromEntry } : this._entryRef();
     if (dialog.fromDraft) {
       if (!this._validateDraftSave()) return;
       const rule = this._ruleText();
@@ -2029,11 +2037,11 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       request = dialog.kind === "save"
-        ? ["save", { name, rule: dialog.rule, overwrite: false, ...this._entryRef() }]
+        ? ["save", { name, rule: dialog.rule, overwrite: false, ...entry }]
         : ["rename", { name: dialog.name, new_name: name }];
       dialog.name = dialog.kind === "save" ? name : dialog.name;
     } else if (dialog.kind === "overwrite") {
-      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...this._entryRef() }];
+      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...entry }];
       if (dialog.fromDraft) request[1].follow_origin = false;
     } else {
       // 3.5.0: by the id the confirmation was opened for, never by name (the
@@ -2234,8 +2242,10 @@ class FrameCuratorCard extends HTMLElement {
     let error = null;
     let count = null;
     try {
+      const data = { rule: item.rule, saved_link: item.id };
+      if (item.id) data.verify_saved_rule = true;
       const result = await this._hass.callService(
-        DOMAIN, "set_rule", { rule: item.rule, saved_link: item.id }, { entity_id: this._frameEntity() }, false, true);
+        DOMAIN, "set_rule", data, { entity_id: this._frameEntity() }, false, true);
       const response = result && result.response ? result.response : null;
       if (response && response.error) error = String(response.error);
       else if (response && Number.isFinite(response.count)) count = response.count;
@@ -2248,6 +2258,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedError = error;
       this._render();
       this._flasher(error, 4000);
+      this._loadSaved();
       return;
     }
     // Only replace the draft if nobody edited it while the service ran.
@@ -2408,6 +2419,10 @@ class FrameCuratorCard extends HTMLElement {
     const fresh = this._savedFocus;
     this._savedFocus = false;
     if (!caret && !fresh) return;
+    if (fresh && this._builder) {
+      const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
+      if (scroll) scroll.scrollTop = 0;
+    }
     const input = this.shadowRoot.querySelector(".saved-name");
     if (!input) {
       const ok = this.shadowRoot.querySelector('.sdialog button[data-act="saved-ok"]');
@@ -3279,7 +3294,7 @@ class FrameCuratorCard extends HTMLElement {
         .builder .danger { color: var(--rotation-red); }
         .builder .quiet svg { width: 14px; height: 14px; margin-inline-end: 3px; vertical-align: -2px;
           fill: none; stroke: currentColor; stroke-width: 1.7; }
-        .builder .pill:hover:not(:disabled), .group-tab:hover { background: var(--rotation-muted); }
+        .builder .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
         .builder :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
         .builder :is(.compact-only, .compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
@@ -3466,8 +3481,7 @@ class FrameCuratorCard extends HTMLElement {
           .condition-columns > div + div { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
           .manager-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
           .manager-find h2 { font-size: 19px; }
-          .manager-search-box { grid-column: 1 / -1; width: 100%; }
-          .manager-search-box { gap: 16px; }
+          .manager-search-box { grid-column: 1 / -1; width: 100%; gap: 16px; }
           .manager-search-box svg { display: block; }
           .manager-search { min-height: 42px; }
           .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
@@ -3497,7 +3511,6 @@ class FrameCuratorCard extends HTMLElement {
           .manager-head { grid-template-columns: 38px 38px 1fr 38px 38px; gap: 8px; }
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
-          .manager-sections button { min-height: 36px; }
           .bgrid.scroll { padding-top: 10px; }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
         }
@@ -3774,6 +3787,7 @@ class FrameCuratorCard extends HTMLElement {
     if (next === undefined) return;
     event.preventDefault();
     this._group = next;
+    this._nav.cur.removeGroup = null;
     this._renderDraftControls();
     this._revealManagerTab(true);
   }
@@ -4983,7 +4997,7 @@ class FrameCuratorCard extends HTMLElement {
         entry.removeGroup = null;
         if (entry.pane === "saved" && this._savedDialog) this._savedFocus = true;
         this._render();
-        if (act === "manager-section" && previous !== entry.pane) {
+        if (previous !== entry.pane && (act === "manager-section" || entry.pane)) {
           const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
           if (scroll) scroll.scrollTop = 0;
         }

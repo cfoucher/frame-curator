@@ -115,6 +115,21 @@ async def test_service_saved_link_id_keep_auto_and_unknown(hass, client, ws, fra
     assert runtime.saved_link() is None
 
 
+async def test_service_rejects_an_outdated_saved_rule_on_request(hass, client, ws, frames):
+    living, _hall = frames
+    runtime = living.runtime_data.frame
+    await ws.ok("save", name="Xmas", rule="festive")
+    xmas = _id(client, "Xmas")
+    await ws.ok("save", name="Xmas", rule="sea", overwrite=True)
+
+    before = runtime.rule()
+    reply = await _set_rule(hass, living, "festive", saved_link=xmas, verify_saved_rule=True)
+    assert reply == {"error": "The saved rotation changed. Review it and apply again.", "count": 0}
+    assert runtime.rule() == before
+    assert (await _set_rule(hass, living, "sea", saved_link=xmas, verify_saved_rule=True))["error"] is None
+    assert runtime.rule() == "sea"
+
+
 async def test_sensor_attributes_follow_switch_and_edit(hass, client, ws, frames):
     living, _hall = frames
     await ws.ok("save", name="Xmas", rule="festive")
