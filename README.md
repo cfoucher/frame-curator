@@ -625,8 +625,6 @@ tap_action:
 
 Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and draft intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
-An integration that approves exact local membership can use `gallery.exact: {tag, entry_id, binding}` instead. Obtain the binding from the prepared Primary read for that frame and tag. Omit the outer `gallery.tag` so older cards ignore the event. If the bound index cannot confirm all approved members, the card refuses to open the gallery. If a later refresh fails that check, the card closes the exact gallery window.
-
 The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 
 To create a frame's dashboard:
