@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { FRAME_A, FRAME_B, flush, frameRegistry, librarySyncRegistry, loadCard, makeHass, makeIndex, makeStorage, mountCard } from "./helpers.mjs";
+
+const index = (options) => makeIndex("entryA", options);
+const hassFor = (options = {}) => makeHass({ indexes: { entryA: index() }, ...options });
+
+function click(card, act, data = {}) {
+  card._onClick({
+    target: { closest: (s) => s === "button[data-act]" ? { dataset: { act, ...data } } : null },
+  });
+}
+
+function tileClick(card, id) {
+  card._onClick({
+    target: { closest: (s) => s === ".tile" ? { dataset: { id } } : null },
+  });
+}
+
+test("C1: status messages update the live region inside the window", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const html = card.shadowRoot.innerHTML.split('<div class="overlay"')[1];
+  assert.match(html, /class="status"[^>]*role="status"/);
+  const cardStatus = {};
+  const windowStatus = {};
+  const window = { querySelector: (s) => s === ".status" ? windowStatus : null };
+  card.shadowRoot.querySelector = (s) => ({ ".panel.window": window, ".status": cardStatus })[s] || null;
+  card._flasher("Next");
+  assert.equal(windowStatus.textContent, "Next");
+  assert.notEqual(cardStatus.textContent, "Next");
+});
+
+test("C2: a photo's native open button leads to keyboard-accessible rotation actions", async () => {
+  const hass = hassFor();
+  const { card } = await mountCard(hass);
+  click(card, "rotation");
+  const html = card.shadowRoot.innerHTML;
+  assert.match(html, /<button[^>]*data-act="open-photo"[^>]*data-id="b.jpg"[^>]*aria-label="Open b"/);
+  click(card, "open-photo", { id: "b.jpg" });
+  assert.equal(card._lightbox?.id, "b.jpg");
+  assert.match(card.shadowRoot.innerHTML, /<button[^>]*data-act="pl-play-next"/);
+  assert.match(card.shadowRoot.innerHTML, /<button[^>]*data-act="pl-to-end"/);
+  click(card, "pl-to-end", { id: "b.jpg" });
+  assert.equal(hass.calls.services.at(-1)?.service, "playlist_move_to_end");
+});
+
+test("C3: the window has modal dialog semantics and a view label", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  assert.match(card.shadowRoot.innerHTML, /class="panel window viewer"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*aria-label="All art"/);
+});
+
+test("C3: opening, wrapping Tab, repainting and closing keep focus in context", async () => {
+  const { card } = await mountCard(hassFor());
+  const root = card.shadowRoot;
+  const focusable = (tagName, dataset = {}) => ({
+    tagName, dataset, tabIndex: 0,
+    focus() { root.activeElement = this; },
+    getClientRects: () => [{}],
+  });
+  const opener = focusable("BUTTON", { act: "all" });
+  const restored = focusable("BUTTON", { act: "all" });
+  const first = focusable("SELECT");
+  let close = focusable("BUTTON", { act: "close" });
+  const panel = {
+    focus() { root.activeElement = this; },
+    contains: (el) => [panel, first, close].includes(el),
+    querySelector: () => null,
+    querySelectorAll: () => [first, close],
+    setAttribute() {},
+    set innerHTML(_html) {
+      close = focusable("BUTTON", { act: "close" });
+      root.activeElement = null;
+    },
+  };
+  root.querySelector = (s) => s === ".panel.window" && card._windowOpen() ? panel : null;
+  root.querySelectorAll = () => [restored];
+  opener.focus();
+  card._onClick({ target: { closest: (s) => s === "button[data-act]" ? opener : null } });
+  assert.equal(root.activeElement, panel, "initial focus moves into the window");
+  const tab = (shiftKey) => {
+    const event = { key: "Tab", shiftKey, preventDefault() { this.defaultPrevented = true; } };
+    card._onWindowKey(event);
+    assert.equal(event.defaultPrevented, true);
+  };
+  first.focus();
+  tab(true);
+  assert.equal(root.activeElement, close, "Shift+Tab wraps from first to last");
+  tab(false);
+  assert.equal(root.activeElement, first, "Tab wraps from last to first");
+  close.focus();
+  card._paintWindow(true);
+  assert.equal(root.activeElement, close, "the replacement Close button receives focus");
+  click(card, "close");
+  assert.equal(root.activeElement, restored, "closing restores focus to the opener");
+});
+
+test("C5: an incomplete registry can recover on a hass update", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const hass = hassFor({ display: { [FRAME_A.media_player]: a.display[FRAME_A.media_player] }, full: a.full });
+  const { card } = await mountCard(hass);
+  assert.equal(card._entities.next, undefined);
+  card.hass = { ...hass, entities: a.display, states: { [a.ids.next]: { state: "" } } };
+  await flush();
+  assert.equal(card._entities.next, a.ids.next);
+});
+
+test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const lib = librarySyncRegistry();
+  const oldId = a.ids.next;
+  const newId = "button.new_next";
+  const display = { ...a.display, ...lib.display };
+  const full = { ...a.full, ...lib.full };
+  const hass = hassFor({ display, full, states: { [oldId]: { state: "" } } });
+  const { card } = await mountCard(hass);
+  display[newId] = { ...display[oldId], entity_id: newId };
+  full[newId] = { ...full[oldId], entity_id: newId };
+  delete display[oldId];
+  delete full[oldId];
+  card.hass = { ...hass, states: { [newId]: { state: "" } } };
+  await flush();
+  const resolved = card._entities.next;
+  const before = hass.calls.ws.length;
+  click(card, "refresh");
+  await flush();
+  assert.ok(hass.calls.ws.slice(before).some((m) => m.type === "config/entity_registry/get_entries"));
+  assert.equal(resolved, newId);
+});
+
+test("C5: registry discovery catches a rename that arrives during a lookup", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const original = a.ids.next;
+  const renamed = "button.renamed_next";
+  let release;
+  const hass = hassFor({
+    display: a.display,
+    getEntries: ({ entity_ids }) => {
+      if (!entity_ids.includes(renamed)) return new Promise((resolve) => { release = () => resolve(a.full); });
+      return { [renamed]: { ...a.full[original], entity_id: renamed } };
+    },
+  });
+  const { Card } = loadCard();
+  const card = new Card();
+  card.setConfig({});
+  card.hass = hass;
+  await flush();
+  assert.ok(release, "the old registry lookup is in flight");
+  card.hass = { ...hass, entities: { [renamed]: { ...a.display[original], entity_id: renamed } } };
+  release();
+  await card._loadPromise;
+  await flush();
+  assert.equal(card._entities.next, renamed);
+});
+
+for (const [pageSize, first, second] of [[0, 12, 24], ["60", 60, 120], [-5, 12, 24], [800, 500, 600], ["bad", 60, 120]]) {
+  test(`C7: page_size ${pageSize} loads ${first} then ${second} items`, async () => {
+    const items = Array.from({ length: 600 }, (_, i) => ({ id: `${i}.jpg`, tags: [] }));
+    const { card } = await mountCard(hassFor({ indexes: { entryA: index({ items }) } }), { page_size: pageSize });
+    click(card, "all");
+    assert.equal(card._visibleIds().length, first);
+    assert.equal(card._loadNextPage(), true);
+    assert.equal(card._visibleIds().length, second);
+  });
+}
+
+test("C8: stored indexes omit signed URLs and purge obsolete frame keys only", async () => {
+  const storage = makeStorage({
+    "frame_curator.index.v2:entryA": "{}",
+    "frame_curator.index.v3:removed": "{}",
+    "frame_curator.index.v3:entryB": JSON.stringify({ metadata: true, frame: { entry_id: "entryB" }, items: [] }),
+    "frame_curator.sort.v1:removed": "{}",
+    "unrelated": "keep",
+  });
+  const hass = hassFor({
+    frames: [FRAME_A, FRAME_B],
+    indexes: { entryA: index({ items: [{ id: "a.jpg", pid: "01020304", tags: ["sea"], thumb: "/thumb?authSig=secret", full: "/full?authSig=secret" }] }) },
+  });
+  const { card } = await mountCard(hass, { frame: FRAME_A.media_player }, { storage });
+  assert.doesNotMatch(storage.getItem(card._cacheKey()), /authSig|"(thumb|full)"/);
+  assert.equal(card._readCache().items[0].id, "a.jpg");
+  assert.equal(storage.getItem("frame_curator.index.v2:entryA"), null);
+  assert.equal(storage.getItem("frame_curator.index.v3:removed"), null);
+  assert.ok(storage.getItem("frame_curator.index.v3:entryB"));
+  assert.equal(storage.getItem("frame_curator.sort.v1:removed"), "{}");
+  assert.equal(storage.getItem("unrelated"), "keep");
+});
+
+test("C8: an index above the size cap removes the previous cache", async () => {
+  let data = index();
+  const storage = makeStorage();
+  const { card } = await mountCard(hassFor({ indexes: { entryA: () => structuredClone(data) } }), {}, { storage });
+  const key = card._cacheKey();
+  assert.ok(storage.getItem(key));
+  data = index({ items: [{ id: "a.jpg", pid: "01020304", tags: [], title: "a".repeat(2_000_000) }] });
+  await card._load();
+  assert.equal(storage.getItem(key), null);
+  assert.equal(card._index.items.length, 1);
+});
+
+test("C8: a quota failure removes the stale cache", async () => {
+  const storage = makeStorage();
+  const { card } = await mountCard(hassFor(), {}, { storage });
+  assert.ok(storage.getItem(card._cacheKey()));
+  storage.setItem = () => { throw new Error("quota exceeded"); };
+  await card._load();
+  assert.equal(storage.getItem(card._cacheKey()), null);
+});
+
+test("C10: coarse pointer controls have 44px touch targets", async () => {
+  const { card } = await mountCard(hassFor());
+  assert.match(card.shadowRoot.innerHTML, /@media \(pointer: coarse\)\s*\{\s*\.ov, \.tb, \.ptile \.handle\s*\{[^}]*width: 44px;[^}]*height: 44px/);
+});
+
+test("C11: refreshing the same photo preserves its image node", async () => {
+  const { card, env } = await mountCard(hassFor());
+  card._openLightbox(card._index.items[0]);
+  const attrs = { src: "/full/a.jpg", alt: "a" };
+  const img = {
+    getAttribute: (name) => attrs[name],
+    setAttribute: (name, value) => { attrs[name] = value; },
+  };
+  let rendered;
+  const fragment = { querySelector: (s) => s === "img.big" ? {
+    ...img, replaceWith: (image) => { rendered = image; },
+  } : null };
+  env.document.createElement = () => ({ content: fragment });
+  const panel = {
+    querySelector: (s) => s === "img.big" ? img : null,
+    setAttribute() {},
+    replaceChildren() {},
+  };
+  card.shadowRoot.querySelector = (s) => s === ".panel.window" ? panel : null;
+  card._update();
+  assert.equal(rendered, img);
+});
+
+test("C12: repeated gallery and photo navigation keeps bounded history", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  for (let i = 0; i < 60; i += 1) {
+    tileClick(card, "b.jpg");
+    click(card, "open-tag", { tag: "winter" });
+  }
+  let steps = 0;
+  while (card._back()) steps += 1;
+  assert.equal(steps, 50);
+  for (let i = 0; i < steps; i += 1) assert.equal(card._forward(), true);
+  assert.equal(card._view, "winter");
+});
+
+test("C12: repeated photo opens in an unchanged grid share the order snapshot", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  tileClick(card, "b.jpg");
+  const order = card._nav.cur.list;
+  card._back();
+  tileClick(card, "a.jpg");
+  assert.equal(card._nav.cur.list, order);
+  assert.deepEqual(order, ["a.jpg", "b.jpg", "c.jpg"]);
+});
+
+test("C13: card error text uses the Home Assistant theme", async () => {
+  const { card } = await mountCard(hassFor());
+  assert.match(card.shadowRoot.innerHTML, /\.warn \{ color: var\(--error-color\)/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /#e0695f/);
+});
+
+test("C14: the loading spinner respects reduced motion", async () => {
+  const { card } = await mountCard(hassFor());
+  assert.match(card.shadowRoot.innerHTML, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.spinner \{ animation: none/);
+});
+
+for (const [act, data, message] of [
+  ["tv", { id: "b.jpg" }, "Showing b on the Frame"],
+  ["pl-next", {}, "Next"],
+  ["pl-shuffle", {}, "Shuffled"],
+  ["fav", { id: "b.jpg" }, "Added to favorites"],
+]) {
+  test(`C15: ${act} reports success only after the service resolves`, async () => {
+    let finish;
+    let call;
+    const hass = hassFor({ service: (request) => {
+      call = request;
+      return new Promise((resolve) => { finish = resolve; });
+    } });
+    const { card } = await mountCard(hass);
+    click(card, act, data);
+    const pendingStatus = card._status;
+    finish();
+    await flush();
+    assert.equal(pendingStatus, "");
+    assert.equal(card._status, message);
+    assert.equal(call.notifyOnError, false);
+  });
+}
+
+test("C16: tag count markup is escaped", async () => {
+  const { card } = await mountCard(hassFor({ indexes: { entryA: index({ tags: [{ tag: "sea", count: "<b>2</b>" }] }) } }));
+  assert.match(card.shadowRoot.innerHTML, /sea <span class="c">&lt;b&gt;2&lt;\/b&gt;<\/span>/);
+});
+
+test("C17: evaluating the card twice does not duplicate the picker entry", () => {
+  const window = {};
+  const { env } = loadCard({ globals: { window } });
+  loadCard({ globals: env });
+  assert.equal(window.customCards.filter((c) => c.type === "frame-curator-card").length, 1);
+});
+
+test("C18: changing the title updates the card without reading the index again", async () => {
+  const hass = hassFor();
+  const { card } = await mountCard(hass);
+  const reads = () => hass.calls.ws.filter((m) => m.type === "frame_curator/index").length;
+  const before = reads();
+  card.setConfig({ title: "New title" });
+  await flush();
+  assert.match(card.shadowRoot.innerHTML, /New title/);
+  assert.equal(reads(), before);
+});

@@ -530,14 +530,14 @@ title: ""
 |---|---|---|
 | `frame` | the only frame | The frame's media player. Required when the box has more than one frame; a card without it then shows a configuration error instead of guessing. |
 | `title` | `Art Library` | The card's title line. `title: ""` removes it; use that when a `heading` card above names the section. |
-| `page_size` | `60` | How many photos a view loads at a time before continuous scroll loads more. |
+| `page_size` | `60` | How many photos a view loads at a time. The card limits the value to 12–500. |
 
 The card finds the frame's rule, cache and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
 
 **Views.** The header holds the **All**, **Favorites** and **Current Rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
 - **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
-- **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**.
+- **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
 - Every view loads more photos as you scroll.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
 - The editor keeps the rule text exactly as written. Each tag or picture action changes its own term. New terms go at the end of their group or rule. If a group contains both `+tag` and `-tag`, either button removes both terms. When an edit would combine neighbouring terms into another known hyphenated tag, the editor keeps their original meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) cannot be written as one term. The editor reports that error.
@@ -545,9 +545,10 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 
 **The window.** Grids, single pictures and Manage rotation open in one window. On phones, Manage rotation fills the screen:
 
-- **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
+- **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. The window keeps up to 50 previous views. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
+- Tab stays inside the window. When you close it, focus returns to its opener. Action feedback appears in the window.
 
 **Manage rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
 

@@ -162,6 +162,43 @@ test("Show whole and Reset to AI", async () => {
   assert.ok(html);
 });
 
+test("C11: the saved crop stays visible until the index reports it", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  const window = [0, 0.1, 1, 0.1 + H];
+  c._cropEdit = { id: "candy.jpg", window };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), window);
+  await c._load();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), window, "an old index may still be in flight");
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    const reply = await callWS(msg);
+    if (msg.type === "frame_curator/index") {
+      reply.items[0].crop.window = window.map((value) => Number(value.toFixed(4)));
+      reply.items[0].focus_source = "manual";
+    }
+    return reply;
+  };
+  await c._load();
+  assert.equal(c._cropEdit, null);
+});
+
+test("C14: crop ARIA values follow the crop window's free axis", async () => {
+  const { c } = await card();
+  const html = open(c, "candy.jpg");
+  assert.match(html, /role="slider"[^>]*aria-orientation="vertical"[^>]*aria-valuemin="0"[^>]*aria-valuemax="100"[^>]*aria-valuenow="0"/);
+  const aria = {};
+  const win = { style: {}, setAttribute: (name, value) => { aria[name] = String(value); } };
+  c.shadowRoot.dispatch("keydown", {
+    target: { closest: (s) => s === ".cropwin" ? win : null },
+    key: "ArrowDown",
+    preventDefault() {},
+  });
+  assert.equal(aria["aria-valuenow"], "9");
+});
+
 test("read-only on a client library and outside Smart fit", async () => {
   for (const options of [{ cropEdit: false }, { fit: "crop" }]) {
     const { c } = await card(options);
