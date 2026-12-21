@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import stat
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Literal, Protocol
+from uuid import uuid4
 
 from . import verified_artwork as va
 from .library_guard import curator_lock
 from .primary_writer import WriterReadBusy
+from .rules import normalize_tag
 
 if TYPE_CHECKING:
     import os
@@ -27,6 +30,7 @@ _READ_SECONDS = 4
 _DIGEST_SLOT = 33  # A presence byte and the raw SHA-256 digest.
 
 type PreparationStatus = Literal["pending", "ready", "busy", "unknown"]
+type GalleryMember = tuple[str, int, str, int]  # name, row revision, SHA-256, byte size
 
 
 class _DeadlineExpired(Exception):
@@ -82,6 +86,7 @@ class PreparedArtwork:
     def __init__(self, capability: va.VerifiedArtwork, authority: PreparedArtworkAuthority | None):
         self._cap = capability
         self._authority = authority
+        self._gallery_scope = uuid4().hex
         self._generation = -1 if authority is None else 0
         self._revoked = False
         self._demand = 0
@@ -95,6 +100,10 @@ class PreparedArtwork:
 
     def _current(self) -> bool:
         return self._cap._prepared is self and self._cap._current()
+
+    def covers(self, capability: va.VerifiedArtwork | None) -> bool:
+        """Return whether this preparation belongs to the current Primary capability."""
+        return capability is self._cap and self._current()
 
     def _same_generation(self, lease: PreparedArtworkLease, expected: int) -> bool:
         try:
@@ -300,6 +309,7 @@ class GuardedPreparedArtwork:
         self._lease = lease
         self._generation = generation
         self._deadline = deadline
+        self._evidence_scope = object()
 
     def still_trusted(self) -> bool:
         """Recheck authoritativeness and the scope's deadline immediately before use."""
@@ -318,6 +328,53 @@ class GuardedPreparedArtwork:
         if writer is not None and self.still_trusted():
             return writer.storage.enrollment, self._generation
         return None
+
+    def trusted_generation(self) -> int | None:
+        """Return the current counter for evidence consumed inside this scope."""
+        return self._generation if self.still_trusted() else None
+
+    async def async_combined_tag_matches(self, tag: str) -> va.TagMatches:
+        """Read current combined-tag membership without reading artwork bytes."""
+        if self.still_trusted():
+            result = await self._guard.async_combined_tag_matches(tag)
+            if result.status == "complete" and self.still_trusted():
+                return replace(result, _prepared_scope=self._evidence_scope)
+        return va.TagMatches("unknown")
+
+    def gallery_binding(
+        self, entry_id: str, matches: va.TagMatches, artworks: tuple[va.ArtworkEvidence, ...],
+    ) -> str | None:
+        """Bind an approved nonempty match set. Use only evidence from this scope.
+
+        The caller approves ``artworks`` and makes its final trust check before
+        publishing the binding. Pass it as ``gallery.exact.binding`` in the
+        card action, alongside the exact frame entry ID and canonical tag.
+        """
+        if (
+            matches.status != "complete" or matches._prepared_scope is not self._evidence_scope
+            or len(artworks) != len(matches.matches)
+            or any(art._prepared_scope is not self._evidence_scope or art.epoch != matches.epoch for art in artworks)
+            or {art.name for art in artworks} != {match.name for match in matches.matches}
+        ):
+            return None
+        members = tuple((art.name, art.revision, art.sha256, art.size) for art in artworks)
+        return self._binding_for_members(entry_id, matches.tag, matches.epoch, members)
+
+    def _binding_for_members(
+        self, entry_id: str, tag: str | None, epoch: str | None, members: tuple[GalleryMember, ...],
+    ) -> str | None:
+        if (
+            not entry_id or not va._bounded_tag_text(tag) or tag != normalize_tag(tag)
+            or not epoch or not 0 < len(members) <= va._MAX_LOOKUP_IDENTITIES
+            or any(
+                not va._safe_name(name) or type(revision) is not int or revision < 0 or not va._valid_content(digest, size)
+                for name, revision, digest, size in members
+            )
+            or not self.still_trusted()
+        ):
+            return None
+        payload = (self._prepared._gallery_scope, self._generation, entry_id, tag, epoch, sorted(members))
+        return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
 
     async def async_lookup_many(self, identities: tuple[va._Identity, ...]) -> dict[va._Identity, va.IdentityRead] | None:
         """Read current row evidence using prepared digests, or return no evidence."""
@@ -339,7 +396,13 @@ class GuardedPreparedArtwork:
         if result is None:
             prepared._invalidate()
             return None
-        return result if self.still_trusted() else None
+        if not self.still_trusted():
+            return None
+        return {
+            key: replace(read, artwork=replace(read.artwork, _prepared_scope=self._evidence_scope))
+            if read.artwork is not None else read
+            for key, read in result.items()
+        }
 
 
 class _PreparedRows:

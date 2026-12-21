@@ -5,6 +5,14 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
 are in [`docs/local/release.md`](docs/local/release.md).
 
+## Unreleased
+
+### Added
+
+- **Exact tag galleries.** An integration can bind a card action to an approved
+  set of artwork. The card refuses to open the gallery if the Library no
+  longer matches that set.
+
 ## 4.0.1 (2026-12-21)
 
 ### Fixed
