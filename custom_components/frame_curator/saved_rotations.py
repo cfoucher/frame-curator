@@ -591,7 +591,7 @@ async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
         vol.Required("rule"): str,
         vol.Optional("overwrite", default=False): bool,
         vol.Optional("entry_id"): str,
-        vol.Optional("follow_origin", default=True): bool,
+        vol.Optional("follow_origin"): bool,
     }
 )
 @websocket_api.async_response
@@ -642,7 +642,7 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 failed.append(problem)
         followed: list[str] = []
         if old_rule is not None and old_rule != msg["rule"]:
-            skip = origin if msg["follow_origin"] else entry_id
+            skip = origin if msg.get("follow_origin", True) else entry_id
             followed, more = await async_follow(
                 hass, saved_id, old_rule, msg["rule"], skip, lambda t: may_control(hass, user, t.entry),
                 admitted=saved._admitted_followers,
