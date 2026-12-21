@@ -948,6 +948,37 @@ async def test_overwrite_from_a_builder_draft_makes_the_unchanged_origin_follow_
         await _unload(hass, living, hall)
 
 
+async def test_editor_overwrite_keeps_its_frame_rule_and_updates_other_followers(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    try:
+        reply = await ws.full(
+            "save",
+            name="Xmas",
+            rule="festive, sea",
+            overwrite=True,
+            entry_id=living.entry_id,
+            follow_origin=False,
+        )
+
+        assert reply["id"] == xmas
+        assert reply["followed"] == ["Hall"] and reply["failed"] == []
+        assert living.runtime_data.frame.rule() == "festive"
+        assert living.runtime_data.frame.saved_link() == {"id": xmas, "name": "Xmas", "edited": True}
+        assert hall.runtime_data.frame.rule() == "festive, sea"
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_overwrite_cannot_exclude_origin_without_a_frame_id(client, ws):
+    saved = client.runtime_data.saved_rotations
+    await ws.ok("save", name="Xmas", rule="festive")
+
+    assert await ws.error(
+        "save", name="Xmas", rule="sea", overwrite=True, follow_origin=False
+    ) == "invalid_format"
+    assert saved.list()[0]["rule"] == "festive"
+
+
 async def test_overwrite_from_a_draft_leaves_an_edited_origin_alone(hass, client, ws):
     (living, hall), xmas = await _linked_pair(hass, client, ws)
     try:

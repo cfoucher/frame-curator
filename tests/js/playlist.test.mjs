@@ -245,7 +245,7 @@ test("settings panel binds to resolved entities", async () => {
 
   click(card, "builder");
   let html = card.shadowRoot.innerHTML;
-  assert.match(html, /<input type="checkbox" data-set="slideshow_enabled" checked/);
+  assert.match(html, /<input type="checkbox" role="switch" data-set="slideshow_enabled" checked/);
   assert.match(html, /<input type="number" data-set="slideshow_interval"[^>]*value="45"/);
   assert.match(html, /data-set="matte_style"[^>]*>.*<option value="none" selected>none<\/option>/s);
   assert.match(html, /<option value="modern &lt;x&gt;">modern &lt;x&gt;<\/option>/);
@@ -282,7 +282,7 @@ test("settings panel binds to resolved entities", async () => {
   hass.states = { ...hass.states, [a.ids.slideshow_enabled]: { state: "off", attributes: {} } };
   card.hass = hass;
   html = card.shadowRoot.innerHTML;
-  assert.match(html, /<input type="checkbox" data-set="slideshow_enabled" >/);
+  assert.match(html, /<input type="checkbox" role="switch" data-set="slideshow_enabled" >/);
 });
 
 test("settings do not re-render while editing", async () => {

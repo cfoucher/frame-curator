@@ -591,6 +591,7 @@ async def websocket_list(hass: HomeAssistant, connection: websocket_api.ActiveCo
         vol.Required("rule"): str,
         vol.Optional("overwrite", default=False): bool,
         vol.Optional("entry_id"): str,
+        vol.Optional("follow_origin"): bool,
     }
 )
 @websocket_api.async_response
@@ -599,13 +600,18 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
 
     With ``entry_id`` (the frame it was saved from) that frame is linked to the
     result when its applied rule is exactly the saved rule. Overwriting a rule
-    with a different one makes the unchanged frames on it follow. Replies
+    with a different one makes the unchanged frames on it follow. The editor
+    can set ``follow_origin`` false to leave its own applied rule intact. Replies
     ``{rotations, id, followed, failed}``.
     """
     from .saved_links import async_follow, async_link_origin, may_control
 
     user = connection.user
     entry_id = msg.get("entry_id")
+    follow_origin = msg.get("follow_origin", True)
+    if not follow_origin and not entry_id:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "follow_origin requires a frame entry_id")
+        return
     # What the frame was when Save was pressed (refused early if the user may
     # not control it). Only a frame playing the saved rule then is linked (and
     # so is the origin of an overwrite), and only if its rule and link are
@@ -640,8 +646,9 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
                 failed.append(problem)
         followed: list[str] = []
         if old_rule is not None and old_rule != msg["rule"]:
+            skip = origin if follow_origin else entry_id
             followed, more = await async_follow(
-                hass, saved_id, old_rule, msg["rule"], origin, lambda t: may_control(hass, user, t.entry),
+                hass, saved_id, old_rule, msg["rule"], skip, lambda t: may_control(hass, user, t.entry),
                 admitted=saved._admitted_followers,
             )
             failed += more

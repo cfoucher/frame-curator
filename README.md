@@ -512,23 +512,24 @@ The card finds the frame's rule, cache and favourite entities through the frame'
 - **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**.
 - Every view loads more photos as you scroll.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
-- The rule editor (the rotation builder) builds the rotation rule from tag chips and picture exceptions, and **Apply to rotation** sets it. It also holds the [saved rotations](#saved-rotations). It keeps the rule text exactly as written: each **+**, **−**, **Include** or **Exclude** adds or removes only its own term (a new term goes at the end of its group, a picture at the end of the rule), and a rule you don't touch is applied unchanged. One exception: a tag written in one group as both `+tag` and `-tag` (for example `sea+art-art`) is taken out of the group whole, both terms together, when you remove it with either button. When adding or removing a term would make its neighbours join into another known hyphenated tag (removing `#ffffffff` from `art+#ffffffff-deco` while `art-deco` is a tag), the following `-term` moves to the start of that group instead (`-deco+art`), so the rule keeps its meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) can't be written as one term; the builder says so, and `frame_curator.set_rule` sets such a rule.
-- The ⚙ panel shows the frame's Rotation switch, Rotation interval (minutes), matte style and colour, brightness, and Cache on TV and Cache in HA.
+- The editor keeps the rule text exactly as written. Each tag or picture action changes its own term. New terms go at the end of their group or rule. If a group contains both `+tag` and `-tag`, either button removes both terms. When an edit would combine neighbouring terms into another known hyphenated tag, the editor keeps their original meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) cannot be written as one term. The editor reports that error.
 - The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favourites, the playlist and the rule follow the card's frame.
 
-**The window (3.4.0).** Grids, single pictures and the rotation builder open in one window, which keeps its size and position as you move between them:
+**The window.** Grids, single pictures and Manage rotation open in one window. On phones, Manage rotation fills the screen:
 
 - **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
 
-**Manage rotation.** Open the gear on the card. Use **Find a tag** to filter the library rows. Select a tag name to open its pictures. Each row shows its photo count and has **+** and **−** buttons for the selected group. A photo that matches any group can join the rotation. Select a term in the group to remove it, or use **Clear group** to remove all terms in that group. The rule preview shows the draft and its photo count. **Discard all edits** restores the applied rule without a write.
+**Manage rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
 
-Open **Saved rotations**, **Playback**, or **Frame settings** to see its controls. **Playback** shows the current picture and its position, with **Previous**, **Next**, and **Shuffle**. **Frame settings** contains **Trim TV now**.
+Select a condition chip to remove that tag, or use **Clear tags** to clear the group. On phones and tablets, open **⋮** for group actions. The footer shows the rule and photo count. Select it to expand the rule. **Discard all edits** restores the applied rule without a write. **Apply to rotation** writes your edits. Both buttons are disabled when the rules match.
 
-**A tag gallery.** **Add to rotation** adds the tag as a separate OR group in the shared draft. It selects an equivalent group if one exists, or fills the first empty group. It keeps the other draft edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the draft unchanged.
+Open **Saved rotations**, **Playback**, or **Frame settings** from the toolbar. On phones and tablets, use **Groups**, **Saved**, **Playback**, and **Frame**. Playback shows the current picture and position, with **Previous**, **Next**, and **Shuffle**. Frame settings groups controls under **Rotation**, **Display**, and **Cache**, with **Trim TV now** under Cache.
 
-Use the arrow beside **Add to rotation** to show or hide the group controls and the rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and rotation builder share the same draft. **Discard all edits** restores the frame's applied rule, including when you made edits in another view. Only **Apply to rotation** writes the draft to the frame.
+**A tag gallery.** **Add to rotation** adds the tag as a separate OR group. It selects an equivalent group if one exists, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
+
+Use the arrow beside **Add to rotation** to show or hide the group controls and rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
 
 **A picture.** Select a photo to open it:
 
@@ -538,15 +539,15 @@ Use the arrow beside **Add to rotation** to show or hide the group controls and 
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
 
-Under the rule, the builder and the picture view show **Included** and **Excluded** rows of `#id` chips with a small thumbnail. Clicking a chip opens that picture as the next view; a picture no longer in the library is shown as a faded, struck-through chip that does nothing ("No longer in the library").
+Expand the rule in Manage rotation to show **Included** and **Excluded** rows of `#id` chips with a small thumbnail. The picture view shows these rows below the rule. Select a chip to open that picture. A faded, struck-through chip means the picture is no longer in the library.
 
 #### Saved rotations
 
 The builder's **Saved rotations** section keeps rules under a name:
 
-- **Save current as…** asks for a name (1–40 characters) and saves the rule being built, exceptions included. The frame is linked to it only if that rule is the one the frame is playing; saved under a new name, a draft you haven't applied doesn't change the frame. A name already in use (ignoring case) asks before it replaces the old rule, and replacing it acts as Update: every loaded frame on that rotation and unchanged switches to the new rule. If you save a draft over the rotation this frame follows, that includes this frame: while it is unchanged, it switches to the draft too. An empty rule can't be saved.
-- **Switch to** sets the frame's rule to the saved one, exactly as Apply does, and loads it into the builder.
-- **Rename** and **Delete** (Delete asks first). Both are disabled while a Switch to runs. Rename keeps every frame's link.
+- **Save as…** asks for a name (1–40 characters) and saves the rule shown in the editor, including picture exceptions. It does not apply edits to this frame. A name already in use requires confirmation. Other loaded frames on the replaced rotation switch to the new rule if their rule has no edits. You cannot save an empty rule.
+- **Apply to frame** sets the frame's rule to the saved rule and loads it into the editor.
+- **Rename** keeps every frame's link. **Delete** asks for confirmation. On phones and tablets, open **⋮** on the row for these actions.
 
 Each frame remembers which saved rotation its rule came from. The current rotation view says **Xmas** (the rule equals the saved one), **Xmas (edited)** (it differs) or **Unsaved rule**. Its header shows only the buttons for that state:
 
@@ -560,11 +561,11 @@ Each frame remembers which saved rotation its rule came from. The current rotati
 - **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
 - **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
 
-In the builder's saved list, the linked row is marked **current** or **current (edited)**.
+Manage rotation compares rules without regard to case or tag and group order. The status below the frame name shows a saved match for the current rule or your edits. Saved rows show **Applied to this frame** or **Matches edits** when their rules match.
 
 Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
 
-**Upgrading from 3.4.x:** the saved list and every frame's playlist are kept, but existing frames start without a link and show **Unsaved rule** until you **Switch to** a saved rotation (or save the rule it is playing from that frame).
+**Upgrading from 3.4.x:** the saved list and every frame's playlist stay intact. The Current rotation view shows **Unsaved rule** until you apply a saved rotation or save the current rule from that frame.
 
 A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
@@ -623,7 +624,7 @@ tap_action:
       tag: collection-name
 ```
 
-Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and draft intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
+Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and edits intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
 The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses built-in cards only.
 
