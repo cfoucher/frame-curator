@@ -217,7 +217,6 @@ class FrameCuratorCard extends HTMLElement {
     this._loadAgain = false;
     this._loadPromise = null;
     this._lastOpenAction = null;
-    this._galleryBinding = null;
     this._lastRule = null;
     this._ruleEchoes = [];
     this._appliedRuleOverride = null;
@@ -734,7 +733,6 @@ class FrameCuratorCard extends HTMLElement {
     this._error = null;
     this._update();
     let scope = this._frameScope;
-    let binding = this._galleryBinding;
     try {
       const frame = await this._resolveFrame();
       if (!frame || this._frame !== frame) return;
@@ -752,33 +750,15 @@ class FrameCuratorCard extends HTMLElement {
       if (this._frame !== frame) return;
       const appliedBeforeFetch = this._appliedRuleOverride;
       const awaitingBeforeFetch = this._ruleAwaitingIndex;
-      binding = this._galleryBinding;
       if (!this._detached && this._refreshKind === "library_sync") this._cancelScheduledRefresh();
       const read = ++this._indexReads;
-      const data = await this._fetchIndex(frame.entry_id, binding);
+      const data = await this._fetchIndex(frame.entry_id);
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
-      // An ordinary read started before an exact gallery opened cannot paint it.
-      if (this._galleryBinding !== binding) {
-        this._loadAgain = true;
-        return;
-      }
       this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
       this._successfulIndexRead = read;
     } catch (err) {
       if (scope !== this._frameScope) return;
-      if (this._galleryBinding !== binding) {
-        this._loadAgain = true;
-        return;
-      }
-      if (binding) {
-        const request = this._lastOpenAction;
-        this._close();
-        this._lastOpenAction = request;
-        this._toast("The approved gallery is unavailable or changed");
-        this._loadAgain = true;
-        return;
-      }
       this._error = this._errorText(err);
       // The pinned frame's entry is gone (removed, or re-added under a new
       // entry): resolve the frame and its entities again on the next load.
@@ -895,11 +875,9 @@ class FrameCuratorCard extends HTMLElement {
     this._watchFreshness(this._hass);
   }
 
-  async _fetchIndex(entryId, binding) {
-    const request = { type: `${DOMAIN}/index`, entry_id: entryId };
-    if (binding) request.gallery = binding;
+  async _fetchIndex(entryId) {
     const data = await this._withTimeout(
-      this._hass.callWS(request),
+      this._hass.callWS({ type: `${DOMAIN}/index`, entry_id: entryId }),
       20000,
       "index timeout",
     );
@@ -907,13 +885,7 @@ class FrameCuratorCard extends HTMLElement {
       throw new Error("index payload has no items");
     }
     if (data.frame?.entry_id !== entryId) throw new Error("index payload does not match the requested frame");
-    if (!binding) return data;
-    const { gallery, ...index } = data;
-    if (gallery?.tag !== binding.tag || gallery?.binding !== binding.binding
-        || !data.items.some((item) => Array.isArray(item.tags) && item.tags.includes(binding.tag))) {
-      throw new Error("index payload does not match the approved gallery");
-    }
-    return index;
+    return data;
   }
 
   // Card-side fields: item.name, item.fav (this frame's favourite).
@@ -3625,7 +3597,6 @@ class FrameCuratorCard extends HTMLElement {
   // browser history entry.
   _close({ reopening = false } = {}) {
     this._lastOpenAction = null;
-    this._galleryBinding = null;
     this._nav = { back: [], fwd: [], cur: null };
     this._applyCur();
     if (reopening) return;
@@ -4186,30 +4157,18 @@ class FrameCuratorCard extends HTMLElement {
     if ("gallery" in spec) {
       const { gallery } = spec;
       if (detail.action !== "fire-dom-event" || "open" in spec
-          || !gallery || typeof gallery !== "object" || Array.isArray(gallery)) return;
+          || !gallery || typeof gallery !== "object" || Array.isArray(gallery)
+          || typeof gallery.tag !== "string") return;
       if ("frame" in spec && (typeof spec.frame !== "string" || !spec.frame.trim())) return;
-      if ("exact" in gallery) {
-        const { exact } = gallery;
-        if ("tag" in gallery || !exact || typeof exact !== "object" || Array.isArray(exact)
-            || typeof exact.entry_id !== "string" || !exact.entry_id.trim()
-            || typeof exact.tag !== "string" || !exact.tag || exact.tag !== exact.tag.trim()
-            || exact.tag.includes("\u0000")
-            || typeof exact.binding !== "string" || !/^[0-9a-f]{64}$/.test(exact.binding)) return;
-        if (this._frame && this._frame.entry_id !== exact.entry_id) return;
-        request = { entryId: exact.entry_id, binding: { tag: exact.tag, binding: exact.binding } };
-      } else {
-        if (typeof gallery.tag !== "string") return;
-        const tag = gallery.tag.trim();
-        if (!tag || tag.includes("\u0000")) return; // NUL keys are reserved for built-in views
-        request = { tag };
-      }
+      const tag = gallery.tag.trim();
+      if (!tag || tag.includes("\u0000")) return; // NUL keys are reserved for built-in views
+      request = { tag };
     } else {
       request = { open: String(spec.open ?? "current") };
     }
     FrameCuratorCard._claimed.add(event); // one popup per tap
     this._lastOpenAction = request;
-    if (request.binding) this._openExactGallery(request);
-    else this._openFromAction(request);
+    this._openFromAction(request);
   }
 
   // The name on the TV: the media player's content_id through the index's
@@ -4233,29 +4192,6 @@ class FrameCuratorCard extends HTMLElement {
     const event = new Event("hass-notification", { bubbles: true, composed: true });
     event.detail = { message };
     this.dispatchEvent(event);
-  }
-
-  async _openExactGallery(request) {
-    const { entryId, binding } = request;
-    if (!this._frame) await this._load();
-    const frame = this._frame;
-    const current = () => request === this._lastOpenAction && !this._detached
-      && frame === this._frame && frame?.entry_id === entryId && this._canOpenFromAction();
-    if (!current()) return;
-    const applied = this._appliedRuleOverride;
-    const awaiting = this._ruleAwaitingIndex;
-    let data;
-    try {
-      data = await this._fetchIndex(entryId, binding);
-    } catch (err) {
-      if (current()) this._toast("The approved gallery is unavailable or changed");
-      return;
-    }
-    if (!current()) return;
-    this._close({ reopening: true });
-    this._galleryBinding = binding;
-    this._setIndex(data, applied, awaiting);
-    this._go({ kind: "grid", view: binding.tag });
   }
 
   async _openFromAction(request) {

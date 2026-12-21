@@ -49,17 +49,14 @@ from .const import CONF_DUID, DOMAIN
 from .database import sqlite_connection, sqlite_readonly
 from .enrolled_frames import frame_storage_for
 from .file_access import image_content_type, is_library_image
-from .library_guard import async_run_library_job
 from .primary_writer import enrolled_writes_required
 from .rules import normalize_tag, picture_id
 from .share_client import CHUNK_SIZE, SourceError
 from .sync import SIGNAL_SYNC_STATUS
 from .targets import loaded_frame_target, loaded_frame_targets
-from .verified_artwork import _bounded_tag_text
 
 if TYPE_CHECKING:
     from .frame_runtime import FrameRuntime
-    from .prepared_artwork import GalleryMember, GuardedPreparedArtwork
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -158,15 +155,6 @@ class _Built:
 
 
 @dataclass
-class _GalleryRows:
-    """Replica identity metadata captured from the same snapshot as the items."""
-
-    tag: str
-    epoch: str | None = None
-    members: list[GalleryMember] = field(default_factory=list)
-
-
-@dataclass
 class _SignedUrls:
     """One refresh token's signed URLs by name: (thumb, full)."""
 
@@ -174,12 +162,12 @@ class _SignedUrls:
     urls: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
-def _frame_rows(db_path: str, storage=None, *, read_only: bool = False) -> tuple[set[str], dict[str, str], dict[str, str]]:
+def _frame_rows(db_path: str, storage=None) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """Blocking: the frame's favourites, its uploads still on the TV, and when
     each item was last shown on it."""
     if storage is not None:
         storage.validate_frame(db_path)
-    connect = sqlite_readonly if storage is not None or read_only else sqlite_connection
+    connect = sqlite_readonly if storage is not None else sqlite_connection
     with connect(db_path) as conn:
         try:
             favourites = frame_store.favorites(conn)
@@ -217,7 +205,6 @@ def build_index_data(
     cache_names: Callable[[], set[str]],
     mode: str = crop_mod.MODE_SMART,
     storage=None,
-    gallery: _GalleryRows | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], dict[str, str]]:
     """Blocking: (items, tag summary, favourites, on-TV names, on-TV name -> content id).
 
@@ -227,15 +214,12 @@ def build_index_data(
     """
     if storage is not None:
         storage.validate_replica()
-    connect = sqlite_readonly if storage is not None or gallery is not None else sqlite_connection
+    connect = sqlite_readonly if storage is not None else sqlite_connection
     with connect(replica_path) as conn:
-        if gallery is not None:
-            conn.execute("BEGIN")
-            gallery.epoch, _ = replica.replica_state(conn)
-        elif storage is None:
+        if storage is None:
             replica.ensure_replica_schema(conn)
         rows = replica.all_rows(conn)
-    favourites, uploaded, shown = _frame_rows(frame_db_path, storage, read_only=gallery is not None)
+    favourites, uploaded, shown = _frame_rows(frame_db_path, storage)
     try:
         cached = cache_names()
     except OSError as err:
@@ -247,8 +231,6 @@ def build_index_data(
     for row in rows:
         name = row["name"]
         tags = split_tags(row["tags"])
-        if gallery is not None and gallery.tag in tags:
-            gallery.members.append((name, row["revision"], row["sha256"], row["file_size"]))
         for tag in tags:
             counts[tag] = counts.get(tag, 0) + 1
         items.append(
@@ -342,77 +324,50 @@ class CardIndex:
             if built is not None and built.frame is frame:
                 return built
             generation = self._generation
-            built = await self._build(entry_id, frame)
+            playlist = frame.playlist()
+            rule = frame.rule()
+            library = frame.library
+            mode = getattr(frame, "_fit_mode", lambda: crop_mod.MODE_SMART)()
+            if mode not in crop_mod.MODES:
+                mode = crop_mod.MODE_SMART
+            items, tags, favourites, on_tv, on_tv_ids = await self.hass.async_add_executor_job(
+                build_index_data,
+                library.replica_path,
+                frame.db_path,
+                library.cache.names,
+                mode,
+                frame_storage_for(library),
+            )
+            built = _Built(
+                frame=frame,
+                generated=dt_util.utcnow().isoformat(),
+                frame_part={
+                    "entry_id": entry_id,
+                    "rule": rule,
+                    "cursor": playlist.cursor,
+                    "playlist": list(playlist.names),
+                    "favorites": favourites,
+                    "on_tv": on_tv,
+                    "on_tv_ids": on_tv_ids,
+                    # 2.0.4: the frame's Image fit, and whether this box can
+                    # edit crops (the library primary; clients are read-only).
+                    "fit": mode,
+                    "crop_edit": getattr(library, "primary", None) is not None,
+                    # 3.5.0: the saved rotation this frame is on, or None.
+                    "saved": frame.saved_link(),
+                },
+                items=items,
+                tags=tags,
+            )
             if generation == self._generation:
                 self._built[entry_id] = built
             return built
-
-    async def _build(self, entry_id: str, frame: FrameRuntime, gallery: _GalleryRows | None = None) -> _Built:
-        playlist = frame.playlist()
-        rule = frame.rule()
-        library = frame.library
-        mode = getattr(frame, "_fit_mode", lambda: crop_mod.MODE_SMART)()
-        if mode not in crop_mod.MODES:
-            mode = crop_mod.MODE_SMART
-        args = (library.replica_path, frame.db_path, library.cache.names, mode, frame_storage_for(library))
-        if gallery is None:
-            data = await self.hass.async_add_executor_job(build_index_data, *args)
-        else:
-            # Keep the prepared lease until the replica worker settles, even on cancellation.
-            data = await async_run_library_job(self.hass, build_index_data, *args, gallery)
-        items, tags, favourites, on_tv, on_tv_ids = data
-        return _Built(
-            frame=frame,
-            generated=dt_util.utcnow().isoformat(),
-            frame_part={
-                "entry_id": entry_id,
-                "rule": rule,
-                "cursor": playlist.cursor,
-                "playlist": list(playlist.names),
-                "favorites": favourites,
-                "on_tv": on_tv,
-                "on_tv_ids": on_tv_ids,
-                # 2.0.4: the frame's Image fit, and whether this box can
-                # edit crops (the library primary; clients are read-only).
-                "fit": mode,
-                "crop_edit": getattr(library, "primary", None) is not None,
-                # 3.5.0: the saved rotation this frame is on, or None.
-                "saved": frame.saved_link(),
-            },
-            items=items,
-            tags=tags,
-        )
 
     async def async_get(
         self, entry_id: str, frame: FrameRuntime, refresh_token_id: str | None
     ) -> dict[str, Any]:
         """The signed index for one frame, for the caller's refresh token."""
         built = await self._base(entry_id, frame)
-        return self._signed_index(built, refresh_token_id)
-
-    async def _async_get_bound(
-        self, entry_id: str, frame: FrameRuntime, refresh_token_id: str | None,
-        gallery: dict[str, str], guard: GuardedPreparedArtwork,
-    ) -> dict[str, Any] | None:
-        """Read an uncached index and sign it only if its complete membership agrees."""
-        self._listen(entry_id, frame)
-        generation = self._generation
-        replica_path = frame.library.replica_path
-        rows = _GalleryRows(gallery["tag"])
-        try:
-            built = await self._build(entry_id, frame, rows)
-        except (OSError, ValueError, sqlite3.Error, ServiceValidationError):
-            return None
-        if (
-            self._generation != generation or _frame(self.hass, entry_id) is not frame
-            or frame.library.replica_path != replica_path
-            or guard._binding_for_members(entry_id, rows.tag, rows.epoch, tuple(rows.members)) != gallery["binding"]
-        ):
-            return None
-        return {**self._signed_index(built, refresh_token_id), "gallery": gallery}
-
-    @callback
-    def _signed_index(self, built: _Built, refresh_token_id: str | None) -> dict[str, Any]:
         urls = self._urls(refresh_token_id, [item["id"] for item in built.items])
         return {
             "generated": built.generated,
@@ -474,14 +429,9 @@ def _media_player_entity(hass: HomeAssistant, entry) -> str | None:
     return er.async_get(hass).async_get_entity_id("media_player", DOMAIN, unique_id)
 
 
-@websocket_api.websocket_command({
-    vol.Required("type"): f"{DOMAIN}/index",
-    vol.Required("entry_id"): str,
-    vol.Optional("gallery"): {
-        vol.Required("tag"): str,
-        vol.Required("binding"): vol.Match(r"[0-9a-f]{64}\Z"),
-    },
-})
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/index", vol.Required("entry_id"): str}
+)
 @websocket_api.async_response
 async def websocket_index(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
@@ -492,22 +442,10 @@ async def websocket_index(
     if frame is None:
         connection.send_error(msg["id"], "not_found", "No loaded frame with that entry_id")
         return
-    index = card_index(hass)
-    if (gallery := msg.get("gallery")) is None:
-        result = await index.async_get(entry_id, frame, connection.refresh_token_id)
-        connection.send_result(msg["id"], result)
-        return
-    tag = gallery["tag"]
-    cap = getattr(frame.library, "verified_artwork", None)
-    prepared = cap._prepared if cap is not None else None
-    if prepared is not None and _bounded_tag_text(tag) and tag and tag == normalize_tag(tag) and "\x00" not in tag:
-        async with prepared.async_read_guard() as guard:
-            if guard is not None:
-                result = await index._async_get_bound(entry_id, frame, connection.refresh_token_id, gallery, guard)
-                if result is not None and guard.still_trusted():
-                    connection.send_result(msg["id"], result)
-                    return
-    connection.send_error(msg["id"], "gallery_unavailable", "The approved gallery is unavailable or changed")
+    result = await card_index(hass).async_get(
+        entry_id, frame, connection.refresh_token_id
+    )
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/frames"})
