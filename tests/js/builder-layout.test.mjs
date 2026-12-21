@@ -17,7 +17,7 @@ const TAGS = [
   { tag: "winter", count: 1 },
 ];
 
-async function builder({ frame = {}, service, index } = {}) {
+async function builder({ frame = {}, service, index, saved = [] } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const data = makeIndex("entryA", {
     items: ITEMS, tags: TAGS,
@@ -30,6 +30,9 @@ async function builder({ frame = {}, service, index } = {}) {
     indexes: { entryA: index ? () => index(data) : data },
     service,
   });
+  const callWS = hass.callWS;
+  hass.callWS = (message) => message.type === "frame_curator/saved_rotations/list"
+    ? Promise.resolve(saved) : callWS(message);
   const { card } = await mountCard(hass);
   act(card, "builder");
   await flush();
@@ -49,6 +52,8 @@ function act(c, name, dataset = {}) {
 const html = (c) => c.shadowRoot.innerHTML;
 const pane = (c, key) => html(c).match(new RegExp(`<section id="manager-${key}"[\\s\\S]*?</section>`))?.[0] ?? "";
 const tab = (c, key) => html(c).match(new RegExp(`<button[^>]*data-act="manager-panel" data-pane="${key}"[^>]*>`))?.[0] ?? "";
+const action = (c, key) => html(c).match(new RegExp(`<button[^>]*data-act="${key}"[^>]*>`))?.[0] ?? "";
+const status = (c) => html(c).match(/<div class="manager-status"[^>]*>(.*?)<\/div>/)?.[1] ?? "";
 const css = (c) => (html(c).match(/<style>([\s\S]*?)<\/style>/) || ["", ""])[1];
 const rule = (c, selector) => {
   const m = css(c).match(new RegExp(`(?:^|[}\\s])${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
@@ -123,12 +128,12 @@ test("tag search updates visible rows in place and keeps their name and count", 
   assert.match(html(c), /data-library-tag="sea"[^>]*>\s*<button[^>]*><span[^>]*>sea<\/span>\s*<span class="c">2<\/span>/);
 });
 
-test("active term chips remove only their own term and Clear group keeps the other group", async () => {
+test("active term chips remove only their own term and Clear tags keeps the other group", async () => {
   const c = await builder();
   c._loadDraft("sea-winter+favorites, winter");
   act(c, "g-select", { i: "0" });
-  assert.match(html(c), /data-act="g-select" data-i="0" aria-pressed="true">1 sea\+2</);
-  const active = html(c).match(/<div class="active-terms">[\s\S]*?<\/div>/)?.[0] ?? "";
+  assert.match(action(c, "g-select"), /data-i="0"[\s\S]*aria-selected="true"[^>]*aria-label="Group 1, 2 required · 1 excluded"/);
+  const active = html(c).match(/<div class="condition-columns">[\s\S]*?<\/section>/)?.[0] ?? "";
   assert.match(active, /data-act="b-inc" data-tag="sea"[^>]*aria-label="Remove required tag sea"/);
   assert.match(active, /data-act="b-exc" data-tag="winter"[^>]*aria-label="Remove excluded tag winter"/);
   assert.match(active, /data-act="fav-inc"[^>]*aria-label="Remove required favorites"/);
@@ -220,13 +225,6 @@ test("Back from a tag's grid restores the builder's tag list scroll", async () =
   assert.equal(list.scrollTop, 480);
 });
 
-test("the tag name and count leave room for two full-height buttons", async () => {
-  const c = await builder();
-  assert.match(rule(c, ".taglist"), /grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*\d+px\),\s*1fr\)\)/);
-  assert.match(rule(c, ".taglist .brow"), /align-items:\s*stretch/);
-  assert.match(rule(c, ".taglist .b"), /flex:\s*none/);
-});
-
 test("a builder opened again after × starts at the top of the tag list", async () => {
   const c = await builder();
   const list = { scrollTop: 480 };
@@ -238,4 +236,67 @@ test("a builder opened again after × starts at the top of the tag list", async 
   act(c, "builder");
   assert.equal(c._nav.cur.kind, "builder");
   assert.equal(list.scrollTop, 0, "a fresh builder is a fresh view");
+});
+
+test("case, tag order, group order, favorite aliases and blank tabs do not create edits", async () => {
+  const c = await builder({
+    frame: { rule: "sea+winter-antique-etchings, faves, +#aaaaaaaa, -#bbbbbbbb" },
+    saved: [{ id: "winter", name: "Winter holidays", rule: "-#BBBBBBBB, FAVORITES+#AAAAAAAA, WINTER+SEA-ANTIQUE-ETCHINGS" }],
+  });
+  c._loadDraft("favorites, Winter+Sea-antique-etchings, -#bbbbbbbb, +#aaaaaaaa");
+  act(c, "g-add");
+  assert.match(status(c), /Current rotation · Saved as Winter holidays/);
+  assert.match(pane(c, "saved"), /Applied to this frame/);
+  assert.match(action(c, "apply"), /\bdisabled\b/);
+  assert.match(action(c, "discard-draft"), /\bdisabled\b/);
+});
+
+test("a different picture exception enables edits even if the photo count stays the same", async () => {
+  const c = await builder({
+    frame: { rule: "sea, +#aaaaaaaa" },
+    saved: [{ name: "My edits", rule: "#BBBBBBBB, SEA" }],
+  });
+  c._loadDraft("sea, +#bbbbbbbb");
+  act(c, "g-select", { i: "0" });
+  assert.match(status(c), /Edits match My edits/);
+  assert.match(pane(c, "saved"), /Matches edits/);
+  assert.doesNotMatch(action(c, "apply"), /\bdisabled\b/);
+  assert.doesNotMatch(action(c, "discard-draft"), /\bdisabled\b/);
+  assert.match(html(c), /Edited — not applied[\s\S]*?2 photos/);
+  act(c, "discard-draft");
+  assert.match(status(c), /Current rotation isn't saved.*data-act="saved-save".*Save as…/);
+  assert.match(action(c, "apply"), /\bdisabled\b/);
+});
+
+test("unmatched edits have no saved status and the compact rule summary expands", async () => {
+  const c = await builder();
+  act(c, "b-inc", { tag: "sea" });
+  assert.equal(status(c), "");
+  assert.match(action(c, "manager-summary"), /aria-expanded="false"/);
+  act(c, "manager-summary");
+  assert.match(action(c, "manager-summary"), /aria-expanded="true"/);
+  assert.match(html(c), /Edited — not applied[\s\S]*?winter\+sea[\s\S]*?0 photos/);
+});
+
+test("removing a manager group requires confirmation and preserves picture exceptions", async () => {
+  const c = await builder({ frame: { rule: "sea+#aaaaaaaa, winter" } });
+  act(c, "g-del");
+  assert.equal(c._draftText(), "sea+#aaaaaaaa, winter");
+  assert.match(html(c), /Remove group 1\?/);
+  act(c, "g-cancel");
+  assert.equal(c._draftText(), "sea+#aaaaaaaa, winter");
+  act(c, "g-del");
+  act(c, "g-confirm");
+  assert.match(c._draftText(), /#aaaaaaaa, winter/);
+  assert.doesNotMatch(c._draftText(), /sea/);
+});
+
+test("compact section controls keep a section selected and can return to Groups", async () => {
+  const c = await builder();
+  assert.match(action(c, "manager-section"), /data-pane="groups"[^>]*aria-pressed="true"/);
+  act(c, "manager-section", { pane: "saved" });
+  act(c, "manager-section", { pane: "saved" });
+  assert.equal(c._nav.cur.pane, "saved");
+  act(c, "manager-section", { pane: "groups" });
+  assert.equal(c._nav.cur.pane, null);
 });

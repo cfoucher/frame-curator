@@ -173,12 +173,12 @@ function holdNextIndex(hass) {
   return { started: started.promise, release: release.resolve };
 }
 
-test("the builder lists the saved rotations, each with Switch to, Rename and Delete", async () => {
+test("the builder lists the saved rotations, each with Apply, Rename and Delete", async () => {
   const { card: c, hass } = await openBuilder({ saved: [{ name: "Winter only", rule: "winter" }, { name: "beach", rule: "sea" }] });
   assert.equal(savedWs(hass, "list").length, 1);
   const s = section(c);
   assert.match(s, /Saved rotations/);
-  assert.match(s, /data-act="saved-save"[^>]*>Save current as…</);
+  assert.match(s, /data-act="saved-save"[^>]*>.*Save as…</);
   // Sorted as the backend sends them: beach, then Winter only.
   assert.ok(s.indexOf("beach") < s.indexOf("Winter only"));
   for (const name of ["beach", "Winter only"]) {
@@ -208,7 +208,7 @@ test("the list is fetched again each time the builder opens (two frames share it
   assert.equal(savedWs(hass, "list").length, 2);
 });
 
-test("Save current as… asks for a name in the card and saves the current rule", async () => {
+test("Save as… asks for a name in the card and saves the displayed rule", async () => {
   const { card: c, hass, store } = await openBuilder({ rule: "winter, +#aaaaaaaa" });
   act(c, "saved-save");
   assert.match(section(c), /<input[^>]*class="saved-name"/);
@@ -249,6 +249,7 @@ test("an existing name asks before it overwrites; Replace overwrites", async () 
   const saves = savedWs(hass, "save");
   assert.equal(saves.length, 2);
   assert.equal(saves[1].overwrite, true);
+  assert.equal(saves[1].follow_origin, false);
   assert.equal(saves[1].rule, "sea");
   assert.deepEqual(store.items, [{ name: "mine", rule: "sea" }]);
   assert.equal(c._savedDialog, null);
@@ -297,7 +298,7 @@ test("a draft change after Save prompts for fresh confirmation without saving th
   act(c, "saved-ok");
   await flush();
   assert.equal(savedWs(hass, "save").length, 0);
-  assert.match(section(c), /Draft changed/);
+  assert.match(section(c), /The rules changed/);
   act(c, "saved-ok");
   await flush();
   assert.deepEqual(store.items, [{ name: "Mine", rule: "winter+snow" }]);
@@ -815,6 +816,7 @@ test("an Apply rejection re-enables the Switch buttons rendered by an intervenin
     service: () => new Promise((resolve) => { reply = resolve; }),
   });
   act(c, "manager-panel", { pane: "saved" });
+  act(c, "b-inc", { tag: "snow" });
   act(c, "apply");
   hass.states["number.living_room_frame_cache_on_tv"] = { state: "21", attributes: {} };
   c.hass = hass;
@@ -842,7 +844,7 @@ test("an Apply rejection re-enables the Switch buttons rendered by an intervenin
   assert.deepEqual([apply.disabled, discard.disabled, ...buttons.map(({ disabled }) => disabled)], [false, false, false, false]);
 });
 
-test("Save current as… saves a long draft rule whole", async () => {
+test("Save as… saves a long editor rule whole", async () => {
   const { card: c, hass } = await openBuilder({ rule: LONG_RULE });
   act(c, "saved-save");
   type(c, "Long");
@@ -1073,7 +1075,7 @@ test("Rename and Delete are disabled while a Switch to runs", async () => {
   await flush();
   const s = section(c);
   for (const op of ["switch", "rename", "delete"]) {
-    assert.match(s, new RegExp(`data-act="saved-${op}" data-name="Beach" disabled`), op);
+    assert.match(s, new RegExp(`data-act="saved-${op}" data-name="Beach"[^>]* disabled`), op);
   }
   act(c, "saved-rename", { name: "Beach" });
   act(c, "saved-delete", { name: "Beach" });
@@ -1105,7 +1107,7 @@ test("after a long-rule Switch to, the exception rows and the count are right", 
   assert.equal((included.match(/pidchip missing/g) || []).length, 14);
   assert.equal((excluded.match(/pidchip missing/g) || []).length, 14);
   // winter (b, c) + a - c = a, b.
-  assert.match(out, /class="ruleline"[\s\S]*?<span class="c">2 photos<\/span>/);
+  assert.match(out, /class="manager-summary"[\s\S]*?<span class="summary-count">2 photos<\/span>/);
   assert.equal(c._previewCount(), 2);
   assert.equal(c._ruleText(), rule);
 });
@@ -1131,7 +1133,7 @@ test("the rule in a row's title and the name in the dialogs are escaped", async 
 
 test("a long rule's tooltip is cut to 200 characters plus …", async () => {
   const { card: c } = await openBuilder({ saved: [{ name: "Long", rule: LONG_RULE }, { name: "Short", rule: "sea" }] });
-  const titles = [...section(c).matchAll(/<span class="sname" title="([^"]*)">/g)].map((m) => m[1]);
+  const titles = [...section(c).matchAll(/<div class="saved-description" title="([^"]*)">/g)].map((m) => m[1]);
   assert.equal(titles.length, 2);
   assert.equal(titles[0], `${LONG_RULE.slice(0, 200)}…`);
   assert.equal(titles[1], "sea");

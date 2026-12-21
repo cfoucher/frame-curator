@@ -122,7 +122,7 @@ test("the row registers alongside the card, but is not a picker card", () => {
   assert.deepEqual(window.customCards.map((c) => c.type), ["frame-curator-card"]);
 });
 
-test("card settings labels renamed", async () => {
+test("card settings put rotation, display and cache controls in separate sections", async () => {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const lib = librarySyncRegistry();
   const states = {
@@ -140,8 +140,10 @@ test("card settings labels renamed", async () => {
   card._builder = true;
   card._render();
   const labels = [...card.shadowRoot.innerHTML.matchAll(/<span class="sl">([^<]*)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(labels, ["Rotation", "Rotation interval", "Matte style", "Matte colour", "Brightness", "Cache on TV", "Cache in HA"]);
-  for (const old of ["Slideshow", "Interval", "Interval (minutes)", "TV window", "HA window"]) assert.ok(!labels.includes(old), old);
+  assert.deepEqual(labels, ["Enabled", "Interval", "Matte style", "Matte colour", "Brightness", "On TV", "In Home Assistant"]);
+  for (const title of ["Rotation", "Display", "Cache"]) {
+    assert.match(card.shadowRoot.innerHTML, new RegExp(`data-setting-section="${title}"><h3>${title}</h3>`));
+  }
 });
 
 // Every <option> with its attributes: [value, label, selected, disabled].
