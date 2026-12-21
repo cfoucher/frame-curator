@@ -505,12 +505,17 @@ async def test_restore_replace_rotates_epoch(hass, tmp_path):
         conn.execute("DELETE FROM local_art WHERE name = 'img1.jpg'")
         conn.execute("UPDATE local_art SET tags = 'lost' WHERE name = 'img0.jpg'")
 
-    # A check run leaves the live DB alone.
+    # A custom check leaves the live DB alone. Live restore needs a fresh
+    # check name or the reusable default.
+    custom = {"check_db": str(db.with_name("inspect.db"))}
     check = await hass.services.async_call(
-        DOMAIN, "library_restore", {}, blocking=True, return_response=True
+        DOMAIN, "library_restore", custom, blocking=True, return_response=True
     )
     assert check == {"rows": 3, "target_rows": 3, "sample_diff": []}
-    assert (Path(hass.config.path("frame_curator", "restore-check.db"))).exists()
+    with pytest.raises(ServiceValidationError, match="already exists"):
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {**custom, "replace_live": True}, blocking=True, return_response=True
+        )
     assert len(_rows(db)) == 2
 
     result = await hass.services.async_call(
@@ -589,20 +594,49 @@ async def test_restore_refuses_existing_check_sidecar(hass, tmp_path, suffix):
     assert not check.exists()
 
 
-async def test_default_restore_check_can_be_rebuilt(hass, tmp_path):
+@pytest.mark.parametrize("field", [None, "check_db", "target"])
+async def test_default_restore_check_can_be_rebuilt(hass, tmp_path, field):
     db = await _restore_setup(hass, tmp_path)
     check = db.with_name("restore-check.db")
-    first = await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+    data = {field: str(check)} if field is not None else {}
+    first = await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
     with closing(sqlite3.connect(check)) as conn, conn:
         conn.execute("DELETE FROM local_art")
-    second = await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+    second = await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
     assert first == second == {"rows": 3, "target_rows": 3, "sample_diff": []}
     assert len(_rows(check)) == 3
 
 
+@pytest.mark.parametrize("suffix", [".part", "-wal", "-shm", "-journal", ".part-wal"])
+async def test_default_restore_removes_only_its_stale_sidecar(hass, tmp_path, suffix):
+    db = await _restore_setup(hass, tmp_path)
+    check = db.with_name("restore-check.db")
+    stale = check.with_name(check.name + suffix)
+    stale.touch()
+    other = check.with_name("separate.db" + suffix)
+    other.write_bytes(b"keep")
+
+    result = await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+
+    assert result["target_rows"] == 3
+    assert not stale.exists()
+    assert other.read_bytes() == b"keep"
+
+
+async def test_custom_and_default_restore_checks_use_the_same_permissions(hass, tmp_path):
+    db = await _restore_setup(hass, tmp_path)
+    default = db.with_name("restore-check.db")
+    export_dir = Path(hass.data[DOMAIN]["library_runtime"].primary.export_dir)
+    custom = export_dir / "inspect.db"
+    for data in ({}, {"check_db": str(custom)}):
+        await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
+
+    assert custom.stat().st_mode & 0o777 == default.stat().st_mode & 0o777
+
+
 async def test_restore_into_the_named_check_db(hass, tmp_path):
     await _restore_setup(hass, tmp_path)
-    check = Path(hass.data[DOMAIN]["library_runtime"].primary.export_dir) / "mine.db"
+    check = Path(hass.data[DOMAIN]["library_runtime"].primary.export_dir) / "restore-check.db"
     result = await hass.services.async_call(
         DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
     )
@@ -1060,7 +1094,8 @@ async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, export_
         assert write.call_count == 2
 
 
-async def test_unload_waits_for_active_export_worker(hass, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scheduled", [True, False], ids=["scheduled", "manual"])
+async def test_unload_waits_for_active_export_worker(hass, tmp_path, monkeypatch, scheduled):
     started = asyncio.Event()
     release = threading.Event()
     finished = threading.Event()
@@ -1081,7 +1116,11 @@ async def test_unload_waits_for_active_export_worker(hass, tmp_path, monkeypatch
     )
     runtime.unsubs.append(scheduler.async_start())
     entry = SimpleNamespace(runtime_data=runtime)
-    scheduler._async_fire()
+    manual = None
+    if scheduled:
+        scheduler._async_fire()
+    else:
+        manual = asyncio.create_task(scheduler.async_export())
     await asyncio.wait_for(started.wait(), 5)
     teardown = asyncio.create_task(_async_teardown(hass, entry, runtime))
     try:
@@ -1092,5 +1131,9 @@ async def test_unload_waits_for_active_export_worker(hass, tmp_path, monkeypatch
         release.set()
         await asyncio.wait_for(teardown, 5)
         await hass.async_block_till_done(wait_background_tasks=True)
+        if manual is not None:
+            assert await manual == tmp_path / "library.json"
     assert finished.is_set()
     assert entry.runtime_data is None
+    with pytest.raises(HomeAssistantError, match="stopped"):
+        await scheduler.async_export()

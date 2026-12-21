@@ -100,6 +100,33 @@ async def _checkpoint_receipt(hass, entry):
     return await asyncio.to_thread(read_inbox_handoff_receipt_offline, storage, OPERATION)
 
 
+@pytest.mark.parametrize("action", ["reserved", "handoff"])
+async def test_enrolled_inbox_writes_refuse_nested_folders(hass, enrolled_fixture, tmp_path, monkeypatch, action):
+    storage, entry, _, _ = enrolled_fixture
+    inbox = storage.library / "inbox"
+    storage.inbox.rename(inbox)
+    storage.inbox = inbox
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "inbox_dir": str(inbox)})
+    await _load_enrolled(hass, enrolled_fixture)
+
+    def unexpected_commit(*args, **kwargs):
+        pytest.fail("Overlapping folders must be refused before writer admission")
+
+    monkeypatch.setattr(entry.runtime_data.primary.writer, "async_reserved_commit", unexpected_commit)
+    content = curator.ContentCurator(hass, entry, None)
+
+    if action == "reserved":
+        image, tags = _import_image(inbox, "new.png")
+        result = await content.async_process_reserved_inbox({image.name: (image.lstat(), tags.lstat())})
+    else:
+        additions, _ = _publisher(storage, tmp_path)
+        result = await _start(content, storage, additions, _no_effect, _no_effect, library={})
+
+    assert result.status == "refused"
+    assert "must not overlap" in result.reason
+    assert storage.generation.read_bytes() == _generation(7)
+
+
 async def test_owner_handoff_holds_through_ai_and_replays_receipt(hass, enrolled_service, tmp_path, monkeypatch):
     storage, entry, _, _ = enrolled_service
     additions, publish = _publisher(storage, tmp_path)

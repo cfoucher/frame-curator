@@ -1280,6 +1280,12 @@ class ContentCurator:
 
         return await async_inbox_handoff_receipt(self, operation_id)
 
+    async def _async_enrolled_inbox_imports(self):
+        """Check the media folders before admitting a reserved Inbox write."""
+        if error := await self._async_inbox_folder_error():
+            raise WriterBlocked(error)
+        return self._enrolled_imports()
+
     def _enrolled_imports(self):
         from .primary_imports import EnrolledImports
 

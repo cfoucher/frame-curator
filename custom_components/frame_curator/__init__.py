@@ -922,8 +922,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             except (ValueError, OSError, sqlite3.Error) as err:
                 raise ServiceValidationError(f"Restore check failed: {err}") from err
         source = source or str(Path(primary.export_dir) / "library.json")
-        default_check = not target
-        target = target or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        default_target = hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        target = target or default_target
 
         def resolve_paths():
             source_path = ensure_allowed_local_path(hass, source)
@@ -932,7 +932,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             # Resolve the parent only. An existing symlink at the requested
             # name must count as an occupied output, even if it is dangling.
             target_path = parent / requested.name
-            output_dirs = (Path(hass.config.path(DB_DIR)).resolve(), Path(primary.export_dir).resolve())
+            db_dir = Path(default_target).parent.resolve()
+            default_check = target_path == db_dir / RESTORE_CHECK_FILE
+            output_dirs = (db_dir, Path(primary.export_dir).resolve())
             if requested.suffix != ".db" or not any(parent.is_relative_to(root) for root in output_dirs):
                 raise ServiceValidationError(
                     "Restore check target must be a .db file in the Frame Curator config or export folder"
@@ -944,10 +946,10 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             touches_media = any(
                 target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
             )
-            return source_path, target_path, live, touches_media
+            return source_path, target_path, live, touches_media, default_check
 
         try:
-            source_path, target_path, live, touches_media = await hass.async_add_executor_job(resolve_paths)
+            source_path, target_path, live, touches_media, default_check = await hass.async_add_executor_job(resolve_paths)
         except UnsafeLocalPathError as err:
             raise ServiceValidationError(str(err)) from err
         except (OSError, RuntimeError, ValueError) as err:

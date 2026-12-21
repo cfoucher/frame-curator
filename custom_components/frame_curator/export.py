@@ -55,6 +55,8 @@ EXPORT_KEEP = 30
 EXPORT_DEBOUNCE_S = 30
 EXPORT_DAILY = (3, 30)  # local hour, minute
 RESTORE_CHECK_FILE = "restore-check.db"
+_SQLITE_SIDECARS = ("-journal", "-wal", "-shm")
+_CHECK_SIDECARS = (".part", *_SQLITE_SIDECARS, *(".part" + suffix for suffix in _SQLITE_SIDECARS))
 PRE_RESTORE_SUFFIX = ".pre-restore"
 SAMPLE_DIFF_MAX = 20
 ISSUE_EXPORT_FAILED = "export_failed"
@@ -436,10 +438,7 @@ def _restore_result(rows, target_rows):
 
 
 def _require_unused_check(target: Path, replace: bool) -> None:
-    sqlite_suffixes = ("-journal", "-wal", "-shm")
-    suffixes = sqlite_suffixes if replace else (
-        "", ".part", *sqlite_suffixes, *(".part" + suffix for suffix in sqlite_suffixes)
-    )
+    suffixes = _SQLITE_SIDECARS if replace else ("", *_CHECK_SIDECARS)
     for suffix in suffixes:
         path = target.with_name(target.name + suffix)
         if os.path.lexists(path):
@@ -450,7 +449,7 @@ def _publish_new_check(building: Path, target: Path) -> None:
     # Exclusive creation also protects against a second restore that passes
     # preflight before this one publishes. Never open an existing check file.
     with building.open("rb") as source:
-        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         try:
             with os.fdopen(descriptor, "wb") as output:
                 shutil.copyfileobj(source, output)
@@ -477,10 +476,16 @@ def restore_export(
     revision) and the epoch rotates so every replica resyncs fully.
     """
     source, target = Path(source), Path(target)
-    _require_unused_check(target, replace_check)
+    if not replace_check:
+        _require_unused_check(target, replace_check)
     rows = _restore_rows(read_export(source))
 
     target.parent.mkdir(parents=True, exist_ok=True)
+    if replace_check:
+        # The reusable default owns these names. SQLite will not open them
+        # during this restore, so discard remnants from earlier versions.
+        for suffix in _CHECK_SIDECARS:
+            target.with_name(target.name + suffix).unlink(missing_ok=True)
     # Use a private staging directory so SQLite never opens a pre-existing
     # file or one of its sidecars while rebuilding the check.
     with TemporaryDirectory(prefix=".restore-", dir=target.parent) as staging:
@@ -538,6 +543,7 @@ class ExportScheduler:
         self._scheduled: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopped = True
+        self._retiring = False
 
     @callback
     def async_start(self) -> Callable[[], None]:
@@ -577,10 +583,18 @@ class ExportScheduler:
 
     async def async_stop(self) -> None:
         """Cancel future exports and settle any write before unload."""
+        self._retiring = True
         if self._stop_callback is not None:
             self._stop_callback()
-        if self._scheduled:
-            await async_settle(asyncio.gather(*self._scheduled, return_exceptions=True))
+
+        async def drain():
+            if self._scheduled:
+                await asyncio.gather(*self._scheduled, return_exceptions=True)
+            # Direct callers also hold the lock while their write settles.
+            async with self._lock:
+                pass
+
+        await async_settle(asyncio.create_task(drain()))
 
     async def _async_request_if_stale(self) -> None:
         latest = Path(self._primary.export_dir) / EXPORT_FILE
@@ -622,6 +636,8 @@ class ExportScheduler:
         from .primary_writer import refuse_uncovered_write
 
         async with self._lock:
+            if self._retiring:
+                raise HomeAssistantError("The Library exporter has stopped")
             primary = self._primary
             try:
                 if writer := getattr(primary, "writer", None):

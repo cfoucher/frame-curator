@@ -1169,15 +1169,17 @@ response_variable: restore
 ```
 
 Read the response. On a primary without offline writer enrollment, the default
-check database is `<config>/frame_curator/restore-check.db`. Runs that omit
-`check_db` can reuse it. To choose a custom `check_db`, use a new `.db` file in
-`<config>/frame_curator/` or the export folder. Choose a name with no existing
+check database is `<config>/frame_curator/restore-check.db`. You can reuse it
+by naming that path or omitting `check_db`. For a custom check, use a new `.db`
+file in `<config>/frame_curator/` or the export folder. Choose a name with no existing
 file, `.part` file or SQLite sidecars. With offline writer enrollment, use an
 unused `.db` file in the pinned restore check directory.
 Before 2.1.5 that field was called `target`; the old name still works but logs
 a warning and raises a repair, so rename it in your automations. To replace the live library,
-run it again with `replace_live: true`. The live database is first copied to
-`art_library.db.pre-restore`, and every client then resyncs in full.
+run it again with `replace_live: true`. If the first run used a custom check database,
+omit `check_db` on the second run or choose a new `.db` name. Frame Curator
+first copies the live database to `art_library.db.pre-restore`, and every client
+then resyncs in full.
 
 **Outside Home Assistant.** The export folder defaults to the storage that
 holds the images. Keep a copy of `library.json` on separate storage. If the
