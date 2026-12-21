@@ -390,9 +390,15 @@ class EnrolledImports:
                 continue
             self.writer._require_current()
             if inbox:
-                duplicate = await async_run_library_job(
-                    self.hass, curator._find_inbox_duplicate, self.hass, self.storage.database, self.library, path, image,
-                )
+                try:
+                    duplicate = await async_run_library_job(
+                        self.hass, curator._find_inbox_duplicate, self.hass, self.storage.database,
+                        self.library, path, image,
+                    )
+                except (OSError, ValueError, sqlite3.Error) as err:
+                    skipped += 1
+                    _LOGGER.warning("Process Inbox: Could not check '%s' for duplicates: %s", path.name, err)
+                    continue
                 if duplicate is not None:
                     saved = await self._commit(self._merge_duplicate, pair, image, duplicate, require_options=True)
                     if saved is None:

@@ -933,7 +933,9 @@ class FrameCuratorCard extends HTMLElement {
     this._error = null;
     if (this._lightbox) {
       const id = this._lightbox.id;
-      this._lightbox = data.items.find((i) => i.id === id) || this._lightbox;
+      const photo = data.items.find((i) => i.id === id);
+      if (!photo || !data.frame.tag_edit) this._photoTags = null;
+      this._lightbox = photo || { ...this._lightbox, missing: true };
     }
     const saved = this._frameSaved();
     if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
@@ -3717,12 +3719,14 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     if (this._holdRender()) return;
+    const tagFieldFocused = this.shadowRoot.activeElement?.id === "photo-tag-input";
     if (keep) this._captureScrolls();
     this._syncScrollLock();
     this._syncWindowKeys();
     node.className = `panel window ${this._windowKind()}`;
     node.innerHTML = this._windowInner();
     this._afterWindow();
+    if (tagFieldFocused) node.querySelector("#photo-tag-input")?.focus({ preventScroll: true });
   }
 
   // Edit the draft panel without replacing the photo tiles or the header.
@@ -4375,7 +4379,7 @@ class FrameCuratorCard extends HTMLElement {
       if (scope !== this._frameScope) return;
       if (changes) this._scheduleRefresh();
       if (this._photoTags !== edit) return;
-      const tags = reply.response.tags.map((tag) => tag.trim().replace(/\s+/g, " ").toLowerCase());
+      const tags = reply.response.tags.map(ruleTag);
       if (changes) {
         this._lightbox.tags = tags;
         this._photoTags = null;
@@ -4410,7 +4414,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!edit?.tags || edit.busy) return;
     if (action === "photo-tag-remove") edit.tags.delete(tag);
     else {
-      const typed = edit.input.trim().replace(/\s+/g, " ").toLowerCase();
+      const typed = ruleTag(edit.input);
       if (typed.includes(",") || [...typed].length > 80) {
         edit.error = "Use tags of 1 to 80 characters without commas.";
         this._focusPhotoTagField("#photo-tag-input");

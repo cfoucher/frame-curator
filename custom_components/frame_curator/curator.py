@@ -60,6 +60,7 @@ from .file_access import (
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     has_exact_entry_name,
+    is_library_image,
     library_unreadable_reason,
     open_regular_local_file,
     same_file_identity_and_attributes,
@@ -104,6 +105,10 @@ class UnsafeAIImageError(ValueError):
 
 class _ImportFileChangedError(OSError):
     """An import path no longer holds the version this operation inspected."""
+
+
+class _ImportDigestMismatch(_ImportFileChangedError):
+    """A stable file has different bytes from the source."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,11 +274,11 @@ def _verify_import_transition(
                 raise _ImportFileChangedError(f"File changed: {path.name}")
             if digest is not None:
                 digest.update(block)
-        if digest is not None and digest.digest() != expected_digest:
-            raise _ImportFileChangedError(f"File changed: {path.name}")
         if handle.read(1) or not same_file_version(current, os.fstat(fd)):
             raise _ImportFileChangedError(f"File changed: {path.name}")
         _require_current_file(hass, path, current)
+        if digest is not None and digest.digest() != expected_digest:
+            raise _ImportDigestMismatch(f"File changed: {path.name}")
     return current
 
 
@@ -909,16 +914,17 @@ def _find_inbox_duplicate(hass, db_path, library: Path, source: Path, image: Val
         paths = conn.execute("SELECT name, file_path FROM local_art WHERE name IS NOT NULL ORDER BY name").fetchall()
     for name, raw_path in paths:
         path = library / name
-        if path.name != name or str(path) != raw_path or path == source:
+        if path.name != name or str(path) != raw_path or path == source or not is_library_image(name):
             continue
         try:
             version = path.lstat()
-            if not stat.S_ISREG(version.st_mode) or version.st_size != digest.size:
-                continue
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(version.st_mode) or version.st_size != digest.size or not has_exact_entry_name(path):
+            continue
+        try:
             version = _verify_import_transition(hass, path, version, digest)
-            if not has_exact_entry_name(path):
-                continue
-        except (OSError, ValueError):
+        except _ImportDigestMismatch:
             continue
         return _InboxDuplicate(path, version, digest)
     return None
@@ -931,47 +937,96 @@ def _duplicate_row(conn, path):
     ).fetchone()
 
 
+def _duplicate_sidecar_version(path):
+    try:
+        version = path.lstat()
+    except OSError as err:
+        if err.errno == errno.ENOENT or _impossible_sidecar_name(path, err):
+            return None
+        raise
+    return version if has_exact_entry_name(path) else None
+
+
 def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *, coordinated=False, recheck=None):
-    """Commit the sidecar tags before consuming the exact Inbox pair."""
+    """Claim the pair before commit, then delete only under a fresh target proof."""
     path = duplicate.path
-    add = tag_file.tags if tag_file is not None else []
-    with database(write=True) as conn:
-        if not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
-        epoch = library_db.current_epoch(conn)
-        if (row := _duplicate_row(conn, path)) is None:
-            raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
-        if recheck is not None:
-            recheck()
-        _check_import_pair(hass, source, image.version, tag_file)
-        version = _verify_import_transition(hass, path, duplicate.version, duplicate.digest, ctime_only=True)
-        if coordinated:
-            version = _sync_inbox_output(hass, path, version, duplicate.digest)
-            _sync_import_directory(path.parent)
-        changed = library_db.update_specified_tags(conn, row, add, [])
-        expected = _duplicate_row(conn, path)
-
-    def check_target():
-        _require_current_file(hass, path, version)
-
     sidecar = tag_file_path(source)
-    with database(write=True) as conn:
-        if not conn.in_transaction:
-            conn.execute("BEGIN IMMEDIATE")
-        if library_db.current_epoch(conn) != epoch or _duplicate_row(conn, path) != expected:
-            raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
-        check_target()
-        if tag_file is None and _load_import_tags(hass, source, "Process Inbox") is not None:
-            raise _ImportFileChangedError(f"New tag file for {source.name}")
+    retained_tag = _duplicate_sidecar_version(sidecar) if tag_file is None else None
+    if tag_file is None and _load_import_tags(hass, source, "Process Inbox") is not None:
+        raise _ImportFileChangedError(f"New tag file for {source.name}")
+    claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
+    private_image = claims / source.name
+    private_tag = tag_file_path(private_image) if tag_file is not None else None
+    private_version = private_tag_version = None
+    may_have_committed = False
 
-        def remove_sidecar():
-            check_target()
+    def require_expected_sidecar():
+        current = _duplicate_sidecar_version(sidecar)
+        if current is None and retained_tag is None:
+            return
+        if current is None or retained_tag is None or not same_file_version(current, retained_tag):
+            raise _ImportFileChangedError(f"New or changed tag file for {source.name}")
+
+    try:
+        with database(write=True) as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            epoch = library_db.current_epoch(conn)
+            if (row := _duplicate_row(conn, path)) is None:
+                raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
+            if recheck is not None:
+                recheck()
+            _check_import_pair(hass, source, image.version, tag_file)
+            version = _verify_import_transition(hass, path, duplicate.version, duplicate.digest, ctime_only=True)
+            if coordinated:
+                version = _sync_inbox_output(hass, path, version, duplicate.digest)
+                _sync_import_directory(path.parent)
+            private_version = _claim_import_file(hass, source, image.version, private_image, image.original)
             if tag_file is not None:
-                _remove_import_file(
-                    hass, sidecar, tag_file.version, tag_file.data, companion=check_target, refresh_ctime=True,
+                private_tag_version = _claim_import_file(
+                    hass, sidecar, tag_file.version, private_tag, tag_file.data, refresh_ctime=True,
                 )
+            require_expected_sidecar()
+            _require_current_file(hass, path, version)
+            if coordinated:
+                _sync_import_directory(claims)
+                _sync_import_directory(source.parent)
+            changed = library_db.update_specified_tags(conn, row, tag_file.tags if tag_file is not None else [], [])
+            expected = _duplicate_row(conn, path)
+            may_have_committed = True
 
-        _remove_import_file(hass, source, image.version, image.original, companion=remove_sidecar, refresh_ctime=True)
+        with database(write=True) as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            if library_db.current_epoch(conn) != epoch or _duplicate_row(conn, path) != expected:
+                raise _ImportFileChangedError(f"Duplicate Library row changed: {path.name}")
+            require_expected_sidecar()
+            if private_tag is not None:
+                _refresh_cleanup_version(hass, private_tag, private_tag_version, tag_file.data)
+                private_tag.unlink()
+            _refresh_cleanup_version(hass, private_image, private_version, image.original)
+            require_expected_sidecar()
+            _require_current_file(hass, path, version)
+            private_image.unlink()
+            _require_current_file(hass, path, version)
+            require_expected_sidecar()
+    except Exception:
+        if may_have_committed:
+            # Keep the image out of future Inbox scans: replaying this same
+            # sidecar could undo an explicit removal made after the commit.
+            try:
+                if not os.path.lexists(private_image):
+                    _write_exclusive(hass, private_image, image.original, image.version, {})
+                if private_tag is not None and not os.path.lexists(private_tag):
+                    _write_exclusive(hass, private_tag, tag_file.data, tag_file.version, {})
+            finally:
+                _LOGGER.warning("Process Inbox: Check the duplicate recovery pair at '%s'", claims)
+        elif private_version is not None and (private_tag_version is None or not os.path.lexists(sidecar)):
+            if _restore_claim(private_image, source) and private_tag_version is not None:
+                _restore_claim(private_tag, sidecar)
+        raise
+    finally:
+        _discard_empty_claim_directory(claims)
     _LOGGER.info("Process Inbox: Merged duplicate '%s' into '%s'", source.name, path.name)
     absent = (source, sidecar) if tag_file is not None else (source,)
     return _MergedInboxDuplicate(replace(duplicate, version=version), epoch, expected, absent, changed)

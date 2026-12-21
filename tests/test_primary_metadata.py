@@ -93,6 +93,30 @@ async def test_tag_edit_upgrades_older_enrolled_database_only_when_admitted(hass
     assert storage.state.read_bytes() == READY
 
 
+async def test_enrolled_tag_edit_does_not_mutate_a_replacement_photo(hass, enrolled_service, monkeypatch):
+    from homeassistant.exceptions import ServiceValidationError
+
+    storage, entry, image, _ = enrolled_service
+    _edit(storage, "UPDATE local_art SET tags='winter', specified_tags='winter' WHERE name='art.png'")
+    writer = entry.runtime_data.primary.writer
+    commit = writer.async_commit
+
+    async def replace_then_commit(*args, **kwargs):
+        Image.new("RGB", (8, 11), "green").save(image)
+        with closing(sqlite3.connect(storage.db)) as conn, conn:
+            conn.execute("DELETE FROM local_art WHERE name='art.png'")
+            conn.execute("INSERT INTO local_art (file_path,tags,specified_tags) VALUES (?, 'winter', 'winter')", (str(image),))
+        return await commit(*args, **kwargs)
+
+    monkeypatch.setattr(writer, "async_commit", replace_then_commit)
+    with pytest.raises(ServiceValidationError, match="changed"):
+        await hass.services.async_call(
+            DOMAIN, "update_tags", {"name": "art.png", "remove": ["winter"]}, blocking=True, return_response=True,
+        )
+    assert _row(storage, "tags, specified_tags") == ("winter", "winter")
+    assert storage.state.read_bytes() == READY
+
+
 async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, enrolled_service, monkeypatch):
     storage, entry, image, _ = enrolled_service
     duplicate = storage.inbox / "duplicate.png"

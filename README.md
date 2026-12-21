@@ -274,6 +274,9 @@ and warns. Sync ignores tag files without an image.
 When the Inbox image is byte-identical to a registered Library image,
 **Process Inbox** keeps the Library image. It adds any tags from the Inbox
 sidecar to that image and consumes the processed Inbox pair.
+If Frame Curator cannot confirm cleanup after a duplicate merge, it keeps
+the recoverable pair in a private claim directory. Later Inbox scans ignore
+that pair so they do not apply the same tag edit again.
 
 If a read fails because a file changed, wait until the pair is stable.
 Retry only if the pair remains in place and no unresolved claims or holds remain.

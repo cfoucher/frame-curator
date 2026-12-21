@@ -10,7 +10,7 @@ from .api import _local_art_path_for_media_id
 from .file_access import is_local_media_identifier
 from .inbox_coordination import require_local_fence
 from .library_guard import async_run_library_job, curator_lock
-from .primary_metadata import metadata_connection
+from .primary_metadata import _confirm_row, media_row_matches, metadata_connection, read_media_row
 from .primary_writer import WriterBlocked, refuse_uncovered_write
 
 
@@ -29,9 +29,11 @@ def _read(db_path, name, content_id):
         return _find_row(conn, name, content_id)
 
 
-def _update(db_path, name, content_id, add, remove):
+def _update(db_path, name, content_id, add, remove, expected=None):
     with metadata_connection(db_path, "rw") as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if expected is not None and not media_row_matches(conn, expected):
+            return None, False
         row = _find_row(conn, name, content_id)
         if row is None:
             return None, False
@@ -80,14 +82,20 @@ async def async_update_tags(hass, runtime, *, name=None, content_id=None, add, r
         row = await async_run_library_job(hass, _read, db_path, name, content_id)
         writer._require_current()
         if row is not None and library_db.specified_tag_changes(row, add, remove) is not None:
+            media = await async_run_library_job(hass, read_media_row, primary, row["name"])
+            if media is None or media.row != row:
+                raise WriterBlocked("The registered image changed before the tag edit")
+
             async def work(scope):
                 nonlocal row, changed
-                row, changed = await scope.async_run_job(_update, db_path, name, content_id, add, remove)
+                row, changed = await scope.async_run_job(_update, db_path, name, content_id, add, remove, media)
 
             async def verify(scope):
-                return not changed or await scope.async_run_job(_read, db_path, row["name"], None) == row
+                return not changed or await scope.async_run_job(_confirm_row, db_path, media, row)
 
             await writer.async_commit(work, verify)
+            if row is None:
+                raise WriterBlocked("The registered image changed before the tag edit")
 
     if row is None:
         raise ServiceValidationError(

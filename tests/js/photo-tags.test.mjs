@@ -55,3 +55,17 @@ test("client photo actions do not offer tag editing", async () => {
   assert.equal(serviceCalls(hass, DOMAIN, "update_tags").length, 0);
   card.disconnectedCallback();
 });
+
+test("an index refresh that drops the photo discards its tag draft", async () => {
+  const { card, hass } = await openPhoto(true, async () => ({ response: { tags: ["winter"] } }));
+  click(card, "photo-tag-edit");
+  await flush();
+  card._photoTagInput("collection");
+  const refreshed = makeIndex("entryA", { frame: { tag_edit: true }, items: [] });
+  card._setIndex(refreshed);
+  assert.doesNotMatch(card._lightboxHtml(), /Edit tags|Save tags/);
+  click(card, "photo-tag-save");
+  await flush();
+  assert.equal(serviceCalls(hass, DOMAIN, "update_tags").length, 1);
+  card.disconnectedCallback();
+});
