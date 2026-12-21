@@ -178,16 +178,17 @@ class _ReservedInbox:
         for name, saved in self.registrations.items():
             try:
                 self.imports._confirm_row(saved.epoch, saved.path, saved.row, saved.specified)
-                self.imports._confirm_consumption(saved.path, saved.version, None, sync=False)
+                version = self.imports._confirm_inbox_output(saved.path, saved.version, saved.digest)
             except Exception as err:
                 if failure is None:
                     failure = err
                 image, sidecar = self.inventory[name]
                 self.files[name] = ReservedFileResult(name, image, sidecar, "unknown", "readback_failed")
             else:
+                self.registrations[name] = replace(saved, version=version)
                 self.files[name] = replace(
                     self.files[name], status="committed", reason=None, library_name=saved.path.name,
-                    library_version=saved.version, row_revision=saved.row["revision"],
+                    library_version=version, row_revision=saved.row["revision"],
                     specified_tags=saved.specified,
                 )
         if failure is not None:

@@ -264,15 +264,23 @@ The imported image keeps its original bytes.
 
 An invalid tag file produces a warning and stays in place. The image can
 still import with AI tags if a provider is active. If AI analysis fails, the
-image and tag file stay in place for a retry. If the image reaches the library
-but the metadata save fails, run **Sync Library** to recover the pair.
-If another entry claims the name during import, **Process Inbox** returns the
-incoming pair to the inbox or logs its private recovery path.
+image and tag file stay in place for a retry. If a metadata save fails and
+leaves just one complete pair in the Library, **Sync Library** can recover
+it when coordination is off and no unresolved claims remain.
 For registered images, **Sync Library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
-If a file changes during import, run the action again when the pair is ready.
-A warning gives the recovery path if a replacement cannot return to its original name.
+
+If a read fails because a file changed, wait until the pair is stable.
+Retry only if the pair remains in place and no unresolved claims or holds remain.
+
+If a failure leaves files in both the Inbox and Library or leaves private
+copies, pause imports and publishers. Preserve the image and tag file at each
+location, including any `.frame-curator-*` claim directories. **Process Inbox**
+can save a copy in a `.frame-curator-recovery-*` directory in the Inbox and
+log its path. Preserve that copy too. Use the logs and the corresponding
+library rows to reconcile the files manually before you retry. File names and
+timestamps alone do not establish which files belong to the failed import.
 If you use [shared Inbox coordination](#shared-inbox-coordination), follow its
 recovery rules before you repeat an action.
 
@@ -1084,11 +1092,11 @@ run it again with `replace_live: true`. The live database is first copied to
 
 ### Start version 4
 
-1. Install 4.0.0 and restart Home Assistant after you confirm the backups are
+1. Install 4.0.1 and restart Home Assistant after you confirm the backups are
    readable. On the primary, the first start migrates the library's SQLite
    schema. Existing tags go into the AI tag field because the old schema did
    not record their origin. A separate specified tag field starts empty.
-2. Confirm the card uses `/frame_curator/frame-curator-card.js?v=4.0.0`.
+2. Confirm the card uses `/frame_curator/frame-curator-card.js?v=4.0.1`.
    If you manage Lovelace resources in YAML, update the resource URL there.
    Check Library Sync, a sample of tags and pictures, and your frames'
    playlists before you resume imports and publishers.

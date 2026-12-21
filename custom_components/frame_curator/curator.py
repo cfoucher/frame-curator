@@ -9,11 +9,14 @@ This module handles:
 
 import asyncio
 import errno
+import hashlib
 import logging
 import os
 import stat
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from tempfile import mkdtemp
@@ -58,6 +61,7 @@ from .file_access import (
     has_exact_entry_name,
     library_unreadable_reason,
     open_regular_local_file,
+    same_file_identity_and_attributes,
     same_file_version,
 )
 from .inbox_coordination import CoordinationBlocked, require_local_fence
@@ -222,6 +226,65 @@ def _require_current_file(hass, path: Path, expected: os.stat_result) -> None:
         raise _ImportFileChangedError(f"File changed: {path.name}")
 
 
+@dataclass(frozen=True, slots=True)
+class _ImportDigest:
+    """Compact byte proof for final readback across a batch."""
+
+    size: int
+    digest: bytes
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "_ImportDigest":
+        return cls(len(data), hashlib.sha256(data).digest())
+
+
+def _verify_import_transition(
+    hass, path: Path, before: os.stat_result, data: bytes | _ImportDigest, *, ctime_only: bool = False,
+) -> os.stat_result:
+    """Recheck identity and bytes after our own close or rename can change timestamps."""
+    if ensure_allowed_local_path(hass, path.parent) != path.parent:
+        raise _ImportFileChangedError(f"File changed: {path.name}")
+    expected_digest = data.digest if isinstance(data, _ImportDigest) else None
+    payload = memoryview(data) if isinstance(data, bytes) else None
+    size = data.size if isinstance(data, _ImportDigest) else len(data)
+    digest = hashlib.sha256() if expected_digest is not None else None
+    with open_regular_local_file(path) as handle:
+        fd = handle.fileno()
+        current = os.fstat(fd)
+        if (
+            not os.path.samestat(before, current)
+            or current.st_size != size
+            or (ctime_only and (
+                not same_file_version(before, current, ignore_ctime=True)
+                or not same_file_identity_and_attributes(before, current)
+            ))
+        ):
+            raise _ImportFileChangedError(f"File changed: {path.name}")
+        block_size = 1024 * 1024
+        for offset in range(0, size, block_size):
+            length = min(block_size, size - offset)
+            block = handle.read(length)
+            if len(block) != length or (payload is not None and block != payload[offset:offset + length]):
+                raise _ImportFileChangedError(f"File changed: {path.name}")
+            if digest is not None:
+                digest.update(block)
+        if digest is not None and digest.digest() != expected_digest:
+            raise _ImportFileChangedError(f"File changed: {path.name}")
+        if handle.read(1) or not same_file_version(current, os.fstat(fd)):
+            raise _ImportFileChangedError(f"File changed: {path.name}")
+        _require_current_file(hass, path, current)
+    return current
+
+
+def _refresh_cleanup_version(hass, path: Path, version: os.stat_result, data: bytes | _ImportDigest) -> os.stat_result:
+    """Refresh delayed ctime only when the caller has a byte proof."""
+    try:
+        _require_current_file(hass, path, version)
+    except _ImportFileChangedError:
+        return _verify_import_transition(hass, path, version, data, ctime_only=True)
+    return version
+
+
 def _check_import_pair(hass, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
     _require_current_file(hass, image, version)
     if tag_file is not None:
@@ -260,13 +323,20 @@ def _read_sync_import_pair(
 
 
 def _consume_tag_file(
-    hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str, *, directory: Path | None = None
+    hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str, *,
+    directory: Path | None = None, check_image: Callable[[], None] | None = None,
 ) -> None:
     if tag_file is None:
         return
+    owned_output = check_image is not None
+    if check_image is None:
+        check_image = partial(_require_current_file, hass, image, version)
     try:
-        _require_current_file(hass, image, version)
-        _remove_import_file(hass, tag_file_path(image), tag_file.version, directory=directory, companion=(image, version))
+        check_image()
+        _remove_import_file(
+            hass, tag_file_path(image), tag_file.version, tag_file.data, directory=directory,
+            companion=check_image, refresh_ctime=owned_output,
+        )
     except OSError as err:
         _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
     except UnsafeLocalPathError:
@@ -299,26 +369,34 @@ def _restore_claim(claimed: Path, path: Path) -> bool:
     return True
 
 
-def _claim_import_file(hass, path: Path, expected: os.stat_result, claimed: Path) -> None:
-    """Claim the public name and confirm the file identity after the rename."""
-    _require_current_file(hass, path, expected)
+def _claim_import_file(
+    hass, path: Path, expected: os.stat_result, claimed: Path, data: bytes, *,
+    refresh_ctime: bool = False, restore_on_error: bool = True,
+) -> os.stat_result:
+    """Claim the public name and confirm its identity and bytes after rename."""
     if os.path.lexists(claimed):
         raise FileExistsError(f"Claim already exists: {claimed}")
+    if refresh_ctime:
+        expected = _refresh_cleanup_version(hass, path, expected, data)
+    else:
+        _require_current_file(hass, path, expected)
     path.rename(claimed)
     try:
-        # The rename can advance ctime. Match inode, size and mtime.
-        if not same_file_version(expected, claimed.lstat(), ignore_ctime=True):
-            raise _ImportFileChangedError(f"File changed: {path.name}")
-    except OSError:
-        _restore_claim(claimed, path)
+        return _verify_import_transition(hass, claimed, expected, data)
+    except (OSError, UnsafeLocalPathError):
+        if restore_on_error:
+            _restore_claim(claimed, path)
+        else:
+            _LOGGER.warning("Process Inbox: Check unverified source claim at '%s'", claimed)
         raise
 
 
 def _remove_import_file(
-    hass, path: Path, expected: os.stat_result, *,
+    hass, path: Path, expected: os.stat_result, data: bytes, *,
     directory: Path | None = None,
     claim_name: str | None = None,
-    companion: tuple[Path, os.stat_result] | None = None,
+    companion: Callable[[], None] | None = None,
+    refresh_ctime: bool = False,
 ) -> None:
     """Claim the public name, then delete only the version this import owns."""
     owns_directory = directory is None
@@ -326,10 +404,14 @@ def _remove_import_file(
         directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
     claimed = directory / (claim_name or path.name)
     try:
-        _claim_import_file(hass, path, expected, claimed)
+        version = _claim_import_file(hass, path, expected, claimed, data, refresh_ctime=refresh_ctime)
         try:
             if companion is not None:
-                _require_current_file(hass, *companion)
+                companion()
+            if refresh_ctime:
+                _refresh_cleanup_version(hass, claimed, version, data)
+            else:
+                _require_current_file(hass, claimed, version)
             claimed.unlink()
         except (OSError, UnsafeLocalPathError):
             _restore_claim(claimed, path)
@@ -353,36 +435,39 @@ def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
             raise
 
 
+@dataclass(frozen=True, slots=True)
+class _ImportOutput:
+    version: os.stat_result
+    data: bytes
+
+
 def _write_exclusive(
-    path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, os.stat_result]
+    hass, path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, _ImportOutput],
 ) -> None:
-    """Reserve a name without overwriting any entry, and write the validated bytes."""
+    """Reserve a name and record a checked snapshot after the writer closes."""
+    count = 0
     try:
         with path.open("xb", buffering=0) as handle:
             try:
-                if handle.write(data) != len(data):
+                count = handle.write(data) or 0
+                if count != len(data):
                     raise OSError(f"Incomplete write: {path.name}")
                 if source_version is not None:
                     _copy_import_metadata(handle.fileno(), source_version)
             finally:
-                created[path] = os.fstat(handle.fileno())
+                created[path] = _ImportOutput(os.fstat(handle.fileno()), data[:count])
     finally:
         if (written := created.get(path)) is not None:
-            try:
-                closed = path.lstat()
-            except OSError:
-                pass  # The caller's identity check or rollback will handle it.
-            else:
-                if same_file_version(written, closed, ignore_ctime=True):
-                    created[path] = closed
+            closed = _verify_import_transition(hass, path, written.version, written.data)
+            created[path] = replace(written, version=closed)
 
 
-def _rollback_import_files(hass, created: dict[Path, os.stat_result], directory: Path) -> bool:
+def _rollback_import_files(hass, created: dict[Path, _ImportOutput], directory: Path) -> bool:
     """Remove only our own outputs, image first so a surviving image keeps its tags."""
     complete = True
-    for path, version in reversed(created.items()):
+    for path, output in reversed(created.items()):
         try:
-            _remove_import_file(hass, path, version, directory=directory)
+            _remove_import_file(hass, path, output.version, output.data, directory=directory, refresh_ctime=True)
         except FileNotFoundError:
             # A lookup can fail after the rename. Absence at the public name
             # alone does not prove the claimed file was removed.
@@ -415,10 +500,30 @@ def _sync_import_file(hass, path: Path, version: os.stat_result) -> None:
         os.fsync(handle.fileno())
 
 
+def _sync_inbox_output(
+    hass, path: Path, version: os.stat_result, data: bytes | _ImportDigest,
+) -> os.stat_result:
+    """Sync an owned destination, with one readback if ctime settles during open."""
+    try:
+        _sync_import_file(hass, path, version)
+    except _ImportFileChangedError:
+        version = _verify_import_transition(hass, path, version, data, ctime_only=True)
+        _sync_import_file(hass, path, version)
+    return _refresh_cleanup_version(hass, path, version, data)
+
+
+def _sync_import_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _copy_import_pair(
     hass, source: Path, library: Path, image: ValidatedAIImage, tag_file: TagFile | None,
     reserved_names: set[str], library_claims: Path,
-) -> tuple[Path, dict[Path, os.stat_result]]:
+) -> tuple[Path, dict[Path, _ImportOutput]]:
     """Copy into a free library name, including names reserved in the database."""
     name_limit = os.pathconf(library, "PC_NAME_MAX")
     stem_limit = name_limit - len(os.fsencode(source.suffix))
@@ -454,18 +559,18 @@ def _copy_import_pair(
             continue
         if ensure_allowed_local_path(hass, library) != library:
             raise OSError("Library directory changed")
-        created: dict[Path, os.stat_result] = {}
+        created: dict[Path, _ImportOutput] = {}
         try:
             if reserve_sidecar:
                 _write_exclusive(
-                    dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created
+                    hass, dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created,
                 )
-            _write_exclusive(dest, image.original, image.version, created)
+            _write_exclusive(hass, dest, image.original, image.version, created)
         except FileExistsError as err:
             if not _rollback_import_files(hass, created, library_claims):
                 raise OSError(f"Could not confirm rollback of the outputs for {dest.name}") from err
             continue
-        except OSError:
+        except (OSError, UnsafeLocalPathError):
             _rollback_import_files(hass, created, library_claims)
             raise
         return dest, created
@@ -477,18 +582,20 @@ class _PendingInboxImport:
     source_claims: Path
     library_claims: Path
     dest: Path
-    created: dict[Path, os.stat_result]
+    created: dict[Path, _ImportOutput]
     source_tag: TagFile | None
+    source_version: os.stat_result
+    private_tag: _ImportOutput | None
 
     @property
     def version(self) -> os.stat_result:
-        return self.created[self.dest]
+        return self.created[self.dest].version
 
     @property
     def dest_tag(self) -> TagFile | None:
         if self.source_tag is None:
             return None
-        return replace(self.source_tag, version=self.created[tag_file_path(self.dest)])
+        return replace(self.source_tag, version=self.created[tag_file_path(self.dest)].version, initial_version=None)
 
 
 def _move_import_pair(
@@ -501,44 +608,54 @@ def _move_import_pair(
         raise OSError("Library directory changed")
     source_claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
     private_tag = tag_file_path(source_claims / source.name)
+    private_files: dict[Path, _ImportOutput] = {}
     library_claims = None
     try:
         library_claims = Path(mkdtemp(prefix=".frame-curator-", dir=library))
-        if tag_file is not None:
-            # Keep the validated tags with the held image if the public
-            # sidecar changes before recovery from a registration conflict.
-            if private_tag.write_bytes(tag_file.data) != len(tag_file.data):
-                raise OSError(f"Incomplete write: {private_tag.name}")
         dest, created = _copy_import_pair(hass, source, library, image, tag_file, reserved_names, library_claims)
-        pending = _PendingInboxImport(source, source_claims, library_claims, dest, created, tag_file)
+        claiming = False
         try:
-            _check_import_pair(hass, dest, pending.version, pending.dest_tag)
             dest_tag = tag_file_path(dest)
+            _refresh_inbox_outputs(hass, created)
             if tag_file is None and dest_tag in created:
-                _remove_import_file(hass, dest_tag, created[dest_tag], directory=library_claims)
+                placeholder = created[dest_tag]
+                _remove_import_file(
+                    hass, dest_tag, placeholder.version, placeholder.data, directory=library_claims, refresh_ctime=True,
+                )
                 del created[dest_tag]
             if coordinated:
                 # Keep the public source pair until the destination bytes
                 # and names have reached their storage sync boundary.
-                for path, version in created.items():
-                    _sync_import_file(hass, path, version)
-                fd = os.open(library, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                _check_import_pair(hass, dest, pending.version, pending.dest_tag)
+                for path, output in created.items():
+                    version = _sync_inbox_output(hass, path, output.version, output.data)
+                    created[path] = replace(output, version=version)
+                _sync_import_directory(library)
+                _refresh_inbox_outputs(hass, created)
             _check_import_pair(hass, source, image.version, tag_file)
             if recheck_source is not None:
                 recheck_source()
-            _claim_import_file(hass, source, image.version, source_claims / source.name)
+            claiming = True
+            source_version = _claim_import_file(
+                hass, source, image.version, source_claims / source.name, image.original, restore_on_error=False,
+            )
+            if tag_file is not None:
+                # Only pair validated tags with a verified image claim.
+                _write_exclusive(hass, private_tag, tag_file.data, None, private_files)
         except (OSError, UnsafeLocalPathError):
+            if claiming:
+                _preserve_after_failed_claim(hass, source, image, tag_file, source_claims)
             _rollback_import_files(hass, created, library_claims)
             raise
-        return pending
+        return _PendingInboxImport(
+            source, source_claims, library_claims, dest, created, tag_file, source_version, private_files.get(private_tag),
+        )
     except (OSError, UnsafeLocalPathError):
-        if tag_file is not None:
-            _discard_private_file(private_tag)
+        if output := private_files.get(private_tag):
+            try:
+                _verify_import_transition(hass, private_tag, output.version, output.data, ctime_only=True)
+                _discard_private_file(private_tag)
+            except (OSError, UnsafeLocalPathError) as err:
+                _LOGGER.warning("Process Inbox: Could not clear private tag file '%s': %s", private_tag, err)
         _discard_empty_claim_directory(source_claims)
         if library_claims is not None:
             _discard_empty_claim_directory(library_claims)
@@ -549,15 +666,105 @@ def _remove_inbox_source_tag(hass, pending: _PendingInboxImport) -> None:
     """Clear only the original sidecar. Keep any newer public file."""
     if pending.source_tag is None:
         return
+    path = tag_file_path(pending.source)
+    tag = pending.source_tag
     try:
         _remove_import_file(
-            hass, tag_file_path(pending.source), pending.source_tag.version,
-            directory=pending.source_claims, claim_name=".claimed-source-tag",
+            hass, path, tag.version, tag.data,
+            directory=pending.source_claims, claim_name=".claimed-source-tag", refresh_ctime=True,
         )
     except FileNotFoundError:
         pass
     except (OSError, UnsafeLocalPathError) as err:
         _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", pending.source.name, err)
+
+
+def _verify_private_inbox_pair(
+    hass, pending: _PendingInboxImport, image: Path,
+) -> tuple[os.stat_result, os.stat_result | None]:
+    """Verify the recovery copy before using it to justify destructive cleanup."""
+    version = _verify_import_transition(
+        hass, image, pending.source_version, pending.created[pending.dest].data, ctime_only=True,
+    )
+    tag_version = None
+    if tag := pending.private_tag:
+        tag_version = _verify_import_transition(hass, tag_file_path(image), tag.version, tag.data, ctime_only=True)
+    return version, tag_version
+
+
+def _save_inbox_recovery(hass, source: Path, data: bytes, tag: TagFile | None) -> Path:
+    """Write and sync the original validated payloads at fresh private names."""
+    parent = source.parent
+    if ensure_allowed_local_path(hass, parent) != parent:
+        raise UnsafeLocalPathError("Inbox directory changed")
+    directory = Path(mkdtemp(prefix=".frame-curator-recovery-", dir=parent))
+    image = directory / source.name
+    written: dict[Path, _ImportOutput] = {}
+    if tag is not None:
+        _write_exclusive(hass, tag_file_path(image), tag.data, None, written)
+    _write_exclusive(hass, image, data, None, written)
+    for path, output in written.items():
+        try:
+            _sync_import_file(hass, path, output.version)
+        except _ImportFileChangedError:
+            version = _recheck_new_recovery_file(hass, path, output)
+            _sync_import_file(hass, path, version)
+            written[path] = replace(output, version=version)
+    _sync_import_directory(directory)
+    _sync_import_directory(parent)
+    for attempt in range(2):
+        confirmed = {path: _recheck_new_recovery_file(hass, path, output) for path, output in written.items()}
+        try:
+            for path, version in confirmed.items():
+                _require_current_file(hass, path, version)
+        except _ImportFileChangedError:
+            if attempt:
+                raise
+            # A new private file can settle after its readback. Repeat the
+            # whole proof once, against the versions and bytes we wrote.
+        else:
+            break
+    return image
+
+
+def _recheck_new_recovery_file(hass, path: Path, output: _ImportOutput) -> os.stat_result:
+    """Establish the final byte proof for a new private recovery file."""
+    version = _verify_import_transition(hass, path, output.version, output.data)
+    if not same_file_identity_and_attributes(output.version, version):
+        raise _ImportFileChangedError(f"Recovery file changed: {path.name}")
+    return version
+
+
+def _preserve_after_failed_claim(
+    hass, source: Path, image: ValidatedAIImage, tag: TagFile | None, source_claims: Path,
+) -> None:
+    """Prove the source survived the failed rename before removing any Library copy."""
+    try:
+        version = _verify_import_transition(hass, source, image.version, image.original)
+        if tag is not None:
+            tag_version = _verify_import_transition(hass, tag_file_path(source), tag.version, tag.data, ctime_only=True)
+            tag = replace(tag, version=tag_version)
+        _check_import_pair(hass, source, version, tag)
+    except (OSError, UnsafeLocalPathError) as err:
+        if tag is not None:
+            # Keep the original sidecar away from another image of this
+            # name. Use a non-sidecar name beside any unverified claim.
+            try:
+                _claim_import_file(
+                    hass, tag_file_path(source), tag.version, source_claims / ".claimed-source-tag", tag.data,
+                    refresh_ctime=True,
+                )
+            except FileNotFoundError:
+                pass
+            except (OSError, UnsafeLocalPathError) as tag_error:
+                _LOGGER.warning("Process Inbox: Kept inbox tag file for '%s': %s", source.name, tag_error)
+        try:
+            recovery = _save_inbox_recovery(hass, source, image.original, tag)
+        except (OSError, UnsafeLocalPathError) as recovery_error:
+            raise OSError(
+                f"Could not confirm recovery for {source.name}; kept Library outputs for reconciliation: {recovery_error}",
+            ) from recovery_error
+        _LOGGER.warning("Process Inbox: Reconcile '%s'. Saved a verified recovery pair at '%s': %s", source.name, recovery, err)
 
 
 def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
@@ -567,14 +774,38 @@ def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
     restored = False
     try:
         try:
-            if pending.source_tag is not None:
-                _require_current_file(hass, tag_file_path(source), pending.source_tag.version)
+            private_version, private_tag_version = _verify_private_inbox_pair(hass, pending, private_image)
+            can_restore = True
+            if tag := pending.source_tag:
+                try:
+                    _refresh_cleanup_version(hass, tag_file_path(source), tag.version, tag.data)
+                except (OSError, UnsafeLocalPathError):
+                    can_restore = False
+            _require_current_file(hass, private_image, private_version)
+            if private_tag_version is not None:
+                _require_current_file(hass, tag_file_path(private_image), private_tag_version)
         except (OSError, UnsafeLocalPathError) as err:
-            _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+            try:
+                recovery = _save_inbox_recovery(hass, source, pending.created[pending.dest].data, pending.source_tag)
+            except (OSError, UnsafeLocalPathError) as recovery_error:
+                _LOGGER.warning(
+                    "Process Inbox: Could not confirm recovery for '%s'. Kept Library outputs for reconciliation: %s",
+                    source.name, recovery_error,
+                )
+                return
+            _LOGGER.warning("Process Inbox: Reconcile '%s'. Saved a verified recovery pair at '%s': %s", source.name, recovery, err)
         else:
-            restored = _restore_claim(private_image, source)
-        if restored and pending.source_tag is not None:
-            _discard_private_file(tag_file_path(private_image))
+            if can_restore:
+                restored = _restore_claim(private_image, source)
+            else:
+                _LOGGER.warning("Process Inbox: Kept original pair at '%s': the public sidecar changed", private_image)
+            if restored and private_tag_version is not None:
+                private_tag = tag_file_path(private_image)
+                try:
+                    _require_current_file(hass, private_tag, private_tag_version)
+                    _discard_private_file(private_tag)
+                except (OSError, UnsafeLocalPathError) as err:
+                    _LOGGER.warning("Process Inbox: Could not clear private tag file '%s': %s", private_tag, err)
         if not restored:
             # The private copy already has the validated tags. Do not let the
             # public copy pair with an unrelated image of the same name.
@@ -585,23 +816,58 @@ def _rollback_inbox_import(hass, pending: _PendingInboxImport) -> None:
         _discard_empty_claim_directory(pending.library_claims)
 
 
+def _refresh_inbox_outputs(hass, created: dict[Path, _ImportOutput]) -> None:
+    """Refresh only the files this Inbox operation created."""
+    for path, output in created.items():
+        version = _refresh_cleanup_version(hass, path, output.version, output.data)
+        created[path] = replace(output, version=version)
+
+
 def _finish_inbox_import(hass, pending: _PendingInboxImport, registered: bool) -> None:
     """Release the inbox pair once the library copy is safe, even if save failed."""
     source = pending.source
     private_image = pending.source_claims / source.name
+    private_version = None
+    private_tag_version = None
+    clear_source_tag = False
+
+    def check_library_image():
+        output = pending.created[pending.dest]
+        version = _refresh_cleanup_version(hass, pending.dest, output.version, output.data)
+        pending.created[pending.dest] = replace(output, version=version)
+
     try:
-        _check_import_pair(hass, pending.dest, pending.version, pending.dest_tag)
+        private_version, private_tag_version = _verify_private_inbox_pair(hass, pending, private_image)
+        _refresh_inbox_outputs(hass, pending.created)
+        _require_current_file(hass, private_image, private_version)
+        if private_tag_version is not None:
+            _require_current_file(hass, tag_file_path(private_image), private_tag_version)
+        for path, output in pending.created.items():
+            _require_current_file(hass, path, output.version)
+        clear_source_tag = True
         _discard_private_file(private_image)
-        if pending.source_tag is not None:
-            _discard_private_file(tag_file_path(private_image))
+        if private_tag_version is not None and not os.path.lexists(private_image):
+            private_tag = tag_file_path(private_image)
+            _require_current_file(hass, private_tag, private_tag_version)
+            _discard_private_file(private_tag)
         if registered:
             _consume_tag_file(
-                hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox", directory=pending.library_claims
+                hass, pending.dest, pending.version, pending.dest_tag, "Process Inbox",
+                directory=pending.library_claims, check_image=check_library_image,
             )
     except (OSError, UnsafeLocalPathError) as err:
-        _LOGGER.warning("Process Inbox: Kept original pair at '%s': %s", private_image, err)
+        _LOGGER.warning("Process Inbox: Could not settle Inbox cleanup for '%s': %s", source.name, err)
+        if not clear_source_tag and private_version is not None:
+            try:
+                _require_current_file(hass, private_image, private_version)
+                if private_tag_version is not None:
+                    _require_current_file(hass, tag_file_path(private_image), private_tag_version)
+                clear_source_tag = True
+            except (OSError, UnsafeLocalPathError):
+                pass
     finally:
-        _remove_inbox_source_tag(hass, pending)
+        if clear_source_tag:
+            _remove_inbox_source_tag(hass, pending)
         _discard_empty_claim_directory(pending.source_claims)
         _discard_empty_claim_directory(pending.library_claims)
 
@@ -614,6 +880,7 @@ class _CommitEvidence:
     db_key: str
     version: os.stat_result
     specified: frozenset[str]
+    digest: _ImportDigest | None = None
 
 
 @dataclass(slots=True)
@@ -627,9 +894,12 @@ class _CoordinationEvidence:
     removed: set[str] = field(default_factory=set)
     expected_paths: set[str] | None = None
 
-    def record_commit(self, image: Path, version: os.stat_result, tag_file: TagFile | None) -> None:
+    def record_commit(
+        self, image: Path, version: os.stat_result, tag_file: TagFile | None, digest: _ImportDigest | None = None,
+    ) -> None:
         self.committed.append(_CommitEvidence(
             image, str(image), version, frozenset(known_tags(tag_file.tags)) if tag_file else frozenset(),
+            digest,
         ))
         self.absent.add(tag_file_path(image))
         if self.expected_paths is not None:
@@ -660,7 +930,10 @@ class _CoordinationEvidence:
 
     def check_files(self, hass, configured_roots) -> None:
         for entry in self.committed:
-            _sync_import_file(hass, entry.image, entry.version)
+            if entry.digest is None:
+                _sync_import_file(hass, entry.image, entry.version)
+            else:
+                _sync_inbox_output(hass, entry.image, entry.version, entry.digest)
         for path in self.absent:
             try:
                 path.lstat()
@@ -1003,7 +1276,7 @@ class ContentCurator:
         try:
             try:
                 await async_executor_job(
-                    self.hass, _check_import_pair, self.hass, pending.dest, pending.version, pending.dest_tag
+                    self.hass, _refresh_inbox_outputs, self.hass, pending.created,
                 )
             except (OSError, UnsafeLocalPathError) as err:
                 self._mark_unconfirmed()
@@ -1053,7 +1326,9 @@ class ContentCurator:
         reserved_names.add(pending.dest.name.casefold())
         await async_run_library_job(self.hass, _finish_inbox_import, self.hass, pending, True)
         if self._evidence is not None:
-            self._evidence.record_commit(pending.dest, pending.version, tag_file)
+            self._evidence.record_commit(
+                pending.dest, pending.version, tag_file, _ImportDigest.from_bytes(image.original),
+            )
             self._evidence.absent.update((source, tag_file_path(source)))
         await async_index_new_file(self.hass, str(pending.dest))
         return True

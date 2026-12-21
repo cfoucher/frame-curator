@@ -66,6 +66,15 @@ def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_c
     )
 
 
+def same_file_identity_and_attributes(first: os.stat_result, second: os.stat_result) -> bool:
+    """Compare identity and non-time attributes before a fresh content check."""
+    return (
+        os.path.samestat(first, second)
+        and (first.st_size, first.st_mode, first.st_nlink, first.st_uid, first.st_gid)
+        == (second.st_size, second.st_mode, second.st_nlink, second.st_uid, second.st_gid)
+    )
+
+
 def is_single_link_regular_file(info: os.stat_result) -> bool:
     """An enrolled image must not have another hard link."""
     return stat.S_ISREG(info.st_mode) and info.st_nlink == 1

@@ -410,7 +410,8 @@ class _Publication:
 
     def _check_final_library(self):
         expected = dict(self.library)
-        expected.update((saved.path.name, saved.version) for saved in self.batch.registrations.values())
+        for saved in self.batch.registrations.values():
+            expected[saved.path.name] = self.imports._confirm_inbox_output(saved.path, saved.version, saved.digest)
         _check_directory(self.imports.storage, self.imports.library, "library", expected)
 
     async def verify(self, scope):

@@ -35,6 +35,21 @@ def _sidecar(image):
     return image.with_name(image.name + ".tags.json")
 
 
+def _change_with_preserved_mtime(path, data, replace_entry):
+    before = path.lstat()
+    if replace_entry:
+        new = path.with_name(".replacement")
+        new.write_bytes(data)
+        new.replace(path)
+    else:
+        path.write_bytes(data)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.lstat()
+    assert os.path.samestat(before, after) is not replace_entry
+    assert after.st_mtime_ns == before.st_mtime_ns
+    assert after.st_size == before.st_size
+
+
 def _attach_analyzer(curator, *, response=None, side_effect=None):
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value=response, side_effect=side_effect))
     curator._build_analyzer = lambda: (analyzer, "key", None)
@@ -136,6 +151,196 @@ async def test_failed_save_leaves_pair_for_sync(import_image):
     assert not _sidecar(dest).exists()
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert dest.read_bytes() == original
+
+
+@pytest.mark.parametrize("coordinated", [False, True])
+@pytest.mark.parametrize("scenario", ["tagged", "tagged-collision", "placeholder-collision"])
+async def test_inbox_accepts_post_close_and_rename_timestamp_changes(
+    hass, tmp_path, monkeypatch, coordinated, scenario,
+):
+    if coordinated:
+        gate = provision_gate(tmp_path)
+        _entry, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    else:
+        curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    first = library / source.name
+    late_image = scenario.endswith("-collision")
+    tagged = scenario != "placeholder-collision"
+    dest = library / ("art_1.png" if late_image else source.name)
+    original = _image(source)
+    if tagged:
+        _sidecar(source).write_bytes(TAG_BYTES)
+    blocker = b"late unrelated image"
+    changed = set()
+    open_path, rename = Path.open, Path.rename
+
+    def advance_mtime(path, before):
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10_000_000_000))
+        after = path.lstat()
+        assert os.path.samestat(before, after) and before.st_size == after.st_size
+        assert before.st_mtime_ns != after.st_mtime_ns
+
+    @contextmanager
+    def change_after_close(path, *args, **kwargs):
+        with open_path(path, *args, **kwargs) as handle:
+            yield handle
+            before = os.fstat(handle.fileno())
+        advance_mtime(path, before)
+        changed.add(path)
+        if late_image and path == _sidecar(first):
+            first.write_bytes(blocker)
+
+    def open_with_drift(path, mode="r", *args, **kwargs):
+        if path.parent == library and mode == "xb":
+            return change_after_close(path, mode, *args, **kwargs)
+        return open_path(path, mode, *args, **kwargs)
+
+    def rename_with_drift(path, target):
+        before = path.lstat()
+        result = rename(path, target)
+        advance_mtime(target, before)
+        return result
+
+    monkeypatch.setattr(Path, "open", open_with_drift)
+    monkeypatch.setattr(Path, "rename", rename_with_drift)
+    if coordinated:
+        await call(hass, "process_inbox")
+        assert (gate / "gate.state").read_bytes() == READY
+    else:
+        assert (await curator.async_process_inbox())["count"] == 1
+
+    assert dest in changed and _sidecar(dest) in changed
+    assert dest.read_bytes() == original
+    assert _row(api)["specified_tags"] == ("land scape,winter" if tagged else "")
+    assert set(library.iterdir()) == ({first, dest} if late_image else {dest})
+    assert not list(inbox.iterdir())
+    if late_image:
+        assert first.read_bytes() == blocker
+
+
+@pytest.mark.parametrize("change", ["timestamp-only", "same-size-rewrite", "same-bytes-replacement"])
+async def test_sync_consumes_only_exact_sidecar_after_rename(hass, tmp_path, monkeypatch, change):
+    curator, api, _inbox, library = await prepare(hass, tmp_path)
+    image = library / "art.png"
+    original = _image(image)
+    sidecar = _sidecar(image)
+    tag_data = b'{"tags":["winter"]}'
+    sidecar.write_bytes(tag_data)
+    replacement = b'{"tags":["summer"]}' if change == "same-size-rewrite" else tag_data
+    rename = Path.rename
+
+    def rename_sidecar(path, target):
+        before = path.lstat()
+        result = rename(path, target)
+        if path == sidecar and change == "timestamp-only":
+            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns + 10_000_000_000))
+        elif path == sidecar:
+            _change_with_preserved_mtime(target, replacement, change == "same-bytes-replacement")
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename_sidecar)
+    assert (await curator.async_sync_library())["added"] == 1
+    assert image.read_bytes() == original
+    assert _row(api)["specified_tags"] == "winter"
+    if change == "timestamp-only":
+        assert not sidecar.exists()
+    else:
+        assert sidecar.read_bytes() == replacement
+    assert not list(library.glob(".frame-curator-*"))
+
+
+@pytest.mark.parametrize("replace_entry", [False, True], ids=["same-size-rewrite", "same-bytes-replacement"])
+async def test_inbox_refuses_changed_source_during_claim(hass, tmp_path, monkeypatch, replace_entry):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    changed = original if replace_entry else original[:-1] + bytes([original[-1] ^ 1])
+    rename = Path.rename
+
+    def rewrite_during_claim(path, target):
+        result = rename(path, target)
+        if path == source:
+            _change_with_preserved_mtime(target, changed, replace_entry)
+        return result
+
+    monkeypatch.setattr(Path, "rename", rewrite_during_claim)
+    assert (await curator.async_process_inbox())["skipped"] == 1
+    assert not source.exists() and not _sidecar(source).exists()
+    [saved_claim] = [
+        path for path in inbox.glob(".frame-curator-*/art.png")
+        if not path.parent.name.startswith(".frame-curator-recovery-")
+    ]
+    assert saved_claim.read_bytes() == changed
+    assert not _sidecar(saved_claim).exists()
+    [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+    assert recovery.read_bytes() == original
+    assert _sidecar(recovery).read_bytes() == TAG_BYTES
+    assert not list(library.iterdir())
+    assert await api.async_get_local_art_paths() == []
+
+
+@pytest.mark.parametrize("replace_entry", [False, True], ids=["same-size-rewrite", "same-bytes-replacement"])
+async def test_inbox_preserves_changed_output_at_writer_close(hass, tmp_path, monkeypatch, replace_entry):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    changed = original if replace_entry else original[:-1] + bytes([original[-1] ^ 1])
+    open_path = Path.open
+
+    @contextmanager
+    def change_after_close(path, mode, *args, **kwargs):
+        with open_path(path, mode, *args, **kwargs) as handle:
+            yield handle
+        _change_with_preserved_mtime(path, changed, replace_entry)
+
+    def open_with_change(path, mode="r", *args, **kwargs):
+        if path == dest and mode == "xb":
+            return change_after_close(path, mode, *args, **kwargs)
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_with_change)
+    assert (await curator.async_process_inbox())["skipped"] == 1
+    assert source.read_bytes() == original
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    assert dest.read_bytes() == changed
+    assert set(library.iterdir()) == {dest}
+    assert await api.async_get_local_art_paths() == []
+
+
+@pytest.mark.parametrize("replace_entry", [False, True], ids=["same-size-rewrite", "same-bytes-replacement"])
+async def test_inbox_does_not_retry_collision_if_rollback_sidecar_changes(hass, tmp_path, monkeypatch, replace_entry):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source, dest = inbox / "art.png", library / "art.png"
+    dest_tag = _sidecar(dest)
+    original = _image(source)
+    _sidecar(source).write_bytes(TAG_BYTES)
+    changed = TAG_BYTES if replace_entry else TAG_BYTES.replace(b"WINTER", b"SUMMER")
+    blocker = b"late unrelated image"
+    open_path, rename = Path.open, Path.rename
+
+    def open_with_late_collision(path, mode="r", *args, **kwargs):
+        if path == dest and mode == "xb":
+            dest.write_bytes(blocker)
+        return open_path(path, mode, *args, **kwargs)
+
+    def rename_with_changed_sidecar(path, target):
+        result = rename(path, target)
+        if path == dest_tag:
+            _change_with_preserved_mtime(target, changed, replace_entry)
+        return result
+
+    monkeypatch.setattr(Path, "open", open_with_late_collision)
+    monkeypatch.setattr(Path, "rename", rename_with_changed_sidecar)
+    assert (await curator.async_process_inbox())["skipped"] == 1
+    assert source.read_bytes() == original
+    assert _sidecar(source).read_bytes() == TAG_BYTES
+    assert dest.read_bytes() == blocker
+    assert dest_tag.read_bytes() == changed
+    assert set(library.iterdir()) == {dest, dest_tag}
+    assert await api.async_get_local_art_paths() == []
 
 
 @pytest.mark.parametrize("replacement", ["image", "tag file"])
@@ -1122,13 +1327,17 @@ async def test_inbox_move_preserves_source_replaced_at_public_name(hass, tmp_pat
     _replace_at_removal(monkeypatch, target, replacement)
 
     result = await curator.async_process_inbox()
-    assert target.read_bytes() == b"replacement"
     if file_to_replace == "image":
         assert result["skipped"] == 1
         assert await api.async_get_local_art_paths() == []
-        assert _sidecar(source).read_bytes() == TAG_BYTES
+        assert not source.exists() and not _sidecar(source).exists()
+        [rejected] = [path for path in inbox.glob(".frame-curator-*/art.png") if path.read_bytes() == b"replacement"]
+        assert not _sidecar(rejected).exists()
+        [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+        assert recovery.read_bytes() == original and _sidecar(recovery).read_bytes() == TAG_BYTES
         assert not dest.exists()
     else:
+        assert target.read_bytes() == b"replacement"
         assert result["count"] == 1
         assert dest.read_bytes() == original
         assert _row(api)["specified_tags"] == "land scape,winter"

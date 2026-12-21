@@ -12,6 +12,7 @@ from homeassistant.exceptions import ServiceValidationError
 
 from custom_components.frame_curator import curator
 from custom_components.frame_curator import inbox_coordination as gate
+from custom_components.frame_curator import inbox_handoff as handoff
 from custom_components.frame_curator.inbox_handoff import read_inbox_handoff_receipt_offline
 from custom_components.frame_curator.library_guard import curator_lock
 from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION, WriterBlocked, WriterStorage
@@ -161,6 +162,35 @@ async def test_owner_handoff_holds_through_ai_and_replays_receipt(hass, enrolled
         ]
     assert await _checkpoint_receipt(hass, entry) == result
     assert storage.continuity.read_bytes() == _continuity_record(8, gate=storage.gate)
+
+
+async def test_handoff_records_verified_destination_ctime_at_final_inventory(hass, enrolled_service, tmp_path, monkeypatch):
+    storage, entry, _, _ = enrolled_service
+    additions, publish = _publisher(storage, tmp_path)
+    content = curator.ContentCurator(hass, entry, None)
+    dest = storage.library / "new.png"
+    check = handoff._Publication._check_final_library
+    settled = None
+
+    async def analyze(*_args, **_kwargs):
+        return {}
+
+    def settle_at_inventory(self):
+        nonlocal settled
+        if settled is None:
+            before = dest.lstat()
+            os.utime(dest, ns=(before.st_atime_ns, before.st_mtime_ns))
+            settled = dest.lstat().st_ctime_ns
+            assert settled != before.st_ctime_ns
+        return check(self)
+
+    _analyzer(monkeypatch, analyze)
+    monkeypatch.setattr(handoff._Publication, "_check_final_library", settle_at_inventory)
+    result = await _start(content, storage, additions, publish, lambda _: None)
+    [item] = result.files
+    assert result.status == "settled" and item["status"] == "committed"
+    assert item["library_version"]["ctime_ns"] == settled
+    assert storage.state.read_bytes() == READY
 
 
 @pytest.mark.parametrize("failure", ["generation", "capacity", "library drift", "busy gate"])
