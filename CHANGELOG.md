@@ -9,6 +9,13 @@ smoke checks and historical release notes.
 
 ### Fixed
 
+- Restore checks can reuse the default check database. Custom paths must name
+  new `.db` files in the Frame Curator config folder or the export folder.
+- Setup, folder options, Process Inbox and Tag Untagged reject overlapping
+  Inbox and Library folders.
+- Dated exports also keep the copy with more tagged rows.
+- Purge Database reports failed writes. Sync Library reports failed cleanup.
+- Library unload cancels scheduled exports and waits for active writes to finish.
 - Complete the German text for photo tag edits and the Inbox coordination
   folder. Add missing field text to the Set Art Mode and Set Crop actions.
 - Use the keyboard to open artwork and reorder Current Rotation from a photo's

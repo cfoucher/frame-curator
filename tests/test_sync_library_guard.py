@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,8 +12,10 @@ import pytest
 from homeassistant.helpers import issue_registry as ir
 
 from custom_components.frame_curator import async_setup
+from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.library_db import prepare_library_database
 
 
 def _setup(hass, tmp_path, *, rows: int = 0, missing: int = 0, make_dir: bool = True):
@@ -133,6 +136,44 @@ async def test_path_query_failure_aborts_before_sync_writes(hass, tmp_path):
     api.async_remove_duplicate_local_art.assert_not_awaited()
     api.async_remove_local_art_by_path.assert_not_awaited()
     api.async_add_local_art.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cleanup", ["duplicate", "stale"])
+async def test_sync_reports_failed_database_cleanup(hass, tmp_path, monkeypatch, caplog, cleanup):
+    _, _, library = _setup(hass, tmp_path, rows=2, missing=1)
+    db = tmp_path / "library.db"
+    prepare_library_database(str(db))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO local_art (file_path) VALUES (?)",
+            [(str(library / "img000.jpg"),), (str(library / "img001.jpg"),)],
+        )
+        if cleanup == "stale":
+            conn.execute(
+                "CREATE TRIGGER reject_stale_cleanup BEFORE DELETE ON local_art "
+                "BEGIN SELECT RAISE(ABORT, 'test write failure'); END"
+            )
+
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(db))
+    if cleanup == "duplicate":
+        get_db = client._get_db
+
+        def refuse_write(*, write=False, frame_only=False):
+            if write and not frame_only:
+                raise sqlite3.OperationalError("test write failure")
+            return get_db(write=write, frame_only=frame_only)
+
+        monkeypatch.setattr(client, "_get_db", refuse_write)
+    entry = SimpleNamespace(options={"library_dir": str(library), "inbox_dir": str(tmp_path / "inbox")})
+
+    result = await ContentCurator(hass, entry, client).async_sync_library(confirm_bulk_delete=True)
+
+    assert cleanup in result.get("error", "").lower()
+    assert "test write failure" in caplog.text
+    assert result["stale_removed"] == result["duplicates_removed"] == 0
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM local_art").fetchone() == (2,)
 
 
 async def test_sync_library_action_passes_confirm(hass):

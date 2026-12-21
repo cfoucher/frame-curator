@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -12,13 +14,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import event as ha_event
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.frame_curator import async_setup, replica
+from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_ROLE,
@@ -42,6 +45,7 @@ from custom_components.frame_curator.library_db import (
     max_revision,
     prepare_library_database,
 )
+from custom_components.frame_curator.library_runtime import LibraryRuntime, _async_teardown
 from custom_components.frame_curator.migration import migrate_frame_data
 from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
@@ -456,6 +460,23 @@ def test_export_retention_30(tmp_path):
     assert not list(export_dir.glob("*.part"))
 
 
+def test_accepted_export_with_fewer_tagged_rows_keeps_dated_copy(tmp_path):
+    db = tmp_path / "art_library.db"
+    _make_db(db, str(tmp_path / "library"))
+    export_dir = tmp_path / "export"
+    write_export(str(db), export_dir, NOW)
+    dated = export_dir / "library-20261201.json"
+    original = dated.read_bytes()
+
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE local_art SET tags = '', ai_tags = '', specified_tags = ''")
+    latest = write_export(str(db), export_dir, NOW + timedelta(hours=1), accept_shrink=True)
+
+    assert len(read_export(latest)["rows"]) == 3
+    assert not any(row["tags"] for row in read_export(latest)["rows"])
+    assert dated.read_bytes() == original
+
+
 def _install_primary(hass, tmp_path, count: int = 3):
     config = tmp_path / "config"
     config.mkdir()
@@ -543,10 +564,45 @@ async def _restore_setup(hass, tmp_path):
     return db
 
 
+@pytest.mark.parametrize("name", ["outside/new.db", "frame_curator/check.txt"])
+async def test_restore_requires_a_db_in_an_output_folder(hass, tmp_path, name):
+    await _restore_setup(hass, tmp_path)
+    check = Path(hass.config.path(name))
+    with pytest.raises(ServiceValidationError, match=r"\.db"):
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
+        )
+    assert not check.exists()
+
+
+@pytest.mark.parametrize("suffix", [".part", "-wal", "-shm"])
+async def test_restore_refuses_existing_check_sidecar(hass, tmp_path, suffix):
+    db = await _restore_setup(hass, tmp_path)
+    check = db.with_name("mine.db")
+    sidecar = check.with_name(check.name + suffix)
+    sidecar.touch()
+    with pytest.raises(ServiceValidationError, match="already exists"):
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
+        )
+    assert sidecar.is_file()
+    assert not check.exists()
+
+
+async def test_default_restore_check_can_be_rebuilt(hass, tmp_path):
+    db = await _restore_setup(hass, tmp_path)
+    check = db.with_name("restore-check.db")
+    first = await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+    with closing(sqlite3.connect(check)) as conn, conn:
+        conn.execute("DELETE FROM local_art")
+    second = await hass.services.async_call(DOMAIN, "library_restore", {}, blocking=True, return_response=True)
+    assert first == second == {"rows": 3, "target_rows": 3, "sample_diff": []}
+    assert len(_rows(check)) == 3
+
+
 async def test_restore_into_the_named_check_db(hass, tmp_path):
     await _restore_setup(hass, tmp_path)
-    check = Path(hass.config.path("checks", "mine.db"))
-    check.parent.mkdir()
+    check = Path(hass.data[DOMAIN]["library_runtime"].primary.export_dir) / "mine.db"
     result = await hass.services.async_call(
         DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
     )
@@ -554,16 +610,25 @@ async def test_restore_into_the_named_check_db(hass, tmp_path):
     assert check.exists()
     assert not Path(hass.config.path("frame_curator", "restore-check.db")).exists()
     assert ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated") is None
+    before = check.read_bytes()
+    with pytest.raises(ServiceValidationError, match="already exists"):
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {"check_db": str(check)}, blocking=True, return_response=True
+        )
+    assert check.read_bytes() == before
 
 
 async def test_the_old_target_name_still_works_warns_once_and_raises_a_repair(hass, tmp_path, caplog):
-    await _restore_setup(hass, tmp_path)
-    old = Path(hass.config.path("old.db"))
-    for _ in range(2):
+    db = await _restore_setup(hass, tmp_path)
+    old = db.with_name("old.db")
+    result = await hass.services.async_call(
+        DOMAIN, "library_restore", {"target": str(old)}, blocking=True, return_response=True
+    )
+    assert result["target_rows"] == 3
+    with pytest.raises(ServiceValidationError, match="already exists"):
         result = await hass.services.async_call(
             DOMAIN, "library_restore", {"target": str(old)}, blocking=True, return_response=True
         )
-        assert result["target_rows"] == 3
     assert old.exists()
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "check_db" in r.getMessage()]
     assert len(warnings) == 1, "warned once"
@@ -575,9 +640,9 @@ async def test_the_old_target_name_still_works_warns_once_and_raises_a_repair(ha
 
 
 async def test_with_both_names_check_db_wins(hass, tmp_path):
-    await _restore_setup(hass, tmp_path)
-    new = Path(hass.config.path("new.db"))
-    old = Path(hass.config.path("old.db"))
+    db = await _restore_setup(hass, tmp_path)
+    new = db.with_name("new.db")
+    old = db.with_name("old.db")
     await hass.services.async_call(
         DOMAIN,
         "library_restore",
@@ -866,6 +931,36 @@ async def test_purge_requires_confirm_and_exports_first(hass, tmp_path):
     assert ir.async_get(hass).async_get_issue(DOMAIN, "bulk_delete_blocked") is None
 
 
+async def test_purge_service_reports_failed_database_write(hass, tmp_path):
+    from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
+
+    db, _export_dir, _library_dir = _install_primary(hass, tmp_path)
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    assert await async_setup(hass, {})
+    frame = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"})
+    frame.add_to_hass(hass)
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(db))
+    frame.runtime_data = SamsungFrameRuntimeData(client=client)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE art_library (name TEXT)")
+        conn.execute("INSERT INTO art_library VALUES ('history')")
+        conn.execute(
+            "CREATE TRIGGER reject_purge BEFORE DELETE ON local_art "
+            "BEGIN SELECT RAISE(ABORT, 'test write failure'); END"
+        )
+
+    with (
+        patch("homeassistant.components.persistent_notification.async_create") as notify,
+        pytest.raises(HomeAssistantError, match="purge"),
+    ):
+        await hass.services.async_call(DOMAIN, "purge_database", {}, blocking=True)
+    notify.assert_not_called()
+    assert len(_rows(db)) == 3
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("SELECT name FROM art_library").fetchall() == [("history",)]
+
+
 async def test_fresh_primary_exports_baseline(hass, tmp_path, export_clock):
     """At start, a missing or day-old library.json is exported soon; a fresh one is not."""
     import os
@@ -963,3 +1058,39 @@ async def test_export_scheduler_debounces_and_runs_daily(hass, tmp_path, export_
         unsub()
         await _advance(hass, export_clock, 60)
         assert write.call_count == 2
+
+
+async def test_unload_waits_for_active_export_worker(hass, tmp_path, monkeypatch):
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def write(_db, export_dir, _now, _accept_shrink):
+        hass.loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        finished.set()
+        return export_dir / "library.json"
+
+    monkeypatch.setattr("custom_components.frame_curator.export.write_export", write)
+    primary = SimpleNamespace(
+        db_path=str(tmp_path / "db"), export_dir=str(tmp_path), writer=None, inbox_coordination=None
+    )
+    primary.exporter = scheduler = ExportScheduler(hass, primary)
+    runtime = LibraryRuntime(
+        role="primary", replica_path="", cache=None, sync=SimpleNamespace(async_stop=AsyncMock()), primary=primary
+    )
+    runtime.unsubs.append(scheduler.async_start())
+    entry = SimpleNamespace(runtime_data=runtime)
+    scheduler._async_fire()
+    await asyncio.wait_for(started.wait(), 5)
+    teardown = asyncio.create_task(_async_teardown(hass, entry, runtime))
+    try:
+        await asyncio.sleep(0)
+        assert not teardown.done()
+        assert entry.runtime_data is runtime
+    finally:
+        release.set()
+        await asyncio.wait_for(teardown, 5)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert finished.is_set()
+    assert entry.runtime_data is None

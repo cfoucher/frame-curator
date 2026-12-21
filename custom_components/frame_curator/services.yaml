@@ -336,8 +336,8 @@ library_restore:
         text:
     check_db:
       name: "Check database"
-      description: "Database file the export is rebuilt into, for checking before anything replaces the live library. Defaults to frame_curator/restore-check.db in the config folder. Must not be the live database. (Called target before 2.1.5; that name still works but is deprecated.)"
-      example: "/config/frame_curator/restore-check.db"
+      description: "Optional path to a new .db file in the Frame Curator config folder or export folder. The file, its .part file and SQLite sidecars must not exist. Omit to reuse the default frame_curator/restore-check.db in the config folder. With offline writer enrollment, use a new .db file in the pinned restore check directory. The deprecated target alias follows the same rules."
+      example: "/config/frame_curator/my-check.db"
       selector:
         text:
     replace_live:
@@ -353,7 +353,7 @@ export_now:
   fields:
     accept_export_shrink:
       name: "Override export protection"
-      description: "Allow replacement after a deliberate removal or when the baseline is unreadable. Preserve and inspect an unreadable baseline first. Frame Curator never replaces a dated copy with one that has fewer rows."
+      description: "Allow replacement after a deliberate removal or when the baseline is unreadable. Preserve and inspect an unreadable baseline first. Frame Curator keeps the dated copy if the new export has fewer rows or fewer tagged rows."
       default: false
       selector:
         boolean:

@@ -14,12 +14,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -28,6 +30,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.util import dt as dt_util
 
+from .async_settlement import async_settle
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
 from .library_db import (
     EXPORT_ROW_FIELDS,
@@ -41,6 +44,7 @@ from .library_db import (
     prepare_library_database,
     rotate_epoch,
 )
+from .library_guard import async_run_library_job
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -189,7 +193,7 @@ def write_export(
     raised, unless ``accept_shrink``. Likewise, a ``library.json`` that exists
     but cannot be read is not overwritten: ``ExportUnreadable`` (side file),
     unless ``accept_shrink``. A dated copy is never replaced by one with
-    fewer rows.
+    fewer rows or fewer tagged rows.
     """
     export_dir = Path(export_dir)
     return _write_exports(export_dir, _snapshot(db_path), now, accept_shrink, create_dir=True)
@@ -229,12 +233,14 @@ def _write_exports(
     dated = export_dir / now.strftime("library-%Y%m%d.json")
     write_atomic(latest, payload)
     kept = existing_counts(dated)
-    if kept is not None and kept[0] > rows:
+    if kept is not None and (kept[0] > rows or kept[1] > tagged):
         _LOGGER.warning(
-            "Export: kept %s (%d rows) rather than replace it with %d rows",
+            "Export: kept %s (%d rows, %d tagged) rather than replace it with %d rows, %d tagged",
             dated.name,
             kept[0],
+            kept[1],
             rows,
+            tagged,
         )
     else:
         write_atomic(dated, payload)
@@ -429,31 +435,65 @@ def _restore_result(rows, target_rows):
     return {"rows": len(rows), "target_rows": len(target_rows), "sample_diff": sample_diff(rows, target_rows)}
 
 
+def _require_unused_check(target: Path, replace: bool) -> None:
+    sqlite_suffixes = ("-journal", "-wal", "-shm")
+    suffixes = sqlite_suffixes if replace else (
+        "", ".part", *sqlite_suffixes, *(".part" + suffix for suffix in sqlite_suffixes)
+    )
+    for suffix in suffixes:
+        path = target.with_name(target.name + suffix)
+        if os.path.lexists(path):
+            raise FileExistsError(f"Restore check output {path.name} already exists; choose a new .db name")
+
+
+def _publish_new_check(building: Path, target: Path) -> None:
+    # Exclusive creation also protects against a second restore that passes
+    # preflight before this one publishes. Never open an existing check file.
+    with building.open("rb") as source:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                shutil.copyfileobj(source, output)
+                output.flush()
+                os.fsync(output.fileno())
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
+
 def restore_export(
     source: Path,
     target: Path,
     library_dir: str,
     live_db: Path | None = None,
+    replace_check: bool = False,
 ) -> dict[str, Any]:
     """Blocking: rebuild ``target`` from an export; optionally replace the live DB.
 
-    ``target`` is rebuilt from scratch (written beside it, then moved into
-    place). With ``live_db``, the live DB is first copied to
+    ``target`` is rebuilt from scratch and must be unused unless explicitly
+    allowed to replace the default check. With ``live_db``, the live DB is first copied to
     ``<live_db>.pre-restore``; then its ``local_art`` rows are replaced in one
     transaction (schema and triggers stay; the triggers give every row a new
     revision) and the epoch rotates so every replica resyncs fully.
     """
     source, target = Path(source), Path(target)
+    _require_unused_check(target, replace_check)
     rows = _restore_rows(read_export(source))
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    building = target.with_name(f"{target.name}.part")
-    building.unlink(missing_ok=True)
-    prepare_library_database(str(building))
-    with closing(sqlite3.connect(building)) as conn, conn:
-        _fill(conn, rows, library_dir)
-    os.replace(building, target)
-    target_rows = _snapshot(target)["rows"]
+    # Use a private staging directory so SQLite never opens a pre-existing
+    # file or one of its sidecars while rebuilding the check.
+    with TemporaryDirectory(prefix=".restore-", dir=target.parent) as staging:
+        building = Path(staging) / "check.db"
+        prepare_library_database(str(building))
+        with closing(sqlite3.connect(building)) as conn, conn:
+            _fill(conn, rows, library_dir)
+        target_rows = _snapshot(building)["rows"]
+        _require_unused_check(target, replace_check)
+        if replace_check:
+            os.replace(building, target)
+        else:
+            _publish_new_check(building, target)
     result = _restore_result(rows, target_rows)
 
     if live_db is not None:
@@ -494,6 +534,8 @@ class ExportScheduler:
         self.hass = hass
         self._primary = primary
         self._pending: CALLBACK_TYPE | None = None
+        self._stop_callback: CALLBACK_TYPE | None = None
+        self._scheduled: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopped = True
 
@@ -517,6 +559,8 @@ class ExportScheduler:
 
         @callback
         def _stop() -> None:
+            if self._stopped:
+                return
             self._stopped = True
             cancel_daily()
             if baseline is not None:
@@ -524,8 +568,19 @@ class ExportScheduler:
             if self._pending is not None:
                 self._pending()
                 self._pending = None
+            for task in self._scheduled:
+                if not task.cancelling():
+                    task.cancel()
 
+        self._stop_callback = _stop
         return _stop
+
+    async def async_stop(self) -> None:
+        """Cancel future exports and settle any write before unload."""
+        if self._stop_callback is not None:
+            self._stop_callback()
+        if self._scheduled:
+            await async_settle(asyncio.gather(*self._scheduled, return_exceptions=True))
 
     async def _async_request_if_stale(self) -> None:
         latest = Path(self._primary.export_dir) / EXPORT_FILE
@@ -548,7 +603,9 @@ class ExportScheduler:
         self._pending = None
         if self._stopped:
             return
-        self.hass.async_create_background_task(self._async_scheduled_export(), f"{DOMAIN} library export")
+        task = self.hass.async_create_background_task(self._async_scheduled_export(), f"{DOMAIN} library export")
+        self._scheduled.add(task)
+        task.add_done_callback(self._scheduled.discard)
 
     async def _async_scheduled_export(self) -> None:
         try:
@@ -573,8 +630,8 @@ class ExportScheduler:
                     path = await async_export_enrolled(writer, dt_util.now(), accept_shrink)
                 else:
                     refuse_uncovered_write(self.hass, "Library export without active admission")
-                    path = await self.hass.async_add_executor_job(
-                        write_export, primary.db_path, Path(primary.export_dir), dt_util.now(), accept_shrink,
+                    path = await async_run_library_job(
+                        self.hass, write_export, primary.db_path, Path(primary.export_dir), dt_util.now(), accept_shrink,
                     )
             except ExportShrunk as err:
                 _LOGGER.error("Library export refused: %s", err)

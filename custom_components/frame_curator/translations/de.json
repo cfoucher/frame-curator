@@ -128,7 +128,9 @@
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
       "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
-      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen."
+      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen.",
+      "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
+      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
     },
     "abort": {
       "already_in_progress": "Eine Konfiguration läuft bereits.",
@@ -275,7 +277,9 @@
       "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "name_required": "Gib einen Namen ein.",
-      "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen."
+      "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen.",
+      "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
+      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
     },
     "abort": {
       "no_client_keys": "Es gibt keine Client-Schlüssel zum Widerrufen."
