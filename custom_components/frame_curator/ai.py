@@ -361,11 +361,11 @@ def downscale_for_focus(
     max_pixels: int = MAX_RENDER_IMAGE_PIXELS,
     always_copy: bool = False,
 ) -> bytes:
-    """Blocking: make a bounded JPEG or reuse an already-small JPEG."""
+    """Blocking: make a bounded JPEG or keep an already-small input."""
     from PIL import Image
 
     with open_image(BytesIO(image_bytes), max_pixels=max_pixels) as image:
-        if not always_copy and image.format == "JPEG" and max(image.size) <= max_edge:
+        if not always_copy and max(image.size) <= max_edge:
             return image_bytes
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)
         with image.convert("RGB") as small, BytesIO() as out:
