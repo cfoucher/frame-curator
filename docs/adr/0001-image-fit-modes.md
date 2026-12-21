@@ -16,9 +16,8 @@ darkened sides when Gemini marked it `keep_whole` (paintings, drawings,
 posters, images with text), or when an image without a box would lose more
 than 10% to a centre crop.
 
-In use, about 346 artworks were shown whole with blurred sides. The owner
-wanted the screen filled, with blurred sides only by explicit choice: per
-image, or for a whole frame.
+Smart fit should fill the screen by default. Blurred sides require an
+explicit choice for one image or for a whole frame.
 
 ## Decision
 

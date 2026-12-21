@@ -1,12 +1,13 @@
 # Samsung IP Control for real power control
 
-Research for [Issue #24](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/issues/24), captured 2026-08-30. This note is intentionally narrower than a feature design: it records the verified protocol boundary, model caveats, and the smallest safe implementation package for this integration.
+Historical research for [Issue #24](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration/issues/24), captured 2026-08-30. For current setup and model caveats, see [Pair optional IP Control](../../README.md#pair-optional-ip-control).
 
 ## Conclusion
 
-Samsung IP Control is a credible local path for explicit panel power on/off and reboot on recent Frame TVs. It is a separate HTTPS JSON-RPC service from the existing WebSocket channels. The first rollout is split into three ordered packages: an isolated client, an interactive per-TV pairing step, and explicit targeted `power_on`, `power_off`, and `reboot` actions. It should **not** yet replace `media_player.turn_on`/`turn_off`, poll power state, or move Art Mode away from the established WebSocket path.
-
-That boundary keeps the current behavior unchanged for unpaired users and makes hardware validation possible before the new channel controls core entity semantics.
+Samsung IP Control provides a separate HTTPS JSON-RPC service for explicit
+panel power on, power off and reboot on compatible TVs. Model, firmware and
+power settings affect which commands work. Art Mode uses the WebSocket
+connection.
 
 ## Facts supported by primary sources
 
@@ -68,7 +69,7 @@ Home Assistant explicitly requires blocking network/file-backed SSL operations t
 
 Because verification is disabled, traffic is encrypted but the endpoint identity is not authenticated. IP Control should therefore be documented for trusted local networks only. This is a security inference from `CERT_NONE`, not a Samsung guarantee.
 
-### What TheFab21 currently implements
+### What TheFab21 implemented in the reference revision
 
 At commit `cb2f980420a1a002fb911de1d3fe492bbbdeee92`, TheFab21 has:
 
@@ -86,38 +87,13 @@ One important discrepancy exists: current `media_player.async_turn_off` still pr
 - TheFab21 reports successful pairing and power control on 2024/2025 Frames, pairing only from normal viewing, and tokens surviving power cycles. [Empirical protocol reference](https://github.com/TheFab21/ha-samsungtv-smart/blob/cb2f980420a1a002fb911de1d3fe492bbbdeee92/IP_Control_Protocol_Reference.md)
 - Home Assistant Core issue #156635 independently reports that a 2024 Frame's normal power command leaves Art Mode for an input screen or enters Art Mode instead of fully powering down. [Home Assistant Core #156635](https://github.com/home-assistant/core/issues/156635)
 - Power-on from standby is model, firmware, network, and energy-setting dependent. Some panels remain reachable; Samsung's official list allows for WoL/WoW, and older integration observations include TVs that disappear from the network. Do not promise IP `powerOn` on every Frame until tested.
-- Method availability and error meanings differ by model and current mode. Art Mode control over IP Control has adverse-firmware reports in upstream. Issue #24 and this package should keep Art Mode on the existing WebSocket channel.
+- Method availability and error meanings differ by model and current mode. Upstream reports firmware problems with Art Mode over IP Control. Frame Curator uses WebSocket for Art Mode.
 
-## Fit with this repository
+## Current integration
 
-The repository currently describes the TV boundary as exclusively WebSocket-based and owns one `SamsungFrameClient` per loaded config entry. Blocking Samsung calls are contained off-loop, target resolution is centralized, saved authentication failures already feed Home Assistant reauthentication, and the reconfigure flow currently handles host/name only. [Architecture](../../ARCHITECTURE.md), [`runtime.py`](../../custom_components/frame_curator/runtime.py), [`targets.py`](../../custom_components/frame_curator/targets.py), [`config_flow.py`](../../custom_components/frame_curator/config_flow.py)
-
-Adding IP Control therefore requires an explicit second TV boundary in the architecture, not hidden logic inside the Art WebSocket methods. The IP token must be named and persisted separately from the existing WebSocket token.
-
-Home Assistant distinguishes user-initiated reconfiguration from automatic reauthentication after a credential failure. A rejected saved IP token should start a linked reauth/re-pair path rather than repeatedly prompt the TV or merely retry forever. [Home Assistant reconfigure guidance](https://developers.home-assistant.io/blog/2024/03/21/config-entry-reconfigure-step/), [authentication failure handling](https://developers.home-assistant.io/docs/integration_setup_failures/#handling-expired-credentials)
-
-## Recommended smallest safe package for Issue #24
-
-### In scope
-
-1. Add an isolated `ip_control.py` client with a deliberately small public API: `async_pair`, `async_get_power_state`, `async_power_on`, `async_power_off`, and `async_reboot`.
-2. Use short-lived HTTPS connections, explicit total/socket timeouts, per-host serialization, deterministic close, bounded response reads, strict JSON/result validation, and distinct auth/state/unsupported/transport exceptions.
-3. Add a human-interactive **Reconfigure → IP Control** pairing step. Store `ip_control_token` and the selected port in `ConfigEntry.data`, separately per TV and separately from the WebSocket token. Try another known port only after a transport failure.
-4. Add explicit targeted Home Assistant actions `power_on`, `power_off`, and `reboot`. Resolve targets through the existing `async_resolve_action_targets` path and return clear validation errors when a selected Frame is not paired.
-5. Start linked reauthentication/re-pairing on a classified token rejection. Never automatically call `createAccessToken` during startup, polling, or an action.
-6. Document prerequisites, trusted-LAN TLS implications, model variability, and the difference between leaving Art Mode and true panel power.
-7. Add unit tests for exact envelopes, omitted pairing params, getter/setter shapes, nested and flat errors, timeout mapping, response-size/JSON validation, deterministic close, host serialization, port fallback only on transport, per-entry token isolation/redaction, target resolution, and no behavior change when unpaired.
-8. Require contributor hardware validation for true off, on, reboot, token reuse after restart/power cycle, action behavior from Art Mode, and reachability while off before merging or enabling broader routing.
-
-### Explicitly deferred
-
-- changing `media_player.turn_on` or `media_player.turn_off` semantics;
-- automatic power-state polling, a sensor, or coordinator integration;
-- IP Control Art Mode getters/setters;
-- routing uploads, slideshow, remote keys, picture, sound, or sources over port 1516;
-- assuming every model remains reachable while off;
-- generalizing weak-TLS fallback beyond models that actually need it.
-
-### Acceptance gate
-
-The package is safe to merge when all protocol/action/config-flow tests pass, tokens are absent from logs and diagnostics, existing WebSocket behavior remains unchanged for unpaired users, and the Issue #24 contributor confirms off/on/reboot on the reported 2026 Frame Pro. Only after that evidence should a follow-up consider opt-in routing of `media_player.turn_off` to IP Control.
+The frame's **Reconfigure** menu offers **TV Connection** for its host and
+name, and **IP Control** for separate pairing. Frame Curator stores the IP
+Control token per TV, separately from the WebSocket token. Use the targeted
+`frame_curator.power_on`, `frame_curator.power_off` and `frame_curator.reboot`
+actions for panel power. The media player's turn-on and turn-off controls
+still control Art Mode. See [Architecture](../../ARCHITECTURE.md#explicit-ip-control-power-actions).

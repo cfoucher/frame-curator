@@ -2,8 +2,8 @@
 
 All notable changes to Frame Curator. Versions follow semantic versioning from
 2.0.0; each one is a [GitHub release](https://github.com/cfoucher/frame-curator/releases)
-tagged `vX.Y.Z`. The detailed notes and post-install checks for every release
-are in [`docs/local/release.md`](docs/local/release.md).
+tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
+smoke checks and historical release notes.
 
 ## 4.1.0 (2026-12-21)
 
