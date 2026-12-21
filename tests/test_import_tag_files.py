@@ -1086,8 +1086,8 @@ async def test_new_import_cannot_replace_a_row_registered_after_scan(import_imag
         assert _row(api)["tags"] == "legacy"
 
 
-@pytest.mark.parametrize("change", ["no-hard-links", "new-sidecar", "new-sidecar-no-hard-links"])
-async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkeypatch, caplog, change):
+@pytest.mark.parametrize("change", ["no-hard-links", "no-exclusive-rename", "new-sidecar", "new-sidecar-no-hard-links"])
+async def test_late_conflict_preserves_complete_inbox_pair(hass, tmp_path, monkeypatch, caplog, change):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     source, dest = inbox / "art.png", library / "art.png"
     original = _image(source)
@@ -1105,13 +1105,24 @@ async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkey
     def unsupported(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
-    if change.endswith("no-hard-links"):
+    if change != "new-sidecar":
         monkeypatch.setattr(os, "link", unsupported)
+    if change == "no-exclusive-rename":
+        monkeypatch.setattr(curator_module, "_rename_noreplace", unsupported)
     with patch.object(api, "async_add_local_art", side_effect=register_conflict_then_save):
         assert (await curator.async_process_inbox())["skipped"] == 1
     assert not dest.exists()
     assert not _sidecar(dest).exists()
     assert _row(api)["tags"] == "legacy"
+    if change == "no-hard-links":
+        assert source.read_bytes() == original
+        assert _sidecar(source).read_bytes() == TAG_BYTES
+        assert not list(inbox.glob(".frame-curator-*"))
+        assert (await curator.async_process_inbox())["count"] == 1
+        assert (library / "art_1.png").read_bytes() == original
+        with api._get_db() as conn:
+            assert conn.execute("SELECT specified_tags FROM local_art WHERE name='art_1.png'").fetchone()[0] == "land scape,winter"
+        return
     [recovered] = inbox.glob(".frame-curator-*/art.png")
     assert recovered.read_bytes() == original
     assert _sidecar(recovered).read_bytes() == TAG_BYTES
@@ -1462,8 +1473,8 @@ async def test_cleanup_preserves_sidecar_replaced_at_public_name(import_image, m
     assert _sidecar(dest).read_bytes() == newer
 
 
-@pytest.mark.parametrize("occupied", [True, False], ids=["new-public-file", "hard-links-unsupported"])
-async def test_cleanup_keeps_a_replacement_claim_if_it_cannot_restore(import_image, monkeypatch, caplog, occupied):
+@pytest.mark.parametrize("obstacle", ["new-public-file", "hard-links-unsupported", "rename-also-unsupported"])
+async def test_cleanup_preserves_a_replacement_claim(import_image, monkeypatch, caplog, obstacle):
     _curator, api, source, dest, perform = import_image
     original = _image(source)
     _sidecar(source).write_bytes(TAG_BYTES)
@@ -1477,24 +1488,30 @@ async def test_cleanup_keeps_a_replacement_claim_if_it_cannot_restore(import_ima
             return rename(path, claimed)
         replacement.replace(path)
         result = rename(path, claimed)
-        if occupied:
+        if obstacle == "new-public-file":
             path.write_bytes(b'{"tags":["newer"]}')
         return result
 
-    def no_hard_links(*args, **kwargs):
+    def unsupported(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
     monkeypatch.setattr(Path, "rename", replace_before_claim)
-    if not occupied:
-        monkeypatch.setattr(os, "link", no_hard_links)
+    if obstacle != "new-public-file":
+        monkeypatch.setattr(os, "link", unsupported)
+    if obstacle == "rename-also-unsupported":
+        monkeypatch.setattr(curator_module, "_rename_noreplace", unsupported)
     assert (await perform())["skipped"] == 0
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert dest.read_bytes() == original
     claims = list(dest.parent.glob(f".frame-curator-*/{public.name}"))
+    if obstacle == "hard-links-unsupported":
+        assert not claims
+        assert public.read_bytes() == b'{"tags":["replacement"]}'
+        return
     assert len(claims) == 1
     assert claims[0].read_bytes() == b'{"tags":["replacement"]}'
     assert str(claims[0]) in caplog.text
-    if occupied:
+    if obstacle == "new-public-file":
         assert public.read_bytes() == b'{"tags":["newer"]}'
     else:
         assert not public.exists()
