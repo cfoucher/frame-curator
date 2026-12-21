@@ -21,7 +21,8 @@ smoke checks and historical release notes.
   visible until the library index confirms it.
 - Refresh rechecks Home Assistant entities, so renamed controls can recover.
   The card validates page sizes and keeps bounded history and cache data.
-  The browser cache no longer stores signed image URLs.
+  The browser caches metadata for libraries of 5,000 typical photos without
+  signed image URLs. Images and photo editing load with the current index.
 
 ## 4.1.0 (2026-12-21)
 

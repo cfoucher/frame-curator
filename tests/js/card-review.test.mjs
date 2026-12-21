@@ -97,6 +97,94 @@ test("C3: opening, wrapping Tab, repainting and closing keep focus in context", 
   assert.equal(root.activeElement, restored, "closing restores focus to the opener");
 });
 
+function windowControls(card) {
+  const root = card.shadowRoot;
+  let controls;
+  const button = () => ({
+    tagName: "BUTTON", className: "pill", tabIndex: 0, reads: 0,
+    focus() { root.activeElement = this; },
+    getClientRects() { this.reads += 1; return [{}]; },
+  });
+  const panel = {
+    contains: (element) => element === panel || controls.includes(element),
+    focus() { root.activeElement = this; },
+    querySelector: () => null,
+    querySelectorAll: () => controls,
+    setAttribute() {},
+    set innerHTML(_html) {
+      controls = controls.map(button);
+      root.activeElement = null;
+    },
+  };
+  controls = [button(), button()];
+  root.querySelector = (s) => s === ".panel.window" ? panel : null;
+  const tab = (inside = true) => ({
+    key: "Tab",
+    composedPath: () => inside ? [panel] : [{ tagName: "HA-DIALOG" }],
+    preventDefault() { this.defaultPrevented = true; },
+  });
+  return { panel, tab, root, controls: () => controls };
+}
+
+test("M4: document navigation works without Array.prototype.at", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const at = Array.prototype.at;
+  try {
+    Array.prototype.at = undefined;
+    assert.doesNotThrow(() => card._onKeyBound({ key: "Escape", preventDefault() {} }));
+    assert.equal(card._windowOpen(), false);
+  } finally {
+    Array.prototype.at = at;
+  }
+});
+
+test("M4: Tab works without Array.prototype.findLast", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { panel, tab, root, controls } = windowControls(card);
+  panel.focus();
+  const findLast = Array.prototype.findLast;
+  try {
+    Array.prototype.findLast = undefined;
+    assert.doesNotThrow(() => card._onWindowKey(tab()));
+    assert.equal(root.activeElement, controls()[0]);
+  } finally {
+    Array.prototype.findLast = findLast;
+  }
+});
+
+test("M5: Tab checks the visibility of a lone enabled control once", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { panel, tab, controls } = windowControls(card);
+  const [first, last] = controls();
+  last.disabled = true;
+  panel.focus();
+  card._onWindowKey(tab());
+  assert.equal(first.reads, 1);
+});
+
+test("H3: Tab in a Home Assistant dialog does not move focus to the card", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { root, tab } = windowControls(card);
+  root.activeElement = null;
+  const event = tab(false);
+  card._onKeyBound(event);
+  assert.equal(root.activeElement, null);
+  assert.equal(event.defaultPrevented, undefined);
+});
+
+test("H2: repaint restores the focused unkeyed control instead of its first match", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { root, controls } = windowControls(card);
+  controls()[1].focus();
+  card._paintWindow(true);
+  assert.equal(root.activeElement, controls()[1]);
+});
+
 test("C5: an incomplete registry can recover on a hass update", async () => {
   const a = frameRegistry(FRAME_A, "living", "a");
   const hass = hassFor({ display: { [FRAME_A.media_player]: a.display[FRAME_A.media_player] }, full: a.full });
@@ -105,6 +193,52 @@ test("C5: an incomplete registry can recover on a hass update", async () => {
   card.hass = { ...hass, entities: a.display, states: { [a.ids.next]: { state: "" } } };
   await flush();
   assert.equal(card._entities.next, a.ids.next);
+});
+
+test("I1: optional missing entities do not make periodic loads query the registry", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  delete a.display[a.ids.art_brightness];
+  const hass = hassFor({ display: a.display, full: a.full });
+  const { card } = await mountCard(hass);
+  const before = hass.calls.ws.length;
+  await card._load();
+  assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
+});
+
+test("I1: unrelated registry entries never trigger a lookup for a partial result", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const hass = hassFor({ display: a.display, full: a.full });
+  const { card } = await mountCard(hass);
+  const before = hass.calls.ws.length;
+  card.hass = { ...hass, entities: { ...hass.entities, "button.extra": { platform: "other", device_id: "a" } } };
+  await flush();
+  assert.equal(hass.calls.ws.length, before);
+});
+
+test("I1: relevant registry additions retry once immediately and coalesce within the throttle", async () => {
+  const a = frameRegistry(FRAME_A, "living", "a");
+  const hass = hassFor({ display: { [FRAME_A.media_player]: a.display[FRAME_A.media_player] }, full: a.full });
+  const timers = new Map();
+  const { card } = await mountCard(hass, {}, { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } });
+  const registry = { ...hass.entities };
+  const requests = () => hass.calls.ws.filter(({ type }) => type === "config/entity_registry/get_entries");
+  const before = requests().length;
+  for (const key of ["next", "previous", "shuffle"]) {
+    registry[a.ids[key]] = a.display[a.ids[key]];
+    card.hass = { ...hass, entities: { ...registry } };
+    await flush();
+  }
+  assert.equal(requests().length, before + 1);
+  assert.equal(card._entities.shuffle, undefined);
+  const trailing = [...timers.values()].find(({ ms }) => ms > 0 && ms <= 1000);
+  assert.ok(trailing);
+  trailing.fn();
+  await flush();
+  assert.equal(requests().length, before + 2);
+  assert.equal(card._entities.shuffle, a.ids.shuffle);
 });
 
 test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {
@@ -155,7 +289,8 @@ test("C5: registry discovery catches a rename that arrives during a lookup", asy
   assert.equal(card._entities.next, renamed);
 });
 
-for (const [pageSize, first, second] of [[0, 12, 24], ["60", 60, 120], [-5, 12, 24], [800, 500, 600], ["bad", 60, 120]]) {
+for (const [pageSize, first, second] of [[0, 12, 24], ["60", 60, 120], [-5, 12, 24], [800, 500, 600], ["bad", 60, 120],
+  ["", 60, 120], ["   ", 60, 120], [null, 60, 120], [undefined, 60, 120]]) {
   test(`C7: page_size ${pageSize} loads ${first} then ${second} items`, async () => {
     const items = Array.from({ length: 600 }, (_, i) => ({ id: `${i}.jpg`, tags: [] }));
     const { card } = await mountCard(hassFor({ indexes: { entryA: index({ items }) } }), { page_size: pageSize });
@@ -165,6 +300,36 @@ for (const [pageSize, first, second] of [[0, 12, 24], ["60", 60, 120], [-5, 12, 
     assert.equal(card._visibleIds().length, second);
   });
 }
+
+test("M1: a realistic library of 5,000 photos fits the metadata cache", async () => {
+  const items = Array.from({ length: 5000 }, (_, i) => ({
+    id: `mountain-lake-${i}.jpg`, pid: i.toString(16).padStart(8, "0"),
+    title: `Mountain Lake ${i}`, tags: ["mountain", "landscape", "photography", "summer"],
+    last_shown: "2026-12-10T12:30:00+00:00", thumb: "/thumb?authSig=temp", full: "/full?authSig=temp",
+  }));
+  const data = index({ items, frame: { playlist: items.map(({ id }) => id) } });
+  const storage = makeStorage();
+  const { card } = await mountCard(hassFor({ indexes: { entryA: data } }), {}, { storage });
+  assert.equal(card._readCache()?.items.length, 5000);
+  assert.doesNotMatch(storage.getItem(card._cacheKey()), /authSig/);
+});
+
+test("M2: a cached photo announces loading and shows the image when the index arrives", async () => {
+  const data = index({ items: [{ id: "a.jpg", pid: "01020304", tags: [] }] });
+  const storage = makeStorage();
+  await mountCard(hassFor({ indexes: { entryA: data } }), {}, { storage });
+  let release;
+  const { card } = await mountCard(hassFor({ indexes: {
+    entryA: () => new Promise((resolve) => { release = () => resolve(data); }),
+  } }), {}, { storage });
+  click(card, "all");
+  tileClick(card, "a.jpg");
+  assert.match(card.shadowRoot.innerHTML, /role="status">Loading photo…/);
+  release();
+  await card._loadPromise;
+  assert.match(card.shadowRoot.innerHTML, /class="big" src="\/full\/a.jpg"/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /Loading photo…/);
+});
 
 test("C8: stored indexes omit signed URLs and purge obsolete frame keys only", async () => {
   const storage = makeStorage({
@@ -230,10 +395,10 @@ test("C11: refreshing the same photo preserves its image node", async () => {
   const panel = {
     querySelector: (s) => s === "img.big" ? img : null,
     setAttribute() {},
-    replaceChildren() {},
+    appendChild: (content) => assert.equal(content, fragment),
   };
   card.shadowRoot.querySelector = (s) => s === ".panel.window" ? panel : null;
-  card._update();
+  assert.doesNotThrow(() => card._update(), "repaint works without replaceChildren");
   assert.equal(rendered, img);
 });
 

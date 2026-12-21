@@ -27,14 +27,14 @@ function items() {
   ];
 }
 
-async function card({ cropEdit = true, fit = "smart" } = {}) {
+async function card({ cropEdit = true, fit = "smart", mount = {} } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({
     display: a.display,
     full: a.full,
     indexes: { entryA: makeIndex("entryA", { items: items(), frame: { crop_edit: cropEdit, fit } }) },
   });
-  const { card: c } = await mountCard(hass);
+  const { card: c } = await mountCard(hass, {}, mount);
   return { c, hass };
 }
 
@@ -178,6 +178,66 @@ test("C11: the saved crop stays visible until the index reports it", async () =>
     if (msg.type === "frame_curator/index") {
       reply.items[0].crop.window = window.map((value) => Number(value.toFixed(4)));
       reply.items[0].focus_source = "manual";
+    }
+    return reply;
+  };
+  await c._load();
+  assert.equal(c._cropEdit, null);
+});
+
+for (const action of ["whole", "reset"]) {
+  test(`M6: ${action} drops a draft window while it waits for confirmation`, async () => {
+    const { c } = await card();
+    open(c, "manual.jpg");
+    const previous = c._lightbox.crop.window;
+    c._cropEdit = { id: "manual.jpg", window: [0, 0.1, 1, 0.1 + H] };
+    click(c, `crop-${action}`, { id: "manual.jpg" });
+    await flush();
+    assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  });
+}
+
+test("M6: a failed confirming refresh restores the last index crop and reports the failure", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  const previous = c._lightbox.crop.window;
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  hass.callWS = async () => { throw new Error("index unavailable"); };
+  await c._load();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  assert.match(c._status, /confirm.*crop/i);
+});
+
+test("M6: a crop that the index never confirms expires after about ten seconds", async () => {
+  const timers = new Map();
+  const { c } = await card({ mount: { globals: {
+    setTimeout(fn, ms) { const timer = Symbol(); timers.set(timer, { fn, ms }); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } } });
+  open(c, "candy.jpg");
+  const previous = c._lightbox.crop.window;
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.1, 1, 0.1 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  for (const { fn, ms } of [...timers.values()]) if (ms >= 9000 && ms <= 11000) fn();
+  assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
+  assert.match(c._status, /confirm.*crop/i);
+});
+
+test("M6: an index crop within the server normalization tolerance confirms the edit", async () => {
+  const { c, hass } = await card();
+  open(c, "candy.jpg");
+  c._cropEdit = { id: "candy.jpg", window: [0, 0.09985, 1, 0.09985 + H] };
+  click(c, "crop-save", { id: "candy.jpg" });
+  await flush();
+  const callWS = hass.callWS;
+  hass.callWS = async (msg) => {
+    const reply = await callWS(msg);
+    if (msg.type === "frame_curator/index") {
+      reply.items[0].focus_source = "manual";
+      reply.items[0].crop.window = [0, 0.1, 1, 0.8813];
     }
     return reply;
   };

@@ -72,7 +72,9 @@ const RULE_ECHO_MS = 30000;
 const RULE_ECHO_LIMIT = 8;
 const HISTORY_LIMIT = 50;
 const INDEX_CACHE_PREFIX = "frame_curator.index.v3:";
-const INDEX_CACHE_LIMIT = 512_000; // characters per frame
+const INDEX_CACHE_LIMIT = 1_500_000; // characters per frame
+const ENTITY_RETRY_MS = 1000;
+const CROP_CONFIRM_MS = 10000;
 const FOCUSABLE = "button, input, select, textarea, a[href], summary, [tabindex]";
 // Frame settings: unique-ID suffix, label, kind, section and optional unit.
 const SETTINGS = [
@@ -257,8 +259,9 @@ class FrameCuratorCard extends HTMLElement {
     for (const key of LEGACY_CONFIG_KEYS) delete clean[key];
     // 2.1.0: "Art Library" by default; `title: ""` (or null) hides the line.
     if (clean.title === undefined) delete clean.title;
-    const size = typeof clean.page_size === "number" || typeof clean.page_size === "string"
-      ? Number(clean.page_size) : NaN;
+    const pageSizeValue = clean.page_size;
+    const size = typeof pageSizeValue === "number" || (typeof pageSizeValue === "string" && pageSizeValue.trim())
+      ? Number(pageSizeValue) : NaN;
     const pageSize = Number.isFinite(size) ? Math.max(12, Math.min(500, Math.trunc(size))) : 60;
     const next = { title: "Art Library", ...clean, page_size: pageSize };
     const frameChanged = next.frame !== this._config.frame;
@@ -278,6 +281,9 @@ class FrameCuratorCard extends HTMLElement {
 
   _resetFrame() {
     this._cancelScheduledRefresh();
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    this._entityRetryAt = 0;
     this._frames = null;
     this._frame = null;
     this._frameScope = { entryId: null };
@@ -320,19 +326,7 @@ class FrameCuratorCard extends HTMLElement {
     const first = !previous;
     this._hass = hass;
     if (first) this._load();
-    if (this._frame && previous) {
-      const frame = this._frame;
-      const changed = previous.entities !== hass.entities;
-      const missing = Object.values(this._entities).some((id) =>
-        (previous.states?.[id] && !hass.states?.[id])
-        || (changed && previous.entities?.[id] && !hass.entities?.[id]));
-      if (missing || (!this._entitiesFor && changed)) {
-        this._refreshEntities = true;
-        this._resolveEntities().then(() => {
-          if (this._frame === frame && !this._loading && !this._detached) this._update();
-        });
-      }
-    }
+    if (this._frame && previous) this._watchEntities(previous, hass);
     this._followRule(hass);
     this._watchFreshness(hass);
     this._followSettings();
@@ -835,6 +829,7 @@ class FrameCuratorCard extends HTMLElement {
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
+      this._expireCrop(this._cropEdit);
       // The pinned frame's entry is gone (removed, or re-added under a new
       // entry): resolve the frame and its entities again on the next load.
       if (err && err.code === "not_found") {
@@ -905,6 +900,46 @@ class FrameCuratorCard extends HTMLElement {
     return request.promise;
   }
 
+  _watchEntities(previous, hass) {
+    const registryChanged = previous.entities !== hass.entities;
+    const missing = Object.values(this._entities).some((id) =>
+      (previous.states?.[id] && !hass.states?.[id])
+      || (registryChanged && previous.entities?.[id] && !hass.entities?.[id]));
+    if (missing) {
+      this._recheckEntities();
+      return;
+    }
+    if (!registryChanged || !hass.entities || (!this._entitiesPartial && this._entitiesFor)
+        || this._entityRetryTimer != null) return;
+    const device = hass.entities[this._frame.media_player]?.device_id;
+    const couldAddEntity = Object.entries(hass.entities).some(([id, entry]) => {
+      if (entry.platform !== DOMAIN) return false;
+      const prior = previous.entities?.[id];
+      if (prior?.platform === DOMAIN && prior.device_id === entry.device_id
+          && !(prior.disabled_by && !entry.disabled_by)) return false;
+      // Library sync is shared. Other entities normally belong to this device.
+      return !device || !entry.device_id || entry.device_id === device
+        || (!this._entities.library_sync && id.startsWith("sensor."));
+    });
+    if (!couldAddEntity) return;
+    const delay = (this._entityRetryAt || 0) - Date.now();
+    if (delay <= 0) this._recheckEntities();
+    else this._entityRetryTimer = setTimeout(() => this._recheckEntities(), delay);
+  }
+
+  _recheckEntities() {
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    const frame = this._frame;
+    if (!frame) return;
+    this._entityRetryAt = Date.now() + ENTITY_RETRY_MS;
+    const previous = this._entities;
+    this._refreshEntities = true;
+    this._resolveEntities().then(() => {
+      if (this._frame === frame && this._entities !== previous && !this._loading && !this._detached) this._update();
+    });
+  }
+
   async _findEntities(frame) {
     const entryId = frame.entry_id;
     const hass = this._hass;
@@ -962,9 +997,11 @@ class FrameCuratorCard extends HTMLElement {
       }
     }
     if (this._frame !== frame) return;
+    this._entitiesFor = entryId;
+    this._entitiesPartial = !found.library_sync || FRAME_ENTITY_SUFFIXES.some((suffix) => !found[suffix]);
+    const keys = Object.keys(found);
+    if (keys.length === Object.keys(this._entities).length && keys.every((key) => found[key] === this._entities[key])) return;
     this._entities = found;
-    this._entitiesFor = found.library_sync && FRAME_ENTITY_SUFFIXES.every((suffix) => found[suffix])
-      ? entryId : null;
     this._followRule(this._hass);
     this._watchFreshness(this._hass);
   }
@@ -3265,7 +3302,7 @@ class FrameCuratorCard extends HTMLElement {
         .tile { position: relative; border-radius: 8px; overflow: hidden; background: var(--secondary-background-color); cursor: zoom-in; }
         .tile img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; }
         .tile-open { position: absolute; inset: 0; background: none; border: 0; padding: 0; pointer-events: none; }
-        .tile-open:focus-visible { outline: 3px solid var(--primary-color); outline-offset: -3px; }
+        .tile-open:focus { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ov { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; padding: 0;
           border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; }
         .ov.fav.on { color: #ff5a7a; }
@@ -3783,7 +3820,17 @@ class FrameCuratorCard extends HTMLElement {
   _focusIn(container) {
     const el = this.shadowRoot.activeElement;
     if (!el || el === container || !container?.contains?.(el)) return null;
-    return { key: this._controlKey(el), start: el.selectionStart, end: el.selectionEnd };
+    const key = this._controlKey(el);
+    let occurrence = 0;
+    // IDs and data actions identify named controls. Distinguish unnamed
+    // controls with the same tag and class by their order in this region.
+    if (!el.id && !Object.keys(el.dataset || {}).length) {
+      for (const candidate of container.querySelectorAll(FOCUSABLE)) {
+        if (candidate === el) break;
+        if (this._controlKey(candidate) === key) occurrence += 1;
+      }
+    }
+    return { key, occurrence, start: el.selectionStart, end: el.selectionEnd };
   }
 
   _tabStop(el) {
@@ -3793,12 +3840,15 @@ class FrameCuratorCard extends HTMLElement {
 
   _restoreControl(container, focus) {
     if (!container || !focus?.key) return false;
-    const el = [...container.querySelectorAll(FOCUSABLE)].find((candidate) =>
-      this._controlKey(candidate) === focus.key && this._tabStop(candidate));
-    if (!el) return false;
-    el.focus({ preventScroll: true });
-    if (typeof focus.start === "number") el.setSelectionRange?.(focus.start, focus.end);
-    return true;
+    let occurrence = focus.occurrence || 0;
+    for (const el of container.querySelectorAll(FOCUSABLE)) {
+      if (this._controlKey(el) !== focus.key || occurrence-- > 0) continue;
+      if (!this._tabStop(el)) return false;
+      el.focus({ preventScroll: true });
+      if (typeof focus.start === "number") el.setSelectionRange?.(focus.start, focus.end);
+      return true;
+    }
+    return false;
   }
 
   _focusWindow(focus) {
@@ -3841,7 +3891,8 @@ class FrameCuratorCard extends HTMLElement {
           else image.setAttribute(attr, value);
         }
         replacement.replaceWith(image);
-        container.replaceChildren(template.content);
+        container.textContent = "";
+        container.appendChild(template.content);
         return;
       }
     }
@@ -4160,14 +4211,14 @@ class FrameCuratorCard extends HTMLElement {
       const kept = this._lightbox && this._lightbox.id === cur.id ? this._lightbox : null;
       // A picture gone from the library since: shown as missing.
       const item = found || kept || { id: cur.id, name: cur.id, tags: [], missing: true };
-      if (!this._cropEdit || this._cropEdit.id !== item.id) this._cropEdit = null;
+      if (this._cropEdit?.id !== item.id) this._clearCropEdit();
       this._lightbox = item;
       this._lbList = cur.list;
       this._scroll.light = 0;
       this._preloadNeighbours();
     } else {
       this._lightbox = null;
-      this._cropEdit = null;
+      this._clearCropEdit();
     }
     this._cropDrag = null;
     this._applyOk = "";
@@ -4659,7 +4710,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _cropWindowFor(item) {
-    if (this._cropEdit && this._cropEdit.id === item.id) return this._cropEdit.window;
+    const edit = this._cropEdit;
+    if (edit?.id === item.id && (!edit.savedAction || edit.savedAction === "crop")) return edit.window;
     return item.crop && item.crop.kind === "crop" && Array.isArray(item.crop.window) ? item.crop.window : null;
   }
 
@@ -4702,7 +4754,9 @@ class FrameCuratorCard extends HTMLElement {
   _cropHtml(item, nav = { prev: "", next: "" }) {
     const url = item.full || item.thumb;
     const img = url ? `<img class="big" src="${this._esc(url)}" alt="${this._esc(item.name)}">`
-      : `<div class="muted pad">Photo unavailable until the index loads.</div>`;
+      : this._error
+        ? `<div class="muted pad">Could not load the photo. <button class="pill" data-act="retry">Retry</button></div>`
+        : `<div class="muted pad" role="status">Loading photo…</div>`;
     const stage = (inner) => `<div class="lbstage">${nav.prev}${inner}${nav.next}</div>`;
     const width = Number(item.width);
     const height = Number(item.height);
@@ -4836,7 +4890,10 @@ class FrameCuratorCard extends HTMLElement {
           if (scope !== this._frameScope) return;
           if (this._nav.cur === entry && this._lightbox?.id === id && this._cropEdit === edit
               && (edit || data.crop)) {
-            this._cropEdit = { id, window: data.crop || edit.window, savedAction: action };
+            this._clearCropEdit();
+            const saved = { id, window: data.crop, savedAction: action };
+            this._cropEdit = saved;
+            this._cropConfirmTimer = setTimeout(() => this._expireCrop(saved), CROP_CONFIRM_MS);
             this._confirmCrop(this._lightbox);
             this._update();
           }
@@ -4851,14 +4908,29 @@ class FrameCuratorCard extends HTMLElement {
     const edit = this._cropEdit;
     if (!edit?.savedAction) return;
     const window = photo?.crop?.window;
-    // The index rounds the effective crop to four decimal places.
-    const matches = window?.length === 4 && window.every((value, i) => Math.abs(value - edit.window[i]) <= 0.0001);
+    // crop.py rebuilds the aspect-ratio window around the saved center, then
+    // rounds its coordinates to four decimals. Allow two units of rounding.
+    const matches = edit.window && window?.length === 4
+      && window.every((value, i) => Math.abs(value - edit.window[i]) <= 0.0002);
     if (!photo || !this._cropEditable(photo)
         || (edit.savedAction === "crop" && photo.focus_source === "manual" && matches)
         || (edit.savedAction === "whole" && photo.focus_source === "manual" && photo.crop?.kind === "blur")
         || (edit.savedAction === "reset" && photo.focus_source !== "manual")) {
-      this._cropEdit = null;
+      this._clearCropEdit();
     }
+  }
+
+  _clearCropEdit() {
+    clearTimeout(this._cropConfirmTimer);
+    this._cropConfirmTimer = null;
+    this._cropEdit = null;
+  }
+
+  _expireCrop(edit) {
+    if (!edit?.savedAction || edit !== this._cropEdit) return;
+    this._clearCropEdit();
+    this._update();
+    this._flasher("Could not confirm the crop. Showing the last value from the library.", 4000);
   }
 
   // ---- open a picture or tag grid from another card ----
@@ -5044,7 +5116,7 @@ class FrameCuratorCard extends HTMLElement {
     const item = this._index && this._index.items.find((i) => i.id === id);
     if (!item) return false;
     this._lastOpenAction = null;
-    this._cropEdit = null; // unsaved crop changes are dropped
+    this._clearCropEdit();
     this._photoTags = null;
     this._ensureLoaded(id); // the grid it came from follows past the loaded pages
     // 3.4.0: within the list, no history entry; the picture entry moves.
@@ -5086,13 +5158,18 @@ class FrameCuratorCard extends HTMLElement {
     if (event.key === "Tab") {
       const panel = this._windowNode();
       if (!panel) return;
-      const controls = [...panel.querySelectorAll(FOCUSABLE)];
-      const edge = event.shiftKey ? controls.find((el) => this._tabStop(el))
-        : controls.findLast((el) => this._tabStop(el));
       const active = this.shadowRoot.activeElement;
+      if (!panel.contains(active) && !event.composedPath?.().includes(panel)) return;
+      const controls = panel.querySelectorAll(FOCUSABLE);
+      let firstIndex = 0;
+      while (firstIndex < controls.length && !this._tabStop(controls[firstIndex])) firstIndex += 1;
+      let lastIndex = controls.length - 1;
+      while (lastIndex > firstIndex && !this._tabStop(controls[lastIndex])) lastIndex -= 1;
+      const first = controls[firstIndex];
+      const last = first && controls[lastIndex];
+      const edge = event.shiftKey ? first : last;
       if (edge && panel.contains(active) && active !== panel && active !== edge) return;
-      const target = event.shiftKey ? controls.findLast((el) => this._tabStop(el))
-        : controls.find((el) => this._tabStop(el));
+      const target = event.shiftKey ? last : first;
       event.preventDefault();
       (target || panel).focus({ preventScroll: true });
       return;
@@ -5143,7 +5220,9 @@ class FrameCuratorCard extends HTMLElement {
     const want = this._windowOpen() && !this._detached && !this._configError;
     const windows = FrameCuratorCard._keyWindows;
     if (!this._onKeyBound) this._onKeyBound = (event) => {
-      if ([...windows].at(-1) === this) this._onWindowKey(event);
+      let active;
+      for (const card of windows) active = card;
+      if (active === this) this._onWindowKey(event);
     };
     if (!this._onPopBound) this._onPopBound = (event) => this._onPopState(event);
     const win = typeof window !== "undefined" && window && typeof window.addEventListener === "function" ? window : null;
