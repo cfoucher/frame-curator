@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.helpers import entity_registry as er
 from PIL import Image
 from samsungtvws.exceptions import ConnectionFailure
 from websocket import WebSocketConnectionClosedException, WebSocketTimeoutException
@@ -822,18 +823,30 @@ async def test_a_retired_runtimes_late_write_never_overwrites_its_replacement(
         await replacement.async_shutdown()
 
 
-async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame):
+async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame, monkeypatch):
     """Astra round 4: the save lock is held, set_rule starts, unload begins,
     the lock is released and unload drains. The rule and its playlist are
     either both stored (and None returned) or neither (and an error)."""
     assert await frame.set_rule("sky") is None
     assert _stored(frame.db_path) == ("sky", ["a.jpg"])
-    await frame._save_lock.acquire()
-    switch = asyncio.ensure_future(frame.set_rule("city"))
-    await asyncio.sleep(0.1)  # set_rule is past its membership read
-    shutdown = asyncio.ensure_future(frame.async_shutdown())
-    await asyncio.sleep(0)
-    frame._save_lock.release()
+    lock = frame._save_lock
+    acquire = lock.acquire
+    switch_waiting = asyncio.Event()
+    unload_waiting = asyncio.Event()
+
+    async def observe_wait():
+        (unload_waiting if frame._closed else switch_waiting).set()
+        return await acquire()
+
+    await acquire()
+    monkeypatch.setattr(lock, "acquire", observe_wait)
+    try:
+        switch = asyncio.create_task(frame.set_rule("city"))
+        await asyncio.wait_for(switch_waiting.wait(), 5)
+        shutdown = asyncio.create_task(frame.async_shutdown())
+        await asyncio.wait_for(unload_waiting.wait(), 5)
+    finally:
+        lock.release()
     await asyncio.wait_for(shutdown, 15)
     result = await asyncio.wait_for(switch, 5)
     # The unload began before the commit: nothing is stored, and Switch says so.
@@ -1241,6 +1254,61 @@ async def services(hass, frame):
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
     assert await api_init.async_setup(hass, {})
     return frame
+
+
+@pytest.fixture
+def service_target(hass, services):
+    other = MockConfigEntry(domain=DOMAIN, data={"host": "other-frame.local"})
+    other.add_to_hass(hass)
+    other.runtime_data = SamsungFrameRuntimeData(client=MagicMock())
+    return er.async_get(hass).async_get_or_create(
+        "media_player", DOMAIN, f"{services.entry.entry_id}_frame", config_entry=services.entry
+    ).entity_id
+
+
+async def test_art_diagnostics_action_calls_the_target_tv(hass, service_target, tv):
+    tv.async_art_diagnostics = AsyncMock()
+
+    await hass.services.async_call(DOMAIN, "art_diagnostics", {"entity_id": service_target}, blocking=True)
+
+    tv.async_art_diagnostics.assert_awaited_once_with()
+
+
+async def test_show_now_action_recentres_the_target_playlist(hass, services, service_target, tv):
+    await _set_playlist(services, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(services, "b.jpg", "MY_B")
+    services.fill_and_trim = AsyncMock()
+
+    await hass.services.async_call(
+        DOMAIN, "show_now", {"entity_id": service_target, "name": "b.jpg"}, blocking=True
+    )
+
+    tv.async_select_content.assert_awaited_once_with("MY_B", "none")
+    assert services.playlist() == Playlist(["a.jpg", "b.jpg"], 1)
+
+
+async def test_trim_tv_action_removes_uploads_outside_the_target_playlist(hass, services, service_target, tv):
+    await _set_playlist(services, ["a.jpg"], 0)
+    _mark_uploaded(services, "a.jpg", "MY_A")
+    _mark_uploaded(services, "x.jpg", "MY_X")
+
+    await hass.services.async_call(DOMAIN, "trim_tv", {"entity_id": service_target}, blocking=True)
+
+    tv.async_delete_content.assert_awaited_once()
+    assert tv.async_delete_content.await_args.args == (["MY_X"],)
+
+
+async def test_playlist_shuffle_action_preserves_the_target_current_item(hass, services, service_target):
+    await _set_playlist(services, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 1)
+    services.fill_and_trim = AsyncMock()
+
+    await hass.services.async_call(DOMAIN, "playlist_shuffle", {"entity_id": service_target}, blocking=True)
+
+    playlist = services.playlist()
+    assert playlist.cursor == 0
+    assert playlist.names[0] == "b.jpg"
+    assert sorted(playlist.names) == ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+    assert _saved(services) == playlist
 
 
 async def test_services_drive_the_frame(hass, services, tv, library):

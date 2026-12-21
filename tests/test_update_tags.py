@@ -100,6 +100,16 @@ async def test_explicit_add_clears_suppression_and_a_later_remove_hides_the_tag(
     assert _row(db)["suppressed_tags"] == "shared"
 
 
+async def test_remove_wins_when_the_same_tag_is_added_and_removed(hass, photo_library):
+    db, _, _ = photo_library
+
+    result = await _call(hass, name="art.jpg", add=["shared"], remove=["shared"])
+
+    assert result["tags"] == ["winter", "forest"]
+    assert result["specified_tags"] == ["winter"]
+    assert _row(db)["suppressed_tags"] == "shared"
+
+
 async def test_removed_tag_stays_hidden_after_sync_and_ai_classification(hass, tmp_path):
     from unittest.mock import patch
 
