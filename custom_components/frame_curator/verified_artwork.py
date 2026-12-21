@@ -91,6 +91,7 @@ class ArtworkEvidence(TagMatch):
     size: int
     _version: _RowVersion = field(repr=False)
     _mutation: _MutationGeneration | None = field(default=None, repr=False)
+    _prepared_scope: object | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +114,7 @@ class TagMatches:
     rows_examined: int | None = None
     _generation: object | None = field(default=None, repr=False)
     _mutation: _MutationGeneration | None = field(default=None, repr=False)
+    _prepared_scope: object | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

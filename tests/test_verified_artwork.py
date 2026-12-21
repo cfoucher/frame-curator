@@ -12,12 +12,13 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from homeassistant.setup import async_setup_component
 
-from custom_components.frame_curator import library_db, verified_artwork
+from custom_components.frame_curator import index as index_module
+from custom_components.frame_curator import library_db, replica, verified_artwork
 from custom_components.frame_curator.const import (
     CONF_FOCUS_BACKFILL,
     CONF_INBOX_DIR,
@@ -158,6 +159,93 @@ async def test_exact_name_and_complete_byte_lookup(hass, primary):
 
 def _identity(contents):
     return hashlib.sha256(contents).hexdigest(), len(contents)
+
+
+@pytest.mark.parametrize("change", ["add", "remove", "replace", "epoch", "generation", "frame", "tag", "frame-db"])
+async def test_prepared_gallery_binds_the_fresh_card_index(hass, primary, tmp_path, monkeypatch, change):
+    entry, state = primary
+    cap = _cap(hass, entry)
+    authority = _TestAuthority()
+    prepared = cap.enable_prepared_artwork(authority)
+    _add_row(state, tags="First, Other", specified="First, Other")
+    identity = _identity(CONTENTS)
+    assert await prepared.async_prepare_slice(1, (identity[1],)) == "ready"
+    assert prepared.covers(cap)
+    assert not prepared.covers(None)
+    async with prepared.async_read_guard() as guard:
+        proofs = await guard.async_lookup_many((identity,))
+        art = proofs[identity].artwork
+        matches = await guard.async_combined_tag_matches(" FIRST ")
+        assert guard.trusted_generation() == 1
+        assert guard.gallery_binding("frame-a", matches, ()) is None
+        binding = guard.gallery_binding("frame-a", matches, (art,))
+        assert binding
+    assert guard.trusted_generation() is None
+    assert guard.gallery_binding("frame-a", matches, (art,)) is None
+    async with prepared.async_read_guard() as next_guard:
+        assert next_guard.gallery_binding("frame-a", matches, (art,)) is None
+
+    library = entry.runtime_data
+    library.replica_path = str(tmp_path / "gallery-replica.db")
+    row = {
+        "name": NAME, "tags": "First, Other", "sha256": identity[0],
+        "file_size": identity[1], "revision": art.revision,
+    }
+
+    def apply(rows, epoch=art.epoch):
+        with sqlite_connection(library.replica_path) as conn:
+            replica.ensure_replica_schema(conn)
+            replica.apply_changes(conn, {"full": True, "epoch": epoch, "revision": art.revision, "rows": rows})
+
+    apply([row])
+    frame = SimpleNamespace(
+        library=library, db_path=str(tmp_path / "gallery-frame.db"),
+        playlist=lambda: SimpleNamespace(names=[NAME], cursor=0),
+        rule=lambda: "first", saved_link=lambda: {"id": "saved"}, async_add_listener=Mock(),
+    )
+    monkeypatch.setattr(index_module, "_frame", lambda *_: frame)
+    signed = Mock(side_effect=lambda _hass, kind, name, **_kwargs: f"/{kind}/{name}")
+    monkeypatch.setattr(index_module, "signed_local_url", signed)
+
+    async def read(entry_id="frame-a", tag="first", bound=True):
+        connection = SimpleNamespace(send_result=Mock(), send_error=Mock(), refresh_token_id="token")
+        request = {"id": 1, "entry_id": entry_id}
+        if bound:
+            request["gallery"] = {"tag": tag, "binding": binding}
+        await index_module.websocket_index.__wrapped__(hass, connection, request)
+        return connection
+
+    ordinary = await read(bound=False)
+    assert [item["id"] for item in ordinary.send_result.call_args.args[1]["items"]] == [NAME]
+    stable = await read()
+    result = stable.send_result.call_args.args[1]
+    assert result["gallery"] == {"tag": "first", "binding": binding}
+    assert [item["id"] for item in result["items"] if "first" in item["tags"]] == [NAME]
+    assert result["frame"]["playlist"] == [NAME]
+    assert result["frame"]["saved"] == {"id": "saved"}
+
+    if change == "add":
+        apply([row, row | {"name": "Unexpected.jpg", "sha256": "b" * 64}])
+    elif change == "remove":
+        apply([])
+    elif change == "replace":
+        apply([row | {"sha256": "a" * 64}])
+    elif change == "epoch":
+        apply([row], epoch="replaced")
+    elif change == "generation":
+        authority.visible_generation += 1
+        assert await prepared.async_prepare_slice(2, (identity[1],)) == "ready"
+    elif change == "frame-db":
+        Path(frame.db_path).unlink()
+    signed.reset_mock()
+    denied = await read(entry_id="frame-b" if change == "frame" else "frame-a",
+                        tag="other" if change == "tag" else "first")
+    denied.send_result.assert_not_called()
+    assert denied.send_error.call_args.args[1] == "gallery_unavailable"
+    signed.assert_not_called()
+    if change == "frame-db":
+        assert not Path(frame.db_path).exists()
+    assert (await read(bound=False)).send_result.called
 
 
 async def test_prepared_387_mib_uses_bounded_slices_and_never_hashes_on_lookup(hass, primary, monkeypatch):
