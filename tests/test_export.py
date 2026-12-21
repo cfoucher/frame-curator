@@ -742,8 +742,9 @@ def test_second_replace_live_keeps_first_backup(tmp_path):
 
 @pytest.fixture
 def export_clock(freezer, monkeypatch):
-    # HA binds these callables before freezegun starts. Read the frozen clock
-    # when HA schedules a job while leaving its time calculation intact.
+    # HA binds these callables before freezegun starts. Use the frozen clock
+    # for the initial schedule (dt_util.utcnow) and later timer calculations.
+    monkeypatch.setattr(dt_util, "utcnow", lambda: datetime.now(UTC))
     monkeypatch.setattr(ha_event, "time_tracker_utcnow", lambda: datetime.now(UTC))
     monkeypatch.setattr(ha_event, "time_tracker_timestamp", lambda: time.time())
     return freezer
