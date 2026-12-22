@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / ".github" / "upstream-sync" / "check_upstream.py"
 PATH_CHECK_SCRIPT = SCRIPT_PATH.with_name("check_pr_paths.py")
+PATH_CHECK_WORKFLOW = SCRIPT_PATH.parents[1] / "workflows" / "upstream-sync-paths.yml"
 spec = importlib.util.spec_from_file_location("check_upstream", SCRIPT_PATH)
 check_upstream = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_upstream)
@@ -135,6 +137,36 @@ def _commit(git_dir, message):
     return _git(git_dir, "rev-parse", "HEAD")
 
 
+def test_path_workflow_uses_pr_author_and_trusted_checkout():
+    workflow = yaml.load(PATH_CHECK_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    assert set(workflow["on"]) == {"pull_request_target"}
+    assert workflow["permissions"] == {"contents": "read"}
+    job = workflow["jobs"]["paths"]
+    assert job["if"].strip() == (
+        "startsWith(github.head_ref, 'upstream-sync/') || "
+        "github.event.pull_request.user.login == 'pullfrog[bot]'"
+    )
+    (checkout,) = [step for step in job["steps"] if "uses" in step]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
+    assert checkout["with"]["persist-credentials"] == "false"
+
+
+@pytest.mark.parametrize(("base", "expected"), [("custom-default", 0), ("other", 1)])
+def test_path_workflow_checks_base_before_checkout(base, expected):
+    workflow = yaml.load(PATH_CHECK_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    guard = workflow["jobs"]["paths"]["steps"][0]
+    assert guard["env"] == {
+        "BASE_REF": "${{ github.event.pull_request.base.ref }}",
+        "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", guard["run"]],
+        env={"BASE_REF": base, "DEFAULT_BRANCH": "custom-default"},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == expected, result.stderr
+
+
 @pytest.mark.parametrize(("path", "before", "after", "allowed"), [
     (".github/workflows/test.yml", "original", "changed", False),
     ("tools/verify.py", "original", None, False),
@@ -142,6 +174,16 @@ def _commit(git_dir, message):
     ("tools", None, "replacement", False),
     ("pyproject.toml", None, "new", False),
     ("requirements_test.txt", None, "new", False),
+    ("nested/Requirements-Test.txt", None, "new", False),
+    ("conftest.py", None, "new", False),
+    ("tests/conftest.py", "original", "changed", False),
+    ("tests/imports/conftest.py", None, "new", False),
+    ("setup.py", None, "new", False),
+    ("setup.cfg", None, "new", False),
+    ("tox.ini", None, "new", False),
+    ("constraints-min.txt", None, "new", False),
+    ("frontend/package.json", None, "new", False),
+    (".gitmodules", None, "new", False),
     ("frontend/uv.lock", None, "new", False),
     ("frontend/pnpm-lock.yaml", None, "new", False),
     ("custom_components/frame_curator/manifest.json",
@@ -153,6 +195,8 @@ def _commit(git_dir, message):
     ("custom_components/frame_curator/manifest.json",
      '{"requirements": ["a==1"]}', '{"requirements": ["a==1"], "integration_type": "hub"}', True),
     ("tests/test_new.py", None, "new", True),
+    ("docs/constraints.md", None, "new", True),
+    ("example/conftest.py", None, "new", True),
 ])
 def test_path_check_applies_to_pr_changes(git_dir, path, before, after, allowed):
     file = git_dir / path

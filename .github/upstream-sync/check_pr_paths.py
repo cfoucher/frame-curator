@@ -7,6 +7,10 @@ import subprocess
 import sys
 
 LOCK_SUFFIXES = (".lock", "-lock.json", "-lock.yaml", "-lock.yml")
+DENIED_NAMES = {
+    ".gitmodules", "npm-shrinkwrap.json", "package.json", "pyproject.toml",
+    "setup.cfg", "setup.py", "tox.ini",
+}
 
 
 def _git(*args: str) -> bytes:
@@ -38,9 +42,12 @@ def main() -> int:
         name = path.rsplit("/", 1)[-1]
         if (
             path.split("/", 1)[0] in {".github", "tools"}
-            or name.startswith("requirements")
+            or name.lower().startswith("requirements")
+            or (name.startswith("constraints") and name.endswith(".txt"))
             or name.endswith(LOCK_SUFFIXES)
-            or name in {"npm-shrinkwrap.json", "pyproject.toml"}
+            or name in DENIED_NAMES
+            or path == "conftest.py"
+            or (name == "conftest.py" and path.startswith("tests/"))
         ):
             denied.append(repr(path))
         elif name == "manifest.json":

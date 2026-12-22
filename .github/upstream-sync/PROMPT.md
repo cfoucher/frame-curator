@@ -8,7 +8,10 @@ The following paths and fields are off limits for upstream-sync branches:
 
 - `.github` and `.github/**`
 - `tools` and `tools/**`
-- `requirements*` and `pyproject.toml` at any depth
+- Root `conftest.py` and any `conftest.py` under `tests/`
+- `requirements*` (case-insensitive) and `constraints*.txt` at any depth
+- `pyproject.toml`, `setup.py`, `setup.cfg`, `tox.ini`, `package.json`,
+  and `.gitmodules` at any depth
 - Lock files at any depth: `*.lock`, `*-lock.json`, `*-lock.yaml`,
   `*-lock.yml`, and `npm-shrinkwrap.json`
 - The `requirements` field in any `manifest.json`
