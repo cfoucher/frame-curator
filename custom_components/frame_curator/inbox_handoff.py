@@ -30,6 +30,8 @@ from .reserved_inbox import MAX_RESERVED_BYTES, MAX_RESERVED_FILES, _check_direc
 from .tag_files import MAX_TAG_FILE_BYTES, MAX_TAG_FILE_ENTRIES
 
 _OPERATION = re.compile(r"[0-9a-f]{32}")
+_RECEIPT_NAME = re.compile(r"handoff-([0-9a-f]{32})\.json")
+_RECEIPT_GENERATIONS = 64
 _MAX_LIBRARY_ENTRIES = 4096
 _MAX_NAME_BYTES = 255  # Enrolled ext4 filenames.
 # ASCII JSON can use two six-byte surrogate escapes for one Unicode code point.
@@ -95,7 +97,7 @@ def _valid_file(file, *, phase):
             or not isinstance(tags, list) or len(tags) > MAX_TAG_FILE_ENTRIES
             or (tags and sidecar is None)):
         return False
-    if status == "committed":
+    if status in ("committed", "merged"):
         revision = file.get("row_revision")
         version = file["library_version"]
         return (
@@ -108,7 +110,9 @@ def _valid_file(file, *, phase):
     if tags or any(file[field] is not None for field in ("library_name", "library_version", "row_revision")):
         return False
     if status == "kept":
-        return phase in ("consumer", "verified") and reason in ("ai_unavailable", "analysis_failed", "batch_stopped")
+        return phase in ("consumer", "verified") and reason in (
+            "ai_unavailable", "analysis_failed", "batch_stopped", "preparation_failed",
+        )
     if status == "unknown":
         return (phase == "published" and reason is None
                 or phase == "consumer" and reason in (None, "readback_failed"))
@@ -172,6 +176,27 @@ def _receipt(directory, mount_id, current, enrollment, operation_id, read_epoch)
         "settled" if settled else "held", operation_id, (enrollment, record["counter"]),
         record.get("epoch"), tuple(record["files"]), None if settled else f"{state}: {record['phase']}",
     )
+
+
+def _prune_verified(directory, mount_id, counter, enrollment):
+    """Expire settled receipts under the exclusive lease, retaining incomplete evidence."""
+    cutoff = counter - _RECEIPT_GENERATIONS
+    if cutoff <= 0:
+        return
+    removed = False
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not (match := _RECEIPT_NAME.fullmatch(entry.name)):
+                continue
+            try:
+                record = _read_record(directory, mount_id, match[1], enrollment)
+            except _READ_ERRORS:
+                continue
+            if record is not None and record["phase"] == "verified" and record["counter"] < cutoff:
+                os.unlink(entry.name, dir_fd=directory)
+                removed = True
+    if removed:
+        os.fsync(directory)
 
 
 def _cold_epoch(storage):
@@ -323,6 +348,7 @@ class _Publication:
         budget = len(_encoded(self._record("verified", []))) + len(self.names) * _FILE_RECEIPT_BYTES
         if budget > _MAX_RECORD_BYTES:
             raise WriterBlocked("The handoff receipt cannot fit its encoded byte limit")
+        _prune_verified(directory, mount_id, previous, storage.enrollment)
         self.directory = directory
         self.claimed = True
         try:
@@ -394,8 +420,14 @@ class _Publication:
     async def prepare(self, epoch):
         return await self.batch.prepare(epoch)
 
-    async def work(self, scope, prepared):
+    def recover(self, epoch):
+        self.batch.recover(epoch)
+        self.persist("verified")
+
+    def check_options(self):
         self.batch._require_options()
+
+    async def work(self, scope, prepared):
         await scope.async_run_job(self._apply, prepared)
 
     def _apply(self, prepared):
@@ -410,8 +442,8 @@ class _Publication:
 
     def _check_final_library(self):
         expected = dict(self.library)
-        for saved in self.batch.registrations.values():
-            expected[saved.path.name] = self.imports._confirm_inbox_output(saved.path, saved.version, saved.digest)
+        for name, saved in self.batch.registrations.items():
+            expected[saved.path.name] = self.batch.confirm_output(name, saved)
         _check_directory(self.imports.storage, self.imports.library, "library", expected)
 
     async def verify(self, scope):
@@ -480,15 +512,14 @@ async def async_handoff_inbox(
             imports, operation_id, expected_generation, inbox, library, additions, library_limit, publish, authorize,
         )
         await imports.writer.async_reserved_commit(
-            None, handoff.prepare, handoff.work, handoff.verify, handoff=handoff,
+            None, handoff.prepare, handoff.work, handoff.verify,
+            handoff=handoff, recover=handoff.recover, before_work=handoff.check_options,
         )
     except (gate.CoordinationBlocked, WriterBlocked, OSError, ValueError, TypeError) as error:
         return InboxHandoffResult("refused", operation_id, reason=_reason(error))
     except WriterUncertain as error:
         return handoff.result("held", _reason(error))
-    if (any(file.status == "committed" for file in handoff.batch.files.values())
-            and content._primary_is_current() and not content.hass.is_stopping):
-        imports.runtime.sync.request_active_run()
+    handoff.batch.notify_settled()
     return handoff.result("settled")
 
 
@@ -506,13 +537,15 @@ async def async_inbox_handoff_receipt(content, operation_id):
         async with curator_lock(content.hass):
             writer._require_current(require_fence=False)
             gate.require_local_fence(content.hass)
-            async with writer._async_storage(expected_state=_STATES, receipt_only=True) as (directory, _, mount_id, current):
-                records = writer.storage._gate_records(directory)
-                result = await async_run_library_job(
-                    content.hass, _receipt, directory, mount_id, current, writer.storage.enrollment, operation_id, read_epoch,
-                )
-                if writer.storage._gate_records(directory) != records:
-                    raise WriterBlocked("The handoff receipt gate records changed")
+            async with writer._async_storage(expected_state=_STATES, receipt_only=True) as (directory, _, mount_id, current, _):
+                def read():
+                    records = writer.storage._gate_records(directory)
+                    result = _receipt(directory, mount_id, current, writer.storage.enrollment, operation_id, read_epoch)
+                    if writer.storage._gate_records(directory) != records:
+                        raise WriterBlocked("The handoff receipt gate records changed")
+                    return result, records
+
+                result, records = await async_run_library_job(content.hass, read)
                 if result.status == "settled":
                     writer._require_current()
                     await async_run_library_job(content.hass, writer.storage._check_continuity_record, current, records)

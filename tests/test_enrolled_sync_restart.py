@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntries, ConfigEntryState
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import translation
 from homeassistant.setup import async_setup_component
+from PIL import Image
 
 from custom_components.frame_curator import inbox_coordination as gate
 from custom_components.frame_curator.curator import ContentCurator
@@ -215,6 +216,7 @@ async def test_reserved_verify_rechecks_committed_proof_after_late_link_and_inbo
     await _load_without_ai(hass, enrolled_fixture)
     linked, linked_tags = _import_image(storage.inbox, "a-linked.png")
     intact, intact_tags = _import_image(storage.inbox, "z-intact.png")
+    Image.new("RGB", (9, 13), "orange").save(intact)
     inventory = {
         linked.name: (linked.lstat(), linked_tags.lstat()),
         intact.name: (intact.lstat(), intact_tags.lstat()),

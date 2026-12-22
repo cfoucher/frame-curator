@@ -70,7 +70,7 @@ from .file_access import (
     same_file_version,
 )
 from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
-from .inbox_coordination import CoordinationBlocked, require_local_fence
+from .inbox_coordination import ConsumerEffects, CoordinationBlocked, require_local_fence
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
 from .primary_metadata import async_commit_row, metadata_connection, read_media_row
@@ -313,7 +313,7 @@ def _read_sync_import_pair(
 
 def _consume_tag_file(
     hass, image: Path, version: os.stat_result, tag_file: TagFile | None, operation: str, *,
-    directory: Path | None = None, check_image: Callable[[], None] | None = None,
+    directory: Path | None = None, check_image: Callable[[], None] | None = None, effects=None,
 ) -> None:
     if tag_file is None:
         return
@@ -324,7 +324,7 @@ def _consume_tag_file(
         check_image()
         _remove_import_file(
             hass, tag_file_path(image), tag_file.version, tag_file.data, directory=directory,
-            companion=check_image, refresh_ctime=owned_output,
+            companion=check_image, refresh_ctime=owned_output, effects=effects,
         )
     except OSError as err:
         _LOGGER.warning("%s: Kept tag file for '%s': %s", operation, image.name, err)
@@ -394,7 +394,7 @@ def _restore_claim(claimed: Path, path: Path) -> bool:
 
 def _claim_import_file(
     hass, path: Path, expected: os.stat_result, claimed: Path, data: bytes, *,
-    refresh_ctime: bool = False, restore_on_error: bool = True,
+    refresh_ctime: bool = False, restore_on_error: bool = True, effects=None,
 ) -> os.stat_result:
     """Claim the public name and confirm its identity and bytes after rename."""
     if os.path.lexists(claimed):
@@ -403,7 +403,11 @@ def _claim_import_file(
         expected = _refresh_cleanup_version(hass, path, expected, data)
     else:
         _require_current_file(hass, path, expected)
+    if effects is not None:
+        effects.begin()
     path.rename(claimed)
+    if effects is not None:
+        effects.record()
     try:
         return _verify_import_transition(hass, claimed, expected, data)
     except (OSError, UnsafeLocalPathError):
@@ -420,6 +424,7 @@ def _remove_import_file(
     claim_name: str | None = None,
     companion: Callable[[], None] | None = None,
     refresh_ctime: bool = False,
+    effects=None,
 ) -> None:
     """Claim the public name, then delete only the version this import owns."""
     owns_directory = directory is None
@@ -427,7 +432,7 @@ def _remove_import_file(
         directory = Path(mkdtemp(prefix=".frame-curator-", dir=path.parent))
     claimed = directory / (claim_name or path.name)
     try:
-        version = _claim_import_file(hass, path, expected, claimed, data, refresh_ctime=refresh_ctime)
+        version = _claim_import_file(hass, path, expected, claimed, data, refresh_ctime=refresh_ctime, effects=effects)
         try:
             if companion is not None:
                 companion()
@@ -466,11 +471,16 @@ class _ImportOutput:
 
 def _write_exclusive(
     hass, path: Path, data: bytes, source_version: os.stat_result | None, created: dict[Path, _ImportOutput],
+    *, effects=None,
 ) -> None:
     """Reserve a name and record a checked snapshot after the writer closes."""
     count = 0
     try:
+        if effects is not None:
+            effects.begin()
         with path.open("xb", buffering=0) as handle:
+            if effects is not None:
+                effects.record()
             try:
                 count = handle.write(data) or 0
                 if count != len(data):
@@ -545,7 +555,7 @@ def _sync_import_directory(path: Path) -> None:
 
 def _copy_import_pair(
     hass, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None,
-    reserved_names: set[str], library_claims: Path,
+    reserved_names: set[str], make_claims: Callable[[], Path], effects=None,
 ) -> tuple[Path, dict[Path, _ImportOutput]]:
     """Copy into a free library name, including names reserved in the database."""
     name_limit = os.pathconf(library, "PC_NAME_MAX")
@@ -582,13 +592,16 @@ def _copy_import_pair(
             continue
         if ensure_allowed_local_path(hass, library) != library:
             raise OSError("Library directory changed")
+        library_claims = make_claims()
         created: dict[Path, _ImportOutput] = {}
+
         try:
             if reserve_sidecar:
                 _write_exclusive(
                     hass, dest_tag, tag_file.data if tag_file else b"", tag_file.version if tag_file else None, created,
+                    effects=effects,
                 )
-            _write_exclusive(hass, dest, image.original, image.version, created)
+            _write_exclusive(hass, dest, image.original, image.version, created, effects=effects)
         except FileExistsError as err:
             if not _rollback_import_files(hass, created, library_claims):
                 raise OSError(f"Could not confirm rollback of the outputs for {dest.name}") from err
@@ -623,19 +636,25 @@ class _PendingInboxImport:
 
 def _move_import_pair(
     hass, source: Path, library: Path, image: ValidatedImage, tag_file: TagFile | None, reserved_names: set[str],
-    coordinated: bool, *, recheck_source=None,
+    coordinated: bool, *, recheck_source=None, effects=None,
 ) -> _PendingInboxImport:
     """Prepare both recovery directories before writing either destination."""
     _check_import_pair(hass, source, image.version, tag_file)
     if ensure_allowed_local_path(hass, library) != library:
         raise OSError("Library directory changed")
-    source_claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
-    private_tag = tag_file_path(source_claims / source.name)
+    source_claims = library_claims = private_tag = None
     private_files: dict[Path, _ImportOutput] = {}
-    library_claims = None
+
+    def make_claims():
+        nonlocal source_claims, library_claims
+        if library_claims is None:
+            source_claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
+            library_claims = Path(mkdtemp(prefix=".frame-curator-", dir=library))
+        return library_claims
+
     try:
-        library_claims = Path(mkdtemp(prefix=".frame-curator-", dir=library))
-        dest, created = _copy_import_pair(hass, source, library, image, tag_file, reserved_names, library_claims)
+        dest, created = _copy_import_pair(hass, source, library, image, tag_file, reserved_names, make_claims, effects)
+        private_tag = tag_file_path(source_claims / source.name)
         claiming = False
         try:
             dest_tag = tag_file_path(dest)
@@ -672,14 +691,15 @@ def _move_import_pair(
         return _PendingInboxImport(
             source, source_claims, library_claims, dest, created, tag_file, source_version, private_files.get(private_tag),
         )
-    except (OSError, UnsafeLocalPathError):
+    except (OSError, UnsafeLocalPathError, CoordinationBlocked):
         if output := private_files.get(private_tag):
             try:
                 _verify_import_transition(hass, private_tag, output.version, output.data, ctime_only=True)
                 _discard_private_file(private_tag)
             except (OSError, UnsafeLocalPathError) as err:
                 _LOGGER.warning("Process Inbox: Could not clear private tag file '%s': %s", private_tag, err)
-        _discard_empty_claim_directory(source_claims)
+        if source_claims is not None:
+            _discard_empty_claim_directory(source_claims)
         if library_claims is not None:
             _discard_empty_claim_directory(library_claims)
         raise
@@ -1010,16 +1030,14 @@ def _restore_duplicate_claims(hass, source, private_image, tag_file) -> None:
     _discard_private_file(private_tag)
 
 
-def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *, coordinated=False, recheck=None):
+def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *, coordinated=False, recheck=None, effects=None):
     """Claim the pair before commit, then delete only under a fresh target proof."""
     path = duplicate.path
     sidecar = tag_file_path(source)
     retained_tag = _duplicate_sidecar_version(sidecar) if tag_file is None else None
     if tag_file is None and _load_import_tags(hass, source, "Process Inbox") is not None:
         raise _ImportFileChangedError(f"New tag file for {source.name}")
-    claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
-    private_image = claims / source.name
-    private_tag = tag_file_path(private_image) if tag_file is not None else None
+    claims = None
     private_version = private_tag_version = None
     may_have_committed = False
     recovery = None
@@ -1045,7 +1063,10 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
             if coordinated:
                 version = _sync_inbox_output(hass, path, version, duplicate.digest)
                 _sync_import_directory(path.parent)
-            private_version = _claim_import_file(hass, source, image.version, private_image, image.original)
+            claims = Path(mkdtemp(prefix=".frame-curator-", dir=source.parent))
+            private_image = claims / source.name
+            private_tag = tag_file_path(private_image) if tag_file is not None else None
+            private_version = _claim_import_file(hass, source, image.version, private_image, image.original, effects=effects)
             if tag_file is not None:
                 private_tag_version = _claim_import_file(
                     hass, sidecar, tag_file.version, private_tag, tag_file.data, refresh_ctime=True,
@@ -1102,7 +1123,8 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
                 _LOGGER.warning("Process Inbox: Kept duplicate claim at '%s': %s", claims, err)
         raise
     finally:
-        _discard_empty_claim_directory(claims)
+        if claims is not None:
+            _discard_empty_claim_directory(claims)
     _LOGGER.info("Process Inbox: Merged duplicate '%s' into '%s'", source.name, path.name)
     absent = (source, sidecar) if tag_file is not None else (source,)
     return _MergedInboxDuplicate(replace(duplicate, version=version), epoch, expected, absent, changed)
@@ -1113,11 +1135,12 @@ class _CoordinationEvidence:
     """Verify the changes that a coordinated operation attempted."""
 
     certain: bool = True
+    effects: ConsumerEffects | None = None
     roots: dict[Path, os.stat_result] = field(default_factory=dict)
     committed: list[_CommitEvidence] = field(default_factory=list)
     absent: set[Path] = field(default_factory=set)
     removed: set[str] = field(default_factory=set)
-    expected_paths: set[str] | None = None
+    expected_paths: dict[str, int] | None = None
 
     def record_commit(
         self, image: Path, version: os.stat_result, tag_file: TagFile | None, digest: _ImportDigest | None = None,
@@ -1128,7 +1151,7 @@ class _CoordinationEvidence:
         ))
         self.absent.add(tag_file_path(image))
         if self.expected_paths is not None:
-            self.expected_paths.add(str(image))
+            self.expected_paths[str(image)] = 1
 
     def record_duplicate(self, merged: _MergedInboxDuplicate) -> None:
         match = merged.duplicate
@@ -1367,8 +1390,12 @@ class ContentCurator:
         roots = (self._inbox_dir, self._library_dir)
         evidence = _CoordinationEvidence()
 
-        async def guarded_work():
-            await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+        async def guarded_work(effects):
+            try:
+                await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+            except (OSError, UnsafeLocalPathError, RuntimeError) as err:
+                raise CoordinationBlocked("unavailable") from err
+            evidence.effects = effects
             return await work(*args)
 
         async def verify():
@@ -1376,7 +1403,7 @@ class ContentCurator:
                 return False
             if evidence.expected_paths is not None:
                 actual = Counter(await self.api.async_get_local_art_paths())
-                if actual != dict.fromkeys(evidence.expected_paths, 1):
+                if actual != evidence.expected_paths:
                     return False
             for entry in evidence.committed:
                 specified = await self.api.async_get_local_art_specified_tags(entry.db_key)
@@ -1391,9 +1418,51 @@ class ContentCurator:
         finally:
             self._evidence = None
 
-    def _mark_unconfirmed(self):
-        if self._evidence is not None:
+    @property
+    def _effects(self):
+        return self._evidence.effects if self._evidence is not None else None
+
+    @property
+    def _effect_count(self):
+        return self._effects.count if self._effects is not None else 0
+
+    def _mark_unconfirmed(self, before=0):
+        if self._effect_count > before:
             self._evidence.certain = False
+
+    async def _async_sync_db_write(self, write, *args, **kwargs):
+        """Own a SQLite write and check whether a failed call could have committed."""
+        effects = self._effects
+        if effects is None:
+            return await async_wait_for_library_job(asyncio.create_task(write(*args, **kwargs)))
+
+        def versions():
+            path = self.api.local_db_path
+            result = []
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    info = os.stat(f"{path}{suffix}", follow_symlinks=False)
+                except FileNotFoundError:
+                    result.append(None)
+                else:
+                    result.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            return result
+
+        before = await async_executor_job(self.hass, versions)
+        await async_executor_job(self.hass, effects.begin)
+        try:
+            result = await async_wait_for_library_job(asyncio.create_task(write(*args, **kwargs)))
+        except BaseException:
+            # Compare nanosecond metadata, without access times. Treat an
+            # unavailable readback as a possible commit.
+            try:
+                if await async_executor_job(self.hass, versions) != before:
+                    effects.record()
+            except BaseException:
+                effects.record()
+            raise
+        effects.record()
+        return result
 
     async def _async_require_committed_tags(self, path, tag_file):
         """Keep the sidecar until a fresh read confirms its exact row."""
@@ -1457,6 +1526,8 @@ class ContentCurator:
         limits = _analyzer_limits(analyzer)
 
         for source_path in files:
+            if self._evidence is not None and self.hass.is_stopping:
+                break
             filename = source_path.name
 
             # Validate the original and check for duplicates before any AI call.
@@ -1481,6 +1552,8 @@ class ContentCurator:
                     continue
                 failures.reset_streak()
 
+            except CoordinationBlocked:
+                raise
             except Exception as e:
                 _LOGGER.error("Process Inbox: Failed to process '%s': %s", filename, e)
                 skipped_count += 1
@@ -1516,14 +1589,15 @@ class ContentCurator:
         match = await async_run_library_job(self.hass, _find_inbox_duplicate, self.hass, candidates, source, image)
         if match is None:
             return False
+        before = self._effect_count
         try:
             merged = await async_run_library_job(
-                self.hass, partial(_merge_inbox_duplicate, coordinated=self._evidence is not None),
+                self.hass, partial(_merge_inbox_duplicate, coordinated=self._evidence is not None, effects=self._effects),
                 self.hass, lambda *, write: metadata_connection(db_path, "rw" if write else "ro"),
                 match, source, image, tag_file,
             )
         except Exception:
-            self._mark_unconfirmed()
+            self._mark_unconfirmed(before)
             raise
         if self._evidence is not None:
             self._evidence.record_duplicate(merged)
@@ -1539,14 +1613,20 @@ class ContentCurator:
         result: dict, ai_succeeded: bool, reserved_names: set[str],
     ) -> tuple[Path, os.stat_result] | None:
         """Move and register one validated image, then resolve its file claims."""
+        before = self._effect_count
+        move = _move_import_pair
+        if self._effects is not None:
+            move = partial(move, effects=self._effects)
         try:
             tags = ",".join(result.get("tags", []))
             pending = await async_run_library_job(
-                self.hass, _move_import_pair, self.hass, source, library, image, tag_file, reserved_names,
+                self.hass, move, self.hass, source, library, image, tag_file, reserved_names,
                 self._evidence is not None,
             )
+        except CoordinationBlocked:
+            raise
         except Exception as err:
-            self._mark_unconfirmed()
+            self._mark_unconfirmed(before)
             _LOGGER.error("Process Inbox: Failed to move '%s': %s", source.name, err)
             return None
 
@@ -1635,8 +1715,9 @@ class ContentCurator:
 
         def consume_leftover(tag_file):
             require_registered_image()
-            _consume_tag_file(self.hass, image, version, tag_file, "Sync Library")
+            _consume_tag_file(self.hass, image, version, tag_file, "Sync Library", effects=self._effects)
 
+        before = self._effect_count
         try:
             tag_file = await async_executor_job(self.hass, read_leftover)
             if tag_file is None:
@@ -1644,13 +1725,13 @@ class ContentCurator:
             specified = await self.api.async_get_local_art_specified_tags(db_path)
             if specified is not None and known_tags([specified]).issuperset(known_tags(tag_file.tags)):
                 await async_run_library_job(self.hass, consume_leftover, tag_file)
-                if self._evidence is not None:
+                if self._effect_count > before:
                     self._evidence.committed.append(_CommitEvidence(image, db_path, version, frozenset(known_tags([specified]))))
                     self._evidence.absent.add(tag_file_path(image))
             else:
                 _LOGGER.warning("Sync Library: Kept tag file for '%s': tags do not match the registered specified tags", image.name)
         except (OSError, UnsafeLocalPathError) as err:
-            self._mark_unconfirmed()
+            self._mark_unconfirmed(before)
             _LOGGER.warning("Sync Library: Kept tag file for '%s': %s", image.name, err)
 
     def _issue(self, issue_id: str, placeholders: dict[str, str] | None) -> None:
@@ -1691,7 +1772,8 @@ class ContentCurator:
         self._issue(ISSUE_LIBRARY_UNREADABLE, None)
 
         try:
-            db_paths = dict.fromkeys(await self.api.async_get_local_art_paths())
+            raw_paths = await self.api.async_get_local_art_paths()
+            db_paths = dict.fromkeys(raw_paths)
         except Exception as err:
             _LOGGER.error("Sync Library: Could not read registered image paths: %s", err)
             return {
@@ -1704,9 +1786,15 @@ class ContentCurator:
 
         # ── Phase 1: Remove duplicates ──────────────────────────────────
         if self._evidence is not None:
-            self._evidence.expected_paths = set(db_paths)
+            self._evidence.expected_paths = Counter(raw_paths)
+        dupes_removed = 0
         try:
-            dupes_removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_duplicate_local_art()))
+            if self._evidence is None or (len(db_paths) != len(raw_paths) and not self.hass.is_stopping):
+                dupes_removed = await self._async_sync_db_write(self.api.async_remove_duplicate_local_art)
+                if self._evidence is not None:
+                    self._evidence.expected_paths = dict.fromkeys(db_paths, 1)
+        except CoordinationBlocked:
+            raise
         except Exception:
             self._mark_unconfirmed()
             return {
@@ -1755,10 +1843,15 @@ class ContentCurator:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
         for path in stale_paths:
+            if self._evidence is not None and self.hass.is_stopping:
+                break
+            before = self._effect_count
             try:
-                removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_local_art_by_path(path)))
+                removed = await self._async_sync_db_write(self.api.async_remove_local_art_by_path, path)
+            except CoordinationBlocked:
+                raise
             except Exception:
-                self._mark_unconfirmed()
+                self._mark_unconfirmed(before)
                 return {
                     "added": 0,
                     "skipped": 0,
@@ -1770,7 +1863,7 @@ class ContentCurator:
                 stale_count += 1
                 del db_paths[path]
                 if self._evidence is not None:
-                    self._evidence.expected_paths.remove(path)
+                    del self._evidence.expected_paths[path]
                     self._evidence.removed.add(path)
                 _LOGGER.info("Sync Library: Removed stale entry (file missing): %s", os.path.basename(path))
             else:
@@ -1838,6 +1931,8 @@ class ContentCurator:
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
         for image_path, (db_path, version) in leftovers.items():
+            if self._evidence is not None and self.hass.is_stopping:
+                break
             await self._async_clean_registered_tag_file(image_path, db_path, version)
         added_count = 0
         skipped_count = 0
@@ -1855,7 +1950,10 @@ class ContentCurator:
             limits = _analyzer_limits(analyzer)
 
             for path, version, variants in missing_files:
+                if self._evidence is not None and self.hass.is_stopping:
+                    break
                 registration_attempted = False
+                before = self._effect_count
                 try:
                     image, tag_file = await async_executor_job(
                         self.hass, _read_sync_import_pair, self.hass, path, version, variants
@@ -1877,7 +1975,8 @@ class ContentCurator:
 
                     await async_executor_job(self.hass, _check_sync_import_pair, self.hass, path, image.version, tag_file, variants)
                     registration_attempted = True
-                    await async_wait_for_library_job(asyncio.create_task(self.api.async_add_local_art(
+                    await self._async_sync_db_write(
+                        self.api.async_add_local_art,
                         file_path=str(path),
                         tags=tags,
                         description=description,
@@ -1888,7 +1987,7 @@ class ContentCurator:
                         specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                         ai_succeeded=analyzer is not None,
                         insert_only=True,
-                    )))
+                    )
                     await self._async_require_committed_tags(path, tag_file)
                     added_count += 1
                     _LOGGER.info("Sync Library: Added '%s' -> Tags: %s", os.path.basename(path), tags)
@@ -1898,9 +1997,11 @@ class ContentCurator:
                     if self._evidence is not None:
                         self._evidence.record_commit(path, image.version, tag_file)
                     await async_wait_for_library_job(asyncio.create_task(async_index_new_file(self.hass, str(path))))
+                except CoordinationBlocked:
+                    raise
                 except Exception as e:
                     if registration_attempted:
-                        self._mark_unconfirmed()
+                        self._mark_unconfirmed(before)
                     skipped_count += 1
                     _LOGGER.error("Sync Library: Failed to process '%s': %s", os.path.basename(path), e)
 

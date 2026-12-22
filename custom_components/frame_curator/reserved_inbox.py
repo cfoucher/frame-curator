@@ -12,7 +12,9 @@ from . import inbox_coordination as gate
 from .ai import AnalysisFailures, async_analyze_tags
 from .file_access import is_enrolled_image_name, is_single_link_regular_file, same_file_version
 from .library_guard import async_run_library_job
+from .primary_imports import _Registration
 from .primary_writer import WriterBlocked, WriterUncertain, _require_media_version
+from .rules import known_tags
 from .tag_files import tag_file_path
 
 # One reservation settles one batch under exclusive admission. Bound its
@@ -27,7 +29,7 @@ class ReservedFileResult:
     source_name: str
     source_version: os.stat_result
     sidecar_version: os.stat_result | None
-    status: Literal["refused", "unknown", "kept", "committed"]
+    status: Literal["refused", "unknown", "kept", "committed", "merged"]
     reason: str | None = None
     library_name: str | None = None
     library_version: os.stat_result | None = None
@@ -70,7 +72,11 @@ class _ReservedInbox:
         self.inventory = inventory
         self.remaining = dict(inventory)
         self.registrations = {}
+        self.receipt_tags = {}
+        self.merged_sources = set()
+        self.merged_export = None
         self.check_library = check_library
+        self.library_snapshot = None
         self.files = {
             name: ReservedFileResult(name, image, sidecar, "unknown")
             for name, (image, sidecar) in inventory.items()
@@ -98,7 +104,37 @@ class _ReservedInbox:
     def validate(self):
         epoch = self._epoch()
         self._check_batch()
+        if self.check_library is None:
+            self.library_snapshot = self._library_snapshot()
         return epoch
+
+    def _library_snapshot(self):
+        state = self.imports
+        directory = os.open(state.library, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            state.storage._require_pin(directory, "library")
+            before = os.fstat(directory)
+            with os.scandir(directory) as entries:
+                versions = {entry.name: entry.stat(follow_symlinks=False) for entry in entries}
+            if not same_file_version(before, os.fstat(directory)):
+                raise WriterBlocked("The Library inventory changed during inspection")
+            return versions
+        finally:
+            os.close(directory)
+
+    def recover(self, epoch):
+        self._check_batch()
+        if self._epoch() != epoch:
+            raise WriterBlocked("The Primary library epoch changed")
+        if self.library_snapshot is not None:
+            current = self._library_snapshot()
+            if current.keys() != self.library_snapshot.keys() or any(
+                not same_file_version(version, current[name]) for name, version in self.library_snapshot.items()
+            ):
+                raise WriterBlocked("The Library inventory changed during preparation")
+        self.files = {
+            name: replace(file, status="kept", reason="preparation_failed") for name, file in self.files.items()
+        }
 
     def _prepare_images(self):
         self._check_batch()
@@ -122,16 +158,30 @@ class _ReservedInbox:
         state = self.imports
         self._require_options()
         analyzer, api_key, unavailable = state.content._build_analyzer()
-        if unavailable:
-            return epoch, {}, dict.fromkeys(self.inventory, "ai_unavailable")
         inputs = await async_run_library_job(state.hass, self._prepare_images)
+        candidates = await async_run_library_job(
+            state.hass, curator._snapshot_inbox_candidates, state.hass, state.storage.database, state.library,
+        )
         limits = curator._analyzer_limits(analyzer)
         failures = AnalysisFailures("Reserved Inbox")
         commits, kept = {}, {}
+        planned = set()
         stopped = False
+
+        def is_duplicate(pair, image):
+            return image.original in planned or curator._find_inbox_duplicate(
+                state.hass, candidates, pair.path, image,
+            ) is not None
+
         for name, (pair, image) in inputs.items():
             self._require_options()
             state.writer._require_current()
+            if await async_run_library_job(state.hass, is_duplicate, pair, image):
+                commits[name] = (pair, image, None, False)
+                continue
+            if unavailable:
+                kept[name] = "ai_unavailable"
+                continue
             result = {}
             if stopped:
                 kept[name] = "batch_stopped"
@@ -151,15 +201,17 @@ class _ReservedInbox:
                     continue
             failures.reset_streak()
             commits[name] = (pair, image, result, analyzer is not None)
-        return epoch, commits, kept
+            planned.add(image.original)
+        self._require_options()
+        return epoch, commits, kept, candidates
 
     def _apply(self, prepared):
-        epoch, commits, kept = prepared
+        epoch, commits, kept, candidates = prepared
         self._check_batch()
         if self._epoch() != epoch:
             raise WriterBlocked("The Primary library epoch changed")
         try:
-            self._register_files(epoch, commits)
+            self._register_files(epoch, commits, candidates)
             self._check_inventory(self.remaining)
         except Exception as err:
             # A later registration can invalidate earlier evidence even when
@@ -169,21 +221,50 @@ class _ReservedInbox:
         for name, reason in kept.items():
             self.files[name] = replace(self.files[name], status="kept", reason=reason)
 
-    def _register_files(self, epoch, commits):
-        for name, args in commits.items():
-            saved = self.imports._register(epoch, *args, inbox=True)
-            if saved is None:
-                raise OSError("The reserved registration did not commit")
-            self.imports.evidence.check_roots(self.imports.hass, self.imports.roots, True)
+    def _register_files(self, epoch, commits, candidates):
+        state = self.imports
+        for name, (pair, image, analysis, ai_succeeded) in commits.items():
+            duplicate = curator._find_inbox_duplicate(state.hass, candidates, pair.path, image)
+            if duplicate is None:
+                if analysis is None:
+                    raise OSError("The reserved duplicate target changed")
+                saved = state._register(epoch, pair, image, analysis, ai_succeeded, inbox=True)
+                if saved is None:
+                    raise OSError("The reserved registration did not commit")
+            else:
+                merged = state._merge_duplicate(pair, image, duplicate)
+                state._confirm_duplicate_cleanup(merged)
+                target = merged.duplicate
+                saved = _Registration(
+                    target.path, target.version, merged.epoch, merged.row,
+                    frozenset(known_tags([merged.row["specified_tags"]])), target.digest,
+                )
+                for source, other in self.registrations.items():
+                    if other.path == saved.path:
+                        self.registrations[source] = saved
+                self.merged_sources.add(name)
+                if merged.changed:
+                    self.merged_export = merged
+            state.evidence.check_roots(state.hass, state.roots, True)
+            candidates.setdefault(saved.version.st_size, {})[saved.path] = saved.version
             self.registrations[name] = saved
+            self.receipt_tags[name] = frozenset(known_tags(pair.tags.tags)) if pair.tags else frozenset()
             del self.remaining[name]
+
+    def confirm_output(self, name, saved):
+        state = self.imports
+        if name in self.merged_sources:
+            version = curator._refresh_cleanup_version(state.hass, saved.path, saved.version, saved.digest)
+            state._require_image(saved.path, version)
+            return version
+        return state._confirm_inbox_output(saved.path, saved.version, saved.digest)
 
     def _recheck_registrations(self):
         failure = None
         for name, saved in self.registrations.items():
             try:
                 self.imports._confirm_row(saved.epoch, saved.path, saved.row, saved.specified)
-                version = self.imports._confirm_inbox_output(saved.path, saved.version, saved.digest)
+                version = self.confirm_output(name, saved)
             except Exception as err:
                 if failure is None:
                     failure = err
@@ -191,10 +272,11 @@ class _ReservedInbox:
                 self.files[name] = ReservedFileResult(name, image, sidecar, "unknown", "readback_failed")
             else:
                 self.registrations[name] = replace(saved, version=version)
+                merged = name in self.merged_sources
                 self.files[name] = replace(
-                    self.files[name], status="committed", reason=None, library_name=saved.path.name,
+                    self.files[name], status="merged" if merged else "committed", reason=None, library_name=saved.path.name,
                     library_version=version, row_revision=saved.row["revision"],
-                    specified_tags=saved.specified,
+                    specified_tags=self.receipt_tags[name],
                 )
         if failure is not None:
             raise OSError("Reserved registrations failed final readback") from failure
@@ -216,13 +298,19 @@ class _ReservedInbox:
             raise
 
     async def work(self, scope, prepared):
-        self._require_options()
         await scope.async_run_job(self._apply, prepared)
 
     async def verify(self, scope):
         await scope.async_run_job(self._verify)
         scope.check_before_ready(self._recheck_registrations)
         return True
+
+    def notify_settled(self):
+        content = self.imports.content
+        if self.registrations and content._primary_is_current() and not content.hass.is_stopping:
+            self.imports.runtime.sync.request_active_run()
+            if self.merged_export is not None:
+                content._request_duplicate_export(self.merged_export)
 
 
 def _check_directory(storage, path, root, expected, *, images=(), free_bytes=0):
@@ -260,7 +348,7 @@ async def async_process_reserved_inbox(content, inventory: Inventory) -> Reserve
     try:
         batch = _ReservedInbox(await content._async_enrolled_inbox_imports(), frozen)
         generation = await batch.imports.writer.async_reserved_commit(
-            batch.validate, batch.prepare, batch.work, batch.verify,
+            batch.validate, batch.prepare, batch.work, batch.verify, recover=batch.recover, before_work=batch._require_options,
         )
     except WriterBlocked as err:
         files = tuple(
@@ -270,7 +358,5 @@ async def async_process_reserved_inbox(content, inventory: Inventory) -> Reserve
         return ReservedInboxResult("refused", files, str(err))
     except WriterUncertain as err:
         return ReservedInboxResult("uncertain", tuple(batch.files.values()), str(err))
-    if (any(file.status == "committed" for file in batch.files.values())
-            and content._primary_is_current() and not content.hass.is_stopping):
-        batch.imports.runtime.sync.request_active_run()
+    batch.notify_settled()
     return ReservedInboxResult("settled", tuple(batch.files.values()), generation=generation)

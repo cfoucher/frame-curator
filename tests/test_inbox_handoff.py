@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
+from PIL import Image
 
 from custom_components.frame_curator import curator
 from custom_components.frame_curator import inbox_coordination as gate
@@ -153,9 +154,9 @@ async def test_owner_handoff_holds_through_ai_and_replays_receipt(hass, enrolled
     task = asyncio.create_task(_start(content, storage, additions, publish, authorize))
     try:
         await asyncio.wait_for(awaiting_response.wait(), 5)
-        with pytest.raises(ServiceValidationError, match="consumer-hold"):
+        with pytest.raises(ServiceValidationError, match="busy"):
             await _import_service(hass, "process_inbox")
-        with pytest.raises(ServiceValidationError, match="consumer-hold"):
+        with pytest.raises(ServiceValidationError, match="busy"):
             await _import_service(hass, "sync_library")
         probe = await content.async_inbox_handoff_receipt(OPERATION)
         assert probe.status == "held"
@@ -189,6 +190,69 @@ async def test_owner_handoff_holds_through_ai_and_replays_receipt(hass, enrolled
         ]
     assert await _checkpoint_receipt(hass, entry) == result
     assert storage.continuity.read_bytes() == _continuity_record(8, gate=storage.gate)
+
+
+async def test_handoff_merges_duplicate_and_replays_receipt(hass, enrolled_service, tmp_path, monkeypatch):
+    storage, entry, _, _ = enrolled_service
+    additions, publish = _publisher(storage, tmp_path)
+    source = tmp_path / "new.png"
+    target = storage.library / "art.png"
+    source.write_bytes(target.read_bytes())
+    additions[source.name] = (source.stat().st_size, additions[source.name][1])
+    _analyzer(monkeypatch, _no_effect)
+    content = curator.ContentCurator(hass, entry, None)
+
+    result = await _start(content, storage, additions, publish, lambda _: None)
+
+    assert result.status == "settled"
+    item, = result.files
+    assert item["status"] == "merged"
+    assert item["library_name"] == target.name
+    assert not (storage.library / source.name).exists()
+    assert not list(storage.inbox.iterdir())
+    assert await content.async_inbox_handoff_receipt(OPERATION) == result
+
+
+async def test_cold_admission_prunes_only_old_verified_receipts_and_gate_temps(
+    hass, enrolled_service, tmp_path, monkeypatch,
+):
+    from tests.test_primary_writer import _fixture_checkpoint
+
+    storage, entry, _, _ = enrolled_service
+    additions, publish = _publisher(storage, tmp_path)
+    content = curator.ContentCurator(hass, entry, None)
+
+    async def analyze(*args, **kwargs):
+        return {"tags": ["sea"]}
+
+    _analyzer(monkeypatch, analyze)
+    assert (await _start(content, storage, additions, publish, lambda _: None)).status == "settled"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _fixture_checkpoint(storage, 100)
+    old = storage.gate / f"handoff-{OPERATION}.json"
+    for digit, phase, counter in [("2", "verified", 99), ("3", "consumer", 8)]:
+        op = digit * 32
+        record = json.loads(old.read_bytes())
+        record.update(operation_id=op, phase=phase, counter=counter)
+        receipt = storage.gate / f"handoff-{op}.json"
+        receipt.touch(mode=0o600)
+        receipt.write_text(json.dumps(record))
+    temps = [root / (".state-" + "a" * 32) for root in (storage.gate, storage.continuity.parent)]
+    for path in temps:
+        path.touch(mode=0o600)
+    unlink = os.unlink
+
+    def unlink_under_lease(path, *args, **kwargs):
+        if path in {old.name, temps[0].name}:
+            assert not _available_elsewhere(storage.lock)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink_under_lease)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert not old.exists()
+    assert all(not path.exists() for path in temps)
+    assert (storage.gate / f"handoff-{'2' * 32}.json").is_file()
+    assert (storage.gate / f"handoff-{'3' * 32}.json").is_file()
 
 
 async def test_handoff_records_verified_destination_ctime_at_final_inventory(hass, enrolled_service, tmp_path, monkeypatch):
@@ -360,6 +424,12 @@ async def test_consumer_hold_survives_interrupted_work(hass, enrolled_service, t
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert storage.state.read_bytes() == READY
+        receipt = await content.async_inbox_handoff_receipt(OPERATION)
+        assert receipt.status == "settled"
+        assert [(item["status"], item["reason"]) for item in receipt.files] == [("kept", "preparation_failed")]
+        assert (storage.inbox / "new.png").exists()
+        return
     else:
         assert (await task).status == "held"
     assert storage.state.read_bytes() == HOLD
@@ -507,6 +577,8 @@ async def test_verified_receipt_precedes_ready_and_failed_ready_keeps_hold(
 
 def _stage_batch(tmp_path, storage, names, tags=None):
     pairs = [_import_image(tmp_path, name) for name in names]
+    for index, (source, _) in enumerate(pairs):
+        Image.new("RGB", (9, 13), (index, 64, 128)).save(source)
     if tags is not None:
         for _, sidecar in pairs:
             sidecar.write_text(json.dumps({"tags": tags}, ensure_ascii=False), encoding="utf-8")
