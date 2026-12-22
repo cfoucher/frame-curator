@@ -64,7 +64,11 @@ def table_counts(path: str) -> dict[str, int]:
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
             )
         ]
-        return {table: conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in tables}
+        counts = {}
+        for table in tables:
+            quoted = table.replace('"', '""')
+            counts[table] = conn.execute(f'SELECT COUNT(*) FROM "{quoted}"').fetchone()[0]
+        return counts
 
 
 def _remove(*paths: str) -> None:

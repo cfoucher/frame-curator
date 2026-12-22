@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import pkgutil
 import re
 from ntpath import basename, splitext
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .file_access import LIBRARY_IMAGE_SUFFIXES
@@ -20,10 +22,8 @@ _SDK_MODULES = (
     "connection", "helper", "rest", "remote", "art", "art.art",
     "async_connection", "async_remote", "async_art", "encrypted", "encrypted.remote",
 )
-_INTEGRATION_MODULES = (
-    "api", "art_connection", "bridge", "config_flow", "curator", "ai",
-    "ip_control", "ip_control_pairing", "ip_control_actions", "media_player",
-    "image", "number", "select", "sensor", "switch", "text",
+_INTEGRATION_MODULES = tuple(
+    module.name for module in pkgutil.iter_modules([str(Path(__file__).parent)])
 )
 _MAX_LOGGED_FILENAME_LENGTH = 80
 

@@ -9,7 +9,7 @@ import pytest
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator.const import DOMAIN
-from custom_components.frame_curator.log_safety import artwork_source_for_log
+from custom_components.frame_curator.log_safety import artwork_source_for_log, install_credential_log_filters
 from tests.ha_helpers import MockConfigEntry
 
 
@@ -133,6 +133,15 @@ async def test_verbose_stays_on_while_another_frame_still_wants_it(hass, tmp_pat
 def test_token_logger_stays_clamped_without_the_option(levels):
     api_init._install_log_safety()
     assert logging.getLogger("samsungtvws.connection").getEffectiveLevel() >= logging.WARNING
+
+
+def test_credential_logging_is_redacted_in_a_late_module(caplog):
+    with patch.object(logging.Logger.manager, "loggerDict", {}):
+        install_credential_log_filters()
+        logger = logging.getLogger("custom_components.frame_curator.primary_writer")
+        logger.warning("authorization: fixture-value")
+        logger.warning("writer ready")
+    assert caplog.messages == ["[Credential-bearing TV log payload redacted]", "writer ready"]
 
 
 async def test_failed_frame_setup_restores_the_level(hass, tmp_path, levels):
