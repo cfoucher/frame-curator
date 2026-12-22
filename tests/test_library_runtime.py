@@ -202,7 +202,8 @@ async def test_library_setup_deletes_old_domain_issues(http, hass, tmp_path, cac
     await hass.async_block_till_done()
 
 
-async def test_primary_repairs_overlapping_folders_after_options_change(
+@pytest.fixture
+async def overlapping_primary(
     http, hass, tmp_path, cache_root, aioclient_mock,
 ):
     aioclient_mock.get(LOOPBACK + SHARE, status=304)
@@ -219,12 +220,57 @@ async def test_primary_repairs_overlapping_folders_after_options_change(
     assert issue is not None
     assert issue.config_entry_id == entry.entry_id
     assert issue.translation_key == "overlapping_folders"
+    return entry, original_options, registry
 
+
+async def test_primary_repairs_overlapping_folders_after_options_change(hass, overlapping_primary):
+    entry, original_options, registry = overlapping_primary
     hass.config_entries.async_update_entry(entry, options=original_options)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.primary.inbox_dir == original_options["inbox_dir"]
     assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
+@pytest.mark.parametrize("change", ["unload", "remove", "client"])
+async def test_overlap_repair_clears_when_primary_stops(hass, overlapping_primary, aioclient_mock, change):
+    entry, _, registry = overlapping_primary
+    if change == "unload":
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    elif change == "remove":
+        assert (await hass.config_entries.async_remove(entry.entry_id))["require_restart"] is False
+    else:
+        client = _client_entry()
+        aioclient_mock.get(client.options[CONF_SOURCE_URL] + SHARE, status=304)
+        hass.config_entries.async_update_entry(entry, data=dict(client.data), options=dict(client.options))
+    await hass.async_block_till_done()
+
+    if change == "client":
+        assert entry.state is ConfigEntryState.LOADED
+        assert entry.runtime_data.role == ROLE_CLIENT
+    assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
+async def test_primary_folder_check_error_clears_old_repair(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path / "config")
+    entry.add_to_hass(hass)
+    ir.async_create_issue(
+        hass, DOMAIN, "overlapping_folders", config_entry_id=entry.entry_id,
+        is_fixable=False, severity=ir.IssueSeverity.WARNING, translation_key="overlapping_folders",
+    )
+
+    with patch(
+        "custom_components.frame_curator.library_runtime.library_folders_overlap",
+        side_effect=PermissionError("paths unavailable"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "overlapping_folders") is None
 
 
 async def test_primary_without_frames_creates_db_and_serves(

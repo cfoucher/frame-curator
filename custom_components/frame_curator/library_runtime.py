@@ -208,7 +208,8 @@ async def _async_check_media_folders(
         overlaps = await hass.async_add_executor_job(library_folders_overlap, library_dir, inbox_dir)
     except (OSError, RuntimeError, ValueError) as err:
         _LOGGER.warning("Could not check the Inbox and Library folders: %s", err)
-        return
+        # An unavailable check does not confirm that the folders still overlap.
+        overlaps = False
     if overlaps:
         ir.async_create_issue(
             hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS,
@@ -266,6 +267,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
+    if role == ROLE_PRIMARY:
+        entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
     options = entry.options
     enrolled = ENROLLMENT_OPTION in options
     if enrolled and role != ROLE_PRIMARY:
