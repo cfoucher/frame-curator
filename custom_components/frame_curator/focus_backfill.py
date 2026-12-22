@@ -38,6 +38,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from . import library_db
+from .ai import FOCUS_MAX_EDGE
 from .crop import RATIO_TOLERANCE, TARGET_RATIO, no_box_marker, parse_focus
 from .file_access import same_file_version
 from .primary_metadata import async_commit_row, metadata_connection, read_media_row
@@ -164,14 +165,12 @@ class FocusBackfill:
             self._on_status(self.status)
 
     async def _read(self, file_path: str, analyzer, media=None) -> bytes:
-        from .curator import _analyzer_limits, _read_and_validate_ai_image
+        from .curator import _ai_payload, _analyzer_limits, _read_library_image
 
-        image = await self.hass.async_add_executor_job(
-            _read_and_validate_ai_image, self.hass, Path(file_path), *_analyzer_limits(analyzer)
-        )
+        image = await self.hass.async_add_executor_job(_read_library_image, self.hass, Path(file_path))
         if media is not None and not same_file_version(media.version, image.version):
             raise OSError("The registered image changed before analysis")
-        return image.data
+        return await self.hass.async_add_executor_job(_ai_payload, image.original, _analyzer_limits(analyzer), FOCUS_MAX_EDGE)
 
     async def _back_off(self, message: str) -> None:
         self._backoff = min(self._backoff * 2 if self._backoff else BACKOFF_START, BACKOFF_MAX)

@@ -26,6 +26,7 @@ from homeassistant.core import HomeAssistant
 from .async_settlement import async_settle
 from .const import DOMAIN
 from .file_access import library_unreadable_reason, open_regular_local_file, same_file_version
+from .image_access import UnsafeImageError, open_image
 from .inbox_coordination import CoordinationBlocked
 from .library_db import library_schema
 from .library_guard import async_run_library_job, curator_lock
@@ -78,8 +79,7 @@ def _file_sha256(handle):
 def _render_jpeg(src, dest, edge, quality):
     from PIL import Image, ImageOps
 
-    with _RENDER_SLOTS, Image.open(src) as opened:
-        opened.draft("RGB", (edge, edge))
+    with _RENDER_SLOTS, open_image(src, render_size=(edge, edge)) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
         image.thumbnail((edge, edge), Image.LANCZOS)
         if isinstance(dest, Path):
@@ -105,7 +105,8 @@ def render_thumb(
         os.replace(tmp, dest)
         return True
     except Exception as err:  # noqa: BLE001 - a bad image must never raise
-        _LOGGER.debug("Thumbnail: cannot render %s: %s", src, err)
+        level = logging.WARNING if isinstance(err, UnsafeImageError) else logging.DEBUG
+        _LOGGER.log(level, "Thumbnail: cannot render %s: %s", Path(src).name, err)
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
@@ -252,7 +253,11 @@ def _prepare_thumb(media):
     with open_regular_local_file(media.path) as file, io.BytesIO() as thumb:
         if not same_file_version(media.version, os.fstat(file.fileno())):
             return None
-        _render_jpeg(file, thumb, THUMB_EDGE, THUMB_QUALITY)
+        try:
+            _render_jpeg(file, thumb, THUMB_EDGE, THUMB_QUALITY)
+        except UnsafeImageError as err:
+            _LOGGER.warning("Thumbnail: cannot render %s: %s", media.path.name, err)
+            return None
         return thumb.getvalue() if media.matches_file() else None
 
 

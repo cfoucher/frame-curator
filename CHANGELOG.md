@@ -11,6 +11,10 @@ smoke checks and historical release notes.
 
 - The setup and folder forms reject overlapping Inbox and Library folders.
   If the folders overlap, choose separate folders in the Library options to use Process Inbox and Tag Untagged.
+- The library accepts originals up to 200 MiB, with or without AI. JPEGs can
+  be up to 150 megapixels. Other formats have a 40-megapixel import limit.
+  Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
+  reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
 
 ### Fixed
 
@@ -47,6 +51,21 @@ smoke checks and historical release notes.
   works for local names and addresses. You can change a client key without
   changing an existing HTTP source URL. The library primary logs refused share
   requests at a limited rate, with the remote address and without the share key.
+- Process Inbox, Sync Library, and Tag Untagged run once per library even when
+  multiple frames are targeted.
+- AI failures name the skipped images in the run notification. A second
+  failure in the same category stops the run. Authentication and rate-limit
+  errors stop it immediately.
+- Process Inbox checks current file sizes once per run and verifies the bytes
+  of possible duplicates. It can restore claimed files without hard links on
+  file systems that support an exclusive rename.
+- AI tagging and TV uploads honor EXIF orientation, so their view of the image
+  matches the thumbnail.
+- TV uploads keep the full JPEG detail up to 40 megapixels. Above that
+  limit, decoding accounts for the crop window. Multi-picture JPEGs use
+  their first frame.
+- Tag Untagged logs the file name and exception type when it cannot read or
+  tag an image.
 
 ## 4.1.0 (2026-12-21)
 

@@ -286,7 +286,7 @@ async def test_truncated_provider_json_is_rejected_instead_of_stored_as_tags():
 
 @pytest.mark.parametrize(
     ("status", "category"),
-    [(401, "authentication"), (404, "configuration"), (429, "rate_limited"), (503, "unavailable")],
+    [(401, "authentication"), (403, "authentication"), (429, "rate_limited")],
 )
 async def test_provider_wide_http_errors_stop_the_batch(status, category):
     """Provider-wide HTTP failures carry machine-readable batch semantics."""
@@ -305,6 +305,57 @@ async def test_provider_wide_http_errors_stop_the_batch(status, category):
     assert result["status"] == status
     assert result["category"] == category
     assert result["batch_fatal"] is True
+
+
+@pytest.mark.parametrize(
+    ("responses", "skipped", "stopped"),
+    [
+        ([400, 200, 200], ["a.png"], False),
+        ([404, 200, 200], ["a.png"], False),
+        ([None, 200, 200], ["a.png"], False),
+        ([503, 200, 200], ["a.png"], False),
+        ([422, 200, 200], ["a.png"], False),
+        ([400, None, 200, 404, 200], ["a.png", "b.png", "d.png"], True),
+        ([None, 200, None, 200], ["a.png", "c.png"], True),
+        ([422, 200, 422, 200], ["a.png", "c.png"], True),
+        ([401, 200], ["a.png"], True),
+        ([403, 200], ["a.png"], True),
+        ([429, 200], ["a.png"], True),
+    ],
+)
+async def test_inbox_batch_uses_distinct_ai_error_categories(hass, responses, skipped, stopped):
+    inbox = Path(hass.config.path("www", "batch-inbox"))
+    library = Path(hass.config.path("www", "batch-library"))
+    inbox.mkdir(parents=True, exist_ok=True)
+    names = [f"{chr(ord('a') + i)}.png" for i in range(len(responses))]
+    for name in names:
+        (inbox / name).write_bytes(_png_bytes())
+    responses = iter(responses)
+
+    class Session:
+        def post(self, *args, **kwargs):
+            status = next(responses)
+            if status is None:
+                raise TimeoutError
+            if status == 200:
+                return _FakeGeminiResponse()
+            return _FakeStatusResponse(status)
+
+    entry = SimpleNamespace(options={
+        "inbox_dir": str(inbox), "library_dir": str(library),
+        "ai_provider": "gemini", "gemini_api_key": "test-key",
+    })
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
+    curator = ContentCurator(hass, entry, api)
+    with patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=Session()):
+        result = await curator.async_process_inbox()
+
+    assert ("error" in result) is stopped
+    assert result["skipped_images"] == skipped
+    considered = names[: names.index(skipped[-1]) + 1] if stopped else names
+    imported = set(considered) - set(skipped)
+    assert {path.name for path in library.iterdir()} == imported
+    assert {path.name for path in inbox.iterdir()} == set(names) - imported
 
 
 async def test_openai_uses_detected_png_mime_type():

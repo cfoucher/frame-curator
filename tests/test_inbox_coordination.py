@@ -87,6 +87,56 @@ async def call(hass, action, **data):
     return await hass.services.async_call(DOMAIN, action, data, blocking=True)
 
 
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_targeted_library_action_reports_once_for_two_frames(hass, tmp_path, monkeypatch, action):
+    from homeassistant.helpers import entity_registry as er
+
+    _, api, _, _ = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    first = next(entry for entry in hass.config_entries.async_entries(DOMAIN) if entry.data["kind"] == "frame")
+    second = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
+    second.add_to_hass(hass)
+    second.runtime_data = SimpleNamespace(client=api)
+    registry = er.async_get(hass)
+    targets = [
+        registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id
+        for entry in (first, second)
+    ]
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await call(hass, action, entity_id=targets)
+
+    assert len(notifications) == 1
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_library_action_notification_names_failed_ai_image(hass, tmp_path, monkeypatch, action):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    folder = inbox if action == "process_inbox" else library
+    failed = folder / "a-failed.png"
+    good = folder / "b-good.png"
+    image(failed)
+    image(good, "red")
+    if action == "tag_untagged":
+        for path in (failed, good):
+            await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    responses = AsyncMock(side_effect=[
+        {"error": "AI provider request failed (HTTP 400)", "category": "configuration", "batch_fatal": False},
+        {"tags": ["red"], "description": "Artwork"},
+    ])
+    analyzer = SimpleNamespace(analyze_image=responses)
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await call(hass, action)
+
+    assert len(notifications) == 1
+    assert failed.name in notifications[0]
+    assert good.name not in notifications[0]
+    assert str(library / good.name) in await api.async_get_local_art_paths()
+
+
 def image(path, color="white"):
     Image.new("RGB", (4, 3), color).save(path)
     return path.read_bytes()

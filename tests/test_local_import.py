@@ -1,15 +1,18 @@
 """Local import and explicit later tagging using the real library database."""
 
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from custom_components.frame_curator import async_setup
 from custom_components.frame_curator.api import SamsungFrameClient
+from custom_components.frame_curator.crop import place
 from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.thumbs import render_thumb
 
 
 async def test_tagging_action_uses_selected_entry_and_reports_result(hass):
@@ -40,6 +43,163 @@ async def prepare(hass, tmp_path):
     await api.async_initialize_database()
     entry = SimpleNamespace(options={"ai_provider": "none", "inbox_dir": str(inbox), "library_dir": str(library)})
     return ContentCurator(hass, entry, api), api, inbox, library
+
+
+@pytest.mark.parametrize("ai_enabled", [False, True])
+async def test_camera_photo_import_keeps_original_and_sends_only_a_small_jpeg(hass, tmp_path, monkeypatch, ai_enabled):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    photo = inbox / "camera.jpg"
+    Image.new("L", (10000, 6000), 120).save(photo, "JPEG")
+    original = photo.read_bytes()
+    load = JpegImagePlugin.JpegImageFile.load
+    decoded_sizes = []
+
+    def observe_decode(image, *args, **kwargs):
+        if image.tile:
+            decoded_sizes.append(image.size)
+        return load(image, *args, **kwargs)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", observe_decode)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    if ai_enabled:
+        curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / photo.name).read_bytes() == original
+    assert not photo.exists()
+    with api._get_db() as conn:
+        row = conn.execute("SELECT width, height, file_size FROM local_art").fetchone()
+        assert tuple(row) == (10000, 6000, len(original))
+    if ai_enabled:
+        (payload,) = analyzer.analyze_image.await_args.args
+        with Image.open(BytesIO(payload)) as sent:
+            assert sent.format == "JPEG"
+            assert sent.size == (2048, 1229)
+    else:
+        analyzer.analyze_image.assert_not_awaited()
+    thumbnail = tmp_path / "thumbnail.jpg"
+    assert render_thumb(library / photo.name, thumbnail)
+    with Image.open(thumbnail) as rendered:
+        assert rendered.size == (420, 252)
+    out = await api.async_preprocess_image(original)
+    with Image.open(BytesIO(out)) as rendered:
+        assert rendered.size == (3840, 2160)
+    assert decoded_sizes
+    assert all(width * height <= 40_000_000 for width, height in decoded_sizes)
+
+
+async def test_large_png_stays_in_inbox_without_decoding(hass, tmp_path, caplog, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    photo = inbox / "large.png"
+    Image.new("1", (10000, 6000)).save(photo)
+    original = photo.read_bytes()
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    from PIL.PngImagePlugin import PngImageFile
+
+    load = PngImageFile.load
+    decoded_sizes = []
+
+    def observe_decode(image, *args, **kwargs):
+        decoded_sizes.append(image.size)
+        return load(image, *args, **kwargs)
+
+    monkeypatch.setattr(PngImageFile, "load", observe_decode)
+    assert await curator.async_process_inbox() == {"count": 0, "skipped": 1}
+    assert "large.png" in caplog.text and "40,000,000" in caplog.text
+    assert photo.read_bytes() == original
+    assert not list(library.iterdir())
+    assert not decoded_sizes
+    analyzer.analyze_image.assert_not_awaited()
+    assert await api.async_get_local_art_paths() == []
+
+
+@pytest.mark.parametrize("suffix", [".jpg", ".mpo"])
+async def test_large_mpo_import_and_upload_use_the_first_frame(hass, tmp_path, monkeypatch, suffix):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    photo = inbox / f"camera{suffix}"
+    with Image.new("L", (10000, 6000), 45) as first, Image.new("L", (64, 64), 220) as second:
+        first.save(photo, "MPO", save_all=True, append_images=[second])
+    with Image.open(photo) as source:
+        assert source.format == "MPO"
+        assert source.n_frames == 2
+    original = photo.read_bytes()
+    load = JpegImagePlugin.JpegImageFile.load
+    sizes = []
+
+    def observe_decode(image, *args, **kwargs):
+        if image.tile and image.format == "MPO":
+            sizes.append(image.size)
+        return load(image, *args, **kwargs)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", observe_decode)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / photo.name).read_bytes() == original
+    assert not photo.exists()
+    with api._get_db() as conn:
+        assert tuple(conn.execute("SELECT width, height FROM local_art").fetchone()) == (10000, 6000)
+
+    (payload,) = analyzer.analyze_image.await_args.args
+    thumbnail = tmp_path / "thumb.jpg"
+    assert render_thumb(library / photo.name, thumbnail)
+    upload = await api.async_preprocess_image(original)
+    assert len(sizes) == 3
+    assert all(width * height <= 40_000_000 for width, height in sizes)
+    for data, expected in ((payload, (2048, 1229)), (thumbnail.read_bytes(), (420, 252)), (upload, (3840, 2160))):
+        with Image.open(BytesIO(data)) as image:
+            assert image.size == expected
+            assert image.convert("L").getpixel((30, 30)) < 60
+
+
+async def test_orientation_six_aligns_ai_thumbnail_and_upload(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    source = inbox / "portrait.jpg"
+    image = Image.new("RGB", (600, 200), "red")
+    image.paste("blue", (300, 0, 600, 200))
+    exif = Image.Exif()
+    exif[274] = 6
+    image.save(source, exif=exif)
+    focus = {"source": "ai", "box": [0.2, 0.1, 0.8, 0.3]}
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["portrait"], "focus": focus}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert (await curator.async_process_inbox())["count"] == 1
+    with api._get_db() as conn:
+        assert tuple(conn.execute("SELECT width, height FROM local_art").fetchone()) == (200, 600)
+    (payload,) = analyzer.analyze_image.await_args.args
+    thumbnail = tmp_path / "thumbnail.jpg"
+    assert render_thumb(library / source.name, thumbnail)
+    api.set_resize_mode("fit")
+    upload = await api.async_preprocess_image((library / source.name).read_bytes())
+    for data, size in ((payload, (200, 600)), (thumbnail.read_bytes(), (140, 420)), (upload, (3840, 2160))):
+        with Image.open(BytesIO(data)) as rendered:
+            assert rendered.size == size
+            assert rendered.getexif().get(274, 1) == 1
+            top = rendered.getpixel((rendered.width // 2, rendered.height // 4))
+            bottom = rendered.getpixel((rendered.width // 2, rendered.height * 3 // 4))
+            assert top[0] > 200 and bottom[2] > 200
+
+    api.set_resize_mode("smart")
+    placement = place(200, 600, focus, "smart")
+    cropped = await api.async_preprocess_image((library / source.name).read_bytes(), placement=placement)
+    with Image.open(BytesIO(cropped)) as rendered:
+        assert rendered.getpixel((1920, 1800))[0] > 200
+
+
+async def test_tag_untagged_logs_unreadable_image_name_and_error_type(hass, tmp_path, caplog):
+    curator, api, _, library = await prepare(hass, tmp_path)
+    photo = library / "deleted.png"
+    await api.async_add_local_art(str(photo), "", "", 4, 3, 50)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert (await curator.async_tag_untagged())["skipped"] == 1
+    assert "deleted.png" in caplog.text
+    assert "FileNotFoundError" in caplog.text
+    analyzer.analyze_image.assert_not_awaited()
 
 
 @pytest.mark.parametrize("source", ["inbox", "library"])
@@ -146,7 +306,9 @@ async def test_later_tagging_failure_keeps_files_and_allows_retry(hass, tmp_path
         before = dict(conn.execute("SELECT * FROM local_art").fetchone())
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"error": "Rate limited", "batch_fatal": True}))
     curator._build_analyzer = lambda: (analyzer, "key", None)
-    assert await curator.async_tag_untagged() == {"tagged": 0, "skipped": 1, "error": "Rate limited"}
+    assert await curator.async_tag_untagged() == {
+        "tagged": 0, "skipped": 1, "error": "Rate limited", "skipped_images": ["art.png"],
+    }
     assert (library / "art.png").exists()
     assert len(await api.async_get_untagged_local_art_paths()) == 1
     with api._get_db() as conn:

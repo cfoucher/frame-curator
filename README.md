@@ -203,7 +203,7 @@ Tagging runs on the primary only. For local import, explicitly select **Without 
 | OpenAI | `gpt-4.1-mini` | [Create an OpenAI API key](https://platform.openai.com/api-keys) |
 | Anthropic | `claude-haiku-5-5` | [Create a key in Anthropic Console](https://console.anthropic.com/settings/keys) |
 
-You may enter another model ID for the selected provider. The model must accept image input and return text. Provider usage may incur charges under your account. The full image leaves Home Assistant during classification; API keys and provider response bodies are excluded from logs and returned errors.
+You may enter another model ID for the selected provider. The model must accept image input and return text. Provider usage may incur charges under your account. Home Assistant sends a JPEG copy up to 2,048 pixels on the long edge for tagging. API keys and provider response bodies are excluded from logs and returned errors.
 
 Defaults are Gemini 3.5 Flash-Lite, GPT-4.1 mini and Claude Haiku 5.5, chosen for lightweight image classification. Saved model IDs are not overwritten by an update. To adopt a new default, enter the ID from the table above in the corresponding model field (including when an older default was saved there).
 
@@ -379,14 +379,14 @@ The inbox, the library, the share API and `upload_art` accept the same set of fi
 
 | Format | Suffixes | Notes |
 |---|---|---|
-| JPEG | `.jpg`, `.jpeg` | |
+| JPEG | `.jpg`, `.jpeg`, `.mpo` | For multi-picture JPEGs, Frame Curator uses the first frame. |
 | PNG | `.png` | |
 | WebP | `.webp` | |
 | GIF | `.gif` | The first frame is used. |
 | BMP | `.bmp` | |
 | AVIF | `.avif` | Only when Home Assistant's Pillow has its AVIF codec (Pillow 11.3 and later). |
 
-Everything is sent to the TV as a 3840×2160 JPEG. GIF, BMP and AVIF go to an AI provider as a JPEG copy. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
+Everything is sent to the TV as a 3840×2160 JPEG. The AI provider receives a smaller JPEG copy of every format. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
 
 ---
 
@@ -979,15 +979,22 @@ target:
   entity_id: media_player.samsung_frame
 ```
 > **Note:** A cloud provider needs its API key in the library options.
-> The full image leaves Home Assistant and is sent to that provider. The library
-> accepts JPEG, PNG, WebP, GIF, BMP and, when Home Assistant's Pillow can open it,
-> AVIF. GIF, BMP and AVIF are sent to the provider as a JPEG copy. Inputs are
-> validated before submission and normally limited to 20 MiB,
-> 40 megapixels and 16,384 pixels on either side. Anthropic's direct API has a
-> stricter request limit, so its inputs are capped at 7 MiB and 8,000 pixels per
-> side. Authentication, model, rate-limit, timeout, and provider-wide failures
-> stop the batch instead of retrying every remaining image. API keys and provider
-> response bodies are never included in logs or returned errors.
+> With or without AI, imports accept JPEG, PNG, WebP, GIF, BMP and, when Pillow
+> supports it, AVIF. Originals can be up to 200 MiB. JPEGs can be up to 150
+> megapixels. Other formats can be up to 40 megapixels. The action leaves
+> files that exceed these limits in the Inbox and logs the file name and limit.
+> Thumbnail, TV preview, and AI rendering reduce large JPEGs as they decode
+> them. TV upload conversion keeps full detail up to 40 megapixels and uses
+> the crop size to choose how much detail to keep above that limit.
+> AI tagging sends a JPEG copy up to 2,048 pixels on the long edge and checks
+> its size against the provider's limit. The AI copy, thumbnail, and TV upload
+> use the image's EXIF orientation. The original stays in the library.
+
+Process Inbox, Sync Library and Tag Untagged run once per library even if you
+target several frames. An AI error skips the image and names it in the run's
+notification. HTTP 401, 403 and 429 stop the run immediately. Other AI errors
+stop the run only when a second image fails in the same category. API keys and
+provider response bodies are never included in logs or returned errors.
 
 #### sync_library
 Reconcile the library folder with the library database:

@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 from PIL import Image, ImageOps
 
 from .const import CONF_DUID, DOMAIN
+from .image_access import open_image
 from .runtime import SamsungFrameConfigEntry
 from .tv_entity import TvBackedEntity, tv_ready
 
@@ -24,7 +25,7 @@ PREVIEW_QUALITY = 82
 def _shrink_jpeg(data: bytes) -> bytes:
     """frameart-preview-patch: return a smaller JPEG copy of the artwork."""
     try:
-        with Image.open(BytesIO(data)) as raw:
+        with open_image(BytesIO(data), render_size=(PREVIEW_EDGE, PREVIEW_EDGE)) as raw:
             image = ImageOps.exif_transpose(raw).convert("RGB")
             image.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.LANCZOS)
             buffer = BytesIO()

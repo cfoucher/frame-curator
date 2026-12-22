@@ -118,6 +118,7 @@ def _pillow_opens_avif() -> bool:
 _SUFFIX_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".mpo": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
     ".gif": "image/gif",
@@ -126,6 +127,7 @@ _SUFFIX_CONTENT_TYPES = {
 _SUFFIX_FORMATS = {
     ".jpg": "JPEG",
     ".jpeg": "JPEG",
+    ".mpo": "JPEG",
     ".png": "PNG",
     ".webp": "WEBP",
     ".gif": "GIF",
