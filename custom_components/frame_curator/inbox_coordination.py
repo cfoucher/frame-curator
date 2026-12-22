@@ -8,6 +8,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from weakref import WeakSet
@@ -28,6 +29,9 @@ CONSUMER_HOLD = "consumer-hold"
 _STATES = {state: f"frame-curator-coordination-v1 {state}\n".encode()
            for state in (READY, "producer-hold", CONSUMER_HOLD)}
 _STATE_LIMIT = max(map(len, _STATES.values())) + 1
+_CONSUMER_TEMP_PREFIX = ".state-consumer-"
+_STATE_TEMP_PREFIX = ".state-"
+_V1_TEMP_AGE_NS = 3600 * 10**9
 _REASONS = {
     "unavailable": "check the configured directory, filesystem, permissions, and state",
     "busy": "another participant owns the gate",
@@ -42,9 +46,9 @@ _UNFENCED_HA = WeakSet()
 class CoordinationBlocked(ServiceValidationError):
     """The opt-in guard refused admission before any work ran."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, *, detail=None):
         self.reason = reason
-        super().__init__(f"Inbox coordination {reason}: {_REASONS[reason]}. No work ran.")
+        super().__init__(f"Inbox coordination {reason}: {detail or _REASONS[reason] + '.'} No work ran.")
 
 
 class CoordinationWorkError(HomeAssistantError):
@@ -167,12 +171,15 @@ def _read_state(directory, mount_id):
     raise CoordinationBlocked("unavailable")
 
 
-def _write_state(directory, state):
-    _replace_gate_file(directory, "gate.state", _STATES[state])
+def _write_state(directory, state, *, standalone=False):
+    if standalone:
+        _replace_gate_file(directory, "gate.state", _STATES[state], temporary_prefix=_CONSUMER_TEMP_PREFIX)
+    else:
+        _replace_gate_file(directory, "gate.state", _STATES[state])
 
 
-def _replace_gate_file(directory, name, data):
-    temporary = f".state-{secrets.token_hex(16)}"
+def _replace_gate_file(directory, name, data, *, temporary_prefix=_STATE_TEMP_PREFIX):
+    temporary = f"{temporary_prefix}{secrets.token_hex(16)}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         try:
@@ -194,24 +201,32 @@ def _replace_gate_file(directory, name, data):
     os.fsync(directory)
 
 
-def _remove_stale_temporaries(directory):
+def _remove_stale_temporaries(directory, *, standalone=False):
     """Remove abandoned state writes while the caller owns the exclusive lease."""
+    prefix = _CONSUMER_TEMP_PREFIX if standalone else _STATE_TEMP_PREFIX
+    pattern = re.compile(rf"{re.escape(prefix)}[0-9a-f]{{32}}")
+    cutoff = time.time_ns() - _V1_TEMP_AGE_NS if standalone else None
     removed = False
     with os.scandir(directory) as entries:
         for entry in entries:
-            if re.fullmatch(r"\.state-[0-9a-f]{32}", entry.name):
+            if pattern.fullmatch(entry.name):
                 info = entry.stat(follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1:
+                if (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                        and info.st_uid == os.geteuid() and info.st_nlink == 1
+                        and (cutoff is None or info.st_mtime_ns < cutoff)):
                     os.unlink(entry.name, dir_fd=directory)
                     removed = True
     if removed:
         os.fsync(directory)
 
 
-def _fence(directory, state=CONSUMER_HOLD):
+def _fence(directory, state=CONSUMER_HOLD, *, standalone=False):
     """Publish a durable hold or durably invalidate admission."""
     try:
-        _write_state(directory, state)
+        if standalone:
+            _write_state(directory, state, standalone=True)
+        else:
+            _write_state(directory, state)
     except OSError:
         try:
             try:
@@ -263,6 +278,7 @@ def _lease(configured_path, media_roots, result):
         with ExitStack() as stack:
             try:
                 directory, _, _ = _open_gate(configured_path, media_roots, stack, errors)
+                _remove_stale_temporaries(directory, standalone=True)
             except (OSError, ValueError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
             yield directory
@@ -277,13 +293,13 @@ def _lease(configured_path, media_roots, result):
 
 def _finalize(directory, result):
     try:
-        _write_state(directory, READY)
+        _write_state(directory, READY, standalone=True)
     except OSError as err:
-        raise FinalizationError(result, _fence(directory)) from err
+        raise FinalizationError(result, _fence(directory, standalone=True)) from err
 
 
 class ConsumerEffects:
-    """Arm the crash fence just before a mutation, then count actual effects."""
+    """Arm the crash fence just before a mutation, then count possible effects."""
 
     def __init__(self, directory):
         self.directory = directory
@@ -296,13 +312,17 @@ class ConsumerEffects:
             # Replacement can happen before a failed directory sync.
             self.held = True
             try:
-                _write_state(self.directory, CONSUMER_HOLD)
+                _write_state(self.directory, CONSUMER_HOLD, standalone=True)
             except OSError as err:
                 raise CoordinationBlocked("unavailable") from err
             self.armed = True
 
     def record(self):
         self.count += 1
+
+    def discard_attempt(self):
+        """Remove an attempted mutation only after the worker proves no effect."""
+        self.count -= 1
 
 
 class InboxCoordination:

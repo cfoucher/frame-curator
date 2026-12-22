@@ -405,9 +405,24 @@ def _claim_import_file(
         _require_current_file(hass, path, expected)
     if effects is not None:
         effects.begin()
-    path.rename(claimed)
-    if effects is not None:
         effects.record()
+    try:
+        path.rename(claimed)
+    except OSError:
+        # A remote filesystem can report failure after completing the rename.
+        if effects is not None:
+            try:
+                claimed.lstat()
+            except FileNotFoundError:
+                try:
+                    _require_current_file(hass, path, expected)
+                except (OSError, UnsafeLocalPathError):
+                    pass
+                else:
+                    effects.discard_attempt()
+            except OSError:
+                pass
+        raise
     try:
         return _verify_import_transition(hass, claimed, expected, data)
     except (OSError, UnsafeLocalPathError):
@@ -679,6 +694,7 @@ def _move_import_pair(
             claiming = True
             source_version = _claim_import_file(
                 hass, source, image.version, source_claims / source.name, image.original, restore_on_error=False,
+                effects=effects,
             )
             if tag_file is not None:
                 # Only pair validated tags with a verified image claim.
@@ -1130,6 +1146,10 @@ def _merge_inbox_duplicate(hass, database, duplicate, source, image, tag_file, *
     return _MergedInboxDuplicate(replace(duplicate, version=version), epoch, expected, absent, changed)
 
 
+class _UnresolvedImportClaims(OSError):
+    """A media root still contains claims from an earlier import."""
+
+
 @dataclass(slots=True)
 class _CoordinationEvidence:
     """Verify the changes that a coordinated operation attempted."""
@@ -1164,11 +1184,11 @@ class _CoordinationEvidence:
 
     def check_roots(self, hass, configured_roots, sync: bool) -> None:
         current = {}
+        claims = []
         for folder in configured_roots:
             root = ensure_allowed_local_path(hass, folder)
             with os.scandir(root) as entries:
-                if any(entry.name.startswith(".frame-curator-") for entry in entries):
-                    raise OSError("An unresolved import claim remains")
+                claims.extend(entry.path for entry in entries if entry.name.startswith(".frame-curator-"))
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 current[root] = os.fstat(fd)
@@ -1176,6 +1196,11 @@ class _CoordinationEvidence:
                     os.fsync(fd)
             finally:
                 os.close(fd)
+        if claims:
+            raise _UnresolvedImportClaims(
+                f"Unresolved import claims: {', '.join(sorted(claims))}. "
+                "You can delete empty claim folders when no import is running. Keep non-empty claims for reconciliation."
+            )
         if len({(info.st_dev, info.st_ino) for info in current.values()}) != len(configured_roots):
             raise OSError("The Inbox and Library coincide")
         if self.roots and (
@@ -1209,6 +1234,11 @@ class _CoordinationEvidence:
                 continue
             raise OSError("A removed row still has a file")
         self.check_roots(hass, configured_roots, sync=True)
+
+
+def _shutdown_warning(remaining, where):
+    images = "image" if remaining == 1 else "images"
+    return f"Stopped early: Home Assistant is shutting down; {remaining} {images} left {where}."
 
 
 class ContentCurator:
@@ -1393,6 +1423,8 @@ class ContentCurator:
         async def guarded_work(effects):
             try:
                 await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+            except _UnresolvedImportClaims as err:
+                raise CoordinationBlocked("unavailable", detail=str(err)) from err
             except (OSError, UnsafeLocalPathError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
             evidence.effects = effects
@@ -1524,9 +1556,11 @@ class ContentCurator:
         skipped_count = 0
         failures = AnalysisFailures("Process Inbox")
         limits = _analyzer_limits(analyzer)
+        remaining = 0
 
-        for source_path in files:
+        for index, source_path in enumerate(files):
             if self._evidence is not None and self.hass.is_stopping:
+                remaining = len(files) - index
                 break
             filename = source_path.name
 
@@ -1580,6 +1614,8 @@ class ContentCurator:
         summary = {"count": processed_count, "skipped": skipped_count}
         if merged_duplicates:
             summary["merged_duplicates"] = merged_duplicates
+        if remaining:
+            summary["warning"] = _shutdown_warning(remaining, "in the Inbox")
         failures.add_to_summary(summary)
         return summary
 
@@ -1842,8 +1878,10 @@ class ContentCurator:
         else:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
-        for path in stale_paths:
+        remaining = 0
+        for index, path in enumerate(stale_paths):
             if self._evidence is not None and self.hass.is_stopping:
+                remaining += len(stale_paths) - index
                 break
             before = self._effect_count
             try:
@@ -1930,8 +1968,9 @@ class ContentCurator:
             self._mark_unconfirmed()
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
-        for image_path, (db_path, version) in leftovers.items():
+        for index, (image_path, (db_path, version)) in enumerate(leftovers.items()):
             if self._evidence is not None and self.hass.is_stopping:
+                remaining += len(leftovers) - index
                 break
             await self._async_clean_registered_tag_file(image_path, db_path, version)
         added_count = 0
@@ -1949,8 +1988,9 @@ class ContentCurator:
             _LOGGER.info("Sync Library: Found %d untracked images. Processing images...", len(missing_files))
             limits = _analyzer_limits(analyzer)
 
-            for path, version, variants in missing_files:
+            for index, (path, version, variants) in enumerate(missing_files):
                 if self._evidence is not None and self.hass.is_stopping:
+                    remaining += len(missing_files) - index
                     break
                 registration_attempted = False
                 before = self._effect_count
@@ -2015,6 +2055,8 @@ class ContentCurator:
             "duplicates_removed": dupes_removed,
         }
         warnings = []
+        if remaining:
+            warnings.append(_shutdown_warning(remaining, "to reconcile"))
         if stale_blocked:
             summary["stale_blocked"] = stale_blocked
             warnings.append(
