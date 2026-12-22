@@ -334,12 +334,21 @@ It releases the hold only after it verifies safe completion. To update the
 state, sync a new file, replace `gate.state` in the same directory, and sync
 the directory.
 
-The consumer keeps `ready` through read-only preparation. It writes
-`consumer-hold` immediately before the first mutation. If that attempt fails
-without a file or database change, it returns the gate to `ready`. A process
-kill can still leave the hold between its durable publication and the first
-mutation. During an orderly shutdown, both actions finish the current image,
-report the partial result, and release the gate after verification.
+The consumer keeps `ready` through read-only preparation. For a file import,
+it creates empty claim folders before it writes `consumer-hold`. It then
+claims or moves files. For database-only work, it writes the hold before the
+database change. If the first attempt fails without an effect, it returns the
+gate to `ready`. A process kill can still leave the hold between its durable
+publication and the first file or database change. An earlier kill can leave
+empty claim folders with the gate on `ready`.
+
+If a later action reports leftover claim folders, delete only the empty ones
+when no import runs. Keep non-empty claims for reconciliation. The consumer
+reserves `.state-consumer-<32 lowercase hexadecimal characters>` for its
+temporary gate files. Producers must use different temporary names. The
+consumer removes its temporary files older than one hour under the gate lock.
+During an orderly shutdown, both actions finish the current image, report
+what remains, and release the gate after verification.
 
 Both actions fail before work if the gate is busy, unavailable, or on
 `producer-hold` or `consumer-hold`. The publisher owns producer recovery.
@@ -393,9 +402,11 @@ the Primary refuses to start writing until offline re-enrollment.
    restart producers.
 
 The handoff merges byte-identical photos and reports `merged` in the receipt.
-The `specified_tags` field lists tags from that Inbox entry's sidecar. Keep a
-copy of receipts you need beyond 64 generations. An expired receipt
-can return `unknown`. Use a fresh operation ID for each new handoff.
+The `specified_tags` field lists tags from that Inbox entry's sidecar. After
+successful recovery from a preparation failure, `preparation_error` names the
+exception type. The Primary prunes verified receipts only when they are older
+than 64 generations and at least seven days old. An expired receipt can
+return `unknown`. Use a fresh operation ID for each new handoff.
 
 ### Tag local imports later
 
