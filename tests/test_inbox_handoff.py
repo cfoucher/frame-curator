@@ -546,6 +546,39 @@ async def test_receipt_accepts_serializer_kept_reasons(hass, enrolled_service, t
     assert await _checkpoint_receipt(hass, entry) == result
 
 
+@pytest.mark.parametrize(("statuses", "reasons"), [
+    ([400, 200, 400, 200, 400, 200], ["analysis_failed", None, "analysis_failed", None, "analysis_failed", None]),
+    ([400, 400, 400, 200], ["analysis_failed", "analysis_failed", "analysis_failed", "batch_stopped"]),
+])
+async def test_reserved_inbox_counts_consecutive_provider_failures(
+    hass, enrolled_service, tmp_path, monkeypatch, statuses, reasons,
+):
+    storage, entry, _, _ = enrolled_service
+    names = [f"{number}.png" for number in range(len(statuses))]
+    additions, publish = _stage_batch(tmp_path, storage, names)
+    replies = iter(statuses)
+    attempts = []
+
+    async def analyze(*args, **kwargs):
+        status = next(replies)
+        attempts.append(status)
+        if status == 200:
+            return {"tags": ["art"], "description": "Artwork"}
+        return {"error": "AI provider request failed (HTTP 400)", "status": 400, "category": "configuration"}
+
+    _analyzer(monkeypatch, analyze)
+    content = curator.ContentCurator(hass, entry, None)
+
+    result = await _start(content, storage, additions, publish, lambda _: None)
+
+    assert result.status == "settled"
+    assert attempts == (statuses[:3] if "batch_stopped" in reasons else statuses)
+    assert [(item["source_name"], item["status"], item["reason"]) for item in result.files] == [
+        (name, "committed" if reason is None else "kept", reason)
+        for name, reason in zip(names, reasons, strict=True)
+    ]
+
+
 @pytest.mark.parametrize("partial", [False, True])
 async def test_handoff_persists_corrected_readback_downgrade(hass, enrolled_service, tmp_path, monkeypatch, partial):
     storage, entry, _, _ = enrolled_service

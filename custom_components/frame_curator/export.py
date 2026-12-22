@@ -32,6 +32,7 @@ from homeassistant.util import dt as dt_util
 
 from .async_settlement import async_settle
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS, DOMAIN
+from .file_access import LocalFileTooLargeError, read_limited_bytes
 from .library_db import (
     EXPORT_ROW_FIELDS,
     LegacyPlaylistMarker,
@@ -52,6 +53,7 @@ _LEGACY_EXPORT_FORMAT = 1
 EXPORT_FORMAT = 2
 EXPORT_FILE = "library.json"
 EXPORT_KEEP = 30
+MAX_RESTORE_SOURCE_BYTES = 64 * 1024 * 1024
 EXPORT_DEBOUNCE_S = 30
 EXPORT_DAILY = (3, 30)  # local hour, minute
 RESTORE_CHECK_FILE = "restore-check.db"
@@ -320,6 +322,16 @@ def read_export(source: Path) -> dict[str, Any]:
         return _validate_export(json.load(handle), source)
 
 
+def read_restore_rows(source: Path) -> list[dict]:
+    """Bound a restore source before parsing and prepare its library rows."""
+    with source.open("rb") as handle:
+        try:
+            payload = read_limited_bytes(handle, MAX_RESTORE_SOURCE_BYTES)
+        except LocalFileTooLargeError:
+            raise ExportFormatError("Library restore source exceeds the 64 MiB limit") from None
+    return _restore_rows(_validate_export(json.loads(payload.decode("utf-8")), source))
+
+
 def _validate_export(document, source):
     version = document.get("format") if isinstance(document, dict) else None
     if type(version) is not int or version not in (_LEGACY_EXPORT_FORMAT, EXPORT_FORMAT):
@@ -478,7 +490,7 @@ def restore_export(
     source, target = Path(source), Path(target)
     if not replace_check:
         _require_unused_check(target, replace_check)
-    rows = _restore_rows(read_export(source))
+    rows = read_restore_rows(source)
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if replace_check:

@@ -778,9 +778,10 @@ Pair IP Control under **Reconfigure → IP Control** before using these three ac
 
 #### upload_art
 Upload and immediately display an image from your HA filesystem, an opaque
-`local-…` library ID, or a trusted HTTP(S) URL. Remote downloads have a
-30-second timeout and a 20 MiB size limit. The upload is a one-off: the frame's
-next fill removes it from the TV once something else is shown.
+`local-…` library ID, or a trusted HTTP(S) URL. Local paths and remote downloads
+have a 20 MiB size limit. Remote downloads have a 30-second timeout.
+The upload is a one-off: the frame's next fill removes it from the TV once
+the frame shows something else.
 
 Local file (substitute your artwork path):
 ```yaml
@@ -995,14 +996,23 @@ target:
 > them. TV upload conversion keeps full detail up to 40 megapixels and uses
 > the crop size to choose how much detail to keep above that limit.
 > AI tagging sends a JPEG copy up to 2,048 pixels on the long edge and checks
-> its size against the provider's limit. The AI copy, thumbnail, and TV upload
-> use the image's EXIF orientation. The original stays in the library.
+> its size against the provider's limit. The AI copy omits embedded comments,
+> EXIF data, and color profiles. The AI copy, thumbnail, and TV upload use the
+> image's EXIF orientation. The original stays in the library.
 
 Process Inbox, Sync Library and Tag Untagged run once per library even if you
-target several frames. An AI error skips the image and names it in the run's
-notification. HTTP 401, 403 and 429 stop the run immediately. Other AI errors
-stop the run only when a second image fails in the same category. API keys and
-provider response bodies are never included in logs or returned errors.
+target several frames. If the AI cannot tag an image, the run skips it,
+continues with the next image, and names the skipped image in the notification.
+HTTP 401, 403, and 429 stop the run immediately. The run also stops when
+three consecutive images fail due to timeouts, provider outages, or
+configuration errors. An HTTP 400 can count as a configuration error because
+some providers return it for an invalid API key. Success resets the count.
+An image-specific response failure, such as a malformed reply or a reply
+with no usable tags, also resets the count.
+Logs and errors omit API keys and provider response bodies.
+To use the error in an automation, request a response with `response_variable`.
+The `last_error` field contains the action error, or `null` when the run
+finishes without a stop error.
 
 #### sync_library
 Reconcile the library folder with the library database:
@@ -1174,7 +1184,10 @@ apply. Request the optional response to check `{exported, path}`:
 can also raise an error, for example if no primary is loaded. Frame Curator
 keeps the dated copy if the new export has fewer rows or fewer tagged rows.
 
-**Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff. Substitute your export path or omit `source` to use `library.json`:
+**Restore.** `library_restore` rebuilds the library from an export into a check
+database first and returns the row counts and a sample diff. The source JSON
+file can be up to 64 MiB. Substitute your export path or omit `source` to use
+`library.json`:
 
 ```yaml
 action: frame_curator.library_restore

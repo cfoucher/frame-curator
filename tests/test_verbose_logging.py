@@ -16,11 +16,18 @@ from tests.ha_helpers import MockConfigEntry
 @pytest.mark.parametrize(("source", "description"), [
     ("https://render.example/images/art.jpg;sig=secret?token=secret#fragment",
      "https://render.example/art.jpg"),
+    ("https://render.example/signed/private-value", "https://render.example/"),
     (r"C:\images\art.jpg", "art.jpg"),
     (r"\\server\share\art.jpg", "art.jpg"),
 ])
 def test_artwork_source_for_log_keeps_only_safe_source_parts(source, description):
     assert artwork_source_for_log(source) == description
+
+
+def test_artwork_source_for_log_bounds_the_filename():
+    description = artwork_source_for_log(f"https://render.example/{'a' * 200}.jpg")
+    assert len(description.removeprefix("https://render.example/")) <= 80
+    assert description.endswith(".jpg")
 
 
 _NAMES = (

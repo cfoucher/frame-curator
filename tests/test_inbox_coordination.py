@@ -110,31 +110,60 @@ async def test_targeted_library_action_reports_once_for_two_frames(hass, tmp_pat
 
 
 @pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
-async def test_library_action_notification_names_failed_ai_image(hass, tmp_path, monkeypatch, action):
+async def test_library_action_skips_and_reports_separated_ai_failures(hass, tmp_path, monkeypatch, action):
     _, api, inbox, library = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
     folder = inbox if action == "process_inbox" else library
-    failed = folder / "a-failed.png"
-    good = folder / "b-good.png"
-    image(failed)
-    image(good, "red")
-    if action == "tag_untagged":
-        for path in (failed, good):
+    names = ["a-failed.png", "b-good.png", "c-failed.png", "d-good.png", "e-failed.png", "f-good.png"]
+    for name, color in zip(names, ["white", "red", "green", "blue", "yellow", "purple"], strict=True):
+        path = folder / name
+        image(path, color)
+        if action == "tag_untagged":
             await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
-    responses = AsyncMock(side_effect=[
-        {"error": "AI provider request failed (HTTP 400)", "category": "configuration", "batch_fatal": False},
-        {"tags": ["red"], "description": "Artwork"},
-    ])
+    failed = {"error": "AI provider request failed (HTTP 400)", "category": "configuration", "batch_fatal": False}
+    good = {"tags": ["art"], "description": "Artwork"}
+    responses = AsyncMock(side_effect=[failed, good, failed, good, failed, good])
     analyzer = SimpleNamespace(analyze_image=responses)
     monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
     notifications = []
     monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
 
-    await call(hass, action)
-
+    response = await hass.services.async_call(DOMAIN, action, {}, blocking=True, return_response=True)
+    assert response == {"last_error": None}
     assert len(notifications) == 1
-    assert failed.name in notifications[0]
-    assert good.name not in notifications[0]
-    assert str(library / good.name) in await api.async_get_local_art_paths()
+    for name in names[::2]:
+        assert name in notifications[0]
+    for name in names[1::2]:
+        assert name not in notifications[0]
+    untagged = set(await api.async_get_untagged_local_art_paths())
+    registered = set(await api.async_get_local_art_paths())
+    assert {str(library / name) for name in names[1::2]} <= registered - untagged
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+@pytest.mark.parametrize(("status", "category", "expected"), [
+    (400, "configuration", "Stopped after 3 consecutive provider failures (configuration): AI provider request failed (HTTP 400)"),
+    (429, "rate_limited", "Stopped: the AI provider refused the request (HTTP 429). Try again after the rate limit resets."),
+])
+async def test_library_action_reports_ai_stop_reason(hass, tmp_path, monkeypatch, action, status, category, expected):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    folder = inbox if action == "process_inbox" else library
+    for number in range(4):
+        path = folder / f"{number}.png"
+        image(path)
+        if action == "tag_untagged":
+            await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={
+        "error": f"AI provider request failed (HTTP {status})",
+        "status": status, "category": category, "batch_fatal": status == 429,
+    }))
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    response = await hass.services.async_call(DOMAIN, action, {}, blocking=True, return_response=True)
+
+    assert response == {"last_error": expected}
+    assert len(notifications) == 1 and expected in notifications[0]
 
 
 def image(path, color="white"):

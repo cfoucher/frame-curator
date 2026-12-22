@@ -1,11 +1,15 @@
 """Tests for upload_art image sourcing: http(s) URL vs local path."""
 import asyncio
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from aiohttp import ClientPayloadError, ClientResponseError
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from PIL import Image
+from yarl import URL
 
 from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
 from custom_components.frame_curator.api import SamsungFrameClient, TvAsleepError
@@ -38,20 +42,12 @@ class _FakeResponse:
         status: int = 200,
         headers: dict[str, str] | None = None,
     ):
-        self._data = data
         self.content_length = (
             len(data) if content_length is _DEFAULT_CONTENT_LENGTH else content_length
         )
         self.content = _FakeContent(chunks if chunks is not None else [data])
         self.status = status
         self.headers = headers or {}
-        self.raised = False
-
-    def raise_for_status(self) -> None:
-        self.raised = True
-
-    async def read(self) -> bytes:
-        return self._data
 
 
 class _FakeGet:
@@ -73,12 +69,15 @@ class _FakeSession:
         self.timeout = None
         self.allow_redirects = None
 
-    def get(self, url, timeout=None, allow_redirects=None):
+    def get(self, url, *, timeout, allow_redirects, raise_for_status):
         self.requested_url = url
         self.requested_urls.append(url)
         self.timeout = timeout
         self.allow_redirects = allow_redirects
-        return _FakeGet(self._responses.pop(0))
+        response = self._responses.pop(0)
+        if raise_for_status:
+            response.raise_for_status()
+        return _FakeGet(response)
 
 
 @pytest.fixture
@@ -124,6 +123,14 @@ async def upload_service(hass):
     yield client
 
 
+@pytest.fixture
+def local_image(hass, monkeypatch):
+    library = Path(hass.config.path())
+    (library / "sunset.png").write_bytes(b"LOCALIMAGE")
+    monkeypatch.setattr("custom_components.frame_curator.file_access.bare_name_root", lambda _: (library, False))
+    return "sunset.png"
+
+
 async def test_upload_art_is_a_one_off_upload(hass, upload_service):
     """upload_art uploads and shows; trimming is left to the frame's next fill."""
     hass.config.allowlist_external_urls.add("https://render.local/")
@@ -163,7 +170,6 @@ async def test_upload_art_accepts_case_insensitive_https_scheme(hass, upload_ser
 
     assert session.requested_url == "HTTPS://render.local/wakeup.jpg?cache=42"
     assert session.timeout.total == 30
-    assert resp.raised is True
     upload_service.async_upload_image.assert_awaited_once_with(
         b"JPEGDATA",
         matte="none",
@@ -307,6 +313,52 @@ async def test_upload_art_follows_a_trusted_relative_redirect(hass, upload_servi
     )
 
 
+async def test_upload_art_reports_only_http_status_after_a_redirect(hass, upload_service, caplog):
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    redirect = "https://render.local/final.jpg?sig=test-private-value"
+    denied = _FakeResponse(b"", status=403)
+    denied.raise_for_status = MagicMock(side_effect=ClientResponseError(
+        SimpleNamespace(real_url=URL(redirect)), (), status=403, message="Forbidden",
+    ))
+    session = _FakeSession([_FakeResponse(b"", status=302, headers={"Location": redirect}), denied])
+
+    with (
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+        pytest.raises(ServiceValidationError, match="HTTP 403") as error,
+    ):
+        await hass.services.async_call(
+            DOMAIN, "upload_art", {"path": "https://render.local/start.jpg"}, blocking=True,
+        )
+
+    assert "test-private-value" not in str(error.value)
+    assert "test-private-value" not in caplog.text
+    upload_service.async_upload_image.assert_not_awaited()
+
+
+async def test_upload_art_reports_only_client_error_type(hass, upload_service, caplog):
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    url = "https://render.local/art.jpg?sig=test-private-value"
+    response = _FakeResponse(b"partial")
+
+    async def broken_stream(_size):
+        yield b"partial"
+        raise ClientPayloadError(f"Disconnected from {url}")
+
+    response.content.iter_chunked = broken_stream
+    session = _FakeSession(response)
+    with (
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+        pytest.raises(ServiceValidationError, match="ClientPayloadError") as error,
+    ):
+        await hass.services.async_call(DOMAIN, "upload_art", {"path": url}, blocking=True)
+
+    assert error.value.__suppress_context__
+    assert error.value.__cause__ is None
+    assert "test-private-value" not in str(error.value)
+    assert "test-private-value" not in caplog.text
+    upload_service.async_upload_image.assert_not_awaited()
+
+
 async def test_upload_art_rejects_declared_oversized_download(hass, upload_service):
     """The public service rejects a remote image larger than 20 MiB."""
     hass.config.allowlist_external_urls.add("https://render.local/")
@@ -377,18 +429,9 @@ async def test_upload_art_rejects_url_without_filename(hass, upload_service):
     upload_service.async_upload_image.assert_not_awaited()
 
 
-async def test_upload_art_keeps_local_filename_behavior(hass, upload_service):
+async def test_upload_art_keeps_local_filename_behavior(hass, upload_service, local_image):
     """A bare filename still resolves through the existing local file path."""
-    with (
-        patch("pathlib.Path.is_file", return_value=True),
-        patch("pathlib.Path.open", mock_open(read_data=b"LOCALIMAGE")),
-    ):
-        await hass.services.async_call(
-            DOMAIN,
-            "upload_art",
-            {"path": "sunset.png"},
-            blocking=True,
-        )
+    await hass.services.async_call(DOMAIN, "upload_art", {"path": local_image}, blocking=True)
 
     upload_service.async_upload_image.assert_awaited_once_with(
         b"LOCALIMAGE",
@@ -448,6 +491,23 @@ async def test_upload_art_reads_a_file_through_the_config_alias(
     )
 
 
+@pytest.fixture
+def oversized_local_image(hass):
+    path = Path(hass.config.path("oversized.jpg"))
+    with path.open("wb") as handle:
+        handle.truncate(20 * 1024 * 1024 + 1)
+    return path
+
+
+async def test_upload_art_rejects_an_oversized_local_file(hass, upload_service, oversized_local_image):
+    with pytest.raises(ServiceValidationError, match="20 MiB"):
+        await hass.services.async_call(
+            DOMAIN, "upload_art", {"path": str(oversized_local_image)}, blocking=True,
+        )
+
+    upload_service.async_upload_image.assert_not_awaited()
+
+
 async def test_upload_art_rejects_config_traversal(hass, upload_service):
     """A /config alias cannot escape into a similarly named sibling directory."""
     with pytest.raises(ServiceValidationError, match="outside the allowed"):
@@ -477,21 +537,17 @@ async def test_upload_art_rejects_absolute_prefix_collision(hass, upload_service
     upload_service.async_upload_image.assert_not_awaited()
 
 
-async def test_upload_art_returns_real_tv_content_id(hass, upload_service):
+async def test_upload_art_returns_real_tv_content_id(hass, upload_service, local_image):
     """Callers can request the exact content ID as a service response."""
     upload_service.async_upload_image.return_value = "MY-CONTENT-123"
 
-    with (
-        patch("pathlib.Path.is_file", return_value=True),
-        patch("pathlib.Path.open", mock_open(read_data=b"LOCALIMAGE")),
-    ):
-        response = await hass.services.async_call(
-            DOMAIN,
-            "upload_art",
-            {"path": "sunset.png", "tags": "morning"},
-            blocking=True,
-            return_response=True,
-        )
+    response = await hass.services.async_call(
+        DOMAIN,
+        "upload_art",
+        {"path": local_image, "tags": "morning"},
+        blocking=True,
+        return_response=True,
+    )
 
     assert response == {
         "content_id": "MY-CONTENT-123",
@@ -558,6 +614,33 @@ async def test_upload_art_keeps_safe_user_facing_errors(hass, upload_service, ca
     assert "private-value" not in caplog.text
 
 
+@pytest.mark.parametrize(("valid_image", "detail"), [
+    (True, "Image dimensions exceed the 3-pixel limit"),
+    (False, "cannot decode image"),
+])
+async def test_upload_art_reports_safe_decode_details(hass, upload_service, caplog, valid_image, detail):
+    output = BytesIO()
+    Image.new("RGB", (2, 2)).save(output, "PNG")
+    body = output.getvalue() if valid_image else b"invalid artwork"
+    url = "https://render.local/art.png?sig=test-private-value"
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    session = _FakeSession(_FakeResponse(body))
+    client = SamsungFrameClient(hass, "frame.local")
+    upload_service.async_upload_image.side_effect = client.async_upload_image
+
+    with (
+        patch("custom_components.frame_curator.image_access.MAX_RENDER_IMAGE_PIXELS", 3),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+        pytest.raises(HomeAssistantError, match=detail) as error,
+    ):
+        await hass.services.async_call(DOMAIN, "upload_art", {"path": url}, blocking=True)
+
+    assert detail in caplog.text
+    for omitted in ("test-private-value", "BytesIO object"):
+        assert omitted not in str(error.value)
+        assert omitted not in caplog.text
+
+
 async def test_upload_art_logs_only_the_source_scheme_host_and_filename(
     hass, upload_service, caplog
 ):
@@ -583,20 +666,16 @@ async def test_upload_art_logs_only_the_source_scheme_host_and_filename(
         assert omitted not in messages
 
 
-async def test_upload_art_tracks_tags_on_the_real_content_id(hass, upload_service):
+async def test_upload_art_tracks_tags_on_the_real_content_id(hass, upload_service, local_image):
     """Tracking inputs travel with the upload instead of a basename upsert."""
     upload_service.async_upload_image.return_value = "MY-CONTENT-123"
 
-    with (
-        patch("pathlib.Path.is_file", return_value=True),
-        patch("pathlib.Path.open", mock_open(read_data=b"LOCALIMAGE")),
-    ):
-        await hass.services.async_call(
-            DOMAIN,
-            "upload_art",
-            {"path": "sunset.png", "tags": "morning"},
-            blocking=True,
-        )
+    await hass.services.async_call(
+        DOMAIN,
+        "upload_art",
+        {"path": local_image, "tags": "morning"},
+        blocking=True,
+    )
 
     upload_service.async_upload_image.assert_awaited_once_with(
         b"LOCALIMAGE",

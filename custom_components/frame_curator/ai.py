@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
 
-from aiohttp import ClientTimeout
+from aiohttp import ClientTimeout, ContentTypeError
 
 from .const import (
     AI_PROVIDER_ANTHROPIC,
@@ -179,7 +179,13 @@ async def _async_post_provider_json(
                     "category": category,
                     "batch_fatal": status in (401, 403, 429),
                 }
-            return await response.json(), None
+            try:
+                return await response.json(), None
+            except (ContentTypeError, json.JSONDecodeError, UnicodeDecodeError):
+                return None, {
+                    "error": "AI provider returned a malformed response",
+                    "provider": provider,
+                }
     except Exception as err:  # noqa: BLE001 - provider exceptions are untrusted
         _LOGGER.error("%s request failed", provider)
         return None, {
@@ -196,26 +202,46 @@ class AnalysisFailures:
 
     def __init__(self, action: str) -> None:
         self.action = action
-        self._categories: set[str] = set()
+        self._provider_failure_streak = 0
         self._names: list[str] = []
         self.error: str | None = None
 
+    def reset_streak(self) -> None:
+        """Keep the skipped names but clear the consecutive provider failures."""
+        self._provider_failure_streak = 0
+
     def record(self, name: str, result: dict) -> bool:
         """Record a failed image and return whether to stop the batch."""
-        category = result.get("category") or "response"
-        stop = bool(result.get("batch_fatal")) or category in self._categories
-        self._categories.add(category)
+        category = result.get("category")
+        if category in ("timeout", "unavailable", "configuration"):
+            self._provider_failure_streak += 1
+        else:
+            self.reset_streak()
         self._names.append(name)
         error = str(result["error"])
+        stop_reason = None
+        if result.get("batch_fatal"):
+            status = result.get("status")
+            if status in (401, 403, 429):
+                next_step = (
+                    "Try again after the rate limit resets."
+                    if status == 429
+                    else "Check the API key and its permissions."
+                )
+                stop_reason = f"Stopped: the AI provider refused the request (HTTP {status}). {next_step}"
+            else:
+                stop_reason = f"Stopped: {error}"
+        elif self._provider_failure_streak >= 3:
+            stop_reason = f"Stopped after 3 consecutive provider failures ({category}): {error}"
+        if stop_reason:
+            self.error = stop_reason
         exception_type = result.get("exception_type")
         detail = f"{error} ({exception_type})" if exception_type else error
         _LOGGER.warning(
             "%s: AI analysis failed for '%s': %s. %s",
-            self.action, name, detail, "Stopping the batch." if stop else "Skipping this image.",
+            self.action, name, detail, "Stopping the batch." if stop_reason else "Skipping this image.",
         )
-        if stop:
-            self.error = error
-        return stop
+        return stop_reason is not None
 
     def add_to_summary(self, summary: dict) -> None:
         if self._names:
@@ -371,7 +397,7 @@ def downscale_for_focus(
         ImageOps.exif_transpose(image, in_place=True)
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)
         with image.convert("RGB") as small, BytesIO() as out:
-            small.save(out, format="JPEG", quality=85)
+            small.save(out, format="JPEG", quality=85, comment=b"")
             return out.getvalue()
 
 

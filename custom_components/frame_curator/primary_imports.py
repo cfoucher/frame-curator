@@ -409,6 +409,7 @@ class EnrolledImports:
                         self.content._request_duplicate_export(saved)
                         merged += 1
                         succeeded += 1
+                        failures.reset_streak()
                     continue
             if analyzer is not None:
                 try:
@@ -427,6 +428,7 @@ class EnrolledImports:
                 if failures.record(path.name, result):
                     break
                 continue
+            failures.reset_streak()
             saved = await self._commit(
                 self._register, scan.epoch, pair, image, result, analyzer is not None, inbox,
                 require_options=True,

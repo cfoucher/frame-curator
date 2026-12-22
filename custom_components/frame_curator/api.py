@@ -36,6 +36,7 @@ from .file_access import (
     media_identifier,
     resolve_upload_source,
 )
+from .image_access import UnsafeImageError
 from .log_safety import artwork_source_for_log
 from .preview_deadline import bound_preview_reads
 from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_write, validate_frame_write_path
@@ -889,8 +890,8 @@ class SamsungFrameClient:
     async def async_set_motion_sensitivity(self, value: int) -> bool:
         return await self._async_art("set_motion_sensitivity", str(int(value))) is not None
 
-    async def async_set_motion_timer(self, value: str) -> None:
-        await self._async_art("set_motion_timer", str(value))
+    async def async_set_motion_timer(self, value: str) -> bool:
+        return await self._async_art("set_motion_timer", str(value)) is not None
 
     async def async_set_brightness_sensor(self, enabled: bool) -> bool:
         return await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off") is not None
@@ -2390,10 +2391,12 @@ class SamsungFrameClient:
 
         try:
             processed = await self.async_preprocess_image(image_bytes, placement=placement)
+        except UnsafeImageError as err:
+            raise ArtworkDecodeError(str(err)) from err
         except Exception as err:  # noqa: BLE001 - local decode, never the TV
             # Pillow's UnidentifiedImageError is an OSError; callers must not
             # mistake a bad file for a TV that stopped answering.
-            raise ArtworkDecodeError(f"cannot decode image: {err}") from err
+            raise ArtworkDecodeError("cannot decode image: check the file and its format") from err
         _LOGGER.debug("Upload: processed image size=%s bytes for host=%s", len(processed), self._host)
 
         # Optional preflight removed to reduce chatter; rely on upload errors for feedback

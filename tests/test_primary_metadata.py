@@ -8,6 +8,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -141,6 +142,39 @@ async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, en
     assert _row(storage, "name", name="duplicate.png") is None
     assert storage.generation.read_bytes() == _generation(8)
     assert storage.state.read_bytes() == READY
+
+
+@pytest.mark.parametrize(("statuses", "imported", "stopped"), [
+    ([400, 200, 400, 200, 400], {"1.png", "3.png"}, False),
+    ([400, 400, 400, 200], set(), True),
+])
+async def test_enrolled_inbox_counts_consecutive_provider_failures(
+    hass, enrolled_service, monkeypatch, statuses, imported, stopped,
+):
+    storage, entry, _, _ = enrolled_service
+    names = [f"{number}.png" for number in range(len(statuses))]
+    for number, name in enumerate(names):
+        Image.new("RGB", (4, 3), (number * 40, 0, 0)).save(storage.inbox / name)
+    replies = iter(statuses)
+    attempts = []
+
+    async def analyze(*args, **kwargs):
+        status = next(replies)
+        attempts.append(status)
+        if status == 200:
+            return {"tags": ["art"], "description": "Artwork"}
+        return {"error": "AI provider request failed (HTTP 400)", "status": 400, "category": "configuration"}
+
+    analyzer = SimpleNamespace(analyze_image=analyze)
+    monkeypatch.setattr(ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+
+    result = await ContentCurator(hass, entry, None).async_process_inbox()
+
+    assert attempts == (statuses[:3] if stopped else statuses)
+    assert ("error" in result) is stopped
+    assert result["count"] == len(imported)
+    assert {name for name in names if (storage.library / name).exists()} == imported
+    assert {name for name in names if (storage.inbox / name).exists()} == set(names) - imported
 
 
 @pytest.mark.parametrize("change", [None, "image", "row", "busy"])

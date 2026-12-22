@@ -16,6 +16,10 @@ class UnsafeLocalPathError(ValueError):
     """Raised when a local artwork path leaves the configured trust boundary."""
 
 
+class LocalFileTooLargeError(ValueError):
+    """A local read exceeded its byte limit."""
+
+
 def _canonical(path: str | os.PathLike[str]) -> Path:
     """Return a normalized path with existing symlinks resolved."""
     return Path(path).expanduser().resolve(strict=False)
@@ -70,6 +74,16 @@ def open_regular_local_file(path: Path, *, dir_fd: int | None = None) -> BinaryI
     except BaseException:
         os.close(fd)
         raise
+
+
+def read_limited_bytes(handle: BinaryIO, max_bytes: int) -> bytes:
+    """Reject an oversized file before reading and bound reads if it grows."""
+    if os.fstat(handle.fileno()).st_size > max_bytes:
+        raise LocalFileTooLargeError
+    data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise LocalFileTooLargeError
+    return data
 
 
 def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_ctime: bool = False) -> bool:

@@ -73,6 +73,10 @@ test setup. Keep a copy of the test library and its export before you start.
 6. If a compatible TV is available, restart Home Assistant, confirm the
    frame entities recover, and advance the rotation in Art Mode. Check
    Wake-on-LAN and IP Control only if the TV supports them and you enabled them.
+7. In a test Inbox run, confirm that a malformed AI response or a response
+   without usable tags skips the image and resets the provider failure count.
+   Check that a success also resets the count. Check that three consecutive
+   provider failures stop the run, while HTTP 401, 403, and 429 stop it at once.
 
 ### Additional 4.2.0 smoke checks
 

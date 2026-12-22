@@ -149,6 +149,7 @@ class _ReservedInbox:
                     kept[name] = "analysis_failed"
                     stopped = failures.record(name, result)
                     continue
+            failures.reset_streak()
             commits[name] = (pair, image, result, analyzer is not None)
         return epoch, commits, kept
 

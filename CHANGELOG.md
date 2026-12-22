@@ -37,6 +37,8 @@ smoke checks and historical release notes.
   be up to 150 megapixels. Other formats have a 40-megapixel import limit.
   Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
   reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
+- **Upload Art** accepts local paths and remote downloads up to 20 MiB.
+  **Restore Library From Export** accepts JSON sources up to 64 MiB.
 - The card sends the favorite state you choose. Each frame reuses one favorite
   notification. Use `favorite: true` or `favorite: false` in an action to set the
   state, or omit it to toggle.
@@ -60,26 +62,34 @@ smoke checks and historical release notes.
   The card validates page sizes and keeps bounded history and cache data.
   The browser caches metadata for libraries of 5,000 typical photos without
   signed image URLs. Images and photo editing load with the current index.
-- Upload Art debug logs no longer include private URL details such as query parameters.
+- **Upload Art** debug logs and remote download errors omit private URL details,
+  such as query parameters. Decode errors report the image limit or an
+  unreadable file.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
-  controls report a failed change and keep their previous value.
+  controls, including the motion timer, report a failed change and keep their
+  previous value.
 - The client library serves images with the type that matches their file
   extension.
 - The library primary logs refused share requests at a limited rate, with the
   remote address and without the share key.
 - Process Inbox, Sync Library, and Tag Untagged run once per library even when
   multiple frames are targeted.
-- AI failures name the skipped images in the run notification. A second
-  failure in the same category stops the run. Authentication and rate-limit
-  errors stop it immediately.
+- AI runs list the skipped images in the notification. Three consecutive
+  provider failures (timeouts, outages, or configuration errors) stop the run.
+  Success or an image-specific response failure resets the count.
+  HTTP 401, 403, and 429 stop the run immediately. The notification explains
+  why the run stopped. Automations can read the same error in the optional
+  `last_error` response.
 - Process Inbox checks current file sizes once per run and verifies the bytes
   of possible duplicates. It can restore claimed files without hard links on
   file systems that support an exclusive rename.
 - AI tagging and TV uploads honor EXIF orientation, so their view of the image
   matches the thumbnail.
+- AI JPEG copies omit embedded comments, EXIF data, and color profiles.
 - TV uploads keep the full JPEG detail up to 40 megapixels. Above that
   limit, decoding accounts for the crop window. Multi-picture JPEGs use
   their first frame.
+- TV rendering bounds crop and blur buffers for very wide or tall artwork.
 - Tag Untagged logs the file name and exception type when it cannot read or
   tag an image.
 

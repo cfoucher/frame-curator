@@ -10,6 +10,23 @@ from custom_components.frame_curator import export
 from tests.test_export import NOW, _make_db
 
 
+def test_restore_rejects_oversized_source_before_parsing(tmp_path, monkeypatch):
+    source = tmp_path / "oversized.json"
+    target = tmp_path / "restore.db"
+    with source.open("wb") as handle:
+        handle.truncate(64 * 1024 * 1024 + 1)
+
+    def fail_parse(*args, **kwargs):
+        pytest.fail("Oversized restore source reached the JSON decoder")
+
+    monkeypatch.setattr(export.json, "load", fail_parse)
+    monkeypatch.setattr(export.json, "loads", fail_parse)
+    with pytest.raises(export.ExportFormatError, match="64 MiB"):
+        export.restore_export(source, target, str(tmp_path / "Library"))
+
+    assert not target.exists()
+
+
 def test_invalid_ai_tagged_at_cannot_replace_either_good_export(tmp_path):
     db = tmp_path / "library.db"
     output = tmp_path / "export"
