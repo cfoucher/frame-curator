@@ -424,6 +424,35 @@ async def test_unwritable_cache_posts_repair_and_reload_clears_it(
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_library_unload_clears_cache_repair(http, hass, tmp_path, aioclient_mock):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+    issues = ir.async_get(hass)
+
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is not None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert issues.async_get_issue(DOMAIN, "cache_not_writable") is None
+
+
+async def test_removing_unloaded_library_clears_cache_repair(hass):
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    # A cache admission error can leave a Repair when no runtime was set up.
+    ir.async_create_issue(
+        hass, DOMAIN, "cache_not_writable", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+        translation_key="cache_not_writable",
+    )
+
+    await hass.config_entries.async_remove(entry.entry_id)
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "cache_not_writable") is None
+
+
 async def test_frame_registry_feeds_the_sync(http, hass, cache_root, aioclient_mock):
     aioclient_mock.get("https://primary.example" + SHARE, status=304)
     entry = _client_entry()

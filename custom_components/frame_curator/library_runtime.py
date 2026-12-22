@@ -234,8 +234,14 @@ async def _async_prepare_cache(hass: HomeAssistant, cache: FrameCache) -> bool:
             translation_key=_CACHE_ISSUE, translation_placeholders={"path": str(cache.root)},
         )
         return False
-    ir.async_delete_issue(hass, DOMAIN, _CACHE_ISSUE)
+    async_delete_cache_issue(hass)
     return True
+
+
+@callback
+def async_delete_cache_issue(hass: HomeAssistant) -> None:
+    """Remove the Repair for the single library's frame cache."""
+    ir.async_delete_issue(hass, DOMAIN, _CACHE_ISSUE)
 
 
 def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareContext:
@@ -509,6 +515,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if storage is None:
         runtime.unsubs.append(async_at_started(hass, _start))
+    entry.async_on_unload(lambda: async_delete_cache_issue(hass))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)

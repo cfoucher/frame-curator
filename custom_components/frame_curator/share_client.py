@@ -23,6 +23,9 @@ LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(connect=30, sock_connect=30, sock_read=30)
 THUMB_TIMEOUT = aiohttp.ClientTimeout(total=30)
 CHUNK_SIZE = 256 * 1024
+_IMAGE_DEADLINE_MIN = 60
+_IMAGE_DEADLINE_MAX = 600
+_IMAGE_BYTES_PER_SECOND = 64 * 1024
 
 _TIMEOUTS = {"image": IMAGE_TIMEOUT, "thumb": THUMB_TIMEOUT}
 
@@ -40,6 +43,10 @@ class SourceError(Exception):
         super().__init__(message)
         self.status = status
         self.file_specific = file_specific
+
+
+class DownloadTooLarge(SourceError):
+    """The body exceeded the byte limit for this transfer."""
 
 
 def _write_chunk(handle: BinaryIO, chunk: bytes) -> None:
@@ -161,18 +168,26 @@ class ShareClient:
         ``dest`` is written directly (callers pass a ``.part`` path and own
         its cleanup). Nothing is created on a non-200 response. When
         ``max_bytes`` is given, a body longer than that aborts the download
-        with ``SourceError`` instead of filling the disk. Local write errors
-        (``OSError``) propagate unchanged.
+        with ``DownloadTooLarge`` instead of filling the disk. Images also have
+        a deadline for the whole transfer. Local write errors propagate unchanged.
         """
         timeout = _TIMEOUTS.get(kind)
         if timeout is None:
             raise ValueError(f"unknown download kind: {kind!r}")
         url = f"{self._base}/{kind}/{quote(name, safe='')}"
         loop = asyncio.get_running_loop()
+        deadline_seconds = None
+        if kind == "image":
+            # For a known size, max_bytes is the expected byte count. For an
+            # unknown size it may be the remaining cache budget.
+            seconds_at_min_rate = (max_bytes or 0) / _IMAGE_BYTES_PER_SECOND
+            deadline_seconds = min(_IMAGE_DEADLINE_MAX, max(_IMAGE_DEADLINE_MIN, seconds_at_min_rate))
+        deadline = asyncio.timeout(deadline_seconds)
+        open_job = None
         written = 0
 
         try:
-            async with self._session.get(
+            async with deadline, self._session.get(
                 url, headers=self._headers(), timeout=timeout, ssl=self._verify_ssl
             ) as resp:
                 if resp.status != 200:
@@ -180,21 +195,30 @@ class ShareClient:
                         f"library source returned HTTP {resp.status} for {kind}",
                         resp.status,
                     )
-                handle = await loop.run_in_executor(None, _open_for_write, dest)
-                try:
-                    async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
-                        written += len(chunk)
-                        if max_bytes is not None and written > max_bytes:
-                            raise SourceError(
-                                f"{kind} body exceeds the expected {max_bytes} bytes"
-                            )
-                        await loop.run_in_executor(None, _write_chunk, handle, chunk)
-                finally:
-                    await loop.run_in_executor(None, handle.close)
+                open_job = loop.run_in_executor(None, _open_for_write, dest)
+                handle = await asyncio.shield(open_job)
+                async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
+                    written += len(chunk)
+                    if max_bytes is not None and written > max_bytes:
+                        raise DownloadTooLarge(
+                            f"{kind} body exceeds the expected {max_bytes} bytes"
+                        )
+                    await loop.run_in_executor(None, _write_chunk, handle, chunk)
         except (aiohttp.ClientError, TimeoutError) as err:
+            if deadline.expired():
+                raise SourceError("image download exceeded its deadline", file_specific=True) from err
             if kind == "image" and written and isinstance(err, TimeoutError):
                 raise SourceError("image download timed out", file_specific=True) from err
             raise SourceError(
                 f"library source unreachable ({type(err).__name__})"
             ) from err
+        finally:
+            if open_job is not None:
+                # Settle the open even if the deadline expired during it.
+                try:
+                    handle = await open_job
+                except (OSError, ValueError):
+                    pass  # The open error already propagated from the transfer.
+                else:
+                    await loop.run_in_executor(None, handle.close)
         return written

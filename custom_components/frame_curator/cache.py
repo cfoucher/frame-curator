@@ -143,7 +143,7 @@ class FrameCache:
         return sizes
 
     def invalidate_changed(self, files: dict[str, tuple[int | None, str | None]]) -> None:
-        """Blocking: remove updated images whose bytes disagree with the replica."""
+        """Blocking: remove images whose bytes disagree with the new replica rows."""
         for name, (size, sha256) in files.items():
             if size is None and sha256 is None:
                 continue
@@ -151,9 +151,9 @@ class FrameCache:
                 path = self.path(name)
             except ValueError:
                 continue
-            if self._validate_storage is not None:
-                self._validate_storage(name)
             try:
+                if self._validate_storage is not None:
+                    self._validate_storage(name)
                 current = path.stat(follow_symlinks=False)
                 if not S_ISREG(current.st_mode):
                     continue
@@ -163,6 +163,8 @@ class FrameCache:
                     path.unlink()
             except (FileNotFoundError, NotADirectoryError):
                 continue
+            except OSError as err:
+                _LOGGER.warning("Frame cache: cannot invalidate %s (%s)", name, type(err).__name__)
 
     def prepare(self) -> None:
         """Blocking: check write access and clean up parts from an earlier run."""

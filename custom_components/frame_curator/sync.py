@@ -60,7 +60,7 @@ from .replica import (
     ensure_replica_schema,
     replica_state,
 )
-from .share_client import ShareClient, SourceError
+from .share_client import DownloadTooLarge, ShareClient, SourceError
 from .windows import WindowConfig, needed_set
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,25 +104,26 @@ def _read_state(path: str) -> tuple[str | None, int | None]:
 
 def _apply(path: str, change: dict, cache: FrameCache) -> ApplyResult:
     with sqlite_connection(path) as conn:
-        # Keep the replica change retryable if cache invalidation fails.
+        # Do not publish the change before cache files have been checked.
         conn.execute("BEGIN")
         ensure_replica_schema(conn)
         result = apply_changes(conn, change)
-        cache.invalidate_changed(_file_info(conn, result.updated))
+        files = _file_info(conn, result.added + result.updated)
+        cache.invalidate_changed({name: (size, digest) for name, (size, digest, _) in files.items()})
         return result
 
 
-def _file_info(conn: sqlite3.Connection, names: list[str]) -> dict[str, tuple[int | None, str | None]]:
-    info: dict[str, tuple[int | None, str | None]] = {}
+def _file_info(conn: sqlite3.Connection, names: list[str]) -> dict[str, tuple[int | None, str | None, int | None]]:
+    info: dict[str, tuple[int | None, str | None, int | None]] = {}
     # Chunk to stay under SQLite's host-parameter limit.
     for start in range(0, len(names), 500):
         chunk = names[start : start + 500]
         marks = ", ".join("?" for _ in chunk)
-        for name, size, sha256 in conn.execute(
-            f"SELECT name, file_size, sha256 FROM replica WHERE name IN ({marks})",
+        for name, size, sha256, revision in conn.execute(
+            f"SELECT name, file_size, sha256, revision FROM replica WHERE name IN ({marks})",
             chunk,
         ):
-            info[name] = (size, sha256)
+            info[name] = (size, sha256, revision)
     return info
 
 
@@ -215,6 +216,8 @@ class LibrarySync:
         self._etag: str | None = None
         self._etag_state: tuple[str | None, int | None] | None = None
         self._status = SyncStatus(None, 0, 0, 0, None)
+        # Name -> ((row revision, digest), largest budget the file exceeded).
+        self._oversize: dict[str, tuple[tuple[int | None, str | None], int]] = {}
 
     @property
     def status(self) -> SyncStatus:
@@ -360,6 +363,11 @@ class LibrarySync:
             if change is not None:
                 new_etag = change.pop("etag", None)
                 result = await self._job(_apply, self._replica, change, self._cache)
+                if change["epoch"] != epoch:
+                    self._oversize.clear()
+                else:
+                    for name in result.added + result.updated + result.removed:
+                        self._oversize.pop(name, None)
                 self._etag = new_etag
                 self._etag_state = (change["epoch"], change["revision"])
         except (SourceError, ValueError, KeyError, TypeError) as err:
@@ -392,21 +400,30 @@ class LibrarySync:
                 continue
             if source_down or name not in info:
                 continue
-            size, sha256 = info[name]
+            size, sha256, row_revision = info[name]
             if (size is None and not remaining) or (size is not None and size > remaining):
+                continue
+            identity = (row_revision, sha256)
+            overflow = self._oversize.get(name)
+            if size is None and overflow and overflow[0] == identity and remaining <= overflow[1]:
                 continue
             try:
                 written = await self._cache.fetch(
                     self._client, name, size, sha256, max_bytes=remaining,
                 )
             except SourceError as err:
-                _LOGGER.warning("Library sync: cannot fetch %s: %s", name, err)
-                last_error = str(err)
+                if size is None and isinstance(err, DownloadTooLarge):
+                    self._oversize[name] = (identity, remaining)
+                    last_error = f"{name} does not fit the cache cap"
+                else:
+                    last_error = str(err)
+                _LOGGER.warning("Library sync: cannot fetch %s: %s", name, last_error)
                 source_down = _source_down(err)
             except (OSError, ValueError) as err:
                 _LOGGER.warning("Library sync: cannot fetch %s: %s", name, err)
                 last_error = str(err)
             else:
+                self._oversize.pop(name, None)
                 keep.append(name)
                 remaining -= written
 

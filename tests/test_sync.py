@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import errno
 import hashlib
 import sqlite3
 from contextlib import closing
@@ -224,6 +225,60 @@ async def test_delta_replaces_stale_cached_image(hass, tmp_path, replacement):
     assert status.last_error is None
 
 
+async def test_new_replica_row_replaces_preexisting_stale_cache_file(hass, tmp_path):
+    name = "a.jpg"
+    client = FakeClient([_change("E", 1, [_row(name, 1)], full=True)])
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame([name])])
+    cache.root.mkdir()
+    cache.path(name).write_bytes(b"x" * len(_data(name)))
+
+    await sync.run()
+
+    assert cache.path(name).read_bytes() == _data(name)
+    assert client.downloads == [name]
+
+
+@pytest.mark.parametrize("unlink_error", [PermissionError, OSError], ids=["read-only", "io-error"])
+async def test_replica_advances_when_cache_invalidation_fails(
+    hass, tmp_path, monkeypatch, caplog, unlink_error,
+):
+    changed = _row("a.jpg", 2)
+    changed["file_size"] += 1
+    client = FakeClient([
+        _change("E", 1, [_row("a.jpg", 1)], full=True),
+        _change("E", 3, [changed, _row("b.jpg", 3)]),
+    ])
+    frame = FakeFrame(["a.jpg", "b.jpg"])
+    sync, cache, replica = _sync(hass, tmp_path, client, [frame])
+    await sync.run()
+    unlink = Path.unlink
+
+    def fail_stale_unlink(path, *args, **kwargs):
+        if path == cache.path("a.jpg"):
+            error = errno.EROFS if unlink_error is PermissionError else errno.EIO
+            raise unlink_error(error, "private filesystem details")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_stale_unlink)
+    read_only = unlink_error is PermissionError
+    if read_only:
+        cache.root.chmod(0o555)
+    try:
+        await sync.run()
+    finally:
+        if read_only:
+            cache.root.chmod(0o755)
+
+    assert _replica(replica)[0] == ("E", 3)
+    assert frame.results[-1].updated == ["a.jpg"]
+    assert frame.results[-1].added == ["b.jpg"]
+    if not read_only:
+        assert cache.path("b.jpg").read_bytes() == _data("b.jpg")
+    assert "a.jpg" in caplog.text
+    assert unlink_error.__name__ in caplog.text
+    assert "private filesystem details" not in caplog.text
+
+
 async def test_cache_cap_skips_downloads_that_would_be_evicted(hass, tmp_path):
     names = [f"{i}.jpg" for i in range(4)]
     rows = [_row(name, i + 1) for i, name in enumerate(names)]
@@ -257,6 +312,50 @@ async def test_cache_cap_accounts_for_files_without_a_known_size(hass, tmp_path)
 
     assert client.downloads == ["a.jpg", "b.jpg"]
     assert _cached(cache.root) == ["a.jpg", "b.jpg"]
+
+
+@pytest.mark.parametrize("retry_after", ["budget_grows", "row_changes"])
+async def test_unknown_size_overflow_is_not_retried_until_budget_or_row_changes(
+    hass, tmp_path, aioclient_mock, retry_after,
+):
+    names = ["a.jpg", "b.jpg"]
+    image_url = f"{PREFIX}/image/b.jpg"
+    unknown = {**_row("b.jpg", 2), "file_size": None}
+    aioclient_mock.get(f"{PREFIX}/library", json=_change(
+        "E", 2, [_row("a.jpg", 1), unknown], full=True,
+    ))
+    aioclient_mock.get(f"{PREFIX}/image/a.jpg", content=_data("a.jpg"))
+    aioclient_mock.get(image_url, content=_data("b.jpg"))
+    client = ShareClient(async_get_clientsession(hass), BASE, "test-key")
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    cache.cap_bytes = len(_data("a.jpg")) + 10
+
+    first = await sync.run()
+    aioclient_mock.get(f"{PREFIX}/library", status=304)
+    second = await sync.run()
+    third = await sync.run()
+
+    def requests_for_b():
+        return sum(str(url) == image_url for _, url, _, _ in aioclient_mock.mock_calls)
+
+    assert requests_for_b() == 1
+    assert first.pending == second.pending == third.pending == 1
+    assert "cache cap" in first.last_error
+    assert second.last_error is third.last_error is None
+    assert _cached(cache.root) == ["a.jpg"]
+
+    expected = _data("b.jpg")
+    if retry_after == "budget_grows":
+        cache.cap_bytes += len(expected)
+    else:
+        expected = b"new image"
+        row = {**unknown, "revision": 3, "sha256": hashlib.sha256(expected).hexdigest()}
+        aioclient_mock.get(f"{PREFIX}/library", json=_change("E", 3, [row]))
+        aioclient_mock.get(image_url, content=expected)
+    result = await sync.run()
+    assert requests_for_b() == 2
+    assert result.pending == 0
+    assert cache.path("b.jpg").read_bytes() == expected
 
 
 async def test_cache_keeps_a_lower_priority_image_when_replacement_fails(hass, tmp_path):
@@ -477,6 +576,48 @@ async def test_image_read_timeout_stops_sync_only_before_body(
     assert list(cache.root.iterdir()) == ([cache.path("b.jpg")] if first_chunk else [])
     assert status.pending == (1 if first_chunk else 2)
     assert status.last_error is not None
+
+
+async def test_image_deadline_skips_only_the_slow_file(
+    hass, tmp_path, aioclient_mock, monkeypatch,
+):
+    names = ["a.jpg", "b.jpg"]
+    aioclient_mock.get(f"{PREFIX}/library", json=_change(
+        "E", 2, [_row(name, i + 1) for i, name in enumerate(names)], full=True,
+    ))
+    for name in names:
+        aioclient_mock.get(f"{PREFIX}/image/{name}", content=_data(name))
+    client = ShareClient(async_get_clientsession(hass), BASE, "test-key")
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    real_iter = aiohttp.StreamReader.iter_chunked
+    elapsed = 0
+    first_download = True
+
+    async def read_chunks(reader, chunk_size):
+        nonlocal elapsed, first_download
+        if first_download:
+            first_download = False
+            data = _data("a.jpg")
+            for index in range(4):
+                yield data[index:index + 1]
+                elapsed += 21
+                # Allow due timers to run after each virtual clock increment.
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+            yield data[4:]
+            return
+        async for chunk in real_iter(reader, chunk_size):
+            yield chunk
+
+    monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
+    monkeypatch.setattr(aiohttp.StreamReader, "iter_chunked", read_chunks)
+    status = await sync.run()
+
+    assert _cached(cache.root) == ["b.jpg"]
+    assert status.pending == 1
+    assert "deadline" in status.last_error
 
 
 async def test_verification_error_continues_downloads(hass, tmp_path):
