@@ -288,6 +288,7 @@ class _LibrarySelection:
     rows: list[tuple[str, str | None, int]] = field(default_factory=list)
     markers: list[str] = field(default_factory=list)
     nameless: int = 0
+    archived: list[str] = field(default_factory=list)
 
 
 def _library_selection(library_db: str) -> _LibrarySelection:
@@ -311,6 +312,10 @@ def _library_selection(library_db: str) -> _LibrarySelection:
             if legacy_marker == LegacyPlaylistMarker.COPIED_TAG and has_playlist_marker(ai):
                 tags = combine_tags(specified, _without_marker(ai), suppressed)
             selection.rows.append((name, tags, favourite))
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='legacy_rotation_archive'").fetchone():
+            selection.archived = [
+                name for (name,) in conn.execute("SELECT name FROM legacy_rotation_archive ORDER BY position")
+            ]
     return selection
 
 
@@ -404,6 +409,8 @@ def _migrate_selection(
 ) -> FrameDataResult:
     """Playlist, marker strip and favourites; sets ``selection_migrated``."""
     markers = library.markers
+    if not markers and library.archived and not _read_back(frame_db):
+        markers = library.archived
     if library.nameless:
         _LOGGER.warning(
             "Frame migration: %d marked row(s) have no library name (duplicate file "
@@ -446,10 +453,19 @@ def _migrate_selection(
 
     # 3. Consume pending membership only after reading back the playlist.
     stripped = 0
-    marked = set(markers)
+    marked = set(library.markers)
     if marked:
         with sqlite_connection(library_db) as conn:
             ensure_library_schema(conn)
+            # Commit the archive together with the marker removal, so other
+            # frames can still copy the original rotation after a restart.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS legacy_rotation_archive (position INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+            )
+            conn.executemany(
+                "INSERT OR IGNORE INTO legacy_rotation_archive (position, name) VALUES (?, ?)",
+                enumerate(library.markers),
+            )
             for name, specified, ai, legacy_marker, suppressed in conn.execute(
                 "SELECT name, specified_tags, ai_tags, legacy_playlist_marker, suppressed_tags FROM local_art "
                 "WHERE legacy_playlist_marker <> 0 AND name IS NOT NULL"
@@ -573,6 +589,7 @@ async def async_migrate_frame_data(
     """
     if not frame_entry.data.get(CONF_MIGRATE_FRAME_DATA):
         return None
+    from .library_guard import async_run_library_job, curator_lock
     from .primary_writer import refuse_uncovered_write
 
     refuse_uncovered_write(hass, "Frame migration")
@@ -595,16 +612,18 @@ async def async_migrate_frame_data(
     else:
         rule = state.state
     try:
-        result = await hass.async_add_executor_job(
-            lambda: migrate_frame_data(
-                frame_db,
-                library_db,
-                rule=rule,
-                current_content_id=current_content_id,
-                name_dirs=list(name_dirs) if name_dirs is not None else None,
-                complete=complete,
+        async with curator_lock(hass):
+            refuse_uncovered_write(hass, "Frame migration")
+            result = await async_run_library_job(
+                hass, lambda: migrate_frame_data(
+                    frame_db,
+                    library_db,
+                    rule=rule,
+                    current_content_id=current_content_id,
+                    name_dirs=list(name_dirs) if name_dirs is not None else None,
+                    complete=complete,
+                )
             )
-        )
     except (sqlite3.Error, OSError) as err:
         _LOGGER.exception("Frame %s: data migration failed", frame_entry.title)
         _incomplete_issue(hass, frame_entry, 0, 0, str(err))
