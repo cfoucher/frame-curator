@@ -222,6 +222,27 @@ async def test_reconfigure_rejects_different_device(hass):
         assert result["reason"] == "wrong_device"
 
 
+async def test_reconfigure_updates_host_when_probe_has_no_device_id(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="old.example", data={"host": "old.example"})
+    entry.add_to_hass(hass)
+    with (
+        patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, {"device": {}}))),
+        patch.object(hass.config_entries, "async_schedule_reload"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "reconfigure_connection"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"host": "new.example"},
+        )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data["host"] == "new.example"
+    assert entry.unique_id == "old.example"
+
+
 async def test_ip_control_pairing_preserves_entry_data_and_replaces_stale_token(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,

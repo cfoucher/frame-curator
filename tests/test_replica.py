@@ -149,6 +149,20 @@ def test_apply_is_atomic_on_database_error(conn):
     assert replica_state(conn) == ("e1", 1)
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("file_size", "1000"), ("file_size", True), ("file_size", -1),
+    ("file_size", 1.5), ("file_size", 2**63),
+    ("sha256", False), ("sha256", "ab"), ("sha256", "z" * 64),
+])
+def test_invalid_file_metadata_rejects_the_entire_change(conn, field, value):
+    original = _row("a.jpg", 1)
+    apply_changes(conn, _change(1, [original], full=True))
+    with pytest.raises(ValueError, match=field):
+        apply_changes(conn, _change(3, [_row("b.jpg", 2), _row("c.jpg", 3, **{field: value})], full=True))
+    assert all_rows(conn) == [original]
+    assert replica_state(conn) == ("e1", 1)
+
+
 def test_state_round_trips(conn, tmp_path):
     assert replica_state(conn) == (None, None)
     apply_changes(conn, _change(42, [_row("a.jpg", 42)], full=True, epoch="abc"))

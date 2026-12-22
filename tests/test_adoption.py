@@ -124,6 +124,18 @@ def test_copy_database_verifies_and_leaves_the_source(tmp_path):
     assert sorted(p.name for p in dst.parent.iterdir()) == ["art_library_NEW.db"]
 
 
+def test_copy_database_counts_tables_with_a_quote_in_the_name(tmp_path):
+    src = tmp_path / "old.db"
+    dst = tmp_path / "new.db"
+    with closing(sqlite3.connect(src)) as conn, conn:
+        conn.execute('CREATE TABLE "old""notes" (note TEXT)')
+        conn.execute('INSERT INTO "old""notes" VALUES (?)', ("keep me",))
+
+    assert adoption.copy_database(str(src), str(dst)) == {'old"notes': 1}
+    with closing(sqlite3.connect(dst)) as conn:
+        assert conn.execute('SELECT note FROM "old""notes"').fetchall() == [("keep me",)]
+
+
 def test_copy_database_replays_a_hot_journal_on_a_copy(tmp_path):
     """An interrupted 2.x write: the copy is the rolled-back state; the source keeps its journal."""
     live = tmp_path / "live" / "art_library.db"

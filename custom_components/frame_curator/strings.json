@@ -98,12 +98,12 @@
         "title": "Reconfigure Samsung Frame",
         "description": "Choose which connection to configure.",
         "menu_options": {
-          "reconfigure_connection": "TV Connection",
+          "reconfigure_connection": "TV connection",
           "ip_control": "IP Control"
         }
       },
       "reconfigure_connection": {
-        "title": "TV Connection",
+        "title": "TV connection",
         "description": "Update the host or display name. The host must point to the same TV.",
         "data": {
           "host": "Host",
@@ -275,8 +275,8 @@
           "sync_interval_min": "Sync interval"
         },
         "data_description": {
-          "cache_cap_gb": "Upper limit for the frame cache. Normal use stays far below it.",
-          "sync_interval_min": "How often to check the primary for changes."
+          "cache_cap_gb": "Sync downloads files in priority order up to this limit. Files that do not fit stay pending.",
+          "sync_interval_min": "How often this Home Assistant checks for library changes."
         }
       }
     },
@@ -298,6 +298,10 @@
     "overlapping_folders": {
       "title": "The Inbox and Library folders overlap",
       "description": "Process inbox is blocked because the Inbox and Library are the same folder or one is inside the other. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Library and inbox folders. Choose a separate Inbox outside the Library, then move any pending imports to the new Inbox. This repair clears when the library reloads with separate folders."
+    },
+    "cache_not_writable": {
+      "title": "Frame cache is not writable",
+      "description": "Home Assistant cannot write to the frame cache at {path}. Check that the media folder is mounted with write access and that Home Assistant can write to the cache. Then reload the Frame Curator library entry."
     },
     "library_unreadable": {
       "title": "Library sync skipped: library folder unusable",

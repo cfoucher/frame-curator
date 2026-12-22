@@ -85,6 +85,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _GIB = 1024**3
 _MIB = 1024**2
+_CACHE_ISSUE = "cache_not_writable"
 
 # The library entry's own entities (the sync status sensor).
 LIBRARY_PLATFORMS = ["sensor"]
@@ -222,6 +223,27 @@ async def _async_check_media_folders(
         ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
 
 
+async def _async_prepare_cache(hass: HomeAssistant, cache: FrameCache) -> bool:
+    try:
+        await async_settle(hass.async_add_executor_job(cache.prepare))
+    except OSError as err:
+        _LOGGER.warning("Library: cannot prepare the artwork cache: %s", err)
+        ir.async_create_issue(
+            hass, DOMAIN, _CACHE_ISSUE,
+            is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=_CACHE_ISSUE, translation_placeholders={"path": str(cache.root)},
+        )
+        return False
+    async_delete_cache_issue(hass)
+    return True
+
+
+@callback
+def async_delete_cache_issue(hass: HomeAssistant) -> None:
+    """Remove the Repair for the single library's frame cache."""
+    ir.async_delete_issue(hass, DOMAIN, _CACHE_ISSUE)
+
+
 def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareContext:
     return ShareContext(
         db_path=primary.db_path,
@@ -318,15 +340,16 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if storage is None:
         async_delete_legacy_issues(hass)
         await hass.async_add_executor_job(_prepare_replica, replica_path)
-        await hass.async_add_executor_job(cache.sweep_parts)
+        await _async_prepare_cache(hass, cache)
     elif frame_storage is not None:
         def prepare_outputs():
             frame_storage.validate_replica()
             _prepare_replica(replica_path)
-            cache.sweep_parts()
 
         try:
             await async_settle(asyncio.get_running_loop().run_in_executor(None, prepare_outputs))
+            if not await _async_prepare_cache(hass, cache):
+                raise ConfigEntryNotReady("Frame cache is not writable")
         except (OSError, sqlite3.Error, ServiceValidationError) as err:
             raise ConfigEntryNotReady(f"Frame output initialization failed: {err}") from err
 
@@ -410,6 +433,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if storage is not None:
             primary.writer = PrimaryWriter(hass, entry, runtime, storage)
         runtime.focus = _focus_backfill(hass, entry, primary, frames)
+        runtime.unsubs.append(lambda: _stop_focus(runtime))
         runtime.verified_artwork = VerifiedArtwork(hass, entry, runtime, primary)
         if primary.writer is not None:
             async def _stop_owned(_event=None):
@@ -442,7 +466,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.backfill_task = backfill
         runtime.unsubs.append(backfill.cancel)
         _restart_focus(hass, entry, runtime)
-        runtime.unsubs.append(lambda: _stop_focus(runtime))
 
     async def _start(_hass: HomeAssistant) -> None:
         # Once Home Assistant runs: during boot the loopback port is not open
@@ -512,9 +535,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # left alone.
     if storage is None or frame_storage is not None:
         _reload_detached_frames(hass, runtime, include_retry=True)
+    # HA also calls unload callbacks on setup failure. Keep both repairs on retry.
     if primary is not None:
-        # HA also calls unload callbacks on setup failure. Keep the repair in that case.
         entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
+    entry.async_on_unload(lambda: async_delete_cache_issue(hass))
     return True
 
 
@@ -565,11 +589,11 @@ def _stop_focus(runtime: LibraryRuntime) -> None:
 @callback
 def _restart_focus(hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime) -> None:
     """(Re)start the back-fill with the current options, or report it off."""
+    focus = runtime.focus
+    if focus is None or runtime.backfill_task is None or runtime.retiring:
+        return
     _stop_focus(runtime)
     runtime.focus_settings = _focus_settings(entry)
-    focus = runtime.focus
-    if focus is None:
-        return
     if not entry.options.get(CONF_FOCUS_BACKFILL, DEFAULT_FOCUS_BACKFILL):
         focus._publish(state="disabled", last_error=None)
         return

@@ -6,11 +6,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
-    CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
     CONF_HA_WINDOW,
     CONF_SLIDESHOW_INTERVAL,
@@ -19,7 +17,6 @@ from .const import (
     DEFAULT_HA_WINDOW,
     DEFAULT_SLIDESHOW_INTERVAL,
     DEFAULT_TV_WINDOW,
-    DOMAIN,
     MAX_HA_WINDOW,
     MAX_TV_WINDOW,
 )
@@ -70,13 +67,7 @@ class SamsungFrameSlideshowInterval(NumberEntity):
         # Unique ID based on entry ID
         self._attr_unique_id = f"{entry.entry_id}_slideshow_interval"
         # Use duid for device identifiers to ensure all platforms group together
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def native_value(self) -> float:
@@ -160,13 +151,7 @@ class _SamsungFrameArtSetting(TvBackedEntity, NumberEntity):
         self._client = client
         self._value: float | None = None
         self._attr_unique_id = f"{entry.entry_id}_{suffix}"
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def native_value(self) -> float | None:

@@ -265,6 +265,18 @@ async def test_backfill_stops_after_consecutive_oserrors(hass, tmp_path, caplog)
     assert len(stops) == 1
 
 
+async def test_backfill_skips_missing_files_and_indexes_later_rows(hass, tmp_path, caplog):
+    missing = [f"{i:02}.jpg" for i in range(thumbs.MAX_CONSECUTIVE_OS_ERRORS + 2)]
+    primary = _primary(tmp_path, [*missing, "later.jpg"])
+    for name in missing:
+        (tmp_path / "library" / name).unlink()
+
+    await async_backfill(hass, primary)
+
+    assert _hashes(primary)["later.jpg"] == _digest(tmp_path / "library" / "later.jpg")
+    assert not any("stopping" in warning for warning in _backfill_warnings(caplog))
+
+
 async def test_backfill_success_resets_oserror_streak(hass, tmp_path):
     names = tuple(f"{i:02}.jpg" for i in range(24))
     primary = _primary(tmp_path, names)

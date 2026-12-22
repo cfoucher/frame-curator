@@ -12,14 +12,13 @@ from homeassistant.components.media_source.models import MediaSourceItem
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .cache import check_name
 from .compat import create_entry_coordinator
-from .const import CONF_DUID, DOMAIN
-from .runtime import SamsungFrameConfigEntry
+from .const import DOMAIN
+from .runtime import SamsungFrameConfigEntry, frame_device_info
 from .tv_entity import TvBackedEntity, tv_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -112,14 +111,7 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
         self._entry = entry
         self._client = entry.runtime_data.client
         self._attr_unique_id = entry.data.get("duid") or entry.entry_id
-        # Use duid for device identifiers to ensure all platforms group together
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     async def _async_tv_connected(self) -> None:
         """The TV answered: poll it now rather than at the next interval.

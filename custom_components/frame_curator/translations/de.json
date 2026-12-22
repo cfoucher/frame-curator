@@ -278,8 +278,8 @@
           "sync_interval_min": "Sync-Intervall"
         },
         "data_description": {
-          "cache_cap_gb": "Obergrenze für den Frame-Cache. Im normalen Betrieb bleibt er weit darunter.",
-          "sync_interval_min": "Wie oft beim Primärsystem nach Änderungen gesucht wird."
+          "cache_cap_gb": "Bis zu dieser Grenze lädt der Sync Dateien nach Priorität herunter. Dateien, die nicht mehr hineinpassen, bleiben ausstehend.",
+          "sync_interval_min": "Wie oft dieses Home Assistant nach Bibliotheksänderungen sucht."
         }
       }
     },
@@ -301,6 +301,10 @@
     "overlapping_folders": {
       "title": "Eingangs- und Bibliotheksordner überschneiden sich",
       "description": "„Process inbox“ ist gesperrt, weil Eingangs- und Bibliotheksordner identisch sind oder einer im anderen liegt. Öffne Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator-Bibliothek > Konfigurieren > Bibliotheks- und Eingangsordner. Wähle einen separaten Eingangsordner außerhalb der Bibliothek. Verschiebe noch nicht importierte Dateien in den neuen Eingangsordner. Die Reparatur verschwindet, sobald die Bibliothek mit getrennten Ordnern neu lädt."
+    },
+    "cache_not_writable": {
+      "title": "Frame-Cache ist nicht beschreibbar",
+      "description": "Home Assistant kann nicht in den Frame-Cache unter {path} schreiben. Prüfe, ob der Medienordner mit Schreibzugriff eingebunden ist und Home Assistant in den Cache schreiben kann. Lade danach den Bibliothekseintrag von Frame Curator neu."
     },
     "library_unreadable": {
       "title": "Bibliotheks-Sync übersprungen: Bibliotheksordner unbrauchbar",

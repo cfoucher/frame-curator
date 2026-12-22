@@ -5,10 +5,9 @@ A file appears under its final name only after its size (and sha256, when
 known) check out: downloads go to ``<name>.<pid>.part`` in the same
 directory and are moved into place with ``os.replace``.
 
-Threading: ``has``, ``names``, ``evict`` and ``sweep_parts`` do blocking file I/O and
-are synchronous; call them from the executor. ``path`` and ``thumb_path``
-are pure. ``fetch`` and ``thumb`` are async and run their file I/O in
-worker threads.
+Threading: call the synchronous file checks and maintenance from the
+executor. ``path`` and ``thumb_path`` are pure. ``fetch`` and ``thumb``
+are async and run their file I/O in worker threads.
 """
 
 from __future__ import annotations
@@ -18,6 +17,8 @@ import hashlib
 import logging
 import os
 from pathlib import Path
+from stat import S_ISREG
+from tempfile import NamedTemporaryFile
 from typing import Literal
 
 from .async_settlement import async_settle
@@ -125,28 +126,84 @@ class FrameCache:
             self._validate_storage()
         return {entry.name for entry in _cache_files(self.root)}
 
+    def sizes(self, wanted: list[str]) -> dict[str, int]:
+        """Blocking: actual sizes of the cached files in the requested window."""
+        names = set(wanted)
+        if not names:
+            return {}
+        if self._validate_storage is not None:
+            self._validate_storage()
+        sizes = {}
+        for entry in _cache_files(self.root):
+            if entry.name in names:
+                try:
+                    sizes[entry.name] = entry.stat(follow_symlinks=False).st_size
+                except FileNotFoundError:
+                    continue
+        return sizes
+
+    def invalidate_changed(self, files: dict[str, tuple[int | None, str | None]]) -> set[str]:
+        """Blocking: remove stale images and return names that could not be checked or removed."""
+        failed: set[str] = set()
+        for name, (size, sha256) in files.items():
+            if size is None and sha256 is None:
+                continue
+            try:
+                path = self.path(name)
+            except ValueError:
+                continue
+            try:
+                if self._validate_storage is not None:
+                    self._validate_storage(name)
+                current = path.stat(follow_symlinks=False)
+                if not S_ISREG(current.st_mode):
+                    continue
+                if (size is not None and current.st_size != size) or (
+                    sha256 is not None and _sha256_file(path) != sha256.lower()
+                ):
+                    path.unlink()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as err:
+                failed.add(name)
+                _LOGGER.warning("Frame cache: cannot invalidate %s (%s)", name, type(err).__name__)
+        return failed
+
+    def prepare(self) -> None:
+        """Blocking: check write access and clean up parts from an earlier run."""
+        if self._validate_storage is not None:
+            self._validate_storage()
+        self.root.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=self.root, prefix=".write-check-", suffix=_PART_SUFFIX) as probe:
+            probe.write(b"\0")
+        self.sweep_parts()
+
     # -- downloads ----------------------------------------------------------
 
     async def fetch(
-        self, client: ShareClient, name: str, size: int, sha256: str | None
-    ) -> None:
-        """Download a full image into the cache, verified and atomic."""
+        self, client: ShareClient, name: str, size: int | None, sha256: str | None,
+        *, max_bytes: int | None = None,
+    ) -> int:
+        """Cache a verified image atomically and return its size in bytes.
+
+        ``max_bytes`` limits the transfer when the expected size is unknown.
+        """
         final = self.path(name)
         if self._validate_storage is None:
-            await self._fetch(client, name, final, size, sha256)
-            return
+            return await self._fetch(client, name, final, size, sha256, max_bytes)
         if self._closed:
             raise SourceError("Frame cache is closing")
-        task = asyncio.create_task(self._fetch(client, name, final, size, sha256))
+        task = asyncio.create_task(self._fetch(client, name, final, size, sha256, max_bytes))
         self._downloads.add(task)
         try:
-            await async_settle(task)
+            return await async_settle(task)
         finally:
             self._downloads.discard(task)
 
-    async def _fetch(self, client, name, final, size, sha256):
+    async def _fetch(self, client, name, final, size, sha256, max_bytes):
         async with self._lock("image", name):
-            await self._verified_download(client, "image", name, final, size, sha256)
+            limit = size if size is not None else max_bytes
+            return await self._verified_download(client, "image", name, final, size, sha256, limit)
 
     async def async_stop(self) -> None:
         """Reject new downloads and keep admitted ones owned through cleanup."""
@@ -162,7 +219,7 @@ class FrameCache:
         async with self._lock("thumb", name):
             if await asyncio.to_thread(_touch_if_present, final):
                 return final
-            await self._verified_download(client, "thumb", name, final, None, None)
+            await self._verified_download(client, "thumb", name, final, None, None, THUMB_MAX_BYTES)
         await asyncio.to_thread(self._evict_thumbs, final.name)
         return final
 
@@ -177,16 +234,17 @@ class FrameCache:
         final: Path,
         size: int | None,
         sha256: str | None,
-    ) -> None:
+        max_bytes: int | None,
+    ) -> int:
         part = final.with_name(f"{final.name}.{os.getpid()}{_PART_SUFFIX}")
         if self._validate_storage is not None:
             # Leave an unexpected path alone, including during error cleanup.
             await asyncio.to_thread(self._validate_storage, final.name, part.name)
         try:
             await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
-            limit = size if size is not None else (THUMB_MAX_BYTES if kind == "thumb" else None)
-            written = await client.download(kind, name, part, max_bytes=limit)
+            written = await client.download(kind, name, part, max_bytes=max_bytes)
             await asyncio.to_thread(_verify_and_place, part, final, written, size, sha256)
+            return written
         except BaseException:
             await _discard(part)
             raise
