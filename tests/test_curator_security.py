@@ -8,6 +8,24 @@ import pytest
 from PIL import Image
 
 from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.file_access import library_folders_overlap
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlap_detects_alias_of_an_existing_ancestor(tmp_path, monkeypatch, reverse):
+    outer = tmp_path / "outer"
+    alias = tmp_path / "mount"
+    outer.mkdir()
+    alias.mkdir()
+    # Model a second mount of `outer` without requiring mount privileges.
+    stat = Path.stat
+
+    def mounted_stat(path, **kwargs):
+        return stat(outer if path == alias else path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", mounted_stat)
+    folders = (str(outer), str(alias / "missing" / "inbox"))
+    assert library_folders_overlap(*(folders[::-1] if reverse else folders))
 
 
 def _curator(hass, *, inbox_dir: Path, library_dir: Path):

@@ -1938,8 +1938,6 @@ class ContentCurator:
             return await self._async_tag_rows(None)
 
     async def _async_tag_rows(self, primary):
-        if error := await self._async_inbox_folder_error():
-            return {"tagged": 0, "skipped": 0, "error": error}
         provider = self._configured_provider()
         analyzer, api_key, error = self._build_analyzer()
         summary = {"tagged": 0, "skipped": 0}

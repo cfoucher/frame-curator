@@ -202,6 +202,31 @@ async def test_library_setup_deletes_old_domain_issues(http, hass, tmp_path, cac
     await hass.async_block_till_done()
 
 
+async def test_primary_repairs_overlapping_folders_after_options_change(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path / "config")
+    entry.add_to_hass(hass)
+    original_options = dict(entry.options)
+    nested_inbox = os.path.join(original_options["library_dir"], "inbox")
+    hass.config_entries.async_update_entry(entry, options={**original_options, "inbox_dir": nested_inbox})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    registry = ir.async_get(hass)
+    issue = registry.async_get_issue(DOMAIN, "overlapping_folders")
+    assert issue is not None
+    assert issue.config_entry_id == entry.entry_id
+    assert issue.translation_key == "overlapping_folders"
+
+    hass.config_entries.async_update_entry(entry, options=original_options)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.primary.inbox_dir == original_options["inbox_dir"]
+    assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
 async def test_primary_without_frames_creates_db_and_serves(
     http, hass, tmp_path, cache_root, aioclient_mock, hass_client_no_auth
 ):
