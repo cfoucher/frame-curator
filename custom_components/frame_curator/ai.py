@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
 
-from aiohttp import ClientTimeout
+from aiohttp import ClientTimeout, ContentTypeError
 
 from .const import (
     AI_PROVIDER_ANTHROPIC,
@@ -179,7 +179,13 @@ async def _async_post_provider_json(
                     "category": category,
                     "batch_fatal": status in (401, 403, 429),
                 }
-            return await response.json(), None
+            try:
+                return await response.json(), None
+            except (ContentTypeError, json.JSONDecodeError, UnicodeDecodeError):
+                return None, {
+                    "error": "AI provider returned a malformed response",
+                    "provider": provider,
+                }
     except Exception as err:  # noqa: BLE001 - provider exceptions are untrusted
         _LOGGER.error("%s request failed", provider)
         return None, {
@@ -202,9 +208,10 @@ class AnalysisFailures:
 
     def record(self, name: str, result: dict) -> bool:
         """Record a failed image and return whether to stop the batch."""
-        category = result.get("category") or "response"
+        category = result.get("category")
         stop = bool(result.get("batch_fatal")) or category in self._categories
-        self._categories.add(category)
+        if category in ("timeout", "unavailable", "configuration"):
+            self._categories.add(category)
         self._names.append(name)
         error = str(result["error"])
         exception_type = result.get("exception_type")
@@ -371,7 +378,7 @@ def downscale_for_focus(
         ImageOps.exif_transpose(image, in_place=True)
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)
         with image.convert("RGB") as small, BytesIO() as out:
-            small.save(out, format="JPEG", quality=85)
+            small.save(out, format="JPEG", quality=85, comment=b"")
             return out.getvalue()
 
 

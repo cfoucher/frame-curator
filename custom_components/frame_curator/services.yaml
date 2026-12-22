@@ -268,9 +268,10 @@ upload_art:
         looked up in the library folder configured on the library entry; on a
         client library, which has no library folder, in its frame cache. An http(s):// URL is also
         accepted and fetched directly (handy when the image is rendered on another
-        host on the network). Remote downloads have a 30-second timeout and a 20 MiB
-        limit. The URL and every redirect must match Home Assistant's
-        allowlist_external_urls; embedded credentials are rejected.
+        host on the network). Local paths and remote downloads have a 20 MiB
+        limit. Remote downloads also have a 30-second timeout. The URL and
+        every redirect must match Home Assistant's allowlist_external_urls.
+        The action rejects embedded credentials.
       example: /media/frame/library/example.jpg
       required: true
       selector:
@@ -335,7 +336,7 @@ library_restore:
   fields:
     source:
       name: "Source"
-      description: "Path to your export file. Defaults to library.json in the export folder."
+      description: "Path to your JSON export file, up to 64 MiB. Defaults to library.json in the export folder."
       example: "/media/frame/.export/library-20261201.json"
       selector:
         text:

@@ -317,7 +317,10 @@ async def test_provider_wide_http_errors_stop_the_batch(status, category):
         ([422, 200, 200], ["a.png"], False),
         ([400, None, 200, 404, 200], ["a.png", "b.png", "d.png"], True),
         ([None, 200, None, 200], ["a.png", "c.png"], True),
-        ([422, 200, 422, 200], ["a.png", "c.png"], True),
+        ([503, 200, 502, 200], ["a.png", "c.png"], True),
+        ([422, 200, 422, 200], ["a.png", "c.png"], False),
+        (["malformed", "no tags", 200], ["a.png", "b.png"], False),
+        (["not JSON", "not JSON", 200], ["a.png", "b.png"], False),
         ([401, 200], ["a.png"], True),
         ([403, 200], ["a.png"], True),
         ([429, 200], ["a.png"], True),
@@ -339,6 +342,20 @@ async def test_inbox_batch_uses_distinct_ai_error_categories(hass, responses, sk
                 raise TimeoutError
             if status == 200:
                 return _FakeGeminiResponse()
+            if status == "malformed":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(return_value={"candidates": [{}]})
+                return response
+            if status == "no tags":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(return_value={
+                    "candidates": [{"content": {"parts": [{"text": '{"tags":[],"description":"Art"}'}]}}]
+                })
+                return response
+            if status == "not JSON":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(side_effect=json.JSONDecodeError("Invalid JSON", "", 0))
+                return response
             return _FakeStatusResponse(status)
 
     entry = SimpleNamespace(options={

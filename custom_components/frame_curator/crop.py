@@ -289,18 +289,10 @@ def as_payload(placement: Placement) -> dict:
 
 
 def _fill(image, width: int, height: int):
-    """Scale to fill ``width`` x ``height`` and centre-crop (the old Crop mode)."""
-    from PIL import Image
+    """Resize only the centre crop, not the full source at the fill scale."""
+    from PIL import Image, ImageOps
 
-    ratio = image.width / image.height
-    if ratio > width / height:
-        new_w, new_h = max(width, round(image.width * height / image.height)), height
-    else:
-        new_w, new_h = width, max(height, round(image.height * width / image.width))
-    resized = image.resize((new_w, new_h), Image.LANCZOS)
-    left = (new_w - width) // 2
-    top = (new_h - height) // 2
-    return resized.crop((left, top, left + width, top + height))
+    return ImageOps.fit(image, (width, height), Image.LANCZOS)
 
 
 def _fit_size(image) -> tuple[int, int]:
@@ -313,20 +305,27 @@ def render(image, placement: Placement):
     """Blocking: draw ``placement`` at 3840x2160 (RGB)."""
     from PIL import Image, ImageEnhance, ImageFilter
 
-    image = image.convert("RGB")
+    if image.mode != "RGB":
+        image = image.convert("RGB")
     if placement.kind == "resize":
+        # Stale dimensions can select a plain resize for a tall image.
+        # Shrink its height before Pillow's horizontal pass widens it.
+        if image.width < TARGET_W and image.height > TARGET_H:
+            image = image.resize((image.width, TARGET_H), Image.LANCZOS)
         return image.resize((TARGET_W, TARGET_H), Image.LANCZOS)
     if placement.kind == "crop":
         if placement.window is None:
             return _fill(image, TARGET_W, TARGET_H)
         x0, y0, x1, y1 = placement.window
+        left = min(round(x0 * image.width), image.width - 1)
+        top = min(round(y0 * image.height), image.height - 1)
         box = (
-            round(x0 * image.width),
-            round(y0 * image.height),
-            max(round(x1 * image.width), round(x0 * image.width) + 1),
-            max(round(y1 * image.height), round(y0 * image.height) + 1),
+            left,
+            top,
+            max(round(x1 * image.width), left + 1),
+            max(round(y1 * image.height), top + 1),
         )
-        return image.crop(box).resize((TARGET_W, TARGET_H), Image.LANCZOS)
+        return image.resize((TARGET_W, TARGET_H), Image.LANCZOS, box=box)
     new_w, new_h = _fit_size(image)
     fitted = image.resize((new_w, new_h), Image.LANCZOS)
     if placement.kind == "letterbox":

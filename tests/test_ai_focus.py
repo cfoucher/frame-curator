@@ -53,6 +53,23 @@ TAGS = {"tags": ["heart", "candy cane"], "description": "A heart of candy canes.
 FOCUS = {"box_2d": [0, 317, 706, 692], "subject": "candy canes heart"}
 
 
+def test_ai_jpeg_copy_strips_embedded_metadata():
+    source = io.BytesIO()
+    exif = Image.Exif()
+    exif[270] = "private description"
+    Image.new("RGB", (4, 3)).save(
+        source, "JPEG", exif=exif, icc_profile=b"private profile", comment=b"private comment",
+    )
+    with Image.open(source) as original:
+        assert {"comment", "exif", "icc_profile"} <= original.info.keys()
+
+    payload = ai.downscale_for_focus(source.getvalue(), always_copy=True)
+    with Image.open(io.BytesIO(payload)) as copy:
+        assert copy.format == "JPEG"
+        assert not {"comment", "exif", "icc_profile"} & copy.info.keys()
+    assert b"private" not in payload
+
+
 # -- the contract -------------------------------------------------------------
 
 

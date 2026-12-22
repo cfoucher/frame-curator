@@ -25,7 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
 from . import migration, roles
-from .api import DeviceUnavailableError, TvAsleepError
+from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
 from .const import (
     CONF_LIBRARY_DIR,
@@ -41,15 +41,19 @@ from .const import (
 from .database import async_adopt_frame_database, async_prepare_entry_database
 from .entity_migration import async_migrate_entity_ids, clear_adoption_paths
 from .file_access import (
+    LocalFileTooLargeError,
     UnsafeLocalPathError,
     bare_name_root,
     ensure_allowed_local_path,
     is_bare_upload_name,
     is_local_media_identifier,
+    open_regular_local_file,
+    read_limited_bytes,
     resolve_upload_source,
 )
 from .frame_runtime import FrameRuntime, windows_from_options
 from .frame_store import StaleGeneration
+from .image_access import UnsafeImageError
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
@@ -107,7 +111,7 @@ _LOGGER = logging.getLogger(__name__)
 # Protect config-flow pairing too, before an entry or verbose logging exists.
 install_credential_log_filters()
 
-MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_REMOTE_REDIRECTS = 5
 MIN_KEY_HOLD_SECONDS = 0.1
 MAX_KEY_HOLD_SECONDS = 30.0
@@ -229,13 +233,13 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
     so a trusted ``http(s)://`` URL is fetched via HA's shared aiohttp client
     with a 30-second timeout and 20 MiB limit. It never has to be written to this
     host's filesystem first. Local paths keep the existing ``/media``/``/config``
-    sandboxing and are read off-loop in an executor.
+    sandboxing and are read off-loop with the same 20 MiB limit.
     """
     from urllib.parse import urljoin, urlsplit
 
     parsed_scheme = urlsplit(path).scheme.lower()
     if parsed_scheme in ("http", "https"):
-        from aiohttp import ClientTimeout
+        from aiohttp import ClientError, ClientTimeout
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
         _validate_remote_image_url(hass, path)
@@ -251,6 +255,7 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                         current_url,
                         timeout=timeout,
                         allow_redirects=False,
+                        raise_for_status=False,
                     ) as resp:
                         if resp.status in redirect_statuses:
                             location = resp.headers.get("Location")
@@ -262,18 +267,21 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                             _validate_remote_image_url(hass, current_url)
                             continue
 
+                        if resp.status != 200:
+                            raise ServiceValidationError(f"Remote image returned HTTP {resp.status}")
                         _remote_filename(current_url)
-                        resp.raise_for_status()
-                        if resp.content_length is not None and resp.content_length > MAX_REMOTE_IMAGE_BYTES:
+                        if resp.content_length is not None and resp.content_length > MAX_UPLOAD_SOURCE_BYTES:
                             raise ServiceValidationError("Remote image exceeds the 20 MiB limit")
                         image_bytes = bytearray()
                         async for chunk in resp.content.iter_chunked(64 * 1024):
-                            if len(image_bytes) + len(chunk) > MAX_REMOTE_IMAGE_BYTES:
+                            if len(image_bytes) + len(chunk) > MAX_UPLOAD_SOURCE_BYTES:
                                 raise ServiceValidationError("Remote image exceeds the 20 MiB limit")
                             image_bytes.extend(chunk)
                         return bytes(image_bytes)
-        except TimeoutError as err:
-            raise ServiceValidationError("Remote image download timed out after 30 seconds") from err
+        except TimeoutError:
+            raise ServiceValidationError("Remote image download timed out after 30 seconds") from None
+        except ClientError as err:
+            raise ServiceValidationError(f"Remote image download failed ({type(err).__name__})") from None
 
     if parsed_scheme and "://" in path:
         raise ServiceValidationError("Unsupported image URL scheme; use HTTP or HTTPS")
@@ -292,8 +300,13 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                     "or a URL, or upload it on the library primary"
                 )
             raise ServiceValidationError("Local artwork file does not exist")
-        with resolved.open("rb") as f:
-            return f.read()
+        try:
+            with open_regular_local_file(resolved) as handle:
+                return read_limited_bytes(handle, MAX_UPLOAD_SOURCE_BYTES)
+        except LocalFileTooLargeError:
+            raise ServiceValidationError("Local image exceeds the 20 MiB limit") from None
+        except (OSError, UnsafeLocalPathError):
+            raise ServiceValidationError("Local artwork file could not be read") from None
 
     return await hass.async_add_executor_job(_read)
 
@@ -514,10 +527,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     failures.append(f"{host}: the TV returned no content ID")
                 # A one-off upload: the frame's next fill trims it.
             except Exception as err:  # noqa: BLE001
-                error_type = type(err).__name__
-                _LOGGER.warning("upload_art failed on host=%s: %s", host, error_type)
                 # Lower-level errors can include the signed artwork source.
-                detail = str(err) if isinstance(err, HomeAssistantError) else error_type
+                if isinstance(err, (ArtworkDecodeError, UnsafeImageError)):
+                    detail = log_detail = str(err)
+                else:
+                    log_detail = type(err).__name__
+                    detail = str(err) if isinstance(err, HomeAssistantError) else log_detail
+                _LOGGER.warning("upload_art failed on host=%s: %s", host, log_detail)
                 failures.append(f"{host}: {detail}")
         if failures:
             message = "Upload failed on " + "; ".join(failures)

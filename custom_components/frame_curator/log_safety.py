@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
-from ntpath import basename
+from ntpath import basename, splitext
 from urllib.parse import urlsplit
+
+from .file_access import LIBRARY_IMAGE_SUFFIXES
 
 # Covers dict/JSON fields, escaped JSON inside TV frames, and query parameters.
 # Do not match safe diagnostics such as token_present=True.
@@ -23,18 +25,26 @@ _INTEGRATION_MODULES = (
     "ip_control", "ip_control_pairing", "ip_control_actions", "media_player",
     "image", "number", "select", "sensor", "switch", "text",
 )
+_MAX_LOGGED_FILENAME_LENGTH = 80
 
 
 def artwork_source_for_log(source: str) -> str:
-    """Use only the scheme, host and basename of an artwork source in logs."""
+    """Log the scheme, host and a bounded filename with an image suffix."""
     try:
         parts = urlsplit(source)
     except ValueError:
         return "<invalid source>"
+    filename = basename(parts.path)
     if parts.scheme and parts.hostname:
-        filename = basename(parts.path).partition(";")[0]
+        filename = filename.partition(";")[0]
+    stem, suffix = splitext(filename)
+    if suffix.lower() not in LIBRARY_IMAGE_SUFFIXES:
+        filename = ""
+    elif len(filename) > _MAX_LOGGED_FILENAME_LENGTH:
+        filename = f"{stem[:_MAX_LOGGED_FILENAME_LENGTH - len(suffix) - 3]}...{suffix}"
+    if parts.scheme and parts.hostname:
         return f"{parts.scheme}://{parts.hostname}/{filename}"
-    return basename(parts.path)
+    return filename
 
 
 class CredentialLogFilter(logging.Filter):
