@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## 4.2.0 (unreleased)
+## 4.2.0 (2026-12-21)
 
 ### Upgrade notes
 
@@ -30,10 +30,12 @@ smoke checks and historical release notes.
 - For client setup or a changed source URL, use HTTPS for a public host or use
   a local address. HTTP still works for local names and addresses. You can
   change a client key without changing an existing HTTP source URL.
-- The manifest declares `integration_type: hub` for Home Assistant. No action is needed.
+
+The changes and fixes below require no action unless a note says otherwise.
 
 ### Changed
 
+- Home Assistant classifies Frame Curator as a hub.
 - The library accepts originals up to 200 MiB, with or without AI. JPEGs can
   be up to 150 megapixels. Other formats have a 40-megapixel import limit.
   Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
@@ -44,7 +46,7 @@ smoke checks and historical release notes.
   `favorite: true` or `favorite: false` to set the state without a notification.
   Omit `favorite` to toggle the state and receive a notification.
 - The empty Art Library card explains how to import your first artworks. Select
-  **Process Inbox** directly on the library primary. The setup form explains
+  **Process inbox** directly on the library primary. The setup form explains
   the allowed folders, optional AI fields, and Smart crop back-fill.
 - The card calls the playlist **Current rotation** and the TV action **Show now**.
 - Set the cache cap and sync interval under **Cache and sync** on a library
@@ -52,33 +54,29 @@ smoke checks and historical release notes.
 
 ### Fixed
 
-- Shared Inbox actions keep the gate ready during checks and stop between
-  images during Home Assistant shutdown. The summary reports what remains.
-  If a file move reports failure, the gate stays held unless the consumer
-  confirms that the move did not happen.
-- An enrolled Inbox reservation restores `ready` after a preparation failure
-  if the inventory is unchanged. Enrolled imports preserve partial results
-  when another write advances the generation.
+- Shared Inbox imports stop between images during Home Assistant shutdown and
+  report what remains. The Inbox stays on hold if a move fails and Frame Curator
+  cannot confirm that the file stayed in place.
+- Enrolled Inbox imports report partial results if another write interrupts
+  a batch. They can resume after a failed preparation if the Inbox is unchanged.
 - Reserved Inbox and handoff imports merge byte-identical photos. Handoff
-  receipts report merged files. The Primary prunes verified receipts only
-  when they are older than 64 generations and at least seven days old.
+  receipts report merged files and remain available for at least seven days.
 - Each legacy frame can migrate the shared rotation when multiple frames
   upgrade against one Library.
 - Dated exports also keep the copy with more tagged rows.
 - **Purge database** reports failed writes. **Sync library** reports failed cleanup.
 - Library unload cancels scheduled exports and waits for active writes to finish.
-- Complete the German text for photo tag edits and the Inbox coordination
-  folder. Add missing field text to the **Set art mode** and **Set crop** actions.
+- German translations cover photo tag edits and the Inbox coordination folder.
+  The **Set art mode** and **Set crop** actions include the missing field text.
 - Use the keyboard to open artwork and reorder **Current rotation** from a photo's
   **Play next** and **Move to end** actions. The card keeps focus in its window
   and returns focus to the dashboard control that opened it. Reordering help
   appears above the grid, and refreshes leave focus in other dialogs.
-- The window displays action feedback. A service confirmation appears after
-  the call succeeds. The status region survives repaints. Touch controls have
-  larger hit areas, and crop controls report their position to screen readers.
-- The window closes or goes back only when the pointer press, release, and
-  click each land on its backdrop. Manage rotation has fallback colors for
-  older browsers.
+- The window confirms successful actions and keeps their feedback visible
+  during updates. Touch controls have larger hit areas, and crop controls
+  report their position to screen readers.
+- A click that starts inside the window does not go back or close it.
+  **Manage rotation** has fallback colors for older browsers.
 - The card keeps the open photo in place during refresh and keeps a saved crop
   visible until the library index confirms it. Press **Refresh** if the
   library does not show a saved crop. Image errors request a limited refresh
@@ -90,7 +88,7 @@ smoke checks and historical release notes.
 - **Upload art** debug logs and remote download errors omit private URL details,
   such as query parameters. Decode errors report the image limit or an
   unreadable file.
-- Reset TV connection can interrupt an artwork selection. Art Mode setting
+- **Reset TV connection** can interrupt an artwork selection. Art Mode setting
   controls, including the motion timer, report a failed change and keep their
   previous value.
 - The client library serves images with the type that matches their file
@@ -115,8 +113,8 @@ smoke checks and historical release notes.
   limit, decoding accounts for the crop window. Multi-picture JPEGs use
   their first frame.
 - TV rendering bounds crop and blur buffers for very wide or tall artwork.
-- **Tag untagged library images** logs the file name and exception type when it cannot read or
-  tag an image.
+- **Tag untagged library images** logs the file name and exception type when
+  it cannot read or tag an image.
 - Library sync replaces stale cached images and reports files it cannot clear.
   It skips known-size files that do not fit. If a file of unknown size exceeds
   the available space, sync waits for the file to change or for more cache
@@ -128,8 +126,8 @@ smoke checks and historical release notes.
   **Reconfigure → TV connection** accepts a TV that does not report a device ID.
 - Missing images no longer stop thumbnail back-fill. Smart crop back-fill waits
   for library startup even if you change its settings.
-- Redact credentials in logs from modules that load later. Adopt old databases
-  even when their table names contain quotes.
+- Logs also hide credentials from modules that load later. Frame Curator can
+  adopt older databases with quotes in table names.
 
 ## 4.1.0 (2026-12-21)
 
