@@ -66,7 +66,8 @@ smoke checks and historical release notes.
   such as query parameters. Decode errors report the image limit or an
   unreadable file.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
-  controls report a failed change and keep their previous value.
+  controls, including the motion timer, report a failed change and keep their
+  previous value.
 - The client library serves images with the type that matches their file
   extension.
 - The library primary logs refused share requests at a limited rate, with the

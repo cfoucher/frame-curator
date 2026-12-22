@@ -890,8 +890,8 @@ class SamsungFrameClient:
     async def async_set_motion_sensitivity(self, value: int) -> bool:
         return await self._async_art("set_motion_sensitivity", str(int(value))) is not None
 
-    async def async_set_motion_timer(self, value: str) -> None:
-        await self._async_art("set_motion_timer", str(value))
+    async def async_set_motion_timer(self, value: str) -> bool:
+        return await self._async_art("set_motion_timer", str(value)) is not None
 
     async def async_set_brightness_sensor(self, enabled: bool) -> bool:
         return await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off") is not None

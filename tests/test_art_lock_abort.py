@@ -18,7 +18,7 @@ import pytest
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.frame_curator import api as api_module
-from custom_components.frame_curator import async_unload_entry, button, number, switch
+from custom_components.frame_curator import async_unload_entry, button, number, select, switch
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
@@ -342,6 +342,7 @@ async def test_reset_aborts_a_hung_select_and_closes_its_socket(blocked_select):
     (number.SamsungFrameBrightness, "async_set_native_value", (6,), "set_brightness", "native_value"),
     (number.SamsungFrameColorTemperature, "async_set_native_value", (0,), "set_color_temperature", "native_value"),
     (number.SamsungFrameMotionSensitivity, "async_set_native_value", (3,), "set_motion_sensitivity", "native_value"),
+    (select.SamsungFrameMotionTimerSelect, "async_select_option", ("15",), "set_motion_timer", "current_option"),
     (switch.SamsungFrameBrightnessSensorSwitch, "async_turn_on", (), "set_brightness_sensor_setting", "is_on"),
     (switch.SamsungFrameBrightnessSensorSwitch, "async_turn_off", (), "set_brightness_sensor_setting", "is_on"),
 ])
