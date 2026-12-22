@@ -64,7 +64,7 @@ test setup. Keep a copy of the test library and its export before you start.
 3. On the primary, open a photo and use **Edit tags** to add a tag and remove
    another. Reopen the photo after sync and check that the edits persist.
 4. Put a byte-identical copy of a registered image and a tag sidecar in the
-   test Inbox. Run **Process Inbox** and check that it adds the tag to the
+   test Inbox. Run **Process inbox** and check that it adds the tag to the
    existing row, reports a merge, and creates no second library image.
 5. In disposable test storage, export once and then replace the test baseline
    with invalid JSON. Run `export_now` with a response variable. Check that
@@ -85,7 +85,7 @@ test setup. Keep a copy of the test library and its export before you start.
    notification appears.
 2. In the Library options, try to save an Inbox inside the Library. Confirm
    that the form rejects it. Upgrade a disposable 4.1.0 primary with that saved
-   layout and confirm that a repair opens and **Process Inbox** reports an error.
+   layout and confirm that a repair opens and **Process inbox** reports an error.
    Save separate folders. Confirm that the repair clears and imports resume.
 3. Call `upload_art` with a reachable TV and an unreachable TV. Confirm that
    the reachable TV shows the image and the action reports an error with the
@@ -93,7 +93,7 @@ test setup. Keep a copy of the test library and its export before you start.
    confirm that the next automation step runs.
 4. Import a JPEG between 40 and 150 megapixels and under 200 MiB. Confirm that
    the Library keeps the original and the card shows its thumbnail.
-5. Run **Process Inbox** with AI. Give two images that get no usable tags names
+5. Run **Process inbox** with AI. Give two images that get no usable tags names
    that sort before a third image the provider can tag. Confirm that the run
    names both skipped images and tags the third image.
    This check depends on [PR #48](https://github.com/cfoucher/frame-curator/pull/48).

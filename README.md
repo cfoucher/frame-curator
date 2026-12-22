@@ -983,10 +983,10 @@ Inbox sidecar tags into that photo without AI analysis or a second Library
 copy. The notification reports merged duplicates as part of the processed total.
 
 The Inbox and Library must be separate folders. Neither folder can contain the
-other. If they overlap, Frame Curator raises a repair and blocks Process Inbox.
+other. If they overlap, Frame Curator raises a repair and blocks **Process inbox**.
 Open **Configure → Library and inbox folders** on the Library primary to fix
 the paths. Move any pending imports to the new Inbox. The repair clears on
-reload. Tag Untagged reads registered Library images and can still run.
+reload. **Tag untagged library images** reads registered Library images and can still run.
 
 ```yaml
 action: frame_curator.process_inbox
@@ -1007,8 +1007,8 @@ target:
 > image's EXIF orientation. The original stays in the library.
 
 **Process inbox**, **Sync library**, and **Tag untagged library images** run once
-per library even if you target several frames. If the AI cannot tag an image, the run skips it,
-continues with the next image, and names the skipped image in the notification.
+per library even if you target several frames. If the AI cannot tag an image,
+the run skips it, continues with the next image, and names the skipped image in the notification.
 HTTP 401, 403, and 429 stop the run immediately. The run also stops when
 three consecutive images fail due to timeouts, provider outages, or
 configuration errors. An HTTP 400 can count as a configuration error because

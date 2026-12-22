@@ -423,7 +423,7 @@ set_crop:
 
 purge_database:
   name: "Purge database"
-  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync Library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export. Unavailable with offline writer enrollment."
+  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export. Unavailable with offline writer enrollment."
   target:
     entity:
       domain: media_player

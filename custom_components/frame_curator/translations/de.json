@@ -300,7 +300,7 @@
   "issues": {
     "overlapping_folders": {
       "title": "Eingangs- und Bibliotheksordner überschneiden sich",
-      "description": "„Eingang verarbeiten“ ist gesperrt, weil Eingangs- und Bibliotheksordner identisch sind oder einer im anderen liegt. Öffne Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator-Bibliothek > Konfigurieren > Bibliotheks- und Eingangsordner. Wähle einen separaten Eingangsordner außerhalb der Bibliothek. Verschiebe noch nicht importierte Dateien in den neuen Eingangsordner. Die Reparatur verschwindet, sobald die Bibliothek mit getrennten Ordnern neu lädt."
+      "description": "„Process inbox“ ist gesperrt, weil Eingangs- und Bibliotheksordner identisch sind oder einer im anderen liegt. Öffne Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator-Bibliothek > Konfigurieren > Bibliotheks- und Eingangsordner. Wähle einen separaten Eingangsordner außerhalb der Bibliothek. Verschiebe noch nicht importierte Dateien in den neuen Eingangsordner. Die Reparatur verschwindet, sobald die Bibliothek mit getrennten Ordnern neu lädt."
     },
     "library_unreadable": {
       "title": "Bibliotheks-Sync übersprungen: Bibliotheksordner unbrauchbar",

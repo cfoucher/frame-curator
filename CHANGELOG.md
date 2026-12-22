@@ -12,17 +12,18 @@ smoke checks and historical release notes.
 - The setup and folder forms reject overlapping Inbox and Library folders.
   If you see the repair, open **Configure → Library and inbox folders** on
   the Library primary. Choose separate folders so neither contains the other.
-  Move any pending imports to the new Inbox before you run **Process Inbox**.
-  The repair clears on reload. **Tag Untagged** still works with existing Library images.
+  Move any pending imports to the new Inbox before you run **Process inbox**.
+  The repair clears on reload. **Tag untagged library images** still works
+  with existing Library images.
 - Review `library_restore` calls that use a custom `check_db`. Omit `check_db`
   to reuse the default check database. For a custom check, choose a new `.db`
   file in the Frame Curator config folder or the export folder on each run.
   Enrolled writers use their pinned restore check folder.
-- The **Upload Art** action tries every target and raises an error if any upload
+- The **Upload art** action tries every target and raises an error if any upload
   fails. Successful uploads stay on their TVs. The error lists their hosts and
   content IDs. Add `continue_on_error: true` to the action step if the automation
   must continue after a failed upload. The failed action does not set its response variable.
-- **Sync Library** and **Process Inbox** now accept `.mpo` files. Move any `.mpo`
+- **Sync library** and **Process inbox** now accept `.mpo` files. Move any `.mpo`
   files you want to exclude out of the Library or Inbox before the next run.
 - Client libraries refuse file names with unsupported image extensions.
   Use a supported image format and its matching extension.
@@ -37,8 +38,8 @@ smoke checks and historical release notes.
   be up to 150 megapixels. Other formats have a 40-megapixel import limit.
   Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
   reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
-- **Upload Art** accepts local paths and remote downloads up to 20 MiB.
-  **Restore Library From Export** accepts JSON sources up to 64 MiB.
+- **Upload art** accepts local paths and remote downloads up to 20 MiB.
+  **Restore library from export** accepts JSON sources up to 64 MiB.
 - The card sends the favorite state you choose without a notification. Use
   `favorite: true` or `favorite: false` to set the state without a notification.
   Omit `favorite` to toggle the state and receive a notification.
@@ -50,10 +51,10 @@ smoke checks and historical release notes.
 ### Fixed
 
 - Dated exports also keep the copy with more tagged rows.
-- Purge Database reports failed writes. Sync Library reports failed cleanup.
+- **Purge database** reports failed writes. **Sync library** reports failed cleanup.
 - Library unload cancels scheduled exports and waits for active writes to finish.
 - Complete the German text for photo tag edits and the Inbox coordination
-  folder. Add missing field text to the Set Art Mode and Set Crop actions.
+  folder. Add missing field text to the **Set art mode** and **Set crop** actions.
 - Use the keyboard to open artwork and reorder **Current rotation** from a photo's
   **Play next** and **Move to end** actions. The card keeps focus in its window
   and returns focus to the dashboard control that opened it. Reordering help
@@ -72,7 +73,7 @@ smoke checks and historical release notes.
   The card limits `page_size` to 12–500 and keeps bounded history and cache data.
   The browser caches metadata for libraries of 5,000 typical photos without
   signed image URLs. Images and photo editing load with the current index.
-- **Upload Art** debug logs and remote download errors omit private URL details,
+- **Upload art** debug logs and remote download errors omit private URL details,
   such as query parameters. Decode errors report the image limit or an
   unreadable file.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
@@ -82,15 +83,15 @@ smoke checks and historical release notes.
   extension.
 - The library primary logs refused share requests at a limited rate, with the
   remote address and without the share key.
-- Process Inbox, Sync Library, and Tag Untagged run once per library even when
-  multiple frames are targeted.
+- **Process inbox**, **Sync library**, and **Tag untagged library images** run
+  once per library even when multiple frames are targeted.
 - AI runs list the skipped images in the notification. Three consecutive
   provider failures (timeouts, outages, or configuration errors) stop the run.
   Success or an image-specific response failure resets the count.
   HTTP 401, 403, and 429 stop the run immediately. The notification explains
   why the run stopped. Automations can read the same error in the optional
   `last_error` response.
-- Process Inbox checks current file sizes once per run and verifies the bytes
+- **Process inbox** checks current file sizes once per run and verifies the bytes
   of possible duplicates. It can restore claimed files without hard links on
   file systems that support an exclusive rename.
 - AI tagging and TV uploads honor EXIF orientation, so their view of the image
@@ -100,7 +101,7 @@ smoke checks and historical release notes.
   limit, decoding accounts for the crop window. Multi-picture JPEGs use
   their first frame.
 - TV rendering bounds crop and blur buffers for very wide or tall artwork.
-- Tag Untagged logs the file name and exception type when it cannot read or
+- **Tag untagged library images** logs the file name and exception type when it cannot read or
   tag an image.
 
 ## 4.1.0 (2026-12-21)

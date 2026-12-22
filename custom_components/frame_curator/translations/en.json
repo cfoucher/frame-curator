@@ -297,7 +297,7 @@
   "issues": {
     "overlapping_folders": {
       "title": "The Inbox and Library folders overlap",
-      "description": "Process Inbox is blocked because the Inbox and Library are the same folder or one is inside the other. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Library and inbox folders. Choose a separate Inbox outside the Library, then move any pending imports to the new Inbox. This repair clears when the library reloads with separate folders."
+      "description": "Process inbox is blocked because the Inbox and Library are the same folder or one is inside the other. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Library and inbox folders. Choose a separate Inbox outside the Library, then move any pending imports to the new Inbox. This repair clears when the library reloads with separate folders."
     },
     "library_unreadable": {
       "title": "Library sync skipped: library folder unusable",
