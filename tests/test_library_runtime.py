@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 
@@ -437,6 +438,26 @@ async def test_library_unload_clears_cache_repair(http, hass, tmp_path, aioclien
         assert issues.async_get_issue(DOMAIN, "cache_not_writable") is not None
         assert await hass.config_entries.async_unload(entry.entry_id)
     assert issues.async_get_issue(DOMAIN, "cache_not_writable") is None
+
+
+async def test_cache_repair_survives_library_setup_retry(http, hass, tmp_path, aioclient_mock):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+
+    with (
+        patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path),
+        patch.object(
+            hass.config_entries, "async_forward_entry_setups",
+            AsyncMock(side_effect=ConfigEntryNotReady("Library platform is not ready")),
+        ),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "cache_not_writable") is not None
 
 
 async def test_removing_unloaded_library_clears_cache_repair(hass):

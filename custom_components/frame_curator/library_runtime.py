@@ -515,7 +515,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if storage is None:
         runtime.unsubs.append(async_at_started(hass, _start))
-    entry.async_on_unload(lambda: async_delete_cache_issue(hass))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
@@ -536,9 +535,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # left alone.
     if storage is None or frame_storage is not None:
         _reload_detached_frames(hass, runtime, include_retry=True)
+    # HA also calls unload callbacks on setup failure. Keep both repairs on retry.
     if primary is not None:
-        # HA also calls unload callbacks on setup failure. Keep the repair in that case.
         entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
+    entry.async_on_unload(lambda: async_delete_cache_issue(hass))
     return True
 
 
