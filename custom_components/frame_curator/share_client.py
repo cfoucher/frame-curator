@@ -178,10 +178,11 @@ class ShareClient:
         loop = asyncio.get_running_loop()
         deadline_seconds = None
         if kind == "image":
-            # For a known size, max_bytes is the expected byte count. For an
-            # unknown size it may be the remaining cache budget.
-            seconds_at_min_rate = (max_bytes or 0) / _IMAGE_BYTES_PER_SECOND
-            deadline_seconds = min(_IMAGE_DEADLINE_MAX, max(_IMAGE_DEADLINE_MIN, seconds_at_min_rate))
+            deadline_seconds = _IMAGE_DEADLINE_MAX
+            if max_bytes is not None:
+                # Use the expected byte count or the remaining cache budget.
+                seconds_at_min_rate = max_bytes / _IMAGE_BYTES_PER_SECOND
+                deadline_seconds = min(_IMAGE_DEADLINE_MAX, max(_IMAGE_DEADLINE_MIN, seconds_at_min_rate))
         deadline = asyncio.timeout(deadline_seconds)
         open_job = None
         written = 0

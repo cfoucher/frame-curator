@@ -279,6 +279,51 @@ async def test_replica_advances_when_cache_invalidation_fails(
     assert "private filesystem details" not in caplog.text
 
 
+async def test_stale_cache_error_remains_visible_until_invalidation_succeeds(
+    hass, tmp_path, monkeypatch,
+):
+    name = "a.jpg"
+    replacement = b"replacement bytes"
+    changed = {
+        **_row(name, 2),
+        "file_size": len(replacement),
+        "sha256": hashlib.sha256(replacement).hexdigest(),
+    }
+    client = FakeClient([
+        _change("E", 1, [_row(name, 1)], full=True),
+        _change("E", 2, [changed]),
+    ])
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame([name])])
+    await sync.run()
+    client.files[name] = replacement
+    path_to_remove = cache.path(name)
+    unlink = Path.unlink
+    blocked = True
+
+    def fail_stale_unlink(path, *args, **kwargs):
+        if blocked and path == path_to_remove:
+            raise PermissionError(errno.EROFS, "read-only")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_stale_unlink)
+    first = await sync.run()
+    assert first.last_error is not None
+    assert "stale" in first.last_error
+    assert name in first.last_error
+    assert str(cache.root) in first.last_error
+
+    # The source now answers 304. A successful source request does not clear
+    # the stale-cache warning while the file is still present.
+    second = await sync.run()
+    assert second.last_error == first.last_error
+    assert path_to_remove.read_bytes() == _data(name)
+
+    blocked = False
+    recovered = await sync.run()
+    assert recovered.last_error is None
+    assert path_to_remove.read_bytes() == replacement
+
+
 async def test_cache_cap_skips_downloads_that_would_be_evicted(hass, tmp_path):
     names = [f"{i}.jpg" for i in range(4)]
     rows = [_row(name, i + 1) for i, name in enumerate(names)]

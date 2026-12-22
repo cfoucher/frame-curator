@@ -102,15 +102,26 @@ def _read_state(path: str) -> tuple[str | None, int | None]:
         return replica_state(conn)
 
 
-def _apply(path: str, change: dict, cache: FrameCache) -> ApplyResult:
+def _apply(
+    path: str, change: dict, cache: FrameCache, retry: set[str],
+) -> tuple[ApplyResult, set[str]]:
     with sqlite_connection(path) as conn:
         # Do not publish the change before cache files have been checked.
         conn.execute("BEGIN")
         ensure_replica_schema(conn)
         result = apply_changes(conn, change)
-        files = _file_info(conn, result.added + result.updated)
-        cache.invalidate_changed({name: (size, digest) for name, (size, digest, _) in files.items()})
-        return result
+        names = retry.union(result.added, result.updated)
+        return result, _invalidate_cached_files(conn, cache, names)
+
+
+def _invalidate_cached_files(conn: sqlite3.Connection, cache: FrameCache, names: set[str]) -> set[str]:
+    files = _file_info(conn, list(names))
+    return cache.invalidate_changed({name: (size, digest) for name, (size, digest, _) in files.items()})
+
+
+def _retry_invalidations(path: str, cache: FrameCache, retry: set[str]) -> set[str]:
+    with sqlite_connection(path) as conn:
+        return _invalidate_cached_files(conn, cache, retry)
 
 
 def _file_info(conn: sqlite3.Connection, names: list[str]) -> dict[str, tuple[int | None, str | None, int | None]]:
@@ -218,6 +229,7 @@ class LibrarySync:
         self._status = SyncStatus(None, 0, 0, 0, None)
         # Name -> ((row revision, digest), largest budget the file exceeded).
         self._oversize: dict[str, tuple[tuple[int | None, str | None], int]] = {}
+        self._failed_invalidations: set[str] = set()
 
     @property
     def status(self) -> SyncStatus:
@@ -347,6 +359,12 @@ class LibrarySync:
                 dt_util.utcnow(), self._status.items, self._status.cached_bytes,
                 self._status.pending, f"sync failed: {type(err).__name__}",
             )
+        if self._failed_invalidations:
+            name = min(self._failed_invalidations)
+            others = len(self._failed_invalidations) - 1
+            files = f"{name} and {others} more" if others else name
+            cache_error = f"Cannot clear stale artwork {files} in frame cache {self._cache.root}"
+            status.last_error = f"{cache_error}. {status.last_error}" if status.last_error else cache_error
         self._status = status
         if not self._stopped:
             async_dispatcher_send(self.hass, SIGNAL_SYNC_STATUS, status)
@@ -362,7 +380,9 @@ class LibrarySync:
             result = None
             if change is not None:
                 new_etag = change.pop("etag", None)
-                result = await self._job(_apply, self._replica, change, self._cache)
+                result, self._failed_invalidations = await self._job(
+                    _apply, self._replica, change, self._cache, self._failed_invalidations,
+                )
                 if change["epoch"] != epoch:
                     self._oversize.clear()
                 else:
@@ -370,6 +390,10 @@ class LibrarySync:
                         self._oversize.pop(name, None)
                 self._etag = new_etag
                 self._etag_state = (change["epoch"], change["revision"])
+            elif self._failed_invalidations:
+                self._failed_invalidations = await self._job(
+                    _retry_invalidations, self._replica, self._cache, self._failed_invalidations,
+                )
         except (SourceError, ValueError, KeyError, TypeError) as err:
             _LOGGER.warning("Library sync: source not applied: %s", err)
             return await self._summary(self._needed(), str(err))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import patch
 
 import aiohttp
@@ -110,6 +111,31 @@ async def test_image_requests_use_connect_and_read_timeouts(hass, aioclient_mock
     assert timeout.total is None
     assert timeout.sock_connect > 0
     assert timeout.sock_read > 0
+
+
+async def test_on_demand_image_without_size_can_download_past_one_minute(
+    hass, aioclient_mock, tmp_path, monkeypatch,
+):
+    aioclient_mock.get(f"{PREFIX}/image/a.jpg", content=b"abcd")
+    loop = asyncio.get_running_loop()
+    real_time = loop.time
+    elapsed = 0
+
+    async def read_chunks(_reader, _chunk_size):
+        nonlocal elapsed
+        for chunk in (b"a", b"b", b"c"):
+            yield chunk
+            elapsed += 25
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        yield b"d"
+
+    monkeypatch.setattr(loop, "time", lambda: real_time() + elapsed)
+    monkeypatch.setattr(aiohttp.StreamReader, "iter_chunked", read_chunks)
+    dest = tmp_path / "a.jpg"
+
+    assert await _client(hass).download("image", "a.jpg", dest) == 4
+    assert dest.read_bytes() == b"abcd"
 
 
 @pytest.mark.parametrize("operation", ["library", "stream", "download"])
