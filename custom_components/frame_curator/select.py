@@ -6,12 +6,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     ART_MOTION_TIMER_OPTIONS,
-    CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
     CONF_MATTE_COLOR,
     CONF_MATTE_ENABLED,
@@ -19,12 +17,11 @@ from .const import (
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_MATTE_COLOR,
     DEFAULT_MATTE_STYLE,
-    DOMAIN,
     MATTE_COLORS,
     MATTE_STYLE_NONE,
     MATTE_STYLES,
 )
-from .runtime import SamsungFrameConfigEntry
+from .runtime import SamsungFrameConfigEntry, frame_device_info
 from .tv_entity import TvBackedEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,13 +57,7 @@ class SamsungFrameMatteStyleSelect(SelectEntity):
         """Initialize the select entity."""
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_matte_style"
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def current_option(self) -> str | None:
@@ -100,13 +91,7 @@ class SamsungFrameMatteColorSelect(SelectEntity):
         """Initialize the select entity."""
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_matte_color"
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def current_option(self) -> str | None:
@@ -136,13 +121,7 @@ class SamsungFrameMotionTimerSelect(TvBackedEntity, SelectEntity):
         self._client = client
         self._current: str | None = None
         self._attr_unique_id = f"{entry.entry_id}_motion_timer"
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def current_option(self) -> str | None:

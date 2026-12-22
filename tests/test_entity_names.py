@@ -11,6 +11,7 @@ import pytest
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.translation import async_get_translations
 
@@ -33,7 +34,7 @@ from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from custom_components.frame_curator.sync import LibrarySync
 from tests.ha_helpers import MockConfigEntry
 
-FRAME_PLATFORMS = ["number", "switch", "select", "text", "image", "sensor", "button"]
+FRAME_PLATFORMS = ["number", "switch", "select", "text", "image", "sensor", "button", "media_player"]
 
 CONFIG = EntityCategory.CONFIG
 DIAGNOSTIC = EntityCategory.DIAGNOSTIC
@@ -92,16 +93,18 @@ def frame_db(tmp_path):
     return path
 
 
+@pytest.mark.parametrize("duid", [None, "uuid:frame"])
 async def test_frame_entities_use_translation_keys_and_categories(
-    hass, library_loaded, frame_db
+    hass, library_loaded, frame_db, duid,
 ):
     hass.config.language = "en"
     tv = MagicMock(name="tv")
     tv.tv_ready = False  # asleep: no TV reads during setup
     tv.host = "frame.local"
     tv.async_get_library_data = AsyncMock(return_value={"items": []})
+    tv.async_disconnect = AsyncMock()
     entry = MockConfigEntry(
-        domain=DOMAIN, data={"host": "frame.local"}, options={}, title="Living"
+        domain=DOMAIN, data={"host": "frame.local", "duid": duid}, options={}, title="Living"
     )
     entry.add_to_hass(hass)
     frame = FrameRuntime(hass, entry, tv, library_loaded, frame_db, rng=random.Random(0))
@@ -122,9 +125,17 @@ async def test_frame_entities_use_translation_keys_and_categories(
 
         registry = er.async_get(hass)
         prefix = f"{entry.entry_id}_"
+        entities = er.async_entries_for_config_entry(registry, entry.entry_id)
+        (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        assert device.identifiers == {(DOMAIN, duid or entry.entry_id)}
+        assert (device.name, device.manufacturer, device.model) == ("Living", "Samsung", "The Frame")
+        assert {reg.device_id for reg in entities} == {device.id}
+        player = next(reg for reg in entities if reg.domain == "media_player")
+        assert player.unique_id == (duid or entry.entry_id)
         by_suffix = {
             reg.unique_id.removeprefix(prefix): reg
-            for reg in er.async_entries_for_config_entry(registry, entry.entry_id)
+            for reg in entities
+            if reg is not player
         }
 
         for suffix in REMOVED:
