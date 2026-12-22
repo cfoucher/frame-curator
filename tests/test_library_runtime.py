@@ -251,6 +251,22 @@ async def test_overlap_repair_clears_when_primary_stops(hass, overlapping_primar
     assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
 
 
+async def test_overlap_repair_survives_primary_setup_retry(http, hass, tmp_path, cache_root):
+    config_dir = tmp_path / "config"
+    entry, _, _ = _primary(config_dir)
+    entry.add_to_hass(hass)
+    nested_inbox = os.path.join(entry.options["library_dir"], "inbox")
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "inbox_dir": nested_inbox})
+    # SQLite cannot create the library database where a directory exists.
+    (config_dir / "frame_curator" / "art_library.db").mkdir(parents=True)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Library database initialization failed" in entry.reason
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "overlapping_folders") is not None
+
+
 async def test_primary_folder_check_error_clears_old_repair(
     http, hass, tmp_path, cache_root, aioclient_mock,
 ):

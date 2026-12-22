@@ -267,9 +267,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
-    if role == ROLE_PRIMARY:
-        entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
-    else:
+    if role == ROLE_CLIENT:
         ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
     options = entry.options
     enrolled = ENROLLMENT_OPTION in options
@@ -514,6 +512,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # left alone.
     if storage is None or frame_storage is not None:
         _reload_detached_frames(hass, runtime, include_retry=True)
+    if primary is not None:
+        # HA also calls unload callbacks on setup failure. Keep the repair in that case.
+        entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
     return True
 
 
