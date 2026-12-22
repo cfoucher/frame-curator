@@ -92,6 +92,7 @@ test setup. Keep a copy of the test library and its export before you start.
 5. Run **Process Inbox** with AI. Give two images that get no usable tags names
    that sort before a third image the provider can tag. Confirm that the run
    names both skipped images and tags the third image.
+   This check depends on [PR #48](https://github.com/cfoucher/frame-curator/pull/48).
 
 ## Historical release notes
 

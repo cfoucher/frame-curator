@@ -24,6 +24,11 @@ smoke checks and historical release notes.
   must continue after a failed upload. The failed action does not set its response variable.
 - **Sync Library** and **Process Inbox** now accept `.mpo` files. Move any `.mpo`
   files you want to exclude out of the Library or Inbox before the next run.
+- Client libraries refuse file names with unsupported image extensions.
+  Use a supported image format and its matching extension.
+- For client setup or a changed source URL, use HTTPS for a public host or use
+  a local address. HTTP still works for local names and addresses. You can
+  change a client key without changing an existing HTTP source URL.
 - The manifest declares `integration_type: hub` for Home Assistant. No action is needed.
 
 ### Changed
@@ -35,9 +40,6 @@ smoke checks and historical release notes.
 - The card sends the favorite state you choose. Each frame reuses one favorite
   notification. Use `favorite: true` or `favorite: false` in an action to set the
   state, or omit it to toggle.
-- Client setup and URL changes require HTTPS for public hosts. HTTP still
-  works for local names and addresses. You can change a client key without
-  changing an existing HTTP source URL.
 
 ### Fixed
 
@@ -62,7 +64,7 @@ smoke checks and historical release notes.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
   controls report a failed change and keep their previous value.
 - The client library serves images with the type that matches their file
-  extension. It refuses file names outside the supported image formats.
+  extension.
 - The library primary logs refused share requests at a limited rate, with the
   remote address and without the share key.
 - Process Inbox, Sync Library, and Tag Untagged run once per library even when
