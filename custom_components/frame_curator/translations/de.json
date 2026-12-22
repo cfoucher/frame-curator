@@ -304,11 +304,11 @@
     },
     "library_unreadable": {
       "title": "Bibliotheks-Sync übersprungen: Bibliotheksordner unbrauchbar",
-      "description": "Sync Library hat nichts getan, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher wurden keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe Sync Library erneut aus."
+      "description": "„Sync library“ hat nichts getan, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher wurden keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe „Sync library“ erneut aus."
     },
     "bulk_delete_blocked": {
       "title": "Bibliotheks-Sync hat Einträge ohne Datei behalten",
-      "description": "Sync Library hat {count} von {total} Bibliothekseinträgen ohne Datei gefunden und keinen davon gelöscht, weil das mehr als 20 Einträge oder 5 % der Bibliothek sind. Löschungen erreichen jedes Gerät. Wenn die Dateien wirklich fehlen, führe Sync Library mit aktiviertem confirm_bulk_delete aus."
+      "description": "„Sync library“ hat {count} von {total} Bibliothekseinträgen ohne Datei gefunden und keinen davon gelöscht, weil das mehr als 20 Einträge oder 5 % der Bibliothek sind. Löschungen erreichen jedes Gerät. Wenn die Dateien wirklich fehlen, führe „Sync library“ mit aktiviertem confirm_bulk_delete aus."
     },
     "export_failed": {
       "title": "Bibliotheksexport fehlgeschlagen",
@@ -316,15 +316,15 @@
     },
     "export_unreadable": {
       "title": "Bibliotheksexport hat eine unlesbare library.json behalten",
-      "description": "Die aktuelle {latest} kann nicht gelesen werden ({error}), daher hat der Export sie nicht überschrieben: Sie könnte die einzige gute Kopie sein. Der neue Stand wurde nach {path} geschrieben. Prüfe oder verschiebe die Datei; um sie zu ersetzen, führe Export Library Now mit aktiviertem accept_export_shrink aus."
+      "description": "Die aktuelle {latest} kann nicht gelesen werden ({error}), daher hat der Export sie nicht überschrieben: Sie könnte die einzige gute Kopie sein. Der neue Stand wurde nach {path} geschrieben. Prüfe oder verschiebe die Datei; um sie zu ersetzen, führe „Export library now“ mit aktiviertem accept_export_shrink aus."
     },
     "bulk_delete_blocked_purge": {
-      "title": "Purge Database wurde nicht ausgeführt",
-      "description": "Purge Database leert die Bibliothekstabelle, und die leere Bibliothek erreicht jedes Gerät. Es wurde nichts gelöscht, weil confirm_bulk_delete nicht aktiviert war. Um trotzdem zu leeren, führe Purge Database mit aktiviertem confirm_bulk_delete erneut aus; vorher wird der Bibliotheksexport geschrieben, damit Restore Library From Export die Tags zurückholen kann."
+      "title": "„Purge database“ wurde nicht ausgeführt",
+      "description": "„Purge database“ leert die Bibliothekstabelle, und die leere Bibliothek erreicht jedes Gerät. Es wurde nichts gelöscht, weil confirm_bulk_delete nicht aktiviert war. Um trotzdem zu leeren, führe „Purge database“ mit aktiviertem confirm_bulk_delete erneut aus; vorher wird der Bibliotheksexport geschrieben, damit „Restore library from export“ die Tags zurückholen kann."
     },
     "export_shrank": {
       "title": "Bibliotheksexport hat die vorherige Kopie behalten",
-      "description": "Die Bibliothek ist seit dem letzten Export von {previous} auf {current} Einträge geschrumpft ({previous_tagged} auf {current_tagged} getaggt), also um mehr als 20 Einträge oder 5 %. Die vorherige library.json wurde behalten, damit eine Wiederherstellung sie nutzen kann; der neue Stand wurde nach {path} geschrieben. War das Entfernen gewollt, führe Export Library Now mit aktiviertem accept_export_shrink aus. Andernfalls stelle die Bibliothek mit Restore Library From Export wieder her."
+      "description": "Die Bibliothek ist seit dem letzten Export von {previous} auf {current} Einträge geschrumpft ({previous_tagged} auf {current_tagged} getaggt), also um mehr als 20 Einträge oder 5 %. Die vorherige library.json wurde behalten, damit eine Wiederherstellung sie nutzen kann; der neue Stand wurde nach {path} geschrieben. War das Entfernen gewollt, führe „Export library now“ mit aktiviertem accept_export_shrink aus. Andernfalls stelle die Bibliothek mit „Restore library from export“ wieder her."
     },
     "card_resource_manual": {
       "title": "Frame-Curator-Karte als Ressource von Hand hinzufügen",

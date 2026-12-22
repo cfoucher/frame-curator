@@ -39,7 +39,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - **Works while the TV sleeps:** the frame entry loads with the TV off. The playlist, the rule and the card keep working, and the TV controls come back within about 90 seconds of the TV waking.
 - **Image fit and smart crop:** every image is sent to the TV at 3840×2160. Choose **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred** per frame, and adjust single crops in the card. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - **Image uploads:** upload local images or fetch them from a trusted HTTP(S) URL. See [Supported image formats](#supported-image-formats).
-- **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process Inbox**. The selected provider analyzes, tags, and catalogs them in the library.
+- **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process inbox**. The selected provider analyzes, tags, and catalogs them in the library.
 - **Dashboard card:** the integration ships and registers its own card, `custom:frame-curator-card`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and one window with **Back** and **Forward** for grids, pictures (previous/next and a crop editor) and the rotation builder.
 - **Picture exceptions and saved rotations:** keep one picture out of a rotation, or bring one in, with `-#id` and `+#id` in the rule; save rules under a name and switch back to them later. See [Rotation rules](#rotation-rules).
 - **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
@@ -145,7 +145,7 @@ and whether it timed out, refused the connection, or failed TLS, without logging
 the credential. A failed attempt preserves existing credentials and options;
 there is no need to delete and recreate the integration.
 
-After pairing, 3 explicit targeted actions are available: **Power On (IP Control)**, **Power Off (IP Control)**, and **Reboot (IP Control)**. The IP Control Power Off action requests true panel standby; the existing media-player **Turn Off** still only leaves Art Mode, exactly as before. If the paired IP Control port is unreachable in standby, Power On falls back to Wake-on-LAN when its existing option is enabled and a TV MAC address is configured. Power-on from standby still depends on the Frame model, firmware, network, and energy settings. A rejected saved token creates a Home Assistant repair that links back to the safe pairing form.
+After pairing, 3 explicit targeted actions are available: **Power on (IP control)**, **Power off (IP control)**, and **Reboot (IP control)**. The IP Control **Power off** action requests true panel standby; the existing media-player **Turn Off** still only leaves Art Mode, exactly as before. If the paired IP Control port is unreachable in standby, **Power on** falls back to Wake-on-LAN when its existing option is enabled and a TV MAC address is configured. Power-on from standby still depends on the Frame model, firmware, network, and energy settings. A rejected saved token creates a Home Assistant repair that links back to the safe pairing form.
 
 ### Frame options
 Each frame works with its defaults after pairing. Select **Configure** on the frame to adjust three sections:
@@ -229,7 +229,7 @@ The table shows the default paths on the primary. Set the library and inbox path
 
 | Folder | Purpose |
 |---|---|
-| `/media/frame/inbox` | Drop new images and optional tag files here. **Process Inbox** validates and imports them. |
+| `/media/frame/inbox` | Drop new images and optional tag files here. **Process inbox** validates and imports them. |
 | `/media/frame/library` | Permanent storage for processed images. Served to every box through the share API. |
 | `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
@@ -248,10 +248,10 @@ An artwork is identified by its file name (`<filename.ext>`) on every box. Impor
 
 ### Workflow
 1. Under the library's **Configure → AI tagging → Provider**, choose **Without AI (local import)** or a cloud provider.
-2. Drop images into the inbox and run **Process Inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
+2. Drop images into the inbox and run **Process inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
 3. The next sync puts the new images into every box's replica. Images that match a frame's rule go to the end of its playlist. Rules, filters and clients use the combined list of specified and AI tags.
 
-**Sync Library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
+**Sync library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
 
 ### Supply tags with a new image
 
@@ -270,7 +270,7 @@ characters, no commas, and valid UTF-8. Use a readable regular file in an
 allowed local folder. Symbolic links do not qualify.
 
 Put the tag file in place before the image so an import can find the pair.
-**Process Inbox** moves a valid pair to the library under the same final
+**Process inbox** moves a valid pair to the library under the same final
 image name. Both file names must be free. A registered image reserves its name
 even when its file is missing.
 Both actions delete a valid tag file only after they save the library entry.
@@ -279,14 +279,14 @@ The imported image keeps its original bytes.
 An invalid tag file produces a warning and stays in place. The image can
 still import with AI tags if a provider is active. If AI analysis fails, the
 image and tag file stay in place for a retry. If a metadata save fails and
-leaves just one complete pair in the Library, **Sync Library** can recover
+leaves just one complete pair in the Library, **Sync library** can recover
 it when coordination is off and no unresolved claims remain.
-For registered images, **Sync Library** deletes a valid leftover tag file only
+For registered images, **Sync library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
 
 When the Inbox image is byte-identical to a registered Library image,
-**Process Inbox** keeps the Library image. It adds any tags from the Inbox
+**Process inbox** keeps the Library image. It adds any tags from the Inbox
 sidecar to that image and consumes the processed Inbox pair.
 If the database may already contain the merge, Frame Curator leaves the
 Inbox pair out of public scans and logs a private claim or recovery path.
@@ -297,7 +297,7 @@ Retry only if the pair remains in place and no unresolved claims or holds remain
 
 If a failure leaves files in both the Inbox and Library or leaves private
 copies, pause imports and publishers. Preserve the image and tag file at each
-location, including any `.frame-curator-*` claim directories. **Process Inbox**
+location, including any `.frame-curator-*` claim directories. **Process inbox**
 can save a copy in a `.frame-curator-recovery-*` directory in the Inbox and
 log its path. Preserve that copy too. Use the logs and the corresponding
 library rows to reconcile the files manually before you retry. File names and
@@ -307,7 +307,7 @@ recovery rules before you repeat an action.
 
 ### Shared Inbox coordination
 
-An external publisher can coordinate with **Process Inbox** and **Sync Library**.
+An external publisher can coordinate with **Process inbox** and **Sync library**.
 The library primary's **Configure → Library and inbox folders** form has an
 optional **Inbox coordination folder** field. Leave it blank for the default
 behavior. Frame Curator does not create or enroll a gate.
@@ -345,7 +345,7 @@ remain valid. Publish complete images under unrelated names without
 overwrites. Before rollout, validate the effective identities, mount layout,
 publication and restoration operations, and crash recovery on the target.
 
-With coordination enabled, **Process Inbox** syncs the destination image,
+With coordination enabled, **Process inbox** syncs the destination image,
 its tag file if present, and the Library directory before it claims the
 source image. A sync error before the claim leaves the original Inbox pair
 in place and retains the hold. The file sync and the database commit do not
@@ -367,7 +367,7 @@ requires offline maintenance.
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.
 
-Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favorites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
+Then run **Tag untagged library images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favorites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
 
 ```yaml
 action: frame_curator.tag_untagged
@@ -1006,8 +1006,8 @@ target:
 > EXIF data, and color profiles. The AI copy, thumbnail, and TV upload use the
 > image's EXIF orientation. The original stays in the library.
 
-Process Inbox, Sync Library and Tag Untagged run once per library even if you
-target several frames. If the AI cannot tag an image, the run skips it,
+**Process inbox**, **Sync library**, and **Tag untagged library images** run once
+per library even if you target several frames. If the AI cannot tag an image, the run skips it,
 continues with the next image, and names the skipped image in the notification.
 HTTP 401, 403, and 429 stop the run immediately. The run also stops when
 three consecutive images fail due to timeouts, provider outages, or
@@ -1037,7 +1037,7 @@ issue instead. If the files really are gone, run it again with
 `confirm_bulk_delete: true`. If database cleanup fails, the sync summary reports the error.
 
 #### purge_database
-Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync Library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
+Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
 
 It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused. The action raises an error if the database write fails.
 ```yaml
@@ -1378,7 +1378,7 @@ trigger:
 | The card says a saved crop has not appeared | Press **Refresh** on the card. If the crop still does not appear, check the **Library sync** sensor. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
-| The card shows no images | On the primary, put new images in the Inbox and run **Process Inbox**. If the files already sit in the Library folder, run **Sync Library**. Then check the **Library sync** sensor on the affected Home Assistant. |
+| The card shows no images | On the primary, put new images in the Inbox and run **Process inbox**. If the files already sit in the Library folder, run **Sync library**. Then check the **Library sync** sensor on the affected Home Assistant. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
 
 Check HA logs filtered by `frame_curator` for detailed error messages.
