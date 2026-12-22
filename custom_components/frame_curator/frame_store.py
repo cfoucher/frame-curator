@@ -267,12 +267,15 @@ def favorites(conn: sqlite3.Connection) -> set[str]:
     return {row[0] for row in conn.execute("SELECT name FROM frame_favorite")}
 
 
-def toggle_favorite(conn: sqlite3.Connection, name: str) -> bool:
-    """Flip ``name``'s favourite flag; return True when it is now a favourite."""
-    deleted = conn.execute("DELETE FROM frame_favorite WHERE name = ?", (name,)).rowcount
-    if deleted:
-        return False
-    conn.execute("INSERT INTO frame_favorite (name) VALUES (?)", (name,))
+def toggle_favorite(conn: sqlite3.Connection, name: str, favorite: bool | None = None) -> bool:
+    """Set or toggle ``name``'s favourite flag and return the resulting state."""
+    if favorite is not True:
+        deleted = conn.execute("DELETE FROM frame_favorite WHERE name = ?", (name,)).rowcount
+        if deleted or favorite is False:
+            return False
+    conn.execute(
+        "INSERT INTO frame_favorite (name) VALUES (?) ON CONFLICT(name) DO NOTHING", (name,)
+    )
     return True
 
 

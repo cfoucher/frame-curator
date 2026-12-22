@@ -54,7 +54,7 @@ from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
 )
-from .log_safety import install_credential_log_filters
+from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .targets import async_resolve_action_targets
@@ -474,12 +474,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         requested_matte = call.data.get("matte")
         if not path:
             return
-        _LOGGER.debug(
-            "Action upload_art called: path=%s matte=%s tags=%s",
-            path,
-            requested_matte,
-            tags,
-        )
+        _LOGGER.debug("Action upload_art called: source=%r", artwork_source_for_log(path))
         targets = await async_resolve_action_targets(hass, call)
 
         if is_local_media_identifier(path):
@@ -499,11 +494,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             image_bytes = await _async_read_image_bytes(hass, path)
             source_file = path
 
-        content_ids: list[str] = []
+        successes: list[tuple[str, str]] = []
+        failures: list[str] = []
         for target in targets:
             client = target.runtime.client
+            host = getattr(client, "host", "?")
             matte = requested_matte or resolve_matte(target.entry.options)
-            _LOGGER.debug("upload_art: invoking client on host=%s", getattr(client, "host", "?"))
+            _LOGGER.debug("upload_art: invoking client on host=%s", host)
             try:
                 content_id = await client.async_upload_image(
                     image_bytes,
@@ -512,11 +509,25 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     tags=tags,
                 )
                 if content_id:
-                    content_ids.append(str(content_id))
+                    successes.append((host, str(content_id)))
+                else:
+                    failures.append(f"{host}: the TV returned no content ID")
                 # A one-off upload: the frame's next fill trims it.
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("upload_art failed on host=%s: %r", getattr(client, "host", "?"), err)
+                error_type = type(err).__name__
+                _LOGGER.warning("upload_art failed on host=%s: %s", host, error_type)
+                # Lower-level errors can include the signed artwork source.
+                detail = str(err) if isinstance(err, HomeAssistantError) else error_type
+                failures.append(f"{host}: {detail}")
+        if failures:
+            message = "Upload failed on " + "; ".join(failures)
+            if successes:
+                message += ". Upload succeeded on " + "; ".join(
+                    f"{host}: {content_id}" for host, content_id in successes
+                )
+            raise HomeAssistantError(message)
         if call.return_response:
+            content_ids = [content_id for _, content_id in successes]
             return {
                 "content_id": content_ids[0] if len(content_ids) == 1 else None,
                 "content_ids": content_ids,
@@ -967,19 +978,21 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         return frame
 
     async def async_toggle_favorite(call: ServiceCall) -> None:
+        favorite = call.data.get("favorite")
         for target in await async_resolve_action_targets(hass, call):
             frame = _frame(target)
             name = call.data.get("name") or playlist_current(frame.playlist())
             if not name:
                 raise ServiceValidationError("No artwork named and the playlist is empty")
             try:
-                new_state = await frame.toggle_favorite(name)
+                new_state = await frame.toggle_favorite(name, favorite)
             except (sqlite3.Error, StaleGeneration) as err:
                 raise HomeAssistantError(f"Could not save the favourite change: {err}") from err
             persistent_notification.async_create(
                 hass,
                 f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
                 title="Frame Curator",
+                notification_id=f"{DOMAIN}_favorite_{target.entry.entry_id}",
             )
 
     hass.services.async_register(
@@ -987,7 +1000,11 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         "toggle_favorite",
         async_toggle_favorite,
         schema=vol.Schema(
-            {vol.Optional("name"): cv.string, vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list)}
+            {
+                vol.Optional("name"): cv.string,
+                vol.Optional("favorite"): cv.boolean,
+                vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
+            }
         ),
     )
 

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import partial
+from ipaddress import IPv6Address, ip_address, ip_network
+from socket import inet_aton
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -173,29 +176,62 @@ def _normalize_host(raw: str) -> str:
 # hassfest rejects URLs inside strings.json, so the example comes in as a placeholder.
 SOURCE_URL_PLACEHOLDERS = {"example_url": "https://frameart.example.com"}
 
+_PRIVATE_SOURCE_NETWORKS = tuple(
+    ip_network(network)
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "100.64.0.0/10")
+)
+_LOCAL_SOURCE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localdomain")
 
-def _normalize_source_url(raw: str) -> str | None:
-    """Return the primary's base URL without a trailing slash, or None if unusable."""
+
+def _normalize_source_url(raw: str, *, saved_url: str = "") -> tuple[str | None, str | None]:
+    """Return the primary's base URL without a trailing slash, or a form error."""
     url = (raw or "").strip().rstrip("/")
     try:
         parts = urlsplit(url)
     except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
+        return None, "invalid_url"
+    host = parts.hostname
+    if parts.scheme not in ("http", "https") or not host:
+        return None, "invalid_url"
     if parts.username is not None or parts.password is not None:
-        return None
-    return url
+        return None, "invalid_url"
+    if (
+        parts.scheme == "http"
+        and url != saved_url.strip().rstrip("/")
+        and not _is_local_source_host(host)
+    ):
+        return None, "source_requires_https"
+    return url, None
 
 
-async def _async_validate_source(hass, raw_url: str, key: str) -> tuple[str | None, str | None]:
+def _is_local_source_host(host: str) -> bool:
+    """Allow local IP literals and local host names without a DNS lookup."""
+    name = host.removesuffix(".")
+    try:
+        address = ip_address(name)
+    except ValueError:
+        try:
+            # The socket layer also accepts legacy numeric IPv4 spellings.
+            address = ip_address(inet_aton(name))
+        except OSError:
+            return bool(name) and ("." not in name or name.endswith(_LOCAL_SOURCE_SUFFIXES))
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback or address.is_link_local or any(
+        address in network for network in _PRIVATE_SOURCE_NETWORKS
+    )
+
+
+async def _async_validate_source(
+    hass, raw_url: str, key: str, *, saved_url: str = ""
+) -> tuple[str | None, str | None]:
     """Check a library source with one change-set request.
 
     Return ``(url, None)`` when the source answers, else ``(None, error)``.
     """
-    url = _normalize_source_url(raw_url)
+    url, error = _normalize_source_url(raw_url, saved_url=saved_url)
     if url is None:
-        return None, "invalid_url"
+        return None, error
     key = (key or "").strip()
     if not key:
         return None, "invalid_auth"
@@ -481,7 +517,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             if not enrolled:
                 token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
                 try:
-                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                    await self.hass.async_add_executor_job(
+                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                    )
                 except Exception:  # noqa: BLE001
                     pass
             _LOGGER.debug("Pairing token_file_path=%s", token_file_path)
@@ -646,7 +684,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             if not enrolled:
                 token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
                 try:
-                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                    await self.hass.async_add_executor_job(
+                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                    )
                 except Exception:  # noqa: BLE001
                     pass
             # Re-pair without the old token to force a fresh acceptance + token.
@@ -1057,7 +1097,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             url, error = await _async_validate_source(
-                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY]
+                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY],
+                saved_url=self._options().get(CONF_SOURCE_URL) or "",
             )
             if error is None:
                 return self._save(

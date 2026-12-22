@@ -46,7 +46,7 @@
           "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_url": "Eine Adresse, die der Client erreichen kann, zum Beispiel {example_url}.",
           "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
@@ -126,6 +126,7 @@
       "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen."
     },
@@ -246,12 +247,13 @@
       },
       "source": {
         "title": "URL und Schlüssel des Primärsystems",
+        "description": "Wenn du den Client-Schlüssel einer bestehenden HTTP-Quelle änderst, lass ihre URL unverändert.",
         "data": {
           "source_url": "URL des Primärsystems",
           "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_url": "Eine Adresse, die der Client erreichen kann, zum Beispiel {example_url}.",
           "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
@@ -270,6 +272,7 @@
     "error": {
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "name_required": "Gib einen Namen ein.",
       "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen."
@@ -421,6 +424,20 @@
     }
   },
   "services": {
+    "toggle_favorite": {
+      "name": "Favorit umschalten",
+      "description": "Setze oder ändere einen Favoriten für die Rotation dieses Frames. Ohne Dateinamen gilt das aktuelle Bild der Wiedergabeliste.",
+      "fields": {
+        "name": {
+          "name": "Bild",
+          "description": "Der Dateiname des Bildes in der Bibliothek."
+        },
+        "favorite": {
+          "name": "Favorit",
+          "description": "Ein fügt das Bild hinzu. Aus entfernt es. Ohne Angabe wechselt der Status."
+        }
+      }
+    },
     "update_tags": {
       "name": "Foto-Tags bearbeiten",
       "description": "Bearbeite die Tags eines Fotos in der primären Bibliothek. Gib genau einen Bibliotheksdateinamen oder eine Inhalts-ID an. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst. Lass beide Listen weg, um die Tags nur zu lesen.",

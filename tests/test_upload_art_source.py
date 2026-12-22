@@ -1,13 +1,14 @@
 """Tests for upload_art image sourcing: http(s) URL vs local path."""
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.frame_curator import art_mode_on, async_setup, async_setup_entry
-from custom_components.frame_curator.api import TvAsleepError
+from custom_components.frame_curator.api import SamsungFrameClient, TvAsleepError
 from custom_components.frame_curator.const import DOMAIN
 from tests.ha_helpers import MockConfigEntry
 
@@ -496,6 +497,90 @@ async def test_upload_art_returns_real_tv_content_id(hass, upload_service):
         "content_id": "MY-CONTENT-123",
         "content_ids": ["MY-CONTENT-123"],
     }
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError("TV timed out: https://render.local/art.jpg?sig=private-value"), None,
+])
+async def test_upload_art_reports_a_failed_target_after_attempting_the_others(
+    hass, upload_service, failure, caplog
+):
+    if failure is not None:
+        upload_service.async_upload_image.side_effect = failure
+    else:
+        upload_service.async_upload_image.return_value = None
+    second = SimpleNamespace(
+        host="second-frame.local", async_upload_image=AsyncMock(return_value="SECOND-ID")
+    )
+    targets = [
+        SimpleNamespace(runtime=SimpleNamespace(client=client), entry=SimpleNamespace(options={}))
+        for client in (upload_service, second)
+    ]
+    source = Path(hass.config.path("art.jpg"))
+    source.write_bytes(b"JPEG")
+    with patch(
+        "custom_components.frame_curator.async_resolve_action_targets", return_value=targets
+    ), pytest.raises(HomeAssistantError, match=r"frame\.local") as error:
+        await hass.services.async_call(
+            DOMAIN, "upload_art", {"path": str(source)}, blocking=True, return_response=True
+        )
+    second.async_upload_image.assert_awaited_once()
+    assert "second-frame.local: SECOND-ID" in str(error.value)
+    if failure is not None:
+        assert "frame.local: TimeoutError" in str(error.value)
+    assert "private-value" not in str(error.value)
+    assert "private-value" not in caplog.text
+
+
+@pytest.mark.parametrize(("paused", "message"), [
+    (False, "The TV is asleep or off the network"),
+    (True, "uploads paused after repeated timeouts (50 s left)"),
+])
+async def test_upload_art_keeps_safe_user_facing_errors(hass, upload_service, caplog, paused, message):
+    url = "https://render.local/art.jpg?sig=private-value"
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    session = _FakeSession(_FakeResponse(b"JPEGDATA"))
+
+    async def asleep(*_args, **_kwargs):
+        raise TvAsleepError from TimeoutError(f"TV timed out for {url}")
+
+    client = SamsungFrameClient(hass, "frame.local")
+    client._upload_paused_until = 1050.0
+    upload_service.async_upload_image.side_effect = client.async_upload_image if paused else asleep
+    with (
+        patch("custom_components.frame_curator.api.monotonic", return_value=1000.0),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+        pytest.raises(HomeAssistantError) as error,
+    ):
+        await hass.services.async_call(DOMAIN, "upload_art", {"path": url}, blocking=True)
+
+    assert str(error.value) == f"Upload failed on frame.local: {message}"
+    assert "private-value" not in caplog.text
+
+
+async def test_upload_art_logs_only_the_source_scheme_host_and_filename(
+    hass, upload_service, caplog
+):
+    hass.config.allowlist_external_urls.add("https://render.local/")
+    upload_service.async_upload_image.return_value = "MY-ID"
+    session = _FakeSession(_FakeResponse(b"JPEGDATA"))
+    with (
+        caplog.at_level("DEBUG", logger="custom_components.frame_curator"),
+        patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=session),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "upload_art",
+            {"path": "https://render.local/private-directory/art.jpg?sig=example-secret#fragment"},
+            blocking=True,
+        )
+    messages = "\n".join(
+        record.getMessage() for record in caplog.records if record.name == "custom_components.frame_curator"
+    )
+    for expected in ("https", "render.local", "art.jpg"):
+        assert expected in messages
+    for omitted in ("private-directory", "example-secret", "fragment"):
+        assert omitted not in messages
 
 
 async def test_upload_art_tracks_tags_on_the_real_content_id(hass, upload_service):

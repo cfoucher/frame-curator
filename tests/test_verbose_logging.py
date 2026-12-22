@@ -9,7 +9,19 @@ import pytest
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.log_safety import artwork_source_for_log
 from tests.ha_helpers import MockConfigEntry
+
+
+@pytest.mark.parametrize(("source", "description"), [
+    ("https://render.example/images/art.jpg;sig=secret?token=secret#fragment",
+     "https://render.example/art.jpg"),
+    (r"C:\images\art.jpg", "art.jpg"),
+    (r"\\server\share\art.jpg", "art.jpg"),
+])
+def test_artwork_source_for_log_keeps_only_safe_source_parts(source, description):
+    assert artwork_source_for_log(source) == description
+
 
 _NAMES = (
     "custom_components.frame_curator",

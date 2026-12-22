@@ -199,6 +199,71 @@ async def test_client_rejects_non_http_url(hass):
     assert result["errors"] == {"base": "invalid_url"}
 
 
+@pytest.mark.parametrize("host", ["primary.example", "8.8.8.8", "[2001:4860::8888]", "134744072"])
+@pytest.mark.parametrize("options", [False, True])
+async def test_client_forms_refuse_public_http_before_sending_a_key(hass, aioclient_mock, host, options):
+    url = f"http://{host}"
+    aioclient_mock.get(url + SHARE, status=401)
+    if options:
+        entry = _library_entry(ROLE_CLIENT)
+        entry.add_to_hass(hass)
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        flow = hass.config_entries.options
+        result = await flow.async_configure(result["flow_id"], {"next_step_id": "source"})
+    else:
+        result = await _start_user_flow(hass)
+        flow = hass.config_entries.flow
+        result = await flow.async_configure(result["flow_id"], {"next_step_id": "library"})
+        result = await flow.async_configure(result["flow_id"], {"next_step_id": "library_client"})
+    result = await flow.async_configure(
+        result["flow_id"], {CONF_SOURCE_URL: url, CONF_SOURCE_KEY: "KEY"}
+    )
+    assert result["errors"] == {"base": "source_requires_https"}
+    assert aioclient_mock.call_count == 0
+
+
+async def test_client_can_rotate_key_for_unchanged_public_http_source(hass, aioclient_mock):
+    url = "http://legacy.example:8123"
+    entry = _library_entry(
+        ROLE_CLIENT, options={CONF_SOURCE_URL: url, CONF_SOURCE_KEY: "OLD"}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get(
+        url + SHARE, json={"epoch": "e", "revision": 0, "full": True, "rows": [], "deleted": []}
+    )
+    flow = hass.config_entries.options
+    result = await flow.async_init(entry.entry_id)
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "source"})
+    result = await flow.async_configure(
+        result["flow_id"], {CONF_SOURCE_URL: f" {url}/ ", CONF_SOURCE_KEY: "NEW"}
+    )
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_SOURCE_URL] == url
+    assert entry.options[CONF_SOURCE_KEY] == "NEW"
+    assert aioclient_mock.mock_calls[-1][3]["Authorization"] == "Bearer NEW"
+
+
+@pytest.mark.parametrize("host", [
+    "primary.local", "PRIMARY.LOCAL.", "127.0.0.1", "10.0.0.2",
+    "169.254.1.2", "[::1]", "[fd00::2]", "[fe80::2]",
+    "homeassistant.lan:8123", "nas:8123", "ha.home.arpa", "ha.internal",
+    "ha.localdomain", "localhost", "primary", "100.64.0.1", "100.127.255.254",
+])
+async def test_client_allows_http_to_local_sources(hass, aioclient_mock, host):
+    url = f"http://{host}"
+    aioclient_mock.get(url + SHARE, status=401)
+    result = await _start_user_flow(hass)
+    flow = hass.config_entries.flow
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "library"})
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "library_client"})
+    result = await flow.async_configure(
+        result["flow_id"], {CONF_SOURCE_URL: url, CONF_SOURCE_KEY: "KEY"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert aioclient_mock.call_count == 1
+
+
 def _primary_with_keys(*extra):
     secret, internal = new_key("This Home Assistant", internal=True)
     entry = _library_entry(
