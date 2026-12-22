@@ -404,6 +404,26 @@ async def test_client_setup_uses_configured_source(http, hass, cache_root, aiocl
     assert library_runtime(hass) is None
 
 
+async def test_unwritable_cache_posts_repair_and_reload_clears_it(
+    http, hass, tmp_path, aioclient_mock,
+):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+    issues = ir.async_get(hass)
+
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is not None
+        cache_path.unlink()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert cache_path.is_dir()
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_frame_registry_feeds_the_sync(http, hass, cache_root, aioclient_mock):
     aioclient_mock.get("https://primary.example" + SHARE, status=304)
     entry = _client_entry()
@@ -621,6 +641,34 @@ async def test_focus_backfill_option_off_does_not_run(http, hass, tmp_path, cach
     assert runs == []
     assert entry.runtime_data.focus.status.state == "disabled"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_focus_option_change_waits_for_metadata_start(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path)
+    entry.add_to_hass(hass)
+    metadata_start = MagicMock(return_value=lambda: None)
+    focus_run = AsyncMock()
+    with (
+        patch("custom_components.frame_curator.library_runtime.async_at_started", metadata_start),
+        patch("custom_components.frame_curator.library_runtime.async_backfill", AsyncMock()),
+        patch("custom_components.frame_curator.focus_backfill.FocusBackfill.run", focus_run),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        try:
+            hass.config_entries.async_update_entry(
+                entry, options={**entry.options, "focus_backfill": True},
+            )
+            await hass.async_block_till_done()
+            assert entry.runtime_data.focus_task is None
+
+            await metadata_start.call_args.args[1](hass)
+            await entry.runtime_data.focus_task
+            focus_run.assert_awaited_once()
+        finally:
+            assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_client_never_runs_the_focus_backfill(http, hass, cache_root, aioclient_mock):

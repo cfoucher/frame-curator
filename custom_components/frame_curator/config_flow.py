@@ -797,7 +797,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._name = dev.get("name") or fallback_name or "Samsung Frame"
 
         await self.async_set_unique_id(self._duid)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
+        # A metadata probe may fall back to a port that cannot use the pairing.
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
 
         self.context["title_placeholders"] = {"device": self._name or self._host}
         return await self.async_step_discovery_confirm()
@@ -841,9 +842,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                 errors = {"base": RESULT_CANNOT_CONNECT}
             else:
                 dev = (info or {}).get("device", {}) if isinstance(info, dict) else {}
-                duid = dev.get("duid") or dev.get("udn") or new_host
+                duid = dev.get("duid") or dev.get("udn")
                 # Guard against pointing the entry at a different TV.
-                if entry.unique_id and duid != entry.unique_id:
+                if duid and entry.unique_id and duid != entry.unique_id:
                     return self.async_abort(reason="wrong_device")
                 new_data = {**entry.data, CONF_HOST: new_host, CONF_PORT: port}
                 if user_input.get(CONF_NAME):
@@ -976,7 +977,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
 # Library options flow
 class LibraryOptionsFlow(config_entries.OptionsFlow):
-    """Primary: AI, folders and keys. Client: source and cache."""
+    """Primary: AI, folders and keys. Client: source. Both: cache and sync."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._entry = config_entry
@@ -993,10 +994,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         return self.async_create_entry(title="", data={**self._options(), **updates})
 
     async def async_step_init(self, user_input: dict | None = None):
+        from .enrolled_frames import FRAME_RUNTIME_OPTION
+        from .primary_writer import ENROLLMENT_OPTION
+
         if self._entry.data.get(CONF_ROLE) == ROLE_CLIENT:
             menu = ["source", "cache"]
         else:
-            menu = ["ai", "folders", "client_keys_add", "client_keys_revoke", "recreate_internal_key"]
+            options = self._entry.options
+            menu = ["ai", "folders"]
+            if ENROLLMENT_OPTION not in options or options.get(FRAME_RUNTIME_OPTION):
+                menu.append("cache")
+            menu.extend(["client_keys_add", "client_keys_revoke", "recreate_internal_key"])
         # Own step id: "init" carries the frame form's translations.
         return self.async_show_menu(step_id="library", menu_options=menu)
 

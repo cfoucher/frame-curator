@@ -80,13 +80,13 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 | Serves the share API | yes | no |
 | Reads the library from | its own share API, over loopback | the primary's URL, with a client key |
 | Stores | the library, thumbnails and the export | only what its frames will show soon |
-| Library options | AI tagging, folders, client keys | primary URL and key, cache cap, sync interval |
+| Library options | AI tagging, folders, client keys, cache cap, sync interval | primary URL and key, cache cap, sync interval |
 
 Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client.
 
 The sync runs on the library's timer (default every 15 minutes) and, on the primary, within about a minute of any import or tag change, including tag changes written to the database by tools outside Home Assistant. The **Library sync** sensor on the *Frame Curator library* device reports the last result, and its **Images** sensor the number of images.
 
-A client stores only the files of its frames' prefetch windows: about 30 files per frame with the default windows (around 80 MB). The cache cap in the client's options (default 4 GB) is a safety limit only. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
+Each box prefetches files for its frames' cache windows: about 30 files per frame with the default windows (around 80 MB). Sync downloads files in priority order within the cache cap (default 4 GB). Files that do not fit count as pending. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
 
 `process_inbox`, `sync_library`, `tag_untagged`, `update_tags`, `set_crop`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
 
@@ -128,7 +128,7 @@ Repeat for every TV. Each frame is its own config entry and device with its own 
 
 If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
-Use **Reconfigure → TV Connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically.
+Use **Reconfigure → TV Connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically and keeps the paired port.
 
 ### Pair optional IP Control
 
@@ -197,7 +197,8 @@ With Wake-on-LAN set (or the power-key fallback), the **Art Mode** switch stays 
 ### Library options
 Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
-- **Client:** **Primary URL and key**, **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes).
+- **Client:** **Primary URL and key**.
+- **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
 
 #### Cloud tagging providers
 
@@ -235,6 +236,8 @@ The table shows the default paths on the primary. Set the library and inbox path
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
 
 Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/frame_curator/` (the replica, each frame's database and, on the primary, `art_library.db`).
+
+If Home Assistant reports that the frame cache is not writable, check that `/media` is mounted with write access and Home Assistant can write to the cache folder. Reload the library entry after fixing access.
 
 An artwork is identified by its file name (`<filename.ext>`) on every box. Import makes names unique and keeps the original extension. Do not rename library files after import.
 

@@ -10,6 +10,8 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
+import aiohttp
+import pytest
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -181,6 +183,7 @@ async def test_first_run_full_then_delta(hass, tmp_path):
     assert frame.results[1].updated == ["a.jpg"]
     assert frame.results[1].removed == ["b.jpg"]
     assert status.items == 1
+    assert client.downloads == ["a.jpg", "b.jpg"]  # A tag change keeps valid bytes.
 
     # 304: nothing applied, frames not told, the run still completes.
     status = await sync.run()
@@ -190,6 +193,89 @@ async def test_first_run_full_then_delta(hass, tmp_path):
     assert _replica(replica)[0] == ("E", 3)
     assert status.last_error is None
     assert len(seen) == 3
+
+
+@pytest.mark.parametrize(
+    "replacement", [b"new size", b"x" * len(_data("a.jpg"))], ids=["size-changed", "same-size"],
+)
+async def test_delta_replaces_stale_cached_image(hass, tmp_path, replacement):
+    name = "a.jpg"
+    changed = {
+        **_row(name, 2),
+        "file_size": len(replacement),
+        "sha256": hashlib.sha256(replacement).hexdigest(),
+    }
+    client = FakeClient([
+        _change("E", 1, [_row(name, 1)], full=True),
+        _change("E", 2, [changed]),
+    ])
+    frame = FakeFrame([name])
+    sync, cache, _ = _sync(hass, tmp_path, client, [frame])
+
+    await sync.run()
+    assert cache.path(name).read_bytes() == _data(name)
+    client.files[name] = replacement
+    status = await sync.run()
+
+    assert frame.results[-1].updated == [name]
+    assert cache.path(name).read_bytes() == replacement
+    assert client.downloads == [name, name]
+    assert status.pending == 0
+    assert status.last_error is None
+
+
+async def test_cache_cap_skips_downloads_that_would_be_evicted(hass, tmp_path):
+    names = [f"{i}.jpg" for i in range(4)]
+    rows = [_row(name, i + 1) for i, name in enumerate(names)]
+    frame = FakeFrame(names)
+    client = FakeClient([_change("E", 4, rows, full=True)])
+    sync, cache, _ = _sync(hass, tmp_path, client, [frame])
+    cache.cap_bytes = len(_data("0.jpg")) * 2
+    cache.root.mkdir()
+    cache.path("3.jpg").write_bytes(_data("3.jpg"))
+
+    for _ in range(3):
+        status = await sync.run()
+        assert _cached(cache.root) == ["0.jpg", "1.jpg"]
+        assert status.pending == 2
+        assert status.cached_bytes == cache.cap_bytes
+        assert status.last_error is None
+
+    assert client.downloads == ["0.jpg", "1.jpg"]
+
+
+async def test_cache_cap_accounts_for_files_without_a_known_size(hass, tmp_path):
+    names = ["a.jpg", "b.jpg", "c.jpg"]
+    rows = [_row(name, i + 1) for i, name in enumerate(names)]
+    rows[0]["file_size"] = None
+    client = FakeClient([_change("E", 3, rows, full=True)])
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    cache.cap_bytes = len(_data("a.jpg")) * 2
+
+    await sync.run()
+    await sync.run()
+
+    assert client.downloads == ["a.jpg", "b.jpg"]
+    assert _cached(cache.root) == ["a.jpg", "b.jpg"]
+
+
+async def test_cache_keeps_a_lower_priority_image_when_replacement_fails(hass, tmp_path):
+    names = ["a.jpg", "b.jpg"]
+    rows = [_row(name, i + 1) for i, name in enumerate(names)]
+    client = FakeClient(
+        [_change("E", 2, rows, full=True)],
+        files={"a.jpg": SourceError("library source returned HTTP 503", 503)},
+    )
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    cache.root.mkdir()
+    cache.path("b.jpg").write_bytes(_data("b.jpg"))
+    cache.cap_bytes = len(_data("b.jpg"))
+
+    status = await sync.run()
+
+    assert _cached(cache.root) == ["b.jpg"]
+    assert status.pending == 1
+    assert client.downloads == ["a.jpg"]
 
 
 async def test_epoch_change_triggers_full_resync(hass, tmp_path):
@@ -357,6 +443,40 @@ async def test_404_continues_downloads(hass, tmp_path):
     assert _cached(cache.root) == ["b.jpg", "c.jpg"]
     assert "404" in status.last_error
     assert status.pending == 1
+
+
+@pytest.mark.parametrize("first_chunk", [b"", b"partial"])
+async def test_image_read_timeout_stops_sync_only_before_body(
+    hass, tmp_path, aioclient_mock, monkeypatch, first_chunk,
+):
+    names = ["a.jpg", "b.jpg"]
+    aioclient_mock.get(f"{PREFIX}/library", json=_change(
+        "E", 2, [_row(name, i + 1) for i, name in enumerate(names)], full=True,
+    ))
+    aioclient_mock.get(f"{PREFIX}/image/a.jpg", content=_data("a.jpg"))
+    aioclient_mock.get(f"{PREFIX}/image/b.jpg", content=_data("b.jpg"))
+    session = async_get_clientsession(hass)
+    client = ShareClient(session, BASE, "test-key")
+    sync, cache, _ = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    real_iter = aiohttp.StreamReader.iter_chunked
+    first = True
+
+    async def read_chunks(reader, chunk_size):
+        nonlocal first
+        if first:
+            first = False
+            if first_chunk:
+                yield first_chunk
+            raise aiohttp.SocketTimeoutError()
+        async for chunk in real_iter(reader, chunk_size):
+            yield chunk
+
+    monkeypatch.setattr(aiohttp.StreamReader, "iter_chunked", read_chunks)
+    status = await sync.run()
+
+    assert list(cache.root.iterdir()) == ([cache.path("b.jpg")] if first_chunk else [])
+    assert status.pending == (1 if first_chunk else 2)
+    assert status.last_error is not None
 
 
 async def test_verification_error_continues_downloads(hass, tmp_path):

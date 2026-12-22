@@ -26,7 +26,9 @@ from custom_components.frame_curator.const import (
     ROLE_PRIMARY,
 )
 from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.enrolled_frames import FRAME_RUNTIME_OPTION
 from custom_components.frame_curator.library_runtime import loopback_url
+from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
 from custom_components.frame_curator.share_auth import (
     LastSeen,
     keys_from_options,
@@ -339,6 +341,7 @@ async def test_options_add_key_shows_secret_once(hass):
     assert result["menu_options"] == [
         "ai",
         "folders",
+        "cache",
         "client_keys_add",
         "client_keys_revoke",
         "recreate_internal_key",
@@ -463,6 +466,32 @@ async def test_client_options_menu(hass, aioclient_mock):
     )
     assert result["errors"] == {"base": "invalid_auth"}
     assert entry.options[CONF_SOURCE_KEY] == "OLD"
+
+
+async def test_primary_can_change_its_cache_cap(hass):
+    entry = _library_entry(role=ROLE_PRIMARY)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert "cache" in result["menu_options"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "cache"},
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"cache_cap_gb": 2, "sync_interval_min": 30},
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options["cache_cap_gb"] == 2
+
+
+@pytest.mark.parametrize("frames_enabled", [False, True])
+async def test_enrolled_primary_offers_cache_only_with_frame_runtime(hass, frames_enabled):
+    entry = _library_entry(
+        role=ROLE_PRIMARY,
+        options={ENROLLMENT_OPTION: {}, FRAME_RUNTIME_OPTION: frames_enabled},
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert ("cache" in result["menu_options"]) == frames_enabled
 
 
 def _field_names(schema) -> set[str]:

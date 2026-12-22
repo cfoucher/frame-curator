@@ -20,7 +20,7 @@ from aiohttp import hdrs
 
 SHARE_PATH = "/api/frame_curator/share"
 LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
-IMAGE_TIMEOUT = aiohttp.ClientTimeout(total=120)
+IMAGE_TIMEOUT = aiohttp.ClientTimeout(connect=30, sock_connect=30, sock_read=30)
 THUMB_TIMEOUT = aiohttp.ClientTimeout(total=30)
 CHUNK_SIZE = 256 * 1024
 
@@ -34,9 +34,12 @@ class SourceError(Exception):
     transport failure (timeout, connection error, bad body).
     """
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(
+        self, message: str, status: int | None = None, *, file_specific: bool = False,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.file_specific = file_specific
 
 
 def _write_chunk(handle: BinaryIO, chunk: bytes) -> None:
@@ -166,6 +169,7 @@ class ShareClient:
             raise ValueError(f"unknown download kind: {kind!r}")
         url = f"{self._base}/{kind}/{quote(name, safe='')}"
         loop = asyncio.get_running_loop()
+        written = 0
 
         try:
             async with self._session.get(
@@ -177,7 +181,6 @@ class ShareClient:
                         resp.status,
                     )
                 handle = await loop.run_in_executor(None, _open_for_write, dest)
-                written = 0
                 try:
                     async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                         written += len(chunk)
@@ -189,6 +192,8 @@ class ShareClient:
                 finally:
                     await loop.run_in_executor(None, handle.close)
         except (aiohttp.ClientError, TimeoutError) as err:
+            if kind == "image" and written and isinstance(err, TimeoutError):
+                raise SourceError("image download timed out", file_specific=True) from err
             raise SourceError(
                 f"library source unreachable ({type(err).__name__})"
             ) from err

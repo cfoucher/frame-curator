@@ -440,6 +440,10 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
         except (CoordinationBlocked, WriterBlocked):
             # Optional writes resume on a later request or backfill.
             failed += 1
+        except FileNotFoundError:
+            failed += 1
+            consecutive_os_errors = 0
+            _LOGGER.debug("Thumbnail backfill: %s no longer exists", name)
         except OSError as err:
             failed += 1
             consecutive_os_errors += 1

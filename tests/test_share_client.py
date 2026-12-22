@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import aiohttp
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.frame_curator.share_client import (
@@ -95,6 +99,45 @@ async def test_download_streams_to_dest_and_quotes_name(
     _method, url, _data, headers = aioclient_mock.mock_calls[0]
     assert url.raw_path.endswith("/image/a%20b%23c.jpg")
     assert headers["Authorization"] == f"Bearer {KEY}"
+
+
+async def test_image_requests_use_connect_and_read_timeouts(hass, aioclient_mock, tmp_path):
+    aioclient_mock.get(f"{PREFIX}/image/a.jpg", content=b"abc")
+    session = async_get_clientsession(hass)
+    with patch.object(session, "get", wraps=session.get) as get:
+        await _client(hass).download("image", "a.jpg", tmp_path / "a.jpg")
+    timeout = get.call_args.kwargs["timeout"]
+    assert timeout.total is None
+    assert timeout.sock_connect > 0
+    assert timeout.sock_read > 0
+
+
+@pytest.mark.parametrize("operation", ["library", "stream", "download"])
+async def test_share_redirect_does_not_forward_authorization(
+    hass, aioclient_mock, tmp_path, operation,
+):
+    authorization_present = []
+
+    async def endpoint(request):
+        authorization_present.append("Authorization" in request.headers)
+        return web.json_response({"ok": True})
+
+    app = web.Application()
+    app.router.add_get("/", endpoint)
+    async with TestServer(app) as other_origin:
+        path = "library" if operation == "library" else "image/a.jpg"
+        aioclient_mock.get(
+            f"{PREFIX}/{path}", status=302, headers={"Location": str(other_origin.make_url("/"))},
+        )
+        client = ShareClient(async_get_clientsession(hass), BASE, "unused-fixture-value")
+        if operation == "library":
+            assert (await client.fetch_changes(None, None, None))["ok"]
+        elif operation == "stream":
+            async with client.stream("image", "a.jpg") as response:
+                assert (await response.json())["ok"]
+        else:
+            await client.download("image", "a.jpg", tmp_path / "a.jpg")
+    assert authorization_present == [False]
 
 
 async def test_download_non_200_raises_and_writes_nothing(

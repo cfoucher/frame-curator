@@ -47,6 +47,8 @@ smoke checks and historical release notes.
   **Process Inbox** directly on the library primary. The setup form explains
   the allowed folders, optional AI fields, and Smart crop back-fill.
 - The card calls the playlist **Current rotation** and the TV action **Show now**.
+- Set the cache cap and sync interval under **Cache and sync** on a library
+  primary as well as on a client.
 
 ### Fixed
 
@@ -103,6 +105,17 @@ smoke checks and historical release notes.
 - TV rendering bounds crop and blur buffers for very wide or tall artwork.
 - **Tag untagged library images** logs the file name and exception type when it cannot read or
   tag an image.
+- Library sync replaces stale cached images and skips downloads that do not fit
+  the cache cap. A stalled image download no longer blocks the rest of the
+  window after it starts to receive data. Sync refuses invalid file metadata.
+- Home Assistant reports a repair when the frame cache folder is not writable.
+  Fix write access, then reload the library entry.
+- Discovery keeps a paired frame's port when it updates the address.
+  **Reconfigure → TV Connection** accepts a TV that does not report a device ID.
+- Missing images no longer stop thumbnail back-fill. Smart crop back-fill waits
+  for library startup even if you change its settings.
+- Redact credentials in logs from modules that load later. Adopt old databases
+  even when their table names contain quotes.
 
 ## 4.1.0 (2026-12-21)
 
