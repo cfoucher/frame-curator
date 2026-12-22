@@ -1409,6 +1409,25 @@ async def test_favorite_service_replaces_the_frames_previous_notification(hass, 
     assert next(iter(updates[1][1].values()))["message"] == "Added to favorites: b.jpg"
 
 
+async def test_explicit_favorite_state_does_not_raise_a_notification(hass, services):
+    updates = []
+
+    @callback
+    def record(update_type, notifications):
+        updates.append((update_type, notifications))
+
+    unsubscribe = persistent_notification.async_register_callback(hass, record)
+    try:
+        for favorite in (True, False):
+            await hass.services.async_call(
+                DOMAIN, "toggle_favorite", {"name": "a.jpg", "favorite": favorite}, blocking=True
+            )
+        await hass.async_block_till_done()
+    finally:
+        unsubscribe()
+    assert updates == []
+
+
 # -- the TV client -------------------------------------------------------------
 
 
