@@ -2,3 +2,4 @@
 homeassistant==2026.12.3
 # From this HA release's frontend manifest.
 home-assistant-frontend==20261125.7
+# Temporary fixture for the upstream sync path check.
