@@ -111,6 +111,7 @@ async def test_reserved_batch_excludes_manual_scan_during_ai_and_reports_each_fi
     storage, entry, _, _ = enrolled_service
     image, tags = _import_image(storage.inbox, "art.png")
     rejected, kept_tags = _import_image(storage.inbox, "retained.png")
+    Image.new("RGB", (9, 13), "orange").save(rejected)
     expected_bytes = image.read_bytes()
     inventory = {**_expected(image, tags), **_expected(rejected, kept_tags)}
     started, release = asyncio.Event(), asyncio.Event()
@@ -130,9 +131,9 @@ async def test_reserved_batch_excludes_manual_scan_during_ai_and_reports_each_fi
     )
     try:
         await asyncio.wait_for(started.wait(), 5)
-        with pytest.raises(ServiceValidationError, match="consumer-hold"):
+        with pytest.raises(ServiceValidationError, match="busy"):
             await _import_service(hass, "process_inbox")
-        with pytest.raises(ServiceValidationError, match="consumer-hold"):
+        with pytest.raises(ServiceValidationError, match="busy"):
             await _import_service(hass, "sync_library")
         assert image.is_file() and tags.is_file()
         assert storage.generation.read_bytes() == _generation(8)
@@ -156,7 +157,7 @@ async def test_reserved_batch_excludes_manual_scan_during_ai_and_reports_each_fi
     assert storage.generation.read_bytes() == _generation(8)
 
 
-async def test_reserved_batch_cancellation_during_ai_keeps_reservation(
+async def test_reserved_batch_cancellation_during_ai_releases_unchanged_inventory(
     hass, enrolled_service, monkeypatch,
 ):
     storage, entry, _, _ = enrolled_service
@@ -177,10 +178,175 @@ async def test_reserved_batch_cancellation_during_ai_keeps_reservation(
     assert _available_elsewhere(storage.lock)
     assert curator_lock(hass).available()
     assert image.is_file() and tags.is_file()
-    assert storage.state.read_bytes() == HOLD
+    assert storage.state.read_bytes() == READY
     assert storage.generation.read_bytes() == _generation(8)
-    with pytest.raises(WriterBlocked, match="^Primary mutation continuity failed; re-enrollment is required$"):
-        await _import_service(hass, "process_inbox")
+    writer = entry.runtime_data.primary.writer
+    assert await writer.async_check_ready() == (ENROLLMENT_ID, 8)
+
+
+async def test_orderly_stop_checkpoints_an_unchanged_pending_reservation(hass, enrolled_service, monkeypatch):
+    storage, entry, _, _ = enrolled_service
+    image, tags = _import_image(storage.inbox, "stop.png")
+    started = asyncio.Event()
+
+    async def analyze(*args, **kwargs):
+        started.set()
+        await asyncio.Future()
+
+    task = asyncio.create_task(
+        _adapter(hass, entry, monkeypatch, analyze).async_process_reserved_inbox(_expected(image, tags))
+    )
+    shutdown = None
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        shutdown = asyncio.create_task(entry.runtime_data.primary.writer.async_shutdown())
+        done, _ = await asyncio.wait((shutdown,), timeout=2)
+        assert shutdown in done
+        await shutdown
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if shutdown is not None:
+            await shutdown
+    assert image.is_file() and tags.is_file()
+    assert storage.state.read_bytes() == READY
+    assert storage.continuity.read_bytes() == _continuity_record(8, gate=storage.gate)
+
+
+@pytest.mark.parametrize("change", [None, "library", "extra-inbox", "image-version", "sidecar-version", "database"])
+async def test_reserved_prepare_error_recovers_only_unchanged_inventory(
+    hass, enrolled_service, monkeypatch, caplog, change,
+):
+    storage, entry, _, _ = enrolled_service
+    image, tags = _import_image(storage.inbox, "candidate.png")
+    before = storage.db.read_bytes(), image.read_bytes()
+    content = curator.ContentCurator(hass, entry, None)
+
+    def prepare_error():
+        if change == "library":
+            _import_image(storage.library, "unexpected.png")
+        elif change == "extra-inbox":
+            _import_image(storage.inbox, "unexpected.png")
+        elif change == "image-version":
+            before_mtime = image.stat().st_mtime_ns
+            image.write_bytes(image.read_bytes())
+            os.utime(image, ns=(before_mtime, before_mtime + 10**9))
+        elif change == "sidecar-version":
+            before_mtime = tags.stat().st_mtime_ns
+            tags.write_bytes(tags.read_bytes())
+            os.utime(tags, ns=(before_mtime, before_mtime + 10**9))
+        elif change == "database":
+            with closing(sqlite3.connect(storage.db)) as conn, conn:
+                conn.execute("UPDATE local_art SET description='changed during prepare'")
+        raise RuntimeError("fixture preparation failed")
+
+    monkeypatch.setattr(content, "_build_analyzer", prepare_error)
+    result = await content.async_process_reserved_inbox(_expected(image, tags))
+    assert storage.generation.read_bytes() == _generation(8)
+    assert image.read_bytes() == before[1]
+    if change != "database":
+        assert storage.db.read_bytes() == before[0]
+    if change:
+        assert result.status == "uncertain"
+        assert storage.state.read_bytes() == HOLD
+    else:
+        assert result.status == "settled"
+        assert result.preparation_error == "RuntimeError"
+        assert result.files[0].status == "kept"
+        assert result.files[0].reason == "preparation_failed"
+        assert storage.state.read_bytes() == READY
+        assert await entry.runtime_data.primary.writer.async_check_ready() == (ENROLLMENT_ID, 8)
+        assert any(
+            record.levelname == "WARNING" and "RuntimeError: fixture preparation failed" in record.getMessage()
+            for record in caplog.records
+        )
+
+
+async def test_recovered_prepare_logs_do_not_disclose_credentials(hass, enrolled_service, monkeypatch, caplog):
+    storage, entry, _, _ = enrolled_service
+    secret = "synthetic-provider-credential"
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *_: None)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "ai_provider": "none", "gemini_api_key": secret})
+    image, tags = _import_image(storage.inbox, "candidate.png")
+    content = curator.ContentCurator(hass, entry, None)
+
+    def prepare_error():
+        raise ValueError(f"provider rejected {secret}")
+
+    monkeypatch.setattr(content, "_build_analyzer", prepare_error)
+    result = await content.async_process_reserved_inbox(_expected(image, tags))
+    assert result.status == "settled"
+    assert result.preparation_error == "ValueError"
+    assert "ValueError: provider rejected [redacted]" in caplog.text
+    assert secret not in caplog.text and secret not in repr(result)
+
+
+@pytest.mark.parametrize("already_registered", [False, True])
+async def test_reserved_merges_byte_identical_images(hass, enrolled_service, monkeypatch, already_registered):
+    storage, entry, _, _ = enrolled_service
+    first, first_tags = _import_image(storage.inbox, "first.png")
+    second, second_tags = _import_image(storage.inbox, "second.png")
+    second.write_bytes(first.read_bytes())
+    second_tags.write_text('{"tags":["second"]}')
+    content = curator.ContentCurator(hass, entry, None)
+    expected_name = first.name
+    if already_registered:
+        target = storage.library / "art.png"
+        first.write_bytes(target.read_bytes())
+        second.write_bytes(target.read_bytes())
+        expected_name = target.name
+    ai_calls = []
+
+    async def analyze(*args, **kwargs):
+        ai_calls.append(True)
+        return {"tags": ["blue"]}
+
+    monkeypatch.setattr(content, "_build_analyzer", lambda: (SimpleNamespace(analyze_image=analyze), "key", None))
+    result = await content.async_process_reserved_inbox({**_expected(first, first_tags), **_expected(second, second_tags)})
+
+    assert result.status == "settled"
+    assert [(item.status, item.library_name) for item in result.files] == [
+        ("merged" if already_registered else "committed", expected_name), ("merged", expected_name),
+    ]
+    assert len(ai_calls) == (0 if already_registered else 1)
+    assert not list(storage.inbox.iterdir())
+    with closing(sqlite3.connect(storage.db)) as conn:
+        tags, revision = conn.execute(
+            "SELECT specified_tags, revision FROM local_art WHERE name=?", (expected_name,),
+        ).fetchone()
+        assert "second" in tags.split(",")
+        assert result.files[-1].row_revision == revision
+
+
+async def test_reserved_duplicate_breaks_ai_failure_streak(hass, enrolled_service, monkeypatch):
+    storage, entry, _, _ = enrolled_service
+    inventory = {}
+    for prefix, color in zip("abcde", ["red", "orange", "yellow", "green", "navy"], strict=True):
+        image, tags = _import_image(storage.inbox, f"{prefix}.png")
+        if prefix == "c":
+            image.write_bytes((storage.library / "art.png").read_bytes())
+        else:
+            Image.new("RGB", (9, 13), color).save(image)
+        inventory.update(_expected(image, tags))
+
+    calls = 0
+
+    async def analyze(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            return {"error": "fixture provider timeout", "category": "timeout", "batch_fatal": False}
+        return {"tags": ["blue"]}
+
+    result = await _adapter(hass, entry, monkeypatch, analyze).async_process_reserved_inbox(inventory)
+    assert result.status == "settled"
+    assert [(item.source_name, item.status) for item in result.files] == [
+        ("a.png", "kept"), ("b.png", "kept"), ("c.png", "merged"), ("d.png", "kept"), ("e.png", "committed"),
+    ]
+    assert calls == 4
 
 
 @pytest.mark.parametrize("outcome", ["clean", "clean_checkpoint", "cleanup_error", "finalization_error"])
@@ -312,6 +478,7 @@ async def test_reserved_batch_keeps_verified_evidence_when_later_registration_is
     storage, entry, _, _ = enrolled_service
     first, first_tags = _import_image(storage.inbox, "a-first.png")
     last, last_tags = _import_image(storage.inbox, "z-last.png")
+    Image.new("RGB", (9, 13), "orange").save(last)
     inventory = {**_expected(first, first_tags), **_expected(last, last_tags)}
     inbox = storage.inbox.stat()
     first_synced = []
@@ -373,6 +540,7 @@ async def test_reserved_batch_rechecks_every_settled_destination(hass, enrolled_
     storage, entry, _, _ = enrolled_service
     first, first_tags = _import_image(storage.inbox, "a-first.png")
     second, second_tags = _import_image(storage.inbox, "z-second.png")
+    Image.new("RGB", (9, 13), "orange").save(second)
     first_dest = storage.library / first.name
     inventory = {**_expected(first, first_tags), **_expected(second, second_tags)}
     if change in {"tags", "provenance", "partial"}:
@@ -451,7 +619,7 @@ async def test_reserved_batch_drains_image_reader_before_propagating_cancellatio
             await task
     assert finished.is_set()
     assert image.is_file() and tags.is_file()
-    assert storage.state.read_bytes() == HOLD
+    assert storage.state.read_bytes() == READY
 
 
 @pytest.mark.parametrize("manual_service", ["process_inbox", "sync_library"])
@@ -488,7 +656,7 @@ async def test_reserved_batch_invalidates_prepared_manual_ai_dispatch(
 
     monkeypatch.setattr(EnrolledImports, "_prepare_pair", prepare_then_pause)
     content = _adapter(hass, entry, monkeypatch, analyze)
-    manual = asyncio.create_task(_import_service(hass, manual_service))
+    manual = asyncio.create_task(getattr(content, f"async_{manual_service}")())
     reserved = None
     try:
         assert await hass.async_add_executor_job(prepared.wait, 5)
@@ -497,8 +665,13 @@ async def test_reserved_batch_invalidates_prepared_manual_ai_dispatch(
         if reservation == "settled":
             assert (await reserved).status == "settled"
         release_manual.set()
-        with pytest.raises(ServiceValidationError, match="consumer-hold|generation changed"):
-            await manual
+        if reservation == "active":
+            with pytest.raises(ServiceValidationError, match="busy"):
+                await manual
+        else:
+            summary = await manual
+            assert summary["count" if manual_service == "process_inbox" else "added"] == 0
+            assert "generation changed" in summary["error"]
         assert not manual_ai
     finally:
         release_manual.set()
@@ -506,3 +679,34 @@ async def test_reserved_batch_invalidates_prepared_manual_ai_dispatch(
         await asyncio.gather(manual, *([reserved] if reserved else []), return_exceptions=True)
     assert reserved.result().status == "settled"
     assert storage.generation.read_bytes() == _generation(8)
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library"])
+async def test_manual_import_keeps_partial_summary_after_tag_write(hass, enrolled_service, monkeypatch, action):
+    from custom_components.frame_curator.primary_tags import async_update_tags
+
+    storage, entry, _, _ = enrolled_service
+    folder = storage.inbox if action == "process_inbox" else storage.library
+    first, _ = _import_image(folder, "a-first.png")
+    second, _ = _import_image(folder, "b-second.png")
+    Image.new("RGB", (9, 13), "orange").save(second)
+    calls = 0
+
+    async def analyze(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await async_update_tags(hass, entry.runtime_data, name=first.name, add=["new tag"], remove=[])
+        return {"tags": ["blue"]}
+
+    content = _adapter(hass, entry, monkeypatch, analyze)
+    summary = await getattr(content, f"async_{action}")()
+    assert summary["count" if action == "process_inbox" else "added"] == 1
+    assert summary["skipped"] == 0
+    assert "generation changed" in summary["error"]
+    assert storage.state.read_bytes() == READY
+    assert (storage.library / first.name).is_file() and second.is_file()
+    with closing(sqlite3.connect(storage.db)) as conn:
+        assert conn.execute("SELECT name FROM local_art WHERE name IN (?, ?)", (first.name, second.name)).fetchall() == [
+            (first.name,),
+        ]

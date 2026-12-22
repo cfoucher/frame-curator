@@ -22,7 +22,7 @@ from .file_access import (
     same_file_version,
 )
 from .library_guard import async_run_library_job
-from .primary_writer import WriterBlocked, _require_media_version
+from .primary_writer import WriterBlocked, WriterGenerationChanged, _require_media_version
 from .rules import known_tags
 from .tag_files import TagFile, tag_file_path
 
@@ -402,7 +402,11 @@ class EnrolledImports:
                     _LOGGER.warning("Process Inbox: Could not check '%s' for duplicates: %s", path.name, err)
                     continue
                 if duplicate is not None:
-                    saved = await self._commit(self._merge_duplicate, pair, image, duplicate, require_options=True)
+                    try:
+                        saved = await self._commit(self._merge_duplicate, pair, image, duplicate, require_options=True)
+                    except WriterGenerationChanged as err:
+                        failures.error = str(err)
+                        break
                     if saved is None:
                         skipped += 1
                     else:
@@ -418,7 +422,11 @@ class EnrolledImports:
                     skipped += 1
                     _LOGGER.warning("%s: Could not prepare '%s' for AI: %s", action, path.name, err)
                     continue
-                await self.writer.async_check_ready(expected_generation=self.generation)
+                try:
+                    await self.writer.async_check_ready(expected_generation=self.generation)
+                except WriterGenerationChanged as err:
+                    failures.error = str(err)
+                    break
             if self.content._options() != self.options:
                 failures.error = "Primary import configuration changed"
                 break
@@ -429,10 +437,14 @@ class EnrolledImports:
                     break
                 continue
             failures.reset_streak()
-            saved = await self._commit(
-                self._register, scan.epoch, pair, image, result, analyzer is not None, inbox,
-                require_options=True,
-            )
+            try:
+                saved = await self._commit(
+                    self._register, scan.epoch, pair, image, result, analyzer is not None, inbox,
+                    require_options=True,
+                )
+            except WriterGenerationChanged as err:
+                failures.error = str(err)
+                break
             if saved is None:
                 skipped += 1
             else:

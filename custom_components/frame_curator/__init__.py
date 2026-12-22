@@ -668,6 +668,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 merged = result.get("merged_duplicates", 0)
                 merged_message = f" Merged {merged} byte-identical Inbox images." if merged else ""
                 failed_images = _ai_skips(result)
+                warning = f" {result['warning']}" if result.get("warning") else ""
 
                 if result.get("error"):
                     persistent_notification.async_create(
@@ -680,7 +681,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     persistent_notification.async_create(
                         hass,
                         f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped."
-                        f"{merged_message}{failed_images}",
+                        f"{merged_message}{failed_images}{warning}",
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
