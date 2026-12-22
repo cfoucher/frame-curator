@@ -36,8 +36,8 @@
         },
         "data_description": {
           "library_dir": "Hier liegen die importierten Bilder. Verwende einen Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner.",
-          "inbox_dir": "Lege hier neue Bilder ab und führe dann Eingangsordner verarbeiten aus. Verwende einen separaten Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner. Keiner der beiden Ordner darf im anderen liegen.",
-          "ai_provider": "KI-Tagging ist optional. Wähle Ohne KI (lokaler Import), um ohne Cloud-Dienst zu importieren. Beim KI-Tagging gelten nur der API-Schlüssel und das Modell des ausgewählten Anbieters.",
+          "inbox_dir": "Lege hier neue Bilder ab und führe dann „Process inbox“ aus. Verwende einen separaten Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner. Keiner der beiden Ordner darf im anderen liegen.",
+          "ai_provider": "KI-Tagging ist optional. Wähle „Without AI (local import)“, um ohne Cloud-Dienst zu importieren. Beim KI-Tagging gelten nur der API-Schlüssel und das Modell des ausgewählten Anbieters.",
           "gemini_api_key": "Für Gemini-Tagging oder Smart Crop für vorhandene Bilder erforderlich. Andernfalls leer lassen.",
           "gemini_model": "Das Modell für Gemini-Tagging und Smart Crop für vorhandene Bilder. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
           "openai_api_key": "Nur erforderlich, wenn du OpenAI auswählst. Andernfalls leer lassen.",
@@ -214,7 +214,7 @@
       },
       "ai": {
         "title": "KI-Tagging",
-        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Tags aus Tag-Dateien werden weiterhin übernommen. Diese Bilder können später mit „Tag Untagged Library Images“ von der KI klassifiziert werden. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
+        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Tags aus Tag-Dateien werden weiterhin übernommen. Diese Bilder können später mit „Tag untagged library images“ von der KI klassifiziert werden. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
         "data": {
           "ai_provider": "Anbieter",
           "gemini_api_key": "Gemini-API-Schlüssel",

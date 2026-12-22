@@ -3084,10 +3084,16 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _emptyLibraryHtml() {
+    const inbox = "the configured Inbox folder (default: <code>/media/frame/inbox</code>)";
+    if (this._canProcessInbox()) {
+      return `<div class="muted pad">
+        <p>No artworks yet. Add photos to ${inbox}, then press <strong>Process Inbox</strong>.</p>
+        <button class="pill" data-act="process-inbox">Process Inbox</button>
+      </div>`;
+    }
     return `<div class="muted pad">
-      <p>No artworks yet. On the library primary, put images in the configured Inbox folder (default: <code>/media/frame/inbox</code>).</p>
-      <p>On that Home Assistant, open Developer Tools → Actions and run <strong>Process Inbox</strong> (<code>frame_curator.process_inbox</code>).</p>
-      ${this._canProcessInbox() ? '<button class="pill" data-act="process-inbox">Process Inbox</button>' : ""}
+      <p>No artworks yet. On the library primary, put images in ${inbox}.</p>
+      <p>On that Home Assistant, open Developer Tools → Actions and run <strong>Process inbox</strong> (<code>frame_curator.process_inbox</code>). Target a frame on the primary.</p>
     </div>`;
   }
 
@@ -3860,19 +3866,26 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("drop", (event) => this._onDrop(event));
       root.addEventListener("dragend", () => { if (this._drag && !this._drag.pointer) this._endDrag(); });
       root.addEventListener("pointerdown", (event) => {
-        this._backdropDown = event.button === 0 && event.target?.classList?.contains("overlay")
-          ? event.target : null;
+        this._backdropPress = event.button === 0 && event.target?.classList?.contains("overlay")
+          ? { overlay: event.target, pointerId: event.pointerId, released: false } : null;
         if (!this._onCropPointerDown(event)) this._onPointerDown(event);
       });
       root.addEventListener("pointermove", (event) => this._onCropPointerMove(event));
       root.addEventListener("pointerup", (event) => {
+        const press = this._backdropPress;
+        if (press && event.pointerId === press.pointerId && event.target === press.overlay) {
+          // Touch capture can retarget pointerup to the overlay. Check the
+          // actual release point before accepting the ensuing click.
+          press.released = !press.overlay.hasPointerCapture?.(event.pointerId)
+            || root.elementFromPoint?.(event.clientX, event.clientY) === press.overlay;
+        }
         if (!this._onCropPointerUp(event)) this._onPointerUp(event);
       });
       root.addEventListener("keydown", (event) => this._onCropKey(event));
       root.addEventListener("keydown", (event) => this._onSavedKey(event));
       root.addEventListener("keydown", (event) => this._onManagerTabKey(event));
       root.addEventListener("pointercancel", () => {
-        this._backdropDown = null;
+        this._backdropPress = null;
         this._onPointerCancel();
       });
       // One delegated guard for every overlay (they are re-rendered often).
@@ -5532,8 +5545,9 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _onClick(event) {
-    const backdropClick = this._backdropDown === event.target;
-    this._backdropDown = null;
+    const press = this._backdropPress;
+    const backdropClick = press?.released && press.overlay === event.target;
+    this._backdropPress = null;
     const button = event.target.closest("button[data-act]");
     if (button) {
       if (button.disabled) return;

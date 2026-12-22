@@ -108,7 +108,7 @@ When a primary is added on a box that ran 2.x, the form also offers to use the e
 ### First artworks
 
 1. On the library primary, copy a few images into the Inbox folder. The default path is `/media/frame/inbox`. Clients get their images from the primary.
-2. After you [add a frame](#adding-a-frame) and its dashboard on the primary, select **Process Inbox** on the empty Art Library card. You can also open **Developer Tools → Actions**, choose **Process Inbox** (`frame_curator.process_inbox`), and target your frame.
+2. After you [add a frame](#adding-a-frame) and its dashboard on the primary, select **Process Inbox** on the empty Art Library card. You can also open **Developer Tools → Actions**, choose **Process inbox** (`frame_curator.process_inbox`), and target your frame.
 3. Check the Home Assistant notification for the import result. The new artworks appear in **All** after the next library sync. See [Workflow](#workflow) for AI options and [tag files](#supply-tags-with-a-new-image).
 
 ## Adding a frame

@@ -61,8 +61,9 @@ smoke checks and historical release notes.
 - The window displays action feedback. A service confirmation appears after
   the call succeeds. The status region survives repaints. Touch controls have
   larger hit areas, and crop controls report their position to screen readers.
-- The window closes or goes back only when a pointer press and click both
-  land on its backdrop. Manage rotation has fallback colors for older browsers.
+- The window closes or goes back only when the pointer press, release, and
+  click each land on its backdrop. Manage rotation has fallback colors for
+  older browsers.
 - The card keeps the open photo in place during refresh and keeps a saved crop
   visible until the library index confirms it. Press **Refresh** if the
   library does not show a saved crop. Image errors request a limited refresh

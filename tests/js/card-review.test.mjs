@@ -542,6 +542,37 @@ test("R2-C13: repaint reuses the window's live status node", async () => {
   assert.equal(status.textContent, "Next");
 });
 
+test("R2-C13: a window repaint keeps the status node attached", async () => {
+  const { card, env } = await mountCard(hassFor());
+  click(card, "all");
+  const oldBody = { remove() { panel.children.shift(); } };
+  const newBody = {};
+  const status = {};
+  const slot = { remove() { fragment.children.pop(); } };
+  const fragment = {
+    children: [newBody, slot],
+    querySelector: (s) => s === ".status" ? slot : null,
+  };
+  const panel = {
+    children: [oldBody, status],
+    get firstChild() { return this.children[0]; },
+    querySelector: (s) => s === ".status" ? status : null,
+    setAttribute() {},
+    insertBefore(content, before) {
+      this.children.splice(this.children.indexOf(before), 0, ...content.children);
+    },
+  };
+  status.parentNode = panel;
+  slot.parentNode = fragment;
+  env.document.createElement = () => ({ content: fragment });
+  card.shadowRoot.querySelector = (s) => s === ".panel.window" ? panel : null;
+  card._flasher("Next");
+  card._paintWindow(true);
+  assert.deepEqual(panel.children, [newBody, status]);
+  assert.equal(status.parentNode, panel);
+  assert.equal(status.textContent, "Next");
+});
+
 test("H4: image errors use one capturing listener and coalesce index refreshes", async () => {
   const hass = hassFor();
   const timers = new Map();
@@ -582,12 +613,20 @@ for (const primary of [true, false, undefined]) {
       items: [], tags: [], frame: { tag_edit: primary, playlist: [] },
     }) } });
     const { card } = await mountCard(hass);
-    assert.match(card.shadowRoot.innerHTML, /No artworks yet/);
-    assert.match(card.shadowRoot.innerHTML, /\/media\/frame\/inbox/);
-    assert.match(card.shadowRoot.innerHTML, /Developer Tools → Actions.*Process Inbox/s);
-    assert.equal(/<button[^>]+data-act="process-inbox"/.test(card.shadowRoot.innerHTML), primary === true);
+    const checkGuidance = (html) => {
+      assert.match(html, /No artworks yet/);
+      assert.match(html, /\/media\/frame\/inbox/);
+      assert.equal(/<button[^>]+data-act="process-inbox"/.test(html), primary === true);
+      if (primary) {
+        assert.match(html, /then press <strong>Process Inbox<\/strong>/);
+        assert.doesNotMatch(html, /Developer Tools/);
+      } else {
+        assert.match(html, /Developer Tools → Actions.*Process inbox.*Target a frame/s);
+      }
+    };
+    checkGuidance(card.shadowRoot.innerHTML);
     click(card, "all");
-    assert.match(card.shadowRoot.innerHTML.split('data-panel="window"')[1], /No artworks yet/);
+    checkGuidance(card.shadowRoot.innerHTML.split('data-panel="window"')[1]);
     click(card, "process-inbox");
     assert.deepEqual(hass.calls.services.map(({ service, target }) => [service, target]),
       primary ? [["process_inbox", { entity_id: FRAME_A.media_player }]] : []);
