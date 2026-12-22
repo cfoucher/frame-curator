@@ -366,7 +366,7 @@ def downscale_for_focus(
 
     with open_image(BytesIO(image_bytes), max_pixels=max_pixels, render_size=(max_edge, max_edge)) as image:
         drafted = image.format == "JPEG" and image.decoderconfig
-        if not always_copy and not drafted and max(image.size) <= max_edge:
+        if not always_copy and not drafted and image.format != "MPO" and max(image.size) <= max_edge:
             return image_bytes
         ImageOps.exif_transpose(image, in_place=True)
         image.thumbnail((max_edge, max_edge), Image.LANCZOS)

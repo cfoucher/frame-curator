@@ -115,6 +115,45 @@ async def test_large_png_stays_in_inbox_without_decoding(hass, tmp_path, caplog,
     assert await api.async_get_local_art_paths() == []
 
 
+@pytest.mark.parametrize("suffix", [".jpg", ".mpo"])
+async def test_large_mpo_import_and_upload_use_the_first_frame(hass, tmp_path, monkeypatch, suffix):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    photo = inbox / f"camera{suffix}"
+    with Image.new("L", (10000, 6000), 45) as first, Image.new("L", (64, 64), 220) as second:
+        first.save(photo, "MPO", save_all=True, append_images=[second])
+    with Image.open(photo) as source:
+        assert source.format == "MPO"
+        assert source.n_frames == 2
+    original = photo.read_bytes()
+    load = JpegImagePlugin.JpegImageFile.load
+    sizes = []
+
+    def observe_decode(image, *args, **kwargs):
+        if image.tile and image.format == "MPO":
+            sizes.append(image.size)
+        return load(image, *args, **kwargs)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", observe_decode)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["photo"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert (library / photo.name).read_bytes() == original
+    assert not photo.exists()
+    with api._get_db() as conn:
+        assert tuple(conn.execute("SELECT width, height FROM local_art").fetchone()) == (10000, 6000)
+
+    (payload,) = analyzer.analyze_image.await_args.args
+    thumbnail = tmp_path / "thumb.jpg"
+    assert render_thumb(library / photo.name, thumbnail)
+    upload = await api.async_preprocess_image(original)
+    assert len(sizes) == 3
+    assert all(width * height <= 40_000_000 for width, height in sizes)
+    for data, expected in ((payload, (2048, 1229)), (thumbnail.read_bytes(), (420, 252)), (upload, (3840, 2160))):
+        with Image.open(BytesIO(data)) as image:
+            assert image.size == expected
+            assert image.convert("L").getpixel((30, 30)) < 60
+
+
 async def test_orientation_six_aligns_ai_thumbnail_and_upload(hass, tmp_path):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     source = inbox / "portrait.jpg"

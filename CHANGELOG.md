@@ -61,6 +61,9 @@ smoke checks and historical release notes.
   file systems that support an exclusive rename.
 - AI tagging and TV uploads honor EXIF orientation, so their view of the image
   matches the thumbnail.
+- TV uploads keep the full JPEG detail up to 40 megapixels. Above that
+  limit, decoding accounts for the crop window. Multi-picture JPEGs use
+  their first frame.
 - Tag Untagged logs the file name and exception type when it cannot read or
   tag an image.
 

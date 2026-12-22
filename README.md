@@ -379,7 +379,7 @@ The inbox, the library, the share API and `upload_art` accept the same set of fi
 
 | Format | Suffixes | Notes |
 |---|---|---|
-| JPEG | `.jpg`, `.jpeg` | |
+| JPEG | `.jpg`, `.jpeg`, `.mpo` | For multi-picture JPEGs, Frame Curator uses the first frame. |
 | PNG | `.png` | |
 | WebP | `.webp` | |
 | GIF | `.gif` | The first frame is used. |
@@ -983,8 +983,9 @@ target:
 > supports it, AVIF. Originals can be up to 200 MiB. JPEGs can be up to 150
 > megapixels. Other formats can be up to 40 megapixels. The action leaves
 > files that exceed these limits in the Inbox and logs the file name and limit.
-> Thumbnail, TV preview, upload, and AI rendering reduce large JPEGs as they
-> decode them and use at most 40 megapixels of decoded pixels.
+> Thumbnail, TV preview, and AI rendering reduce large JPEGs as they decode
+> them. TV upload conversion keeps full detail up to 40 megapixels and uses
+> the crop size to choose how much detail to keep above that limit.
 > AI tagging sends a JPEG copy up to 2,048 pixels on the long edge and checks
 > its size against the provider's limit. The AI copy, thumbnail, and TV upload
 > use the image's EXIF orientation. The original stays in the library.

@@ -6,6 +6,7 @@ from .file_access import LIBRARY_PILLOW_FORMATS
 
 MAX_RENDER_IMAGE_PIXELS = 40_000_000
 MAX_LIBRARY_IMAGE_PIXELS = 150_000_000
+JPEG_IMAGE_FORMATS = frozenset({"JPEG", "MPO"})
 
 
 class UnsafeImageError(ValueError):
@@ -23,24 +24,30 @@ def open_image(
         image = Image.open(source, formats=LIBRARY_PILLOW_FORMATS)
     except Image.DecompressionBombError as err:
         raise UnsafeImageError("Image dimensions exceed Pillow's safety limit") from err
-    jpeg = image.format == "JPEG"
+    jpeg = image.format in JPEG_IMAGE_FORMATS
     header_limit = min(max_pixels, MAX_LIBRARY_IMAGE_PIXELS if jpeg else MAX_RENDER_IMAGE_PIXELS)
     try:
         _check_pixels(image, header_limit)
-        if render_size is not None and jpeg and (image.width > render_size[0] or image.height > render_size[1]):
-            if image.width * image.height > MAX_RENDER_IMAGE_PIXELS:
-                # JPEG draft works in powers of two. A half-size decode
-                # suffices even for a JPEG at the library's header limit.
-                render_size = (
-                    min(render_size[0], max(1, image.width // 2)),
-                    min(render_size[1], max(1, image.height // 2)),
-                )
-            image.draft("RGB", render_size)
-            _check_pixels(image, MAX_RENDER_IMAGE_PIXELS)
+        if render_size is not None and jpeg:
+            draft_jpeg(image, render_size)
     except BaseException:
         image.close()
         raise
     return image
+
+
+def draft_jpeg(image: Image.Image, render_size: tuple[int, int]) -> None:
+    """Choose a JPEG draft size before decode, subject to the pixel budget."""
+    if image.width * image.height > MAX_RENDER_IMAGE_PIXELS:
+        # A half-size decode suffices at the header limit. Keep at least
+        # as much detail as the requested size allows within that budget.
+        render_size = (
+            min(render_size[0], max(1, image.width // 2)),
+            min(render_size[1], max(1, image.height // 2)),
+        )
+    if image.width > render_size[0] or image.height > render_size[1]:
+        image.draft("RGB", render_size)
+    _check_pixels(image, MAX_RENDER_IMAGE_PIXELS)
 
 
 def _check_pixels(image: Image.Image, limit: int) -> None:

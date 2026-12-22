@@ -14,6 +14,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
+from math import ceil
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
@@ -2253,26 +2254,35 @@ class SamsungFrameClient:
 
         from PIL import ImageOps
 
-        from .image_access import open_image
+        from .image_access import MAX_RENDER_IMAGE_PIXELS, display_dimensions, draft_jpeg, open_image
 
         mode = self._resize_mode
 
         def _process() -> bytes:
-            with open_image(io.BytesIO(image_bytes), render_size=(crop_mod.TARGET_W, crop_mod.TARGET_H)) as im:
-                raw_size = im.size
-                ImageOps.exif_transpose(im, in_place=True)
+            with open_image(io.BytesIO(image_bytes)) as im:
+                width, height = display_dimensions(im)
+                swapped = im.size != (width, height)
                 chosen = placement
                 # Older rows can contain dimensions from the unrotated header.
                 # Their crop or resize may stretch the transposed image.
-                if raw_size != im.size and chosen is not None:
-                    width, height = im.size
+                if swapped and chosen is not None:
+                    crop_width, crop_height = width, height
                     if chosen.window is not None:
                         x0, y0, x1, y1 = chosen.window
-                        width *= x1 - x0
-                        height *= y1 - y0
-                    if (chosen.kind == "resize" or chosen.window is not None) and not crop_mod._ratio_matches(width, height):
+                        crop_width *= x1 - x0
+                        crop_height *= y1 - y0
+                    if (chosen.kind == "resize" or chosen.window is not None) and not crop_mod._ratio_matches(crop_width, crop_height):
                         chosen = None
-                chosen = chosen or crop_mod.place(im.width, im.height, None, mode)
+                chosen = chosen or crop_mod.place(width, height, None, mode)
+                if im.width * im.height > MAX_RENDER_IMAGE_PIXELS:
+                    target_w, target_h = crop_mod.TARGET_W, crop_mod.TARGET_H
+                    if chosen.kind == "crop":
+                        window = chosen.window or crop_mod.place(width, height, None, crop_mod.MODE_CROP).window
+                        x0, y0, x1, y1 = window
+                        target_w = ceil(target_w / max(x1 - x0, 1 / width))
+                        target_h = ceil(target_h / max(y1 - y0, 1 / height))
+                    draft_jpeg(im, (target_h, target_w) if swapped else (target_w, target_h))
+                ImageOps.exif_transpose(im, in_place=True)
                 return crop_mod.to_jpeg(crop_mod.render(im, chosen))
 
         return await asyncio.to_thread(_process)
