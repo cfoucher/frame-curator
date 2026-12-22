@@ -305,20 +305,21 @@ process_inbox:
     the library. Imports specified tags from adjacent .tags.json files, with or
     without AI. If the Inbox and Library overlap, choose separate paths in the
     library folder options before you run this action.
+    The optional response includes last_error.
   target:
     entity:
       domain: media_player
 
 tag_untagged:
   name: "Tag Untagged Library Images"
-  description: "Runs once on the library primary. Sends smaller JPEG copies of unclassified images to the selected AI provider. Keeps specified tags, favorites and originals. Provider charges may apply."
+  description: "Runs once on the library primary. Sends smaller JPEG copies of unclassified images to the selected AI provider. Keeps specified tags, favorites and originals. Provider charges may apply. The optional response includes last_error."
   target:
     entity:
       domain: media_player
 
 sync_library:
   name: "Sync Library"
-  description: "Runs once on the library primary. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images."
+  description: "Runs once on the library primary. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images. The optional response includes last_error."
   target:
     entity:
       domain: media_player

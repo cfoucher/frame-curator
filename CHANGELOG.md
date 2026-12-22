@@ -77,7 +77,9 @@ smoke checks and historical release notes.
 - AI runs list the skipped images in the notification. Three consecutive
   provider failures (timeouts, outages, or configuration errors) stop the run.
   Success or an image-specific response failure resets the count.
-  HTTP 401, 403, and 429 stop the run immediately.
+  HTTP 401, 403, and 429 stop the run immediately. The notification explains
+  why the run stopped. Automations can read the same error in the optional
+  `last_error` response.
 - Process Inbox checks current file sizes once per run and verifies the bytes
   of possible duplicates. It can restore claimed files without hard links on
   file systems that support an exclusive rename.

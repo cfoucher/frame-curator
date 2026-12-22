@@ -308,33 +308,45 @@ async def test_provider_wide_http_errors_stop_the_batch(status, category):
 
 
 @pytest.mark.parametrize(
-    ("responses", "skipped", "stopped"),
+    ("responses", "skipped", "stop_reason"),
     [
-        ([400, 200, 200], ["a.png"], False),
-        ([404, 200, 200], ["a.png"], False),
-        ([None, 200, 200], ["a.png"], False),
-        ([503, 200, 200], ["a.png"], False),
-        ([422, 200, 200], ["a.png"], False),
-        pytest.param([400, 400, 400, 400], ["a.png", "b.png", "c.png"], True, id="bad-key"),
-        pytest.param([400, 200, 400, 200, 400], ["a.png", "c.png", "e.png"], False, id="success-resets"),
-        pytest.param([None, 422, None, 200], ["a.png", "b.png", "c.png"], False, id="request-skip-resets"),
+        ([400, 200, 200], ["a.png"], None),
+        ([404, 200, 200], ["a.png"], None),
+        ([None, 200, 200], ["a.png"], None),
+        ([503, 200, 200], ["a.png"], None),
+        ([422, 200, 200], ["a.png"], None),
+        pytest.param(
+            [400, 400, 400, 400], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (configuration): AI provider request failed (HTTP 400)",
+            id="bad-key",
+        ),
+        pytest.param([400, 200, 400, 200, 400], ["a.png", "c.png", "e.png"], None, id="success-resets"),
+        pytest.param([None, 422, None, 200], ["a.png", "b.png", "c.png"], None, id="request-skip-resets"),
         pytest.param(
             [None, None, "malformed", None, None, 200],
             ["a.png", "b.png", "c.png", "d.png", "e.png"],
-            False,
+            None,
             id="malformed-response-resets",
         ),
-        pytest.param([None, None, None, 200], ["a.png", "b.png", "c.png"], True, id="three-timeouts"),
-        pytest.param([400, 503, None, 200], ["a.png", "b.png", "c.png"], True, id="mixed-provider-failures"),
-        ([422, 200, 422, 200], ["a.png", "c.png"], False),
-        (["malformed", "no tags", "malformed", 200], ["a.png", "b.png", "c.png"], False),
-        (["not JSON", "not JSON", 200], ["a.png", "b.png"], False),
-        ([401, 200], ["a.png"], True),
-        ([403, 200], ["a.png"], True),
-        ([429, 200], ["a.png"], True),
+        pytest.param(
+            [None, None, None, 200], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (timeout): AI provider request failed",
+            id="three-timeouts",
+        ),
+        pytest.param(
+            [400, 503, None, 200], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (timeout): AI provider request failed",
+            id="mixed-provider-failures",
+        ),
+        ([422, 200, 422, 200], ["a.png", "c.png"], None),
+        (["malformed", "no tags", "malformed", 200], ["a.png", "b.png", "c.png"], None),
+        (["not JSON", "not JSON", 200], ["a.png", "b.png"], None),
+        ([401, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 401). Check the API key and its permissions."),
+        ([403, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 403). Check the API key and its permissions."),
+        ([429, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 429). Try again after the rate limit resets."),
     ],
 )
-async def test_inbox_batch_stops_after_consecutive_provider_failures(hass, responses, skipped, stopped):
+async def test_inbox_batch_stops_after_consecutive_provider_failures(hass, responses, skipped, stop_reason):
     inbox = Path(hass.config.path("www", "batch-inbox"))
     library = Path(hass.config.path("www", "batch-library"))
     inbox.mkdir(parents=True, exist_ok=True)
@@ -375,9 +387,9 @@ async def test_inbox_batch_stops_after_consecutive_provider_failures(hass, respo
     with patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=Session()):
         result = await curator.async_process_inbox()
 
-    assert ("error" in result) is stopped
+    assert result.get("error") == stop_reason
     assert result["skipped_images"] == skipped
-    considered = names[: names.index(skipped[-1]) + 1] if stopped else names
+    considered = names[: names.index(skipped[-1]) + 1] if stop_reason else names
     imported = set(considered) - set(skipped)
     assert {path.name for path in library.iterdir()} == imported
     assert {path.name for path in inbox.iterdir()} == set(names) - imported

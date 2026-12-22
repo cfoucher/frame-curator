@@ -330,7 +330,7 @@ async def test_later_tagging_failure_keeps_files_and_allows_retry(hass, tmp_path
     analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"error": "Rate limited", "batch_fatal": True}))
     curator._build_analyzer = lambda: (analyzer, "key", None)
     assert await curator.async_tag_untagged() == {
-        "tagged": 0, "skipped": 1, "error": "Rate limited", "skipped_images": ["art.png"],
+        "tagged": 0, "skipped": 1, "error": "Stopped: Rate limited", "skipped_images": ["art.png"],
     }
     assert (library / "art.png").exists()
     assert len(await api.async_get_untagged_local_art_paths()) == 1
@@ -350,7 +350,7 @@ async def test_import_provider_failure_leaves_file_unregistered(hass, tmp_path, 
 
     result = await (curator.async_process_inbox() if source == "inbox" else curator.async_sync_library())
 
-    assert result["error"] == "Rate limited"
+    assert result["error"] == "Stopped: Rate limited"
     assert image.exists()
     assert await api.async_get_local_art_paths() == []
 

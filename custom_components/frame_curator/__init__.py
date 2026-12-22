@@ -629,7 +629,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     )
 
     # Register Services
-    async def async_service_handler(call: ServiceCall) -> None:
+    async def async_service_handler(call: ServiceCall) -> dict | None:
         """Handle service calls."""
         from .primary_writer import enrolled_writes_required, refuse_uncovered_write
 
@@ -657,7 +657,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             # The empty table replicates to every box: confirm, and keep a
             # fresh export to restore from before deleting anything.
             await _async_guard_purge(call)
+        last_error = None
         for entry, client in owners:
+            result = {}
             if call.service == "process_inbox":
                 from .curator import ContentCurator
 
@@ -670,7 +672,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Inbox processing stopped: {result['error']} "
+                        f"Inbox processing: {result['error']} "
                         f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}{failed_images}",
                         title="Frame Curator",
                     )
@@ -682,7 +684,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
-                await _async_tag_untagged(entry, client)
+                result = await _async_tag_untagged(entry, client)
             elif call.service == "sync_library":
                 from .curator import ContentCurator
 
@@ -695,7 +697,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Library sync stopped: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped)."
+                        f"Library sync: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped)."
                         f"{failed_images}",
                         title="Frame Curator",
                     )
@@ -719,12 +721,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     "Database purged successfully. Art history and local tags have been cleared.",
                     title="Frame Curator",
                 )
+            last_error = result.get("error") or last_error
+        return {"last_error": last_error} if call.return_response else None
 
     def _ai_skips(result: dict) -> str:
         names = result.get("skipped_images")
         return f" Skipped after AI errors: {', '.join(names)}." if names else ""
 
-    async def _async_tag_untagged(entry, client) -> None:
+    async def _async_tag_untagged(entry, client) -> dict:
         from .curator import ContentCurator
 
         result = await ContentCurator(hass, entry, client).async_tag_untagged()
@@ -734,6 +738,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}{_ai_skips(result)}",
             title="Frame Curator",
         )
+        return result
 
     async def _async_guard_purge(call: ServiceCall) -> None:
         """Refuse a purge without confirmation, or when the export fails."""
@@ -768,9 +773,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             )
         ir.async_delete_issue(hass, DOMAIN, ISSUE_BULK_DELETE_BLOCKED)
 
-    hass.services.async_register(DOMAIN, "process_inbox", async_service_handler)
-    hass.services.async_register(DOMAIN, "sync_library", async_service_handler)
-    hass.services.async_register(DOMAIN, "tag_untagged", async_service_handler)
+    for service in ("process_inbox", "sync_library", "tag_untagged"):
+        hass.services.async_register(DOMAIN, service, async_service_handler, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "purge_database", async_service_handler)
 
     def _require_primary():

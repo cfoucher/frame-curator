@@ -212,22 +212,36 @@ class AnalysisFailures:
 
     def record(self, name: str, result: dict) -> bool:
         """Record a failed image and return whether to stop the batch."""
-        if result.get("category") in ("timeout", "unavailable", "configuration"):
+        category = result.get("category")
+        if category in ("timeout", "unavailable", "configuration"):
             self._provider_failure_streak += 1
         else:
             self.reset_streak()
-        stop = bool(result.get("batch_fatal")) or self._provider_failure_streak >= 3
         self._names.append(name)
         error = str(result["error"])
+        stop_reason = None
+        if result.get("batch_fatal"):
+            status = result.get("status")
+            if status in (401, 403, 429):
+                next_step = (
+                    "Try again after the rate limit resets."
+                    if status == 429
+                    else "Check the API key and its permissions."
+                )
+                stop_reason = f"Stopped: the AI provider refused the request (HTTP {status}). {next_step}"
+            else:
+                stop_reason = f"Stopped: {error}"
+        elif self._provider_failure_streak >= 3:
+            stop_reason = f"Stopped after 3 consecutive provider failures ({category}): {error}"
+        if stop_reason:
+            self.error = stop_reason
         exception_type = result.get("exception_type")
         detail = f"{error} ({exception_type})" if exception_type else error
         _LOGGER.warning(
             "%s: AI analysis failed for '%s': %s. %s",
-            self.action, name, detail, "Stopping the batch." if stop else "Skipping this image.",
+            self.action, name, detail, "Stopping the batch." if stop_reason else "Skipping this image.",
         )
-        if stop:
-            self.error = error
-        return stop
+        return stop_reason is not None
 
     def add_to_summary(self, summary: dict) -> None:
         if self._names:

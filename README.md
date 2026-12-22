@@ -1010,6 +1010,9 @@ some providers return it for an invalid API key. Success resets the count.
 An image-specific response failure, such as a malformed reply or a reply
 with no usable tags, also resets the count.
 Logs and errors omit API keys and provider response bodies.
+To use the error in an automation, request a response with `response_variable`.
+The `last_error` field contains the action error, or `null` when the run
+finishes without a stop error.
 
 #### sync_library
 Reconcile the library folder with the library database:
