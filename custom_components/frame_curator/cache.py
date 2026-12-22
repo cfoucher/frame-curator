@@ -166,14 +166,11 @@ class FrameCache:
 
     def prepare(self) -> None:
         """Blocking: check write access and clean up parts from an earlier run."""
-        directories = (self.root, self.thumb_dir)
         if self._validate_storage is not None:
             self._validate_storage()
-            directories = (self.root,)
-        for directory in directories:
-            directory.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=directory, prefix=".write-check-", suffix=_PART_SUFFIX) as probe:
-                probe.write(b"\0")
+        self.root.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=self.root, prefix=".write-check-", suffix=_PART_SUFFIX) as probe:
+            probe.write(b"\0")
         self.sweep_parts()
 
     # -- downloads ----------------------------------------------------------
