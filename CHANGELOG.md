@@ -31,9 +31,11 @@ smoke checks and historical release notes.
   a local address. HTTP still works for local names and addresses. You can
   change a client key without changing an existing HTTP source URL.
 
+The changes and fixes below require no action unless a note says otherwise.
+
 ### Changed
 
-- Home Assistant classifies Frame Curator as a hub. No action is needed.
+- Home Assistant classifies Frame Curator as a hub.
 - The library accepts originals up to 200 MiB, with or without AI. JPEGs can
   be up to 150 megapixels. Other formats have a 40-megapixel import limit.
   Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
@@ -53,10 +55,10 @@ smoke checks and historical release notes.
 ### Fixed
 
 - Shared Inbox imports stop between images during Home Assistant shutdown and
-  report what remains. If a file move fails, the import holds its claim until
-  it can confirm the file did not move.
-- Enrolled Inbox imports preserve completed imports when another writer makes
-  changes. They can resume after a failed preparation if the Inbox is unchanged.
+  report what remains. The Inbox stays on hold if a move fails and Frame Curator
+  cannot confirm that the file stayed in place.
+- Enrolled Inbox imports report partial results if another write interrupts
+  a batch. They can resume after a failed preparation if the Inbox is unchanged.
 - Reserved Inbox and handoff imports merge byte-identical photos. Handoff
   receipts report merged files and remain available for at least seven days.
 - Each legacy frame can migrate the shared rotation when multiple frames
@@ -73,8 +75,8 @@ smoke checks and historical release notes.
 - The window confirms successful actions and keeps their feedback visible
   during updates. Touch controls have larger hit areas, and crop controls
   report their position to screen readers.
-- A click that starts inside the window does not close it. **Manage rotation**
-  has fallback colors for older browsers.
+- A click that starts inside the window does not go back or close it.
+  **Manage rotation** has fallback colors for older browsers.
 - The card keeps the open photo in place during refresh and keeps a saved crop
   visible until the library index confirms it. Press **Refresh** if the
   library does not show a saved crop. Image errors request a limited refresh
