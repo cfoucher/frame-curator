@@ -493,7 +493,7 @@ def _migrate_selection(
     return FrameDataResult(
         done=True,
         report=MigrationReport(len(playlist), None, stripped),
-        markers=markers,
+        markers=library.markers,
         read_back=read_back,
         favourites=len(favourites),
     )
