@@ -35,7 +35,7 @@ def open_image(
                     min(render_size[0], max(1, image.width // 2)),
                     min(render_size[1], max(1, image.height // 2)),
                 )
-            image.draft(None, render_size)
+            image.draft("RGB", render_size)
             _check_pixels(image, MAX_RENDER_IMAGE_PIXELS)
     except BaseException:
         image.close()
