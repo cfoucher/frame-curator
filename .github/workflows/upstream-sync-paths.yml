@@ -1,0 +1,29 @@
+name: Upstream sync paths
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  paths:
+    name: Check upstream sync paths
+    if: startsWith(github.head_ref, 'upstream-sync/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Use the workflow and checker from the base. Fetch the head as data only.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "$HEAD_SHA"
+          python3 .github/upstream-sync/check_pr_paths.py "$BASE_SHA" "$HEAD_SHA"
