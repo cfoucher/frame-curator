@@ -7,19 +7,40 @@ smoke checks and historical release notes.
 
 ## 4.2.0 (unreleased)
 
-### Changed
+### Upgrade notes
 
 - The setup and folder forms reject overlapping Inbox and Library folders.
-  If the folders overlap, choose separate folders in the Library options to use Process Inbox and Tag Untagged.
+  If you see the repair, open **Configure → Library and inbox folders** on
+  the Library primary. Choose separate folders so neither contains the other.
+  Move any pending imports to the new Inbox before you run **Process Inbox**.
+  The repair clears on reload. **Tag Untagged** still works with existing Library images.
+- Review `library_restore` calls that use a custom `check_db`. Omit `check_db`
+  to reuse the default check database. For a custom check, choose a new `.db`
+  file in the Frame Curator config folder or the export folder on each run.
+  Enrolled writers use their pinned restore check folder.
+- The **Upload Art** action tries every target and raises an error if any upload
+  fails. Successful uploads stay on their TVs. The error lists their hosts and
+  content IDs. Add `continue_on_error: true` to the action step if the automation
+  must continue after a failed upload. The failed action does not set its response variable.
+- **Sync Library** and **Process Inbox** now accept `.mpo` files. Move any `.mpo`
+  files you want to exclude out of the Library or Inbox before the next run.
+- The manifest declares `integration_type: hub` for Home Assistant. No action is needed.
+
+### Changed
+
 - The library accepts originals up to 200 MiB, with or without AI. JPEGs can
   be up to 150 megapixels. Other formats have a 40-megapixel import limit.
   Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
   reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
+- The card sends the favorite state you choose. Each frame reuses one favorite
+  notification. Use `favorite: true` or `favorite: false` in an action to set the
+  state, or omit it to toggle.
+- Client setup and URL changes require HTTPS for public hosts. HTTP still
+  works for local names and addresses. You can change a client key without
+  changing an existing HTTP source URL.
 
 ### Fixed
 
-- Restore checks can reuse the default check database. Custom paths must name
-  new `.db` files in the Frame Curator config folder or the export folder.
 - Dated exports also keep the copy with more tagged rows.
 - Purge Database reports failed writes. Sync Library reports failed cleanup.
 - Library unload cancels scheduled exports and waits for active writes to finish.
@@ -37,20 +58,13 @@ smoke checks and historical release notes.
   The card validates page sizes and keeps bounded history and cache data.
   The browser caches metadata for libraries of 5,000 typical photos without
   signed image URLs. Images and photo editing load with the current index.
-- The **Upload Art** action tries every target and reports any failed upload.
-  If some uploads succeed, the error includes their hosts and content IDs.
-  Debug logs no longer include private URL details such as query parameters.
+- Upload Art debug logs no longer include private URL details such as query parameters.
 - Reset TV connection can interrupt an artwork selection. Art Mode setting
   controls report a failed change and keep their previous value.
-- The card sends the favorite state you choose. Each frame reuses one favorite
-  notification. Use `favorite: true` or `favorite: false` in an action to set the
-  state, or omit it to toggle.
 - The client library serves images with the type that matches their file
   extension. It refuses file names outside the supported image formats.
-- Client setup and URL changes require HTTPS for public hosts. HTTP still
-  works for local names and addresses. You can change a client key without
-  changing an existing HTTP source URL. The library primary logs refused share
-  requests at a limited rate, with the remote address and without the share key.
+- The library primary logs refused share requests at a limited rate, with the
+  remote address and without the share key.
 - Process Inbox, Sync Library, and Tag Untagged run once per library even when
   multiple frames are targeted.
 - AI failures name the skipped images in the run notification. A second

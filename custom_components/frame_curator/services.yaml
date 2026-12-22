@@ -253,7 +253,8 @@ upload_art:
     a response is requested, it returns the exact TV content ID and the list of
     IDs for multiple targets. If any upload fails, the action reports an error
     after it tries every target. The error lists any successful uploads by host
-    and content ID.
+    and content ID. Set continue_on_error on the action step to continue an
+    automation after an upload failure.
   target:
     entity:
       domain: media_player
@@ -298,7 +299,11 @@ art_diagnostics:
 
 process_inbox:
   name: "Process Inbox"
-  description: "Runs once on the library primary. Validates inbox images and moves them to the library. Imports specified tags from adjacent .tags.json files, with or without AI."
+  description: >-
+    Runs once on the library primary. Validates inbox images and moves them to
+    the library. Imports specified tags from adjacent .tags.json files, with or
+    without AI. If the Inbox and Library overlap, choose separate paths in the
+    library folder options before you run this action.
   target:
     entity:
       domain: media_player
