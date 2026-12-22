@@ -202,6 +202,29 @@ async def test_tag_untagged_logs_unreadable_image_name_and_error_type(hass, tmp_
     analyzer.analyze_image.assert_not_awaited()
 
 
+async def test_tag_untagged_tags_registered_images_with_nested_inbox(hass, tmp_path):
+    curator, api, _, library = await prepare(hass, tmp_path)
+    nested_inbox = library / "inbox"
+    nested_inbox.mkdir()
+    curator.entry.options["inbox_dir"] = str(nested_inbox)
+    curator = ContentCurator(hass, curator.entry, api)
+    original = library / "registered.png"
+    pending = nested_inbox / "pending.png"
+    for path in (original, pending):
+        Image.new("RGB", (2, 2)).save(path)
+    await api.async_add_local_art(str(original), "", "", 2, 2, original.stat().st_size)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["blue"]}))
+    curator._build_analyzer = lambda: (analyzer, "key", None)
+
+    assert await curator.async_tag_untagged() == {"tagged": 1, "skipped": 0}
+    with api._get_db() as conn:
+        assert [tuple(row) for row in conn.execute("SELECT file_path, ai_tags FROM local_art")] == [
+            (str(original), "blue"),
+        ]
+    assert pending.exists()
+    analyzer.analyze_image.assert_awaited_once()
+
+
 @pytest.mark.parametrize("source", ["inbox", "library"])
 @pytest.mark.parametrize("ai_enabled", [False, True])
 async def test_import_tracks_ai_success(hass, tmp_path, source, ai_enabled):

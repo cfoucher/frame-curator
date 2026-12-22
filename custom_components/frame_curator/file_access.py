@@ -26,11 +26,15 @@ def library_folders_overlap(library_dir: str, inbox_dir: str) -> bool:
     library, inbox = _canonical(library_dir), _canonical(inbox_dir)
     if library.is_relative_to(inbox) or inbox.is_relative_to(library):
         return True
-    try:
-        return library.samefile(inbox)
-    except (FileNotFoundError, NotADirectoryError):
-        # Setup can create folders after the user submits the form.
-        return False
+    for inner, outer in ((library, inbox), (inbox, library)):
+        for candidate in (inner, *inner.parents):
+            try:
+                if candidate.samefile(outer):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                # The final folder need not exist for an ancestor to be an alias.
+                continue
+    return False
 
 
 def allowed_local_roots(hass: HomeAssistant) -> tuple[Path, ...]:

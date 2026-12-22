@@ -831,7 +831,8 @@ exact TV content ID for a single target and `upload_result.content_ids` contains
 all returned IDs when multiple Frames are targeted.
 If any upload fails, the action reports an error after it tries every target.
 Any successful uploads stay on their target TVs. The error includes their
-host names and content IDs.
+host names and content IDs. The failed action does not set `response_variable`.
+Set `continue_on_error: true` on the action step if the automation must continue.
 
 Repeated calls with the same path or URL reuse the image already stored on the
 target Frame instead of uploading another copy. The integration verifies the
@@ -973,6 +974,13 @@ Import [specified tags](#supply-tags-with-a-new-image) with or without an AI pro
 When a registered Library image has identical bytes, the action merges the
 Inbox sidecar tags into that photo without AI analysis or a second Library
 copy. The notification reports merged duplicates as part of the processed total.
+
+The Inbox and Library must be separate folders. Neither folder can contain the
+other. If they overlap, Frame Curator raises a repair and blocks Process Inbox.
+Open **Configure → Library and inbox folders** on the Library primary to fix
+the paths. Move any pending imports to the new Inbox. The repair clears on
+reload. Tag Untagged reads registered Library images and can still run.
+
 ```yaml
 action: frame_curator.process_inbox
 target:

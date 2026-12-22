@@ -27,6 +27,7 @@ lock commands.
    `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
    and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
    with the same summary the GitHub release will carry.
+   For each behavior change, name the user action or state that none is needed.
 2. Commit the bump:
    `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
    `git commit -m "chore(release): X.Y.Z"`
@@ -72,6 +73,26 @@ test setup. Keep a copy of the test library and its export before you start.
 6. If a compatible TV is available, restart Home Assistant, confirm the
    frame entities recover, and advance the rotation in Art Mode. Check
    Wake-on-LAN and IP Control only if the TV supports them and you enabled them.
+
+### Additional 4.2.0 smoke checks
+
+1. Set and clear a favorite from the card. Refresh after each change and
+   confirm that the saved state matches the card and no repair or persistent
+   notification appears.
+2. In the Library options, try to save an Inbox inside the Library. Confirm
+   that the form rejects it. Upgrade a disposable 4.1.0 primary with that saved
+   layout and confirm that a repair opens and **Process Inbox** reports an error.
+   Save separate folders. Confirm that the repair clears and imports resume.
+3. Call `upload_art` with a reachable TV and an unreachable TV. Confirm that
+   the reachable TV shows the image and the action reports an error with the
+   successful host and content ID. Repeat with `continue_on_error: true` and
+   confirm that the next automation step runs.
+4. Import a JPEG between 40 and 150 megapixels and under 200 MiB. Confirm that
+   the Library keeps the original and the card shows its thumbnail.
+5. Run **Process Inbox** with AI. Give two images that get no usable tags names
+   that sort before a third image the provider can tag. Confirm that the run
+   names both skipped images and tags the third image.
+   This check depends on [PR #48](https://github.com/cfoucher/frame-curator/pull/48).
 
 ## Historical release notes
 

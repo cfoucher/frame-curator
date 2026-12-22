@@ -63,6 +63,7 @@ from .database import sqlite_connection
 from .discovery import async_offer_tvs
 from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage
 from .export import ExportScheduler
+from .file_access import library_folders_overlap
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .inbox_coordination import InboxCoordination
 from .library_db import prepare_library_database
@@ -87,6 +88,7 @@ _MIB = 1024**2
 
 # The library entry's own entities (the sync status sensor).
 LIBRARY_PLATFORMS = ["sensor"]
+ISSUE_OVERLAPPING_FOLDERS = "overlapping_folders"
 
 
 @dataclass
@@ -198,6 +200,28 @@ def _make_dirs(paths: list[str]) -> None:
             _LOGGER.warning("Library: cannot create %s: %s", path, err)
 
 
+async def _async_check_media_folders(
+    hass: HomeAssistant, entry: ConfigEntry, library_dir: str, inbox_dir: str,
+) -> None:
+    """Report an old overlapping layout and clear the repair after a fix."""
+    try:
+        overlaps = await hass.async_add_executor_job(library_folders_overlap, library_dir, inbox_dir)
+    except (OSError, RuntimeError, ValueError) as err:
+        _LOGGER.warning("Could not check the Inbox and Library folders: %s", err)
+        # An unavailable check does not confirm that the folders still overlap.
+        overlaps = False
+    if overlaps:
+        ir.async_create_issue(
+            hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS,
+            config_entry_id=entry.entry_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_OVERLAPPING_FOLDERS,
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
+
+
 def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareContext:
     return ShareContext(
         db_path=primary.db_path,
@@ -243,6 +267,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
+    if role == ROLE_CLIENT:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
     options = entry.options
     enrolled = ENROLLMENT_OPTION in options
     if enrolled and role != ROLE_PRIMARY:
@@ -318,6 +344,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         db_path = hass.config.path(DB_DIR, DB_FILE)
         if storage is None:
             await hass.async_add_executor_job(_make_dirs, [library_dir, inbox_dir])
+        await _async_check_media_folders(hass, entry, library_dir, inbox_dir)
+        if storage is None:
             try:
                 await hass.async_add_executor_job(prepare_library_database, db_path)
             except sqlite3.Error as err:
@@ -484,6 +512,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # left alone.
     if storage is None or frame_storage is not None:
         _reload_detached_frames(hass, runtime, include_retry=True)
+    if primary is not None:
+        # HA also calls unload callbacks on setup failure. Keep the repair in that case.
+        entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
     return True
 
 

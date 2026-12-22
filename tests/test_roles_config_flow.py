@@ -178,9 +178,8 @@ async def test_library_flows_reject_overlapping_folders(hass, tmp_path, relation
         assert entry.options["inbox_dir"] == "/media/inbox"
 
 
-@pytest.mark.parametrize("action", ["async_process_inbox", "async_tag_untagged"])
 @pytest.mark.parametrize("nested", [False, True])
-async def test_inbox_actions_refuse_overlapping_folders(hass, tmp_path, action, nested):
+async def test_process_inbox_refuses_overlapping_folders(hass, tmp_path, nested):
     hass.config.config_dir = str(tmp_path)
     library = tmp_path / "library"
     library.mkdir()
@@ -190,11 +189,11 @@ async def test_inbox_actions_refuse_overlapping_folders(hass, tmp_path, action, 
     client = SimpleNamespace(async_get_reserved_local_art_names=AsyncMock(return_value=set()))
     curator = ContentCurator(hass, entry, client)
 
-    result = await getattr(curator, action)()
+    result = await curator.async_process_inbox()
 
     assert "must not overlap" in result.get("error", "")
     assert result["skipped"] == 0
-    assert result.get("count", result.get("tagged")) == 0
+    assert result["count"] == 0
 
 
 async def test_client_validates_source(hass, aioclient_mock):
