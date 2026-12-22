@@ -216,9 +216,9 @@ async def test_orderly_stop_checkpoints_an_unchanged_pending_reservation(hass, e
     assert storage.continuity.read_bytes() == _continuity_record(8, gate=storage.gate)
 
 
-@pytest.mark.parametrize("change_inventory", [False, True])
+@pytest.mark.parametrize("change", [None, "library", "extra-inbox", "image-version", "sidecar-version", "database"])
 async def test_reserved_prepare_error_recovers_only_unchanged_inventory(
-    hass, enrolled_service, monkeypatch, change_inventory,
+    hass, enrolled_service, monkeypatch, caplog, change,
 ):
     storage, entry, _, _ = enrolled_service
     image, tags = _import_image(storage.inbox, "candidate.png")
@@ -226,23 +226,62 @@ async def test_reserved_prepare_error_recovers_only_unchanged_inventory(
     content = curator.ContentCurator(hass, entry, None)
 
     def prepare_error():
-        if change_inventory:
+        if change == "library":
             _import_image(storage.library, "unexpected.png")
+        elif change == "extra-inbox":
+            _import_image(storage.inbox, "unexpected.png")
+        elif change == "image-version":
+            before_mtime = image.stat().st_mtime_ns
+            image.write_bytes(image.read_bytes())
+            os.utime(image, ns=(before_mtime, before_mtime + 10**9))
+        elif change == "sidecar-version":
+            before_mtime = tags.stat().st_mtime_ns
+            tags.write_bytes(tags.read_bytes())
+            os.utime(tags, ns=(before_mtime, before_mtime + 10**9))
+        elif change == "database":
+            with closing(sqlite3.connect(storage.db)) as conn, conn:
+                conn.execute("UPDATE local_art SET description='changed during prepare'")
         raise RuntimeError("fixture preparation failed")
 
     monkeypatch.setattr(content, "_build_analyzer", prepare_error)
     result = await content.async_process_reserved_inbox(_expected(image, tags))
     assert storage.generation.read_bytes() == _generation(8)
-    assert (storage.db.read_bytes(), image.read_bytes()) == before
-    if change_inventory:
+    assert image.read_bytes() == before[1]
+    if change != "database":
+        assert storage.db.read_bytes() == before[0]
+    if change:
         assert result.status == "uncertain"
         assert storage.state.read_bytes() == HOLD
     else:
         assert result.status == "settled"
+        assert result.preparation_error == "RuntimeError"
         assert result.files[0].status == "kept"
         assert result.files[0].reason == "preparation_failed"
         assert storage.state.read_bytes() == READY
         assert await entry.runtime_data.primary.writer.async_check_ready() == (ENROLLMENT_ID, 8)
+        assert any(
+            record.levelname == "WARNING" and "RuntimeError: fixture preparation failed" in record.getMessage()
+            for record in caplog.records
+        )
+
+
+async def test_recovered_prepare_logs_do_not_disclose_credentials(hass, enrolled_service, monkeypatch, caplog):
+    storage, entry, _, _ = enrolled_service
+    secret = "synthetic-provider-credential"
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *_: None)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "ai_provider": "none", "gemini_api_key": secret})
+    image, tags = _import_image(storage.inbox, "candidate.png")
+    content = curator.ContentCurator(hass, entry, None)
+
+    def prepare_error():
+        raise ValueError(f"provider rejected {secret}")
+
+    monkeypatch.setattr(content, "_build_analyzer", prepare_error)
+    result = await content.async_process_reserved_inbox(_expected(image, tags))
+    assert result.status == "settled"
+    assert result.preparation_error == "ValueError"
+    assert "ValueError: provider rejected [redacted]" in caplog.text
+    assert secret not in caplog.text and secret not in repr(result)
 
 
 @pytest.mark.parametrize("already_registered", [False, True])

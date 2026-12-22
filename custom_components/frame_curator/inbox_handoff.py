@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from collections.abc import Mapping
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from .tag_files import MAX_TAG_FILE_BYTES, MAX_TAG_FILE_ENTRIES
 _OPERATION = re.compile(r"[0-9a-f]{32}")
 _RECEIPT_NAME = re.compile(r"handoff-([0-9a-f]{32})\.json")
 _RECEIPT_GENERATIONS = 64
+_RECEIPT_AGE_NS = 7 * 24 * 60 * 60 * 10**9
 _MAX_LIBRARY_ENTRIES = 4096
 _MAX_NAME_BYTES = 255  # Enrolled ext4 filenames.
 # ASCII JSON can use two six-byte surrogate escapes for one Unicode code point.
@@ -60,6 +62,7 @@ class InboxHandoffResult:
     epoch: str | None = None
     files: tuple[dict, ...] = ()
     reason: str | None = None
+    preparation_error: str | None = None
 
 
 def _record_name(operation_id):
@@ -158,6 +161,11 @@ def _read_record(directory, mount_id, operation_id, enrollment, *, identity=None
             or not _valid_epoch(record.get("epoch"))):
         raise WriterBlocked("Invalid or foreign handoff receipt")
     _validate_files(record)
+    if (error_type := record.get("preparation_error")) is not None and (
+        record["phase"] != "verified" or not isinstance(error_type, str)
+        or len(error_type) > 128 or not error_type.isidentifier()
+    ):
+        raise WriterBlocked("Invalid handoff preparation error type")
     return record
 
 
@@ -175,6 +183,7 @@ def _receipt(directory, mount_id, current, enrollment, operation_id, read_epoch)
     return InboxHandoffResult(
         "settled" if settled else "held", operation_id, (enrollment, record["counter"]),
         record.get("epoch"), tuple(record["files"]), None if settled else f"{state}: {record['phase']}",
+        record.get("preparation_error"),
     )
 
 
@@ -183,12 +192,15 @@ def _prune_verified(directory, mount_id, counter, enrollment):
     cutoff = counter - _RECEIPT_GENERATIONS
     if cutoff <= 0:
         return
+    cutoff_time = time.time_ns() - _RECEIPT_AGE_NS
     removed = False
     with os.scandir(directory) as entries:
         for entry in entries:
             if not (match := _RECEIPT_NAME.fullmatch(entry.name)):
                 continue
             try:
+                if entry.stat(follow_symlinks=False).st_mtime_ns > cutoff_time:
+                    continue
                 record = _read_record(directory, mount_id, match[1], enrollment)
             except _READ_ERRORS:
                 continue
@@ -420,8 +432,8 @@ class _Publication:
     async def prepare(self, epoch):
         return await self.batch.prepare(epoch)
 
-    def recover(self, epoch):
-        self.batch.recover(epoch)
+    def recover(self, epoch, error_type):
+        self.batch.recover(epoch, error_type)
         self.persist("verified")
 
     def check_options(self):
@@ -470,16 +482,19 @@ class _Publication:
     def result(self, status, reason=None):
         return InboxHandoffResult(
             status, self.operation_id, self.generation, self.epoch,
-            tuple(_file_result(file) for file in self.batch.files.values()), reason,
+            tuple(_file_result(file) for file in self.batch.files.values()), reason, self.batch.preparation_error,
         )
 
     def _record(self, phase, files):
-        return {
+        record = {
             "format": 2, "operation_id": self.operation_id,
             "enrollment": self.generation[0], "counter": self.generation[1],
             "epoch": self.epoch, "phase": phase,
             "names": self.names, "files": files,
         }
+        if self.batch.preparation_error is not None:
+            record["preparation_error"] = self.batch.preparation_error
+        return record
 
     def persist(self, phase):
         files = [] if phase == "producer" else [_file_result(file) for file in self.batch.files.values()]

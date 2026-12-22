@@ -21,6 +21,7 @@ from .async_settlement import Drain, async_settle
 from .const import CONF_INBOX_COORDINATION_DIR, CONF_ROLE, DB_DIR, DB_FILE, DOMAIN, ROLE_PRIMARY
 from .file_access import is_enrolled_image_name, is_single_link_regular_file
 from .library_guard import async_run_library_job, curator_lock, submit_library_job
+from .log_safety import exception_message_for_log
 from .roles import library_entry, library_runtime
 
 ENROLLMENT_OPTION = "primary_writer_enrollment"
@@ -956,6 +957,14 @@ class PrimaryWriter:
         begun = False
         recovered = False
         finalization_drain = Drain()
+
+        def credentials():
+            return {
+                value for key, value in self._entry.options.items()
+                if isinstance(value, str) and value and any(label in key for label in ("key", "token", "secret", "password"))
+            }
+
+        original_credentials = credentials() if recover is not None else set()
         try:
             async with curator_lock(self._hass):
                 self._require_current()
@@ -1008,11 +1017,16 @@ class PrimaryWriter:
             except (Exception, asyncio.CancelledError) as err:
                 if recover is None:
                     raise
+                error_type = type(err).__name__
                 recovery = asyncio.create_task(
-                    self._async_recover_reservation(counter, hold_records, version, plan, recover, handoff),
+                    self._async_recover_reservation(counter, hold_records, version, plan, recover, handoff, error_type),
                 )
                 await finalization_drain.wait(recovery)
                 recovered = True
+                _LOGGER.warning(
+                    "Primary Inbox reservation released after preparation failed: %s: %s",
+                    error_type, exception_message_for_log(err, original_credentials | credentials()),
+                )
                 if isinstance(err, asyncio.CancelledError):
                     raise
         except BaseException as err:
@@ -1036,7 +1050,7 @@ class PrimaryWriter:
         finalization_drain.propagate()
         return self.storage.enrollment, counter
 
-    async def _async_recover_reservation(self, counter, hold_records, version, plan, recover, handoff):
+    async def _async_recover_reservation(self, counter, hold_records, version, plan, recover, handoff, error_type):
         enrollment = self.storage.enrollment
         async with curator_lock(self._hass):
             gate.require_local_fence(self._hass)
@@ -1052,7 +1066,7 @@ class PrimaryWriter:
                         raise WriterUncertain("The Primary library database changed during reservation")
                     if handoff is not None:
                         handoff.bind_commit(directory, mount_id, counter)
-                    recover(plan)
+                    recover(plan, error_type)
 
                 try:
                     ready = await async_run_library_job(

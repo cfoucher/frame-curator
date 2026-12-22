@@ -47,6 +47,16 @@ def artwork_source_for_log(source: str) -> str:
     return filename
 
 
+def exception_message_for_log(error: BaseException, secrets: set[str]) -> str:
+    """Keep diagnostics without raw credentials, authorization data or a traceback."""
+    message = str(error)
+    for secret in sorted(secrets, key=len, reverse=True):
+        message = message.replace(secret, "[redacted]")
+    if _CREDENTIAL_FIELD.search(message) or re.search(r"\b(?:bearer|password|secret)\b", message, re.IGNORECASE):
+        return "[credential-bearing details redacted]"
+    return " ".join(message.split())[:240] or "No exception message"
+
+
 class CredentialLogFilter(logging.Filter):
     """Discard credential-bearing payloads, not useful surrounding diagnostics."""
 

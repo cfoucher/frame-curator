@@ -43,6 +43,7 @@ class ReservedInboxResult:
     files: tuple[ReservedFileResult, ...]
     reason: str | None = None
     generation: tuple[str, int] | None = None
+    preparation_error: str | None = None
 
 
 def _freeze(inventory, *, allow_empty=False):
@@ -77,6 +78,7 @@ class _ReservedInbox:
         self.merged_export = None
         self.check_library = check_library
         self.library_snapshot = None
+        self.preparation_error = None
         self.files = {
             name: ReservedFileResult(name, image, sidecar, "unknown")
             for name, (image, sidecar) in inventory.items()
@@ -122,7 +124,7 @@ class _ReservedInbox:
         finally:
             os.close(directory)
 
-    def recover(self, epoch):
+    def recover(self, epoch, error_type):
         self._check_batch()
         if self._epoch() != epoch:
             raise WriterBlocked("The Primary library epoch changed")
@@ -135,6 +137,7 @@ class _ReservedInbox:
         self.files = {
             name: replace(file, status="kept", reason="preparation_failed") for name, file in self.files.items()
         }
+        self.preparation_error = error_type
 
     def _prepare_images(self):
         self._check_batch()
@@ -359,4 +362,6 @@ async def async_process_reserved_inbox(content, inventory: Inventory) -> Reserve
     except WriterUncertain as err:
         return ReservedInboxResult("uncertain", tuple(batch.files.values()), str(err))
     batch.notify_settled()
-    return ReservedInboxResult("settled", tuple(batch.files.values()), generation=generation)
+    return ReservedInboxResult(
+        "settled", tuple(batch.files.values()), generation=generation, preparation_error=batch.preparation_error,
+    )
