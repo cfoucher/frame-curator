@@ -334,6 +334,13 @@ It releases the hold only after it verifies safe completion. To update the
 state, sync a new file, replace `gate.state` in the same directory, and sync
 the directory.
 
+The consumer keeps `ready` through read-only preparation. It writes
+`consumer-hold` immediately before the first mutation. If that attempt fails
+without a file or database change, it returns the gate to `ready`. A process
+kill can still leave the hold between its durable publication and the first
+mutation. During an orderly shutdown, both actions finish the current image,
+report the partial result, and release the gate after verification.
+
 Both actions fail before work if the gate is busy, unavailable, or on
 `producer-hold` or `consumer-hold`. The publisher owns producer recovery.
 A consumer hold requires explicit reconciliation of the files, claims, and
@@ -357,14 +364,38 @@ Library, database, and gate mounts before rollout.
 
 ### Offline writer enrollment
 
-**Advanced — not covered by support.** Primary writer enrollment is separate
-from the optional Inbox gate. Enrollment requires offline maintenance, a
-cold start and storage validation. The library options do not offer it.
-The enrolled Frame runtime requires a separate opt-in.
+**Advanced — not covered by support.** Primary writer enrollment requires
+offline maintenance, a cold start, and storage validation. The library
+options do not offer it. The enrolled Frame runtime requires a separate opt-in.
+
+An enrolled Primary accepts external producers only through
+`async_handoff_inbox`. Do not use the version 1 producer procedure above
+with an enrolled Primary. Replacing `gate.state` directly invalidates
+the enrollment, even if the replacement contains the same state.
 
 With Primary writer enrollment active, `purge_database` and `delete_art` are
 unavailable. Exports require a pinned export directory. Live library restore
 requires offline maintenance.
+
+After an enrolled write, only an orderly stop certifies the gate for the next
+start. After an unclean stop such as a kill, out-of-memory exit, or power loss,
+the Primary refuses to start writing until offline re-enrollment.
+
+1. Stop Home Assistant and all producers. Preserve the Inbox, Library,
+   database and its SQLite sidecars, gate files, and `continuity.record`.
+2. Reconcile any outstanding `.frame-curator-*` claims with the Inbox and
+   Library files. Check that Library rows match the files. Resolve SQLite
+   recovery before you proceed.
+3. Repeat the original offline enrollment for the reconciled storage. Install
+   the new enrollment, gate records, and clean continuity record together.
+   Do not clear a hold or edit the old continuity record to force admission.
+4. Cold-start Home Assistant. Confirm that the Primary loads before you
+   restart producers.
+
+The handoff merges byte-identical photos and reports `merged` in the receipt.
+The `specified_tags` field lists tags from that Inbox entry's sidecar. Keep a
+copy of receipts you need beyond 64 generations. An expired receipt
+can return `unknown`. Use a fresh operation ID for each new handoff.
 
 ### Tag local imports later
 
@@ -955,10 +986,11 @@ Remove wins if both lists contain the same tag. Adding an existing specified
 tag or removing an absent tag succeeds without changing the photo.
 
 Removing a tag keeps it hidden after a Library sync or later AI classification.
-Frame Curator keeps the original AI tags separate. The tag returns only if you
-add it explicitly through the action, the card, or the sidecar for a new
-byte-identical Inbox file. An import of a different file does not affect this
-photo. Removing tags does not delete the photo.
+Frame Curator keeps the original AI tags separate. Add the tag through
+`update_tags` or **Edit tags** to restore it. A sidecar for a byte-identical
+Inbox photo also counts as an explicit add and restores its listed tags.
+An import of a different file does not affect this photo. Removing tags does
+not delete the photo.
 
 The optional response contains `name`, `tags` (the visible combined tags),
 `specified_tags`, and `ai_tags`. Omit both lists to read the current tags.

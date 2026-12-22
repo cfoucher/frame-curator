@@ -52,6 +52,16 @@ smoke checks and historical release notes.
 
 ### Fixed
 
+- Shared Inbox actions keep the gate ready during checks and stop between
+  images during Home Assistant shutdown.
+- An enrolled Inbox reservation restores `ready` after a preparation failure
+  if the inventory is unchanged. Enrolled imports preserve partial results
+  when another write advances the generation.
+- Reserved Inbox and handoff imports merge byte-identical photos. Handoff
+  receipts report merged files. Verified receipts older than 64 generations
+  are pruned.
+- Each legacy frame can migrate the shared rotation when multiple frames
+  upgrade against one Library.
 - Dated exports also keep the copy with more tagged rows.
 - **Purge database** reports failed writes. **Sync library** reports failed cleanup.
 - Library unload cancels scheduled exports and waits for active writes to finish.
