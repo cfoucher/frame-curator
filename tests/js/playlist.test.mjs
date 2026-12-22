@@ -210,7 +210,7 @@ test("play next and move to end call services", async () => {
   const memberHtml = card._lightboxHtml();
   assert.match(memberHtml, /data-act="pl-play-next" data-id="c\.jpg"/);
   assert.match(memberHtml, /data-act="pl-to-end" data-id="c\.jpg"/);
-  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg">▣ Send to Frame</);
+  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg">▣ Show now</);
   card._lightbox = outsider;
   const outsiderHtml = card._lightboxHtml();
   assert.doesNotMatch(outsiderHtml, /pl-play-next/);
@@ -359,7 +359,7 @@ test("config error retries with backoff", async () => {
   };
   const frameCalls = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/frames`).length;
   const { card } = await mountCard(hass);
-  assert.match(card.shadowRoot.innerHTML, /No Frame Curator frame is loaded\./);
+  assert.match(card.shadowRoot.innerHTML, /No Frame Curator frame is loaded\..*Settings → Devices &amp; services/);
   const first = frameCalls();
   const delay = () => card._retryAt - Date.now();
   assert.ok(delay() > 1000 && delay() <= 2000, `first delay ${delay()}`);

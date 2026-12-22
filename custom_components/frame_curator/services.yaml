@@ -155,7 +155,7 @@ playlist_move_to_end:
         text:
 
 show_now:
-  name: Show Now
+  name: Show now
   description: >-
     Show one library artwork now; it starts a fresh seen-time count. A
     playlist item becomes the current item, so the next rotation shows the
@@ -178,7 +178,7 @@ trim_tv:
   description: >-
     Upload the missing artworks of the TV window, then delete every upload the
     integration tracks that is not shown now, not in the TV window or the back
-    buffer, and not a favourite. Art the integration did not upload is never
+    buffer, and not a favorite. Art the integration did not upload is never
     touched. Runs only while the Frame is in Art Mode.
   target:
     entity:
@@ -189,7 +189,7 @@ set_rule:
   description: >-
     Set the Frame's rotation rule and recompute its playlist. The grammar is
     comma-separated OR groups of +tag and -tag terms, for example
-    "winter+snow-neon, favorites"; favorites means this Frame's favourites.
+    "winter+snow-neon, favorites"; favorites means this Frame's favorites.
     +#id and -#id always include or exclude one picture by its 8-character
     picture ID (an exclusion wins; an unknown ID matches nothing). The rule
     has no length limit, unlike the Rotation rule entity's 255 characters. An
@@ -225,9 +225,9 @@ set_rule:
 toggle_favorite:
   name: Toggle Favorite
   description: >-
-    Set or toggle an artwork as this frame's favourite. Frame Curator stores favourites
+    Set or toggle an artwork as this frame's favorite. Frame Curator stores favorites
     per configured frame in Home Assistant and uses them for "favorites" in the
-    rotation rule. The TV's own favourites are separate. Omit the name to use
+    rotation rule. The TV's own favorites are separate. Omit the name to use
     the current playlist artwork.
   target:
     entity:
@@ -241,7 +241,7 @@ toggle_favorite:
         text:
     favorite:
       name: Favorite
-      description: Turn on to add the artwork or off to remove it. Leave empty to toggle.
+      description: Turn on to add the artwork. Turn off to remove it. Neither setting sends a notification. Leave empty to toggle and receive a notification.
       selector:
         boolean:
 
@@ -417,7 +417,7 @@ set_crop:
             - reset
     crop:
       name: "Crop window"
-      description: "For action crop: [x0, y0, x1, y1] as fractions (0-1) of the image width and height. It is forced to 16:9 around its centre and kept inside the image."
+      description: "For action crop: [x0, y0, x1, y1] as fractions (0-1) of the image width and height. It is forced to 16:9 around its center and kept inside the image."
       selector:
         object:
 

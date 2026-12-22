@@ -26,10 +26,11 @@ function tileClick(c, id) {
   });
 }
 
-function overlayClick(c, panel) {
-  c._onClick({
-    target: { closest: () => null, classList: { contains: (k) => k === "overlay" }, dataset: { panel } },
-  });
+function overlayClick(c, startOnOverlay = true) {
+  const overlay = { closest: () => null, classList: { contains: (k) => k === "overlay" } };
+  const inside = { closest: () => null, classList: { contains: () => false } };
+  c.shadowRoot.dispatch("pointerdown", { pointerType: "mouse", button: 0, target: startOnOverlay ? overlay : inside });
+  c.shadowRoot.dispatch("click", { target: overlay });
 }
 
 test("open locks the page; close restores the previous values", async () => {
@@ -59,7 +60,9 @@ test("open locks the page; close restores the previous values", async () => {
 test("closing by the backdrop restores; over a grid it goes back to the grid first", async () => {
   const { card: c, html, body } = await card();
   tileClick(c, "b.jpg");
-  overlayClick(c, "window");
+  overlayClick(c, false);
+  assert.equal(c._lightbox?.id, "b.jpg", "a drag from inside the window must not dismiss it");
+  overlayClick(c);
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 
@@ -70,11 +73,11 @@ test("closing by the backdrop restores; over a grid it goes back to the grid fir
   });
   tileClick(c, "b.jpg");
   assert.equal(body.style.overflow, "", "2.1.0: body is never locked");
-  overlayClick(c, "window");
+  overlayClick(c);
   assert.equal(c._lightbox, null);
   assert.equal(c._view, c.constructor.ALL_VIEW);
   assert.equal(html.style.overflow, "hidden");
-  overlayClick(c, "window");
+  overlayClick(c);
   assert.equal(c._view, null);
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");

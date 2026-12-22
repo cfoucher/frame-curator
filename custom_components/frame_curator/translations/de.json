@@ -35,6 +35,16 @@
           "adopt_legacy_library": "Vorhandene Bibliotheksdaten von Frame Art Director verwenden"
         },
         "data_description": {
+          "library_dir": "Hier liegen die importierten Bilder. Verwende einen Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner.",
+          "inbox_dir": "Lege hier neue Bilder ab und führe dann Eingangsordner verarbeiten aus. Verwende einen separaten Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner. Keiner der beiden Ordner darf im anderen liegen.",
+          "ai_provider": "KI-Tagging ist optional. Wähle Ohne KI (lokaler Import), um ohne Cloud-Dienst zu importieren. Beim KI-Tagging gelten nur der API-Schlüssel und das Modell des ausgewählten Anbieters.",
+          "gemini_api_key": "Für Gemini-Tagging oder Smart Crop für vorhandene Bilder erforderlich. Andernfalls leer lassen.",
+          "gemini_model": "Das Modell für Gemini-Tagging und Smart Crop für vorhandene Bilder. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "openai_api_key": "Nur erforderlich, wenn du OpenAI auswählst. Andernfalls leer lassen.",
+          "openai_model": "Das Modell für OpenAI-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "anthropic_api_key": "Nur erforderlich, wenn du Anthropic auswählst. Andernfalls leer lassen.",
+          "anthropic_model": "Das Modell für Anthropic-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "focus_backfill": "Erkennt im Hintergrund Motive für Smart Crop in vorhandenen Bildern, die nicht im Format 16:9 vorliegen und keinen gespeicherten Fokus haben. Wähle dazu Gemini als Anbieter und gib den API-Schlüssel ein.",
           "adopt_legacy_library": "Kopiert die Bibliotheksdatenbank aus dem Ordner von Version 2 in den Ordner dieser Version. Der alte Ordner bleibt unverändert."
         }
       },
@@ -51,6 +61,7 @@
         }
       },
       "frame": {
+        "title": "Frame hinzufügen",
         "description": "Wähle deinen Samsung Frame TV aus oder gib seine IP-Adresse ein.",
         "data": {
           "host": "TV",
@@ -62,6 +73,7 @@
         }
       },
       "pairing": {
+        "title": "Fernseher koppeln",
         "description": "Stelle sicher, dass {device} eingeschaltet ist und TV zeigt, nicht den Art Mode. Klicke auf Absenden und wähle danach innerhalb von 30 Sekunden Erlauben auf dem TV.",
         "data": {}
       },
@@ -442,7 +454,7 @@
         },
         "favorite": {
           "name": "Favorit",
-          "description": "Ein fügt das Bild hinzu. Aus entfernt es. Ohne Angabe wechselt der Status."
+          "description": "Ein fügt das Bild hinzu. Aus entfernt es. In beiden Fällen gibt es keine Benachrichtigung. Ohne Angabe wechselt der Status und du erhältst eine Benachrichtigung."
         }
       }
     },

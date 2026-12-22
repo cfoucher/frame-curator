@@ -39,9 +39,13 @@ smoke checks and historical release notes.
   reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
 - **Upload Art** accepts local paths and remote downloads up to 20 MiB.
   **Restore Library From Export** accepts JSON sources up to 64 MiB.
-- The card sends the favorite state you choose. Each frame reuses one favorite
-  notification. Use `favorite: true` or `favorite: false` in an action to set the
-  state, or omit it to toggle.
+- The card sends the favorite state you choose without a notification. Use
+  `favorite: true` or `favorite: false` to set the state without a notification.
+  Omit `favorite` to toggle the state and receive a notification.
+- The empty Art Library card explains how to import your first artworks. Select
+  **Process Inbox** directly on the library primary. The setup form explains
+  the allowed folders, optional AI fields, and Smart crop back-fill.
+- The card calls the playlist **Current rotation** and the TV action **Show now**.
 
 ### Fixed
 
@@ -50,16 +54,21 @@ smoke checks and historical release notes.
 - Library unload cancels scheduled exports and waits for active writes to finish.
 - Complete the German text for photo tag edits and the Inbox coordination
   folder. Add missing field text to the Set Art Mode and Set Crop actions.
-- Use the keyboard to open artwork and reorder Current Rotation from a photo's
+- Use the keyboard to open artwork and reorder **Current rotation** from a photo's
   **Play next** and **Move to end** actions. The card keeps focus in its window
-  and returns focus to the dashboard control that opened it.
+  and returns focus to the dashboard control that opened it. Reordering help
+  appears above the grid, and refreshes leave focus in other dialogs.
 - The window displays action feedback. A service confirmation appears after
-  the call succeeds. Touch controls are larger, and crop controls report their
-  position to screen readers.
+  the call succeeds. The status region survives repaints. Touch controls have
+  larger hit areas, and crop controls report their position to screen readers.
+- The window closes or goes back only when a pointer press and click both
+  land on its backdrop. Manage rotation has fallback colors for older browsers.
 - The card keeps the open photo in place during refresh and keeps a saved crop
-  visible until the library index confirms it.
+  visible until the library index confirms it. Press **Refresh** if the
+  library does not show a saved crop. Image errors request a limited refresh
+  to renew expired links.
 - Refresh rechecks Home Assistant entities, so renamed controls can recover.
-  The card validates page sizes and keeps bounded history and cache data.
+  The card limits `page_size` to 12–500 and keeps bounded history and cache data.
   The browser caches metadata for libraries of 5,000 typical photos without
   signed image URLs. Images and photo editing load with the current index.
 - **Upload Art** debug logs and remote download errors omit private URL details,

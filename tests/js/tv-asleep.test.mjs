@@ -7,6 +7,7 @@ import test from "node:test";
 import { DOMAIN, FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard, serviceCalls } from "./helpers.mjs";
 
 const ASLEEP = "The TV is asleep or off the network";
+const HELP = `${ASLEEP}. Turn it on and check its network connection.`;
 
 async function card(state = "unavailable", service, attributes = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
@@ -35,19 +36,19 @@ function act(c, name, dataset = {}) {
   });
 }
 
-test("Send to Frame, Next, Previous and the TV buttons say the TV is asleep, without calling", async () => {
+test("Show now, Next, Previous and the TV buttons say the TV is asleep, without calling", async () => {
   const { c, hass } = await card();
   assert.equal(c._tvAsleep(), true);
   const item = c._index.items.find((i) => i.id === "b.jpg");
   c._sendToTv(item);
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   act(c, "pl-next");
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   act(c, "pl-previous");
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   c._press("trim_tv");
   c._press("next");
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   await flush();
   assert.deepEqual(serviceCalls(hass, DOMAIN), []);
   assert.deepEqual(hass.calls.services.filter((s) => s.service === "press"), []);
@@ -56,7 +57,7 @@ test("Send to Frame, Next, Previous and the TV buttons say the TV is asleep, wit
 test("a TV setting while asleep says so; a DB action still calls", async () => {
   const { c, hass, ids } = await card();
   c._entityCall("number", "set_value", { value: 3 }, ids.art_brightness, "Brightness");
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   act(c, "fav", { id: "a.jpg" });
   await flush();
   assert.equal(serviceCalls(hass, DOMAIN, "toggle_favorite").length, 1);
@@ -69,7 +70,7 @@ test("an available player whose TV is not reachable counts as asleep", async () 
   const { c, hass } = await card("off", undefined, { tv_reachable: false, connected: false });
   assert.equal(c._tvAsleep(), true);
   act(c, "pl-next");
-  assert.equal(c._status, ASLEEP);
+  assert.equal(c._status, HELP);
   await flush();
   assert.deepEqual(serviceCalls(hass, DOMAIN), []);
   // Art Mode off on a reachable TV is not asleep.
@@ -85,5 +86,5 @@ test("with the TV up the actions call as before, and a service error flashes its
   c._sendToTv(c._index.items[0]);
   await flush();
   assert.equal(serviceCalls(hass, DOMAIN, "show_now").length, 1);
-  assert.equal(c._status, `Show now failed: ${ASLEEP}`);
+  assert.equal(c._status, `Show now failed: ${HELP}`);
 });

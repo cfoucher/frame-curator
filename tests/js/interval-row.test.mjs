@@ -140,7 +140,7 @@ test("card settings put rotation, display and cache controls in separate section
   card._builder = true;
   card._render();
   const labels = [...card.shadowRoot.innerHTML.matchAll(/<span class="sl">([^<]*)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(labels, ["Enabled", "Interval", "Matte style", "Matte colour", "Brightness", "On TV", "In Home Assistant"]);
+  assert.deepEqual(labels, ["Enabled", "Interval", "Matte style", "Matte color", "Brightness", "On TV", "In Home Assistant"]);
   for (const title of ["Rotation", "Display", "Cache"]) {
     assert.match(card.shadowRoot.innerHTML, new RegExp(`data-setting-section="${title}"><h3>${title}</h3>`));
   }

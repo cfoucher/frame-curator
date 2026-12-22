@@ -936,7 +936,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     SelectSelectorConfig(
                         options=[
                             SelectOptionDict(value=RESIZE_MODE_SMART, label="Smart (fills the screen with the best 16:9 crop)"),
-                            SelectOptionDict(value=RESIZE_MODE_CROP, label="Center Crop (fills from the centre; may trim edges)"),
+                            SelectOptionDict(value=RESIZE_MODE_CROP, label="Center Crop (fills from the center; may trim edges)"),
                             SelectOptionDict(value=RESIZE_MODE_FIT, label="Fit Black (whole image, black bars)"),
                             SelectOptionDict(value=RESIZE_MODE_BLUR, label="Fit Blurred (whole image, blurred sides)"),
                         ],
