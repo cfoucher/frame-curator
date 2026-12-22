@@ -475,7 +475,7 @@ async def async_handoff_inbox(
     content, operation_id, expected_generation, inbox, library, additions, *, library_limit, publish, authorize,
 ):
     try:
-        imports = content._enrolled_imports()
+        imports = await content._async_enrolled_inbox_imports()
         handoff = _Publication(
             imports, operation_id, expected_generation, inbox, library, additions, library_limit, publish, authorize,
         )

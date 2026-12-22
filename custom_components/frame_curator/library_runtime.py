@@ -394,6 +394,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             runtime.unsubs.append(hass.bus.async_listen_once(
                 EVENT_HOMEASSISTANT_STOP, primary.inbox_coordination.async_shutdown,
             ))
+        if primary.writer is None and primary.exporter is not None:
+            runtime.unsubs.append(hass.async_add_shutdown_job(HassJob(primary.exporter.async_stop)))
     entry.runtime_data = runtime
     data = hass.data.setdefault(DOMAIN, {})
     def _publish() -> None:
@@ -579,8 +581,11 @@ async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: Libr
     try:
         if enrolled:
             await _async_stop_enrolled(hass, runtime)
-        elif runtime.primary is not None and runtime.primary.inbox_coordination is not None:
-            await runtime.primary.inbox_coordination.async_shutdown()
+        elif runtime.primary is not None:
+            if runtime.primary.exporter is not None:
+                await runtime.primary.exporter.async_stop()
+            if runtime.primary.inbox_coordination is not None:
+                await runtime.primary.inbox_coordination.async_shutdown()
         if runtime.verified_artwork is not None:
             # Let an admitted lease settle before dropping the runtime.
             async with curator_lock(hass):
@@ -646,7 +651,10 @@ async def _async_stop_enrolled(hass, runtime):
             await settle(*(_async_quiesce_frame(frame) for frame in attached))
 
     async def stop():
-        await settle(drain_writer_then_metadata(), drain_frames())
+        jobs = [drain_writer_then_metadata(), drain_frames()]
+        if runtime.primary.exporter is not None:
+            jobs.append(runtime.primary.exporter.async_stop())
+        await settle(*jobs)
         await settle(runtime.cache.async_stop(), runtime.primary.digest_cache.async_close())
         if errors:
             primary, *secondary = errors

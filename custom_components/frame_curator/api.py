@@ -2708,34 +2708,38 @@ class SamsungFrameClient:
 
     async def async_remove_local_art_by_path(self, path: str) -> bool:
         """Remove a local_art entry by file path (stale entry cleanup)."""
-        await self._ensure_db()
         def _remove():
-            try:
-                with self._get_db(write=True) as conn:
-                    conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
-                    conn.commit()
-                    return True
-            except Exception:
-                return False
-        return await self._db_write_job(_remove)
+            with self._get_db(write=True) as conn:
+                conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
+                conn.commit()
+                return True
+
+        try:
+            await self._ensure_db()
+            return await self._db_write_job(_remove)
+        except Exception as err:
+            _LOGGER.error("Failed to remove stale library entry '%s': %s", os.path.basename(path), err)
+            raise
 
     async def async_remove_duplicate_local_art(self) -> int:
         """Remove duplicate local_art entries (keep newest per file_path). Returns count removed."""
-        await self._ensure_db()
         def _dedup():
-            try:
-                with self._get_db(write=True) as conn:
-                    # Keep the row with the highest rowid for each file_path
-                    cursor = conn.execute(
-                        "DELETE FROM local_art WHERE rowid NOT IN "
-                        "(SELECT MAX(rowid) FROM local_art GROUP BY file_path)"
-                    )
-                    removed = cursor.rowcount
-                    conn.commit()
-                    return removed
-            except Exception:
-                return 0
-        return await self._db_write_job(_dedup)
+            with self._get_db(write=True) as conn:
+                # Keep the row with the highest rowid for each file_path
+                cursor = conn.execute(
+                    "DELETE FROM local_art WHERE rowid NOT IN "
+                    "(SELECT MAX(rowid) FROM local_art GROUP BY file_path)"
+                )
+                removed = cursor.rowcount
+                conn.commit()
+                return removed
+
+        try:
+            await self._ensure_db()
+            return await self._db_write_job(_dedup)
+        except Exception as err:
+            _LOGGER.error("Failed to remove duplicate library entries: %s", err)
+            raise
 
     async def async_purge_database(self) -> None:
         """Wipe all library and local metadata while keeping connection tokens."""
@@ -2744,14 +2748,15 @@ class SamsungFrameClient:
             return
 
         def _purge():
-            try:
-                with self._get_db(write=True) as conn:
-                    conn.execute("DELETE FROM art_library")
-                    conn.execute("DELETE FROM local_art")
-                    conn.commit()
-            except Exception as e:
-                _LOGGER.error("Failed to purge database: %s", e)
+            with self._get_db(write=True) as conn:
+                conn.execute("DELETE FROM art_library")
+                conn.execute("DELETE FROM local_art")
+                conn.commit()
 
-        await self._db_write_job(_purge)
+        try:
+            await self._db_write_job(_purge)
+        except Exception as err:
+            _LOGGER.error("Failed to purge database: %s", err)
+            raise HomeAssistantError(f"Failed to purge database: {err}") from err
 
 

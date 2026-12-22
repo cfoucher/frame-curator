@@ -61,6 +61,7 @@ from .file_access import (
     ensure_allowed_local_path,
     has_exact_entry_name,
     is_library_image,
+    library_folders_overlap,
     library_unreadable_reason,
     open_regular_local_file,
     same_file_identity_and_attributes,
@@ -1235,8 +1236,22 @@ class ContentCurator:
         )
         return analyzer, api_key, error
 
+    async def _async_inbox_folder_error(self) -> str | None:
+        try:
+            overlaps = await self.hass.async_add_executor_job(
+                library_folders_overlap, self._library_dir, self._inbox_dir,
+            )
+        except (OSError, RuntimeError, ValueError) as err:
+            _LOGGER.warning("Could not check the Inbox and Library folders: %s", err)
+            return "Could not check the Inbox and Library folders."
+        if overlaps:
+            return "The Inbox and Library folders must not overlap."
+        return None
+
     async def async_process_inbox(self):
         """Serialize and process all images in the inbox."""
+        if error := await self._async_inbox_folder_error():
+            return {"count": 0, "skipped": 0, "error": error}
         if enrolled_writes_required(self.hass):
             return await self._enrolled_imports().async_process()
         stale = {"count": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
@@ -1264,6 +1279,12 @@ class ContentCurator:
         from .inbox_handoff import async_inbox_handoff_receipt
 
         return await async_inbox_handoff_receipt(self, operation_id)
+
+    async def _async_enrolled_inbox_imports(self):
+        """Check the media folders before admitting a reserved Inbox write."""
+        if error := await self._async_inbox_folder_error():
+            raise WriterBlocked(error)
+        return self._enrolled_imports()
 
     def _enrolled_imports(self):
         from .primary_imports import EnrolledImports
@@ -1663,7 +1684,17 @@ class ContentCurator:
         # ── Phase 1: Remove duplicates ──────────────────────────────────
         if self._evidence is not None:
             self._evidence.expected_paths = set(db_paths)
-        dupes_removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_duplicate_local_art()))
+        try:
+            dupes_removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_duplicate_local_art()))
+        except Exception:
+            self._mark_unconfirmed()
+            return {
+                "added": 0,
+                "skipped": 0,
+                "stale_removed": 0,
+                "duplicates_removed": 0,
+                "error": "Could not remove duplicate library entries. See the log for details.",
+            }
         if dupes_removed > 0:
             _LOGGER.info("Sync Library: Removed %d duplicate DB entries.", dupes_removed)
 
@@ -1703,7 +1734,17 @@ class ContentCurator:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
         for path in stale_paths:
-            removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_local_art_by_path(path)))
+            try:
+                removed = await async_wait_for_library_job(asyncio.create_task(self.api.async_remove_local_art_by_path(path)))
+            except Exception:
+                self._mark_unconfirmed()
+                return {
+                    "added": 0,
+                    "skipped": 0,
+                    "stale_removed": stale_count,
+                    "duplicates_removed": dupes_removed,
+                    "error": "Could not remove a stale library entry. See the log for details.",
+                }
             if removed:
                 stale_count += 1
                 del db_paths[path]
@@ -1896,6 +1937,8 @@ class ContentCurator:
             return await self._async_tag_rows(None)
 
     async def _async_tag_rows(self, primary):
+        if error := await self._async_inbox_folder_error():
+            return {"tagged": 0, "skipped": 0, "error": error}
         provider = self._configured_provider()
         analyzer, api_key, error = self._build_analyzer()
         summary = {"tagged": 0, "skipped": 0}

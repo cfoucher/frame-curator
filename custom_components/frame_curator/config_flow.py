@@ -101,6 +101,7 @@ from .const import (
     ROLE_PRIMARY,
 )
 from .discovery import FoundTV, async_scan_tvs, ssdp_info_host, unconfigured
+from .file_access import library_folders_overlap
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -298,6 +299,18 @@ def _folder_fields(opts) -> dict:
     }
 
 
+async def _async_folder_errors(hass, options) -> dict[str, str]:
+    try:
+        overlaps = await hass.async_add_executor_job(
+            library_folders_overlap,
+            options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR,
+            options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return {CONF_INBOX_DIR: "folders_unavailable"}
+    return {CONF_INBOX_DIR: "overlapping_folders"} if overlaps else {}
+
+
 def _source_fields(opts) -> dict:
     return {
         vol.Required(CONF_SOURCE_URL, default=opts.get(CONF_SOURCE_URL, "")): TextSelector(
@@ -363,9 +376,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         src_dir = self.hass.config.path(LEGACY_DB_DIR)
         dst_dir = self.hass.config.path(DB_DIR)
         offer = await self.hass.async_add_executor_job(adoption.library_adoption_offered, src_dir, dst_dir)
-        errors: dict[str, str] = {}
+        errors = await _async_folder_errors(self.hass, user_input) if user_input is not None else {}
         reason = ""
-        if user_input is not None:
+        if user_input is not None and not errors:
             options = dict(user_input)
             adopt = options.pop(CONF_ADOPT_LEGACY_LIBRARY, False)
             secret, internal = new_key(INTERNAL_KEY_NAME, internal=True)
@@ -999,14 +1012,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_folders(self, user_input: dict | None = None):
         options = self._options()
+        errors = {}
         if user_input is not None:
             options.update(user_input)
-            if options.get(CONF_INBOX_COORDINATION_DIR) == "":
-                options.pop(CONF_INBOX_COORDINATION_DIR)
-            return self.async_create_entry(title="", data=options)
+            errors = await _async_folder_errors(self.hass, options)
+            if not errors:
+                if options.get(CONF_INBOX_COORDINATION_DIR) == "":
+                    options.pop(CONF_INBOX_COORDINATION_DIR)
+                return self.async_create_entry(title="", data=options)
         fields = _folder_fields(options)
         fields[vol.Optional(CONF_INBOX_COORDINATION_DIR, default=options.get(CONF_INBOX_COORDINATION_DIR, ""))] = _TEXT
-        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields))
+        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields), errors=errors)
 
     async def async_step_client_keys_add(self, user_input: dict | None = None):
         errors: dict[str, str] = {}

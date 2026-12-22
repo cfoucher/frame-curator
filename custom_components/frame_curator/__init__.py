@@ -922,25 +922,45 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             except (ValueError, OSError, sqlite3.Error) as err:
                 raise ServiceValidationError(f"Restore check failed: {err}") from err
         source = source or str(Path(primary.export_dir) / "library.json")
-        target = target or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
-        try:
+        default_target = hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        target = target or default_target
+
+        def resolve_paths():
             source_path = ensure_allowed_local_path(hass, source)
-            target_path = ensure_allowed_local_path(hass, target)
-        except UnsafeLocalPathError as err:
-            raise ServiceValidationError(str(err)) from err
-        live = Path(primary.db_path).resolve()
-        replica = Path(hass.config.path(DB_DIR, REPLICA_FILE)).resolve()
-        if target_path in (live, replica):
-            raise ServiceValidationError("The restore target must not be a live database")
-        args = (restore_export, source_path, target_path, primary.library_dir, live if replace_live else None)
+            requested = Path(target).expanduser()
+            parent = ensure_allowed_local_path(hass, requested.parent)
+            # Resolve the parent only. An existing symlink at the requested
+            # name must count as an occupied output, even if it is dangling.
+            target_path = parent / requested.name
+            db_dir = Path(default_target).parent.resolve()
+            default_check = target_path == db_dir / RESTORE_CHECK_FILE
+            output_dirs = (db_dir, Path(primary.export_dir).resolve())
+            if requested.suffix != ".db" or not any(parent.is_relative_to(root) for root in output_dirs):
+                raise ServiceValidationError(
+                    "Restore check target must be a .db file in the Frame Curator config or export folder"
+                )
+            live = Path(primary.db_path).resolve()
+            replica = Path(hass.config.path(DB_DIR, REPLICA_FILE)).resolve()
+            if target_path in (live, replica):
+                raise ServiceValidationError("The restore target must not be a live database")
+            touches_media = any(
+                target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
+            )
+            return source_path, target_path, live, touches_media, default_check
 
         try:
-            if not replace_live and not any(
-                target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
-            ):
+            source_path, target_path, live, touches_media, default_check = await hass.async_add_executor_job(resolve_paths)
+        except UnsafeLocalPathError as err:
+            raise ServiceValidationError(str(err)) from err
+        except (OSError, RuntimeError, ValueError) as err:
+            raise ServiceValidationError(f"Could not resolve restore paths: {err}") from err
+        args = (restore_export, source_path, target_path, primary.library_dir, live if replace_live else None, default_check)
+
+        try:
+            if not replace_live and not touches_media:
                 return await hass.async_add_executor_job(*args)
-            # A custom check target can replace an image or sidecar. Both
-            # media roots participate in the same guard as live restore.
+            # An export folder inside a media root participates in the same
+            # guard as live restore.
             from .library_guard import async_run_library_job, curator_lock
 
             async with curator_lock(hass):

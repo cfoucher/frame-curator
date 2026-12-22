@@ -253,7 +253,7 @@ async def async_process_reserved_inbox(content, inventory: Inventory) -> Reserve
     except WriterBlocked as err:
         return ReservedInboxResult("refused", (), str(err))
     try:
-        batch = _ReservedInbox(content._enrolled_imports(), frozen)
+        batch = _ReservedInbox(await content._async_enrolled_inbox_imports(), frozen)
         generation = await batch.imports.writer.async_reserved_commit(
             batch.validate, batch.prepare, batch.work, batch.verify,
         )

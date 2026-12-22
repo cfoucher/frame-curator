@@ -139,6 +139,64 @@ async def test_primary_creates_internal_key(hass):
     assert verify(f"Bearer {secret}", keys) == keys[0]
 
 
+@pytest.mark.parametrize("relation", ["same", "symlink", "inbox_in_library", "library_in_inbox"])
+@pytest.mark.parametrize("flow", ["setup", "options"])
+async def test_library_flows_reject_overlapping_folders(hass, tmp_path, relation, flow):
+    library = tmp_path / "library"
+    library.mkdir()
+    inbox = library
+    if relation == "symlink":
+        inbox = tmp_path / "inbox"
+        inbox.symlink_to(library, target_is_directory=True)
+    elif relation == "inbox_in_library":
+        inbox = library / "inbox"
+    elif relation == "library_in_inbox":
+        inbox = tmp_path
+
+    if flow == "setup":
+        manager = hass.config_entries.flow
+        result = await _start_user_flow(hass)
+        result = await manager.async_configure(result["flow_id"], {"next_step_id": "library"})
+        step = "library_primary"
+    else:
+        entry = _library_entry(options={"library_dir": "/media/library", "inbox_dir": "/media/inbox"})
+        entry.add_to_hass(hass)
+        manager = hass.config_entries.options
+        result = await manager.async_init(entry.entry_id)
+        step = "folders"
+    result = await manager.async_configure(result["flow_id"], {"next_step_id": step})
+    data = {"library_dir": str(library), "inbox_dir": str(inbox)}
+    if flow == "setup":
+        data["ai_provider"] = "none"
+
+    with patch(_SETUP, return_value=True):
+        result = await manager.async_configure(result["flow_id"], data)
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == step
+    assert result["errors"] == {"inbox_dir": "overlapping_folders"}
+    if flow == "options":
+        assert entry.options["inbox_dir"] == "/media/inbox"
+
+
+@pytest.mark.parametrize("action", ["async_process_inbox", "async_tag_untagged"])
+@pytest.mark.parametrize("nested", [False, True])
+async def test_inbox_actions_refuse_overlapping_folders(hass, tmp_path, action, nested):
+    hass.config.config_dir = str(tmp_path)
+    library = tmp_path / "library"
+    library.mkdir()
+    inbox = library / "inbox" if nested else library
+    inbox.mkdir(exist_ok=True)
+    entry = SimpleNamespace(options={"library_dir": str(library), "inbox_dir": str(inbox), "ai_provider": "none"})
+    client = SimpleNamespace(async_get_reserved_local_art_names=AsyncMock(return_value=set()))
+    curator = ContentCurator(hass, entry, client)
+
+    result = await getattr(curator, action)()
+
+    assert "must not overlap" in result.get("error", "")
+    assert result["skipped"] == 0
+    assert result.get("count", result.get("tagged")) == 0
+
+
 async def test_client_validates_source(hass, aioclient_mock):
     url = "https://primary.example"
     aioclient_mock.get(url + SHARE, status=401)

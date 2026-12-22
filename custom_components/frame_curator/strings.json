@@ -125,7 +125,9 @@
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
       "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
-      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or untick the option to start with an empty library."
+      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or untick the option to start with an empty library.",
+      "overlapping_folders": "Choose a separate Inbox folder. Neither folder can contain the other.",
+      "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again."
     },
     "abort": {
       "already_in_progress": "A configuration flow is already in progress.",
@@ -272,7 +274,9 @@
       "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
       "name_required": "Enter a name.",
-      "name_in_use": "A key with this name already exists."
+      "name_in_use": "A key with this name already exists.",
+      "overlapping_folders": "Choose a separate Inbox folder. Neither folder can contain the other.",
+      "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again."
     },
     "abort": {
       "no_client_keys": "There are no client keys to revoke."

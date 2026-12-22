@@ -235,6 +235,7 @@ An artwork is identified by its file name (`<filename.ext>`) on every box. Impor
 **Storage checklist**
 
 - Use local storage or mount your NAS or SMB share where the primary's Home Assistant can see it. Use paths that resolve inside `/media`, the Home Assistant configuration directory, or a configured Home Assistant media directory.
+- Use separate Inbox and Library folders. Neither folder can contain the other.
 - Check that Home Assistant can list the folders and create, read, rename and remove files in both locations.
 - Publish complete, stable files. If you use a tag sidecar, put it in place before the finished image.
 - If an import fails, check the mount and permissions before retrying. Preserve any private claim or recovery copies until you reconcile the import.
@@ -1002,12 +1003,12 @@ Deletions reach every box, so step 2 is guarded. It does nothing when the
 library folder is missing, empty or unreadable, and it deletes nothing when
 more than 20 entries or 5% of the library have no file; it raises a repair
 issue instead. If the files really are gone, run it again with
-`confirm_bulk_delete: true`.
+`confirm_bulk_delete: true`. If database cleanup fails, the sync summary reports the error.
 
 #### purge_database
 Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync Library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
 
-It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused.
+It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused. The action raises an error if the database write fails.
 ```yaml
 action: frame_curator.purge_database
 target:
@@ -1156,7 +1157,7 @@ apply. Request the optional response to check `{exported, path}`:
 `exported: true` returns the path to `library.json`. If the action returns
 `exported: false`, the export did not complete and `path` is `null`. The action
 can also raise an error, for example if no primary is loaded. Frame Curator
-never replaces a dated copy with one that has fewer rows.
+keeps the dated copy if the new export has fewer rows or fewer tagged rows.
 
 **Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff. Substitute your export path or omit `source` to use `library.json`:
 
@@ -1167,13 +1168,18 @@ data:
 response_variable: restore
 ```
 
-Read the response. The check database defaults to
-`frame_curator/restore-check.db` in the config folder (the
-`check_db` field under `data:` changes it; it must not be the live database).
+Read the response. On a primary without offline writer enrollment, the default
+check database is `<config>/frame_curator/restore-check.db`. You can reuse it
+by naming that path or omitting `check_db`. For a custom check, use a new `.db`
+file in `<config>/frame_curator/` or the export folder. Choose a name with no existing
+file, `.part` file or SQLite sidecars. With offline writer enrollment, use an
+unused `.db` file in the pinned restore check directory.
 Before 2.1.5 that field was called `target`; the old name still works but logs
 a warning and raises a repair, so rename it in your automations. To replace the live library,
-run it again with `replace_live: true`. The live database is first copied to
-`art_library.db.pre-restore`, and every client then resyncs in full.
+run it again with `replace_live: true`. If the first run used a custom check database,
+omit `check_db` on the second run or choose a new `.db` name. Frame Curator
+first copies the live database to `art_library.db.pre-restore`, and every client
+then resyncs in full.
 
 **Outside Home Assistant.** The export folder defaults to the storage that
 holds the images. Keep a copy of `library.json` on separate storage. If the
