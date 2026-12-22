@@ -74,10 +74,10 @@ smoke checks and historical release notes.
   remote address and without the share key.
 - Process Inbox, Sync Library, and Tag Untagged run once per library even when
   multiple frames are targeted.
-- AI failures name the skipped images in the run notification. If the AI
-  cannot tag an image, the run skips it and continues. A second timeout,
-  provider outage, or configuration error in the same category stops the run.
-  Authentication and rate-limit errors stop it immediately.
+- AI runs list the skipped images in the notification. Three consecutive
+  provider failures (timeouts, outages, or configuration errors) stop the run.
+  Success or an image-specific response failure resets the count.
+  HTTP 401, 403, and 429 stop the run immediately.
 - Process Inbox checks current file sizes once per run and verifies the bytes
   of possible duplicates. It can restore claimed files without hard links on
   file systems that support an exclusive rename.

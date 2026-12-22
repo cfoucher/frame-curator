@@ -1003,9 +1003,13 @@ target:
 Process Inbox, Sync Library and Tag Untagged run once per library even if you
 target several frames. If the AI cannot tag an image, the run skips it,
 continues with the next image, and names the skipped image in the notification.
-HTTP 401, 403 and 429 stop the run immediately. Timeouts, provider outages,
-and configuration errors stop the run on the second failure in the same
-category. Logs and errors omit API keys and provider response bodies.
+HTTP 401, 403, and 429 stop the run immediately. The run also stops when
+three consecutive images fail due to timeouts, provider outages, or
+configuration errors. An HTTP 400 can count as a configuration error because
+some providers return it for an invalid API key. Success resets the count.
+An image-specific response failure, such as a malformed reply or a reply
+with no usable tags, also resets the count.
+Logs and errors omit API keys and provider response bodies.
 
 #### sync_library
 Reconcile the library folder with the library database:

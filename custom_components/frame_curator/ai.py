@@ -202,16 +202,21 @@ class AnalysisFailures:
 
     def __init__(self, action: str) -> None:
         self.action = action
-        self._categories: set[str] = set()
+        self._provider_failure_streak = 0
         self._names: list[str] = []
         self.error: str | None = None
 
+    def reset_streak(self) -> None:
+        """Keep the skipped names but clear the consecutive provider failures."""
+        self._provider_failure_streak = 0
+
     def record(self, name: str, result: dict) -> bool:
         """Record a failed image and return whether to stop the batch."""
-        category = result.get("category")
-        stop = bool(result.get("batch_fatal")) or category in self._categories
-        if category in ("timeout", "unavailable", "configuration"):
-            self._categories.add(category)
+        if result.get("category") in ("timeout", "unavailable", "configuration"):
+            self._provider_failure_streak += 1
+        else:
+            self.reset_streak()
+        stop = bool(result.get("batch_fatal")) or self._provider_failure_streak >= 3
         self._names.append(name)
         error = str(result["error"])
         exception_type = result.get("exception_type")

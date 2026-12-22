@@ -1467,6 +1467,7 @@ class ContentCurator:
                 if await self._async_merge_inbox_duplicate(db_path, candidates, source_path, image, tag_file):
                     processed_count += 1
                     merged_duplicates += 1
+                    failures.reset_streak()
                     continue
                 result = {}
                 if analyzer is not None:
@@ -1478,6 +1479,7 @@ class ContentCurator:
                     if failures.record(filename, result):
                         break
                     continue
+                failures.reset_streak()
 
             except Exception as e:
                 _LOGGER.error("Process Inbox: Failed to process '%s': %s", filename, e)
@@ -1868,6 +1870,7 @@ class ContentCurator:
                         if failures.record(path.name, result):
                             break
                         continue
+                    failures.reset_streak()
 
                     tags = ",".join(result.get("tags", []))
                     description = result.get("description", "")
@@ -1990,6 +1993,7 @@ class ContentCurator:
                     if failures.record(name, result):
                         break
                     continue
+                failures.reset_streak()
                 tags = ",".join(result.get("tags", []))
                 description, focus = result.get("description", ""), result.get("focus")
                 if primary is not None:

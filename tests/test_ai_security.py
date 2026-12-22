@@ -315,18 +315,26 @@ async def test_provider_wide_http_errors_stop_the_batch(status, category):
         ([None, 200, 200], ["a.png"], False),
         ([503, 200, 200], ["a.png"], False),
         ([422, 200, 200], ["a.png"], False),
-        ([400, None, 200, 404, 200], ["a.png", "b.png", "d.png"], True),
-        ([None, 200, None, 200], ["a.png", "c.png"], True),
-        ([503, 200, 502, 200], ["a.png", "c.png"], True),
+        pytest.param([400, 400, 400, 400], ["a.png", "b.png", "c.png"], True, id="bad-key"),
+        pytest.param([400, 200, 400, 200, 400], ["a.png", "c.png", "e.png"], False, id="success-resets"),
+        pytest.param([None, 422, None, 200], ["a.png", "b.png", "c.png"], False, id="request-skip-resets"),
+        pytest.param(
+            [None, None, "malformed", None, None, 200],
+            ["a.png", "b.png", "c.png", "d.png", "e.png"],
+            False,
+            id="malformed-response-resets",
+        ),
+        pytest.param([None, None, None, 200], ["a.png", "b.png", "c.png"], True, id="three-timeouts"),
+        pytest.param([400, 503, None, 200], ["a.png", "b.png", "c.png"], True, id="mixed-provider-failures"),
         ([422, 200, 422, 200], ["a.png", "c.png"], False),
-        (["malformed", "no tags", 200], ["a.png", "b.png"], False),
+        (["malformed", "no tags", "malformed", 200], ["a.png", "b.png", "c.png"], False),
         (["not JSON", "not JSON", 200], ["a.png", "b.png"], False),
         ([401, 200], ["a.png"], True),
         ([403, 200], ["a.png"], True),
         ([429, 200], ["a.png"], True),
     ],
 )
-async def test_inbox_batch_uses_distinct_ai_error_categories(hass, responses, skipped, stopped):
+async def test_inbox_batch_stops_after_consecutive_provider_failures(hass, responses, skipped, stopped):
     inbox = Path(hass.config.path("www", "batch-inbox"))
     library = Path(hass.config.path("www", "batch-library"))
     inbox.mkdir(parents=True, exist_ok=True)
