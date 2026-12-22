@@ -98,12 +98,12 @@
         "title": "Reconfigure Samsung Frame",
         "description": "Choose which connection to configure.",
         "menu_options": {
-          "reconfigure_connection": "TV Connection",
+          "reconfigure_connection": "TV connection",
           "ip_control": "IP Control"
         }
       },
       "reconfigure_connection": {
-        "title": "TV Connection",
+        "title": "TV connection",
         "description": "Update the host or display name. The host must point to the same TV.",
         "data": {
           "host": "Host",

@@ -113,7 +113,7 @@ smoke checks and historical release notes.
 - Home Assistant reports a repair when the frame cache folder is not writable.
   Fix write access, then reload the library entry.
 - Discovery keeps a paired frame's port when it updates the address.
-  **Reconfigure → TV Connection** accepts a TV that does not report a device ID.
+  **Reconfigure → TV connection** accepts a TV that does not report a device ID.
 - Missing images no longer stop thumbnail back-fill. Smart crop back-fill waits
   for library startup even if you change its settings.
 - Redact credentials in logs from modules that load later. Adopt old databases

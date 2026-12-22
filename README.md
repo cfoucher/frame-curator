@@ -128,7 +128,7 @@ Repeat for every TV. Each frame is its own config entry and device with its own 
 
 If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
-Use **Reconfigure → TV Connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically and keeps the paired port.
+Use **Reconfigure → TV connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically and keeps the paired port.
 
 ### Pair optional IP Control
 
