@@ -1038,13 +1038,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             try:
                 new_state = await frame.toggle_favorite(name, favorite)
             except (sqlite3.Error, StaleGeneration) as err:
-                raise HomeAssistantError(f"Could not save the favourite change: {err}") from err
-            persistent_notification.async_create(
-                hass,
-                f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
-                title="Frame Curator",
-                notification_id=f"{DOMAIN}_favorite_{target.entry.entry_id}",
-            )
+                raise HomeAssistantError(f"Could not save the favorite change: {err}") from err
+            if favorite is None:
+                persistent_notification.async_create(
+                    hass,
+                    f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
+                    title="Frame Curator",
+                    notification_id=f"{DOMAIN}_favorite_{target.entry.entry_id}",
+                )
 
     hass.services.async_register(
         DOMAIN,

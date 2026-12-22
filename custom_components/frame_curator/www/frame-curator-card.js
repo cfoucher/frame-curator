@@ -76,13 +76,14 @@ const INDEX_CACHE_LIMIT = 1_500_000; // characters per frame
 const ENTITY_RETRY_MS = 1000;
 const ENTITY_LOOKUP_TIMEOUT_MS = 5000;
 const CROP_CONFIRM_MS = 10000;
+const IMAGE_REFRESH_COOLDOWN_MS = 60000;
 const FOCUSABLE = "button, input, select, textarea, a[href], summary, [tabindex]";
 // Frame settings: unique-ID suffix, label, kind, section and optional unit.
 const SETTINGS = [
   ["slideshow_enabled", "Enabled", "switch", "Rotation"],
   ["slideshow_interval", "Interval", "number", "Rotation", "min"],
   ["matte_style", "Matte style", "select", "Display"],
-  ["matte_color", "Matte colour", "select", "Display"],
+  ["matte_color", "Matte color", "select", "Display"],
   ["art_brightness", "Brightness", "number", "Display"],
   ["tv_window", "On TV", "number", "Cache", "photos"],
   ["ha_window", "In Home Assistant", "number", "Cache", "photos"],
@@ -148,6 +149,7 @@ class FrameCuratorCard extends HTMLElement {
   ];
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
+  static TV_ASLEEP_HELP = `${FrameCuratorCard.TV_ASLEEP}. Turn it on and check its network connection.`;
   // Sorts for the All, Favorites and tag views (2.1.0): [value, label].
   static SORTS = [
     ["newest", "Newest first"],
@@ -224,6 +226,7 @@ class FrameCuratorCard extends HTMLElement {
     this._refreshTimer = null;
     this._refreshKind = null;
     this._refreshDelay = 1500;
+    this._imageRefreshAt = 0;
     this._status = "";
     this._loading = false;
     this._loadAgain = false;
@@ -284,6 +287,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _resetFrame() {
     this._cancelScheduledRefresh();
+    this._imageRefreshAt = 0;
     clearTimeout(this._entityRetryTimer);
     this._entityRetryTimer = null;
     this._entityRetryAt = 0;
@@ -569,7 +573,7 @@ class FrameCuratorCard extends HTMLElement {
       this._render();
       return;
     }
-    el.textContent = this._status || "";
+    el.textContent = this._status;
   }
 
   _statusHtml(message) {
@@ -706,8 +710,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _errorText(err) {
-    if (err && typeof err === "object" && err.message) return String(err.message);
-    return String(err);
+    const message = String(err && typeof err === "object" && err.message ? err.message : err);
+    return message === FrameCuratorCard.TV_ASLEEP ? FrameCuratorCard.TV_ASLEEP_HELP : message;
   }
 
   _frameEntity() {
@@ -879,6 +883,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     const frames = Array.isArray(this._frames) ? this._frames : [];
     const names = frames.map((f) => f.media_player || f.title || f.entry_id).join(", ");
+    const noFrames = "Check Frame Curator under Settings → Devices & services. Add a frame if none is set up, or wait for it to load.";
     const wanted = this._config.frame;
     let frame = null;
     if (wanted) {
@@ -886,14 +891,14 @@ class FrameCuratorCard extends HTMLElement {
       if (!frame) {
         this._configError = frames.length
           ? `Frame "${wanted}" is not loaded. Set "frame:" to one of: ${names}`
-          : `Frame "${wanted}" is not loaded, and no Frame Curator frame is.`;
+          : `Frame "${wanted}" is not loaded. ${noFrames}`;
       }
     } else if (frames.length === 1) {
       frame = frames[0];
     } else if (frames.length > 1) {
       this._configError = `Set "frame:" to one of: ${names}`;
     } else {
-      this._configError = "No Frame Curator frame is loaded.";
+      this._configError = `No Frame Curator frame is loaded. ${noFrames}`;
     }
     if (!frame) {
       this._frames = null;
@@ -1285,6 +1290,41 @@ class FrameCuratorCard extends HTMLElement {
     return this._hass.callService(DOMAIN, service, data, { entity_id: this._frameEntity() }, false);
   }
 
+  _canProcessInbox() {
+    // The server sets tag_edit only on a library primary. Old and cached
+    // indexes that omit it must not offer the action.
+    return this._index?.items.length === 0 && this._index.frame?.tag_edit === true;
+  }
+
+  async _processInbox() {
+    const scope = this._frameScope;
+    if (!this._canProcessInbox() || !this._frame || this._inboxRun === scope) return;
+    this._inboxRun = scope;
+    this._flasher("Processing Inbox…", 4000);
+    try {
+      await this._call("process_inbox", {});
+      if (this._frameScope !== scope || this._detached) return;
+      this._flasher("Check the Home Assistant notification for the Inbox result.", 4000);
+      this._scheduleRefresh();
+    } catch (err) {
+      if (this._frameScope === scope && !this._detached) {
+        this._flasher(`Process Inbox failed: ${this._errorText(err)}. Check the library configuration and try again.`, 4000);
+      }
+    } finally {
+      if (this._inboxRun === scope) this._inboxRun = null;
+    }
+  }
+
+  _onImageError(event) {
+    if (event.target?.tagName !== "IMG" || this._detached || !this._index) return;
+    // Signed URLs can expire while a view stays open. Back off in case
+    // the image still fails after the refresh, and share an existing read.
+    const now = Date.now();
+    if (now < this._imageRefreshAt) return;
+    this._imageRefreshAt = now + IMAGE_REFRESH_COOLDOWN_MS;
+    if (this._refreshTimer === null) this._scheduleRefresh();
+  }
+
   _setFav(item, fav) {
     item.fav = fav;
     this._favRev = (this._favRev || 0) + 1; // invalidates the sorted view
@@ -1368,7 +1408,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _asleepFlash() {
     if (!this._tvAsleep()) return false;
-    this._flasher(FrameCuratorCard.TV_ASLEEP, 4000);
+    this._flasher(FrameCuratorCard.TV_ASLEEP_HELP, 4000);
     return true;
   }
 
@@ -1977,7 +2017,7 @@ class FrameCuratorCard extends HTMLElement {
     return `${index + 1} ${first}${extra ? `+${extra}` : ""}`;
   }
 
-  _ruleLine(label = "Current Rotation Tags:") {
+  _ruleLine(label = "Current rotation:") {
     const count = this._previewCount();
     const tail = count === 0
       ? `<span class="warn">no matches</span>`
@@ -2263,7 +2303,7 @@ class FrameCuratorCard extends HTMLElement {
       if (dialog.kind === "save" && code === "name_exists") {
         // Ask before overwriting.
         this._savedDialog = { ...dialog, kind: "overwrite", error: "" };
-        this._savedFocus = true;
+        this._savedFocus = !!this._windowNode()?.contains(this.shadowRoot.activeElement);
       } else if ((dialog.kind === "save" || dialog.kind === "rename")
           && (code === "name_exists" || code === "name_invalid")) {
         dialog.error = this._savedErrorText(err);
@@ -2842,7 +2882,7 @@ class FrameCuratorCard extends HTMLElement {
         title="${item.fav ? "Remove from favorites" : "Add to favorites"}">${item.fav ? "♥" : "♡"}</button>`
       : `<span></span>`;
     const send = item
-      ? `<button class="ov tv" data-act="tv" data-id="${id}" title="Show now on the Frame">▣</button>`
+      ? `<button class="ov tv" data-act="tv" data-id="${id}" title="Show now" aria-label="Show now">▣</button>`
       : `<span></span>`;
     return `${fav}<span class="tmid">${this._statusChip(item, onTv)}</span>${send}`;
   }
@@ -2908,10 +2948,10 @@ class FrameCuratorCard extends HTMLElement {
       .map((name, pos) => this._playlistTile(name, pos, byId.get(name), pos === cursor, onTv.has(name)))
       .join("");
     const body = playlist.length
-      ? `<div class="grid">${tiles}</div>
-        ${this._pageEndHtml(shown.length, playlist.length)}
-        <div class="muted pad-s">Drag a tile, or its ⠿ handle on touch, to reorder. With a keyboard, open a photo for Play next and Move to end.</div>`
-      : `<div class="muted pad">Nothing here yet.</div>`;
+      ? `<p class="muted reorder-hint">Drag a tile, or its ⠿ handle on touch, to reorder. With a keyboard, open a photo for Play next and Move to end.</p>
+        <div class="grid">${tiles}</div>
+        ${this._pageEndHtml(shown.length, playlist.length)}`
+      : this._index?.items.length === 0 ? this._emptyLibraryHtml() : `<div class="muted pad">Nothing here yet.</div>`;
     const state = this._rotationState();
     const notes = `${this._savedDialogHtml()}${this._savedNotesHtml()}`;
     return `${this._windowHead(`<strong>${this._esc(`${this._viewTitle()} · ${state.label}`)}</strong>
@@ -3034,12 +3074,27 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _grid(items, cap) {
+    if (this._index?.items.length === 0) return this._emptyLibraryHtml();
     if (!items.length) return `<div class="muted pad">Nothing here yet.</div>`;
     const shown = cap ? items.slice(0, cap) : items;
     const onTv = this._onTvSet();
     return `
       <div class="grid">${shown.map((i) => this._tile(i, onTv)).join("")}</div>
       ${this._pageEndHtml(shown.length, items.length)}`;
+  }
+
+  _emptyLibraryHtml() {
+    const inbox = "the configured Inbox folder (default: <code>/media/frame/inbox</code>)";
+    if (this._canProcessInbox()) {
+      return `<div class="muted pad">
+        <p>No artworks yet. Add photos to ${inbox}, then press <strong>Process Inbox</strong>.</p>
+        <button class="pill" data-act="process-inbox">Process Inbox</button>
+      </div>`;
+    }
+    return `<div class="muted pad">
+      <p>No artworks yet. On the library primary, put images in ${inbox}.</p>
+      <p>On that Home Assistant, open Developer Tools → Actions and run <strong>Process inbox</strong> (<code>frame_curator.process_inbox</code>). Target a frame on the primary.</p>
+    </div>`;
   }
 
   // ---- paging (2.1.0) ----
@@ -3227,7 +3282,7 @@ class FrameCuratorCard extends HTMLElement {
     if (input && typeof input.focus === "function") input.focus({ preventScroll: true });
   }
 
-  _render() {
+  _render(focusWindow = false) {
     if (this._configError) {
       // A config error replaces the whole card, overlays included.
       this._syncScrollLock();
@@ -3264,7 +3319,7 @@ class FrameCuratorCard extends HTMLElement {
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
-      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
+      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
@@ -3284,12 +3339,12 @@ class FrameCuratorCard extends HTMLElement {
     const ready = !!this._index;
     let body;
     if (this._error) {
-      body = `<div class="muted pad">${ready ? "Could not refresh" : "Could not load"} the index: ${this._esc(this._error)}</div>
+      body = `<div class="muted pad">${ready ? "Could not refresh" : "Could not load"} the art library. Select Retry. (${this._esc(this._error)})</div>
               <div class="row"><button class="pill" data-act="retry">Retry</button></div>`;
     } else if (!ready) {
       body = `<div class="loading"><span class="spinner"></span>Loading art</div>`;
     } else {
-      body = "";
+      body = total === 0 ? this._emptyLibraryHtml() : "";
     }
 
     this._replaceWindowMarkup(this.shadowRoot, `
@@ -3319,7 +3374,7 @@ class FrameCuratorCard extends HTMLElement {
         .head [data-act="builder"] { grid-area: cfg; }
         .head [data-act="refresh"] { grid-area: ref; }
         /* One row needs about 718px of card: pills ~450 with 4-digit counts
-           (All ~92, Favorites ~140, "Current Rotation 1880" ~196, two gaps),
+            (All ~92, Favorites ~140, "Current rotation 1880" ~196, two gaps),
            filter >= 140, two 40px buttons, three 8px gaps, 24px card padding. */
         @container fab-card (min-width: 720px) {
           .head { grid-template-columns: auto minmax(140px, 1fr) auto auto; grid-template-areas: "views search cfg ref"; }
@@ -3494,11 +3549,19 @@ class FrameCuratorCard extends HTMLElement {
           --rotation-padding: 22px;
           --rotation-surface: var(--card-background-color);
           --rotation-muted: var(--secondary-background-color);
-          --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
-          --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
-          --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
-          --rotation-red-tint: color-mix(in srgb, var(--rotation-red) 10%, var(--rotation-surface));
+          --rotation-blue: var(--primary-color);
+          --rotation-red: var(--error-color, #d34539);
+          --rotation-blue-tint: var(--rotation-muted);
+          --rotation-red-tint: var(--rotation-muted);
           padding: 16px var(--rotation-padding) 20px; font-size: 14px;
+        }
+        @supports (color: color-mix(in srgb, red, blue)) {
+          .panel.window.builder {
+            --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
+            --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
+            --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
+            --rotation-red-tint: color-mix(in srgb, var(--rotation-red) 10%, var(--rotation-surface));
+          }
         }
         .builder h2, .builder h3, .builder h4, .builder p { margin: 0; }
         .builder h2, .builder .settings-head { font-size: 19px; line-height: 1.2; font-weight: 700; }
@@ -3609,13 +3672,17 @@ class FrameCuratorCard extends HTMLElement {
           background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 26px; text-align: center;
           cursor: grab; touch-action: none; user-select: none; }
         @media (pointer: coarse) {
-          .ov, .tb, .ptile .handle { width: 44px; height: 44px; }
-          .ptile .handle { line-height: 44px; }
-          .tfoot .tmid { position: absolute; width: 100%; bottom: calc(100% + 4px); }
+          .ov, .tb, .ptile .handle { position: relative; }
+          .ov::after, .tb::after, .ptile .handle::after { content: ""; position: absolute; }
+          .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
+          .ov.tv::after { inset-inline: -14px -4px; }
+          .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
+          /* Keep the neighboring tag buttons' hit areas separate. */
+          .tb::after { inset: -12px -1px; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
-        .pad-s { padding: 8px 2px 0; }
+        .reorder-hint { margin: 0 2px 8px; }
         .sgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; margin-top: 14px; }
         .settings-section { min-width: 0; padding: 9px 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .settings-section h3 { margin-bottom: 4px; }
@@ -3757,7 +3824,7 @@ class FrameCuratorCard extends HTMLElement {
         </div>
         ${ready ? `<div class="chips">${tagChips}</div>` : ""}
         ${body}
-        ${this._statusHtml(windowHtml ? "" : this._status)}
+        ${windowHtml ? "" : this._statusHtml(this._status)}
       </ha-card>
       ${windowHtml}`);
 
@@ -3781,6 +3848,7 @@ class FrameCuratorCard extends HTMLElement {
         this._applyTagFilter();
       });
       const root = this.shadowRoot;
+      root.addEventListener("error", (event) => this._onImageError(event), true);
       root.addEventListener("submit", (event) => {
         if (event.target?.classList?.contains("photo-tag-editor")) {
           event.preventDefault();
@@ -3798,16 +3866,28 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("drop", (event) => this._onDrop(event));
       root.addEventListener("dragend", () => { if (this._drag && !this._drag.pointer) this._endDrag(); });
       root.addEventListener("pointerdown", (event) => {
+        this._backdropPress = event.button === 0 && event.target?.classList?.contains("overlay")
+          ? { overlay: event.target, pointerId: event.pointerId, released: false } : null;
         if (!this._onCropPointerDown(event)) this._onPointerDown(event);
       });
       root.addEventListener("pointermove", (event) => this._onCropPointerMove(event));
       root.addEventListener("pointerup", (event) => {
+        const press = this._backdropPress;
+        if (press && event.pointerId === press.pointerId && event.target === press.overlay) {
+          // Touch capture can retarget pointerup to the overlay. Check the
+          // actual release point before accepting the ensuing click.
+          press.released = !press.overlay.hasPointerCapture?.(event.pointerId)
+            || root.elementFromPoint?.(event.clientX, event.clientY) === press.overlay;
+        }
         if (!this._onCropPointerUp(event)) this._onPointerUp(event);
       });
       root.addEventListener("keydown", (event) => this._onCropKey(event));
       root.addEventListener("keydown", (event) => this._onSavedKey(event));
       root.addEventListener("keydown", (event) => this._onManagerTabKey(event));
-      root.addEventListener("pointercancel", () => this._onPointerCancel());
+      root.addEventListener("pointercancel", () => {
+        this._backdropPress = null;
+        this._onPointerCancel();
+      });
       // One delegated guard for every overlay (they are re-rendered often).
       root.addEventListener("wheel", (event) => this._onOverlayWheel(event), { passive: false });
       root.addEventListener("touchstart", (event) => this._onOverlayTouchStart(event), { passive: true });
@@ -3820,7 +3900,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applyTagFilter();
     this._restoreTagFilterFocus(filterFocus);
     this._afterWindow();
-    this._focusWindow(windowFocus);
+    if (focusWindow || windowFocus) this._focusWindow(windowFocus);
     this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
     if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
     this._restoreSavedFocus(savedFocus);
@@ -3865,7 +3945,8 @@ class FrameCuratorCard extends HTMLElement {
 
   _focusIn(container) {
     const el = this.shadowRoot.activeElement;
-    if (!el || el === container || !container?.contains?.(el)) return null;
+    if (!el || !container?.contains?.(el)) return null;
+    if (el === container) return {};
     const key = this._controlKey(el);
     let occurrence = 0;
     // IDs and data actions identify named controls. Distinguish unnamed
@@ -3924,11 +4005,13 @@ class FrameCuratorCard extends HTMLElement {
   _replaceWindowMarkup(container, html) {
     const image = this._lightbox && this._shownPhotoId === this._lightbox.id
       ? container.querySelector("img.big") : null;
-    if (image) {
+    const status = (container === this.shadowRoot && this._windowNode()?.querySelector(".status"))
+      || container.querySelector(".status");
+    if (image || status) {
       // Parse off the document so a second full-size image never loads.
       const template = document.createElement("template");
       template.innerHTML = html;
-      const replacement = template.content.querySelector("img.big");
+      const replacement = image && template.content.querySelector("img.big");
       if (replacement) {
         for (const attr of ["src", "alt"]) {
           const value = replacement.getAttribute(attr);
@@ -3937,8 +4020,22 @@ class FrameCuratorCard extends HTMLElement {
           else image.setAttribute(attr, value);
         }
         replacement.replaceWith(image);
+      }
+      const statusSlot = status && template.content.querySelector?.(".status");
+      if (statusSlot && status.parentNode === container && statusSlot.parentNode === template.content) {
+        // The status row is last in a window. Leave it connected so the
+        // screen reader keeps its live region through the repaint.
+        statusSlot.remove();
+        while (container.firstChild !== status) container.firstChild.remove();
+        container.insertBefore(template.content, status);
+        if (status.textContent !== this._status) status.textContent = this._status;
+        return;
+      }
+      if (statusSlot) statusSlot.replaceWith(status);
+      if (replacement || statusSlot) {
         container.textContent = "";
         container.appendChild(template.content);
+        if (statusSlot && status.textContent !== this._status) status.textContent = this._status;
         return;
       }
     }
@@ -4013,7 +4110,7 @@ class FrameCuratorCard extends HTMLElement {
   _paintWindow(keep) {
     const node = this._windowNode();
     if (!node || !this._windowOpen() || this._configError) {
-      this._render();
+      this._render(!keep);
       return;
     }
     if (this._holdRender()) return;
@@ -4025,7 +4122,7 @@ class FrameCuratorCard extends HTMLElement {
     node.setAttribute("aria-label", this._windowLabel());
     this._replaceWindowMarkup(node, this._windowInner());
     this._afterWindow();
-    this._focusWindow(focus);
+    if (!keep || focus) this._focusWindow(focus);
   }
 
   // Edit the draft panel without replacing the photo tiles or the header.
@@ -4610,7 +4707,7 @@ class FrameCuratorCard extends HTMLElement {
           <button class="pill" data-act="fav" data-id="${this._esc(item.id)}">${item.fav ? "♥ Unfavorite" : "♡ Favorite"}</button>
           ${exceptionButtons}
           ${this._canEditPhotoTags() ? `<button class="pill" data-act="photo-tag-edit" aria-expanded="${!!this._photoTags}"${this._photoTags ? ' aria-controls="photo-tag-editor"' : ""}>Edit tags</button>` : ""}
-          <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Send to Frame</button>
+          <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Show now</button>
           ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
           <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
         </div>
@@ -4978,7 +5075,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._detached || !edit?.savedAction || edit !== this._cropEdit) return;
     this._clearCropEdit();
     this._update();
-    this._flasher("Could not confirm the crop. Showing the last value from the library.", 4000);
+    this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
   }
 
   // ---- open a picture or tag grid from another card ----
@@ -5203,11 +5300,15 @@ class FrameCuratorCard extends HTMLElement {
   // window nudges with the arrows, so they do not step there either.
   _onWindowKey(event) {
     if (!this._windowOpen() || event.defaultPrevented) return;
+    if (!["Tab", "Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const panel = this._windowNode();
+    const path = event.composedPath?.() || (event.target ? [event.target] : []);
+    // When Home Assistant opens a dialog over the card, its keys belong to it.
+    if (!path.includes(panel) && path.some((node) => node.tagName === "HA-DIALOG"
+        || node.matches?.('dialog[open], [role="dialog"], [role="alertdialog"]'))) return;
     if (event.key === "Tab") {
-      const panel = this._windowNode();
       if (!panel) return;
       const active = this.shadowRoot.activeElement;
-      if (!panel.contains(active) && !event.composedPath?.().includes(panel)) return;
       const controls = panel.querySelectorAll(FOCUSABLE);
       let firstIndex = 0;
       while (firstIndex < controls.length && !this._tabStop(controls[firstIndex])) firstIndex += 1;
@@ -5222,7 +5323,6 @@ class FrameCuratorCard extends HTMLElement {
       (target || panel).focus({ preventScroll: true });
       return;
     }
-    if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     if (event.key === "Escape" && this._photoTags) {
       event.preventDefault();
       this._photoTagAction("photo-tag-cancel");
@@ -5249,7 +5349,6 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
     }
-    const path = event.composedPath ? event.composedPath() : [event.target];
     const inField = path.some((el) => el && (
       /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable === true));
     if (inField) return;
@@ -5446,6 +5545,9 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _onClick(event) {
+    const press = this._backdropPress;
+    const backdropClick = press?.released && press.overlay === event.target;
+    this._backdropPress = null;
     const button = event.target.closest("button[data-act]");
     if (button) {
       if (button.disabled) return;
@@ -5515,6 +5617,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "crop-reset") { this._saveCrop("reset", button.dataset.id); return; }
       if (act === "refresh") { this._refreshEntities = true; this._load(); return; }
       if (act === "retry") { this._load(); return; }
+      if (act === "process-inbox") { this._processInbox(); return; }
       if (act === "more") { this._loadNextPage(); return; }
       if (act === "builder") {
         if (!this._windowOpen()) this._rememberWindowOpener(button);
@@ -5641,9 +5744,7 @@ class FrameCuratorCard extends HTMLElement {
 
     // The backdrop acts as Back (as it did: a picture over a grid went back
     // to the grid; a first view closed).
-    if (event.target.classList && event.target.classList.contains("overlay")) {
-      this._backOrClose();
-    }
+    if (backdropClick) this._backOrClose();
   }
 
   _openTile(id) {
@@ -5768,7 +5869,7 @@ if (!window.customCards.some((card) => card.type === "frame-curator-card")) {
   window.customCards.push({
     type: "frame-curator-card",
     name: "Frame Curator",
-    description: "Browse the art library by tag, keep one Frame's favourites, show art now and build its rotation rule.",
+    description: "Browse the art library by tag, keep one Frame's favorites, show art now and build its rotation rule.",
     preview: false,
   });
 }

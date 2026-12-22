@@ -26,10 +26,18 @@ function tileClick(c, id) {
   });
 }
 
-function overlayClick(c, panel) {
-  c._onClick({
-    target: { closest: () => null, classList: { contains: (k) => k === "overlay" }, dataset: { panel } },
-  });
+function overlayClick(c, { pressInside = false, releaseInside = false, captured = false } = {}) {
+  const overlay = {
+    closest: () => null,
+    classList: { contains: (k) => k === "overlay" },
+    hasPointerCapture: () => captured,
+  };
+  const inside = { closest: () => null, classList: { contains: () => false } };
+  const pointer = { pointerType: captured ? "touch" : "mouse", pointerId: 1, button: 0 };
+  c.shadowRoot.elementFromPoint = () => releaseInside ? inside : overlay;
+  c.shadowRoot.dispatch("pointerdown", { ...pointer, target: pressInside ? inside : overlay });
+  c.shadowRoot.dispatch("pointerup", { ...pointer, target: releaseInside && !captured ? inside : overlay });
+  c.shadowRoot.dispatch("click", { target: overlay });
 }
 
 test("open locks the page; close restores the previous values", async () => {
@@ -59,7 +67,9 @@ test("open locks the page; close restores the previous values", async () => {
 test("closing by the backdrop restores; over a grid it goes back to the grid first", async () => {
   const { card: c, html, body } = await card();
   tileClick(c, "b.jpg");
-  overlayClick(c, "window");
+  overlayClick(c, { pressInside: true });
+  assert.equal(c._lightbox?.id, "b.jpg", "a drag from inside the window must not dismiss it");
+  overlayClick(c);
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 
@@ -70,15 +80,24 @@ test("closing by the backdrop restores; over a grid it goes back to the grid fir
   });
   tileClick(c, "b.jpg");
   assert.equal(body.style.overflow, "", "2.1.0: body is never locked");
-  overlayClick(c, "window");
+  overlayClick(c);
   assert.equal(c._lightbox, null);
   assert.equal(c._view, c.constructor.ALL_VIEW);
   assert.equal(html.style.overflow, "hidden");
-  overlayClick(c, "window");
+  overlayClick(c);
   assert.equal(c._view, null);
   assert.equal(html.style.overflow, "auto");
   assert.equal(body.style.overflow, "");
 });
+
+for (const captured of [false, true]) {
+  test(`a backdrop press that ends inside keeps the window open (${captured ? "captured touch" : "mouse"})`, async () => {
+    const { card: c } = await card();
+    tileClick(c, "b.jpg");
+    overlayClick(c, { releaseInside: true, captured });
+    assert.equal(c._lightbox?.id, "b.jpg");
+  });
+}
 
 test("disconnect while open restores; reconnect locks again", async () => {
   const { card: c, html, body } = await card();

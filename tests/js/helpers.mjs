@@ -20,9 +20,11 @@ class FakeNode {
     this.innerHTML = "";
     this.children = [];
     this.listeners = {};
+    this.listenerOptions = {};
   }
-  addEventListener(type, fn) {
+  addEventListener(type, fn, options) {
     (this.listeners[type] = this.listeners[type] || []).push(fn);
+    this.listenerOptions[type] = options;
   }
   removeEventListener(type, fn) {
     this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn);

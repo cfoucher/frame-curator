@@ -49,6 +49,16 @@ _ALL_STRINGS = [
 
 
 @pytest.mark.parametrize("path", _ALL_STRINGS)
+def test_first_run_forms_supply_help_for_each_primary_field_and_titles(path):
+    steps = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]
+    primary = steps["library_primary"]
+    assert primary["data"].keys() == primary["data_description"].keys()
+    assert all(primary["data_description"].values())
+    assert steps["frame"]["title"]
+    assert steps["pairing"]["title"]
+
+
+@pytest.mark.parametrize("path", _ALL_STRINGS)
 def test_strings_use_the_product_name_and_a_source_error(path):
     strings = json.loads(path.read_text(encoding="utf-8"))
     assert strings["config"]["flow_title"].startswith("Frame Curator")

@@ -165,15 +165,45 @@ test("M5: Tab checks the visibility of a lone enabled control once", async () =>
   assert.equal(first.reads, 1);
 });
 
-test("H3: Tab in a Home Assistant dialog does not move focus to the card", async () => {
+test("R2-C3/C4: a Home Assistant dialog keeps its keyboard events", async () => {
   const { card } = await mountCard(hassFor());
   click(card, "all");
   const { root, tab } = windowControls(card);
   root.activeElement = null;
-  const event = tab(false);
-  card._onKeyBound(event);
+  for (const key of ["Tab", "Escape"]) {
+    const event = { ...tab(false), key };
+    card._onKeyBound(event);
+    assert.equal(root.activeElement, null);
+    assert.equal(event.defaultPrevented, undefined);
+    assert.equal(card._windowOpen(), true);
+  }
+});
+
+test("R2-C3: repaint leaves focus outside, but keeps focus on the panel itself", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { root, panel } = windowControls(card);
+  root.activeElement = null;
+  card._paintWindow(true);
   assert.equal(root.activeElement, null);
-  assert.equal(event.defaultPrevented, undefined);
+  card._render();
+  assert.equal(root.activeElement, null);
+  panel.focus();
+  card._render();
+  assert.equal(root.activeElement, panel);
+});
+
+test("R2-C4: Tab and Shift+Tab from the dashboard return to the open panel", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "all");
+  const { root, tab, controls } = windowControls(card);
+  for (const shiftKey of [false, true]) {
+    root.activeElement = null;
+    const event = { ...tab(), composedPath: () => [{ tagName: "HA-SIDEBAR" }], shiftKey };
+    card._onKeyBound(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(root.activeElement, controls()[shiftKey ? 1 : 0]);
+  }
 });
 
 test("H2: repaint restores the focused unkeyed control instead of its first match", async () => {
@@ -476,9 +506,151 @@ test("C8: a quota failure removes the stale cache", async () => {
   assert.equal(storage.getItem(card._cacheKey()), null);
 });
 
-test("C10: coarse pointer controls have 44px touch targets", async () => {
+test("R2-C1: coarse pointer controls enlarge their hit areas without changing the layout", async () => {
   const { card } = await mountCard(hassFor());
-  assert.match(card.shadowRoot.innerHTML, /@media \(pointer: coarse\)\s*\{\s*\.ov, \.tb, \.ptile \.handle\s*\{[^}]*width: 44px;[^}]*height: 44px/);
+  const coarse = card.shadowRoot.innerHTML.split("@media (pointer: coarse)")[1].split(".missing {")[0];
+  for (const selector of [".ov", ".tb", ".ptile .handle"]) assert.ok(coarse.includes(`${selector}::after`));
+  assert.doesNotMatch(coarse, /(?:width|height): 44px|\.tmid/);
+});
+
+test("H2: Manage rotation provides usable theme colors even without color-mix", async () => {
+  const { card } = await mountCard(hassFor());
+  const [fallbacks, overrides] = card.shadowRoot.innerHTML.split("@supports (color: color-mix(in srgb, red, blue))");
+  for (const property of ["blue", "red", "blue-tint", "red-tint"]) {
+    assert.match(fallbacks, new RegExp(`--rotation-${property}: (?:var\\(|#)`));
+    assert.match(overrides ?? "", new RegExp(`--rotation-${property}: color-mix\\(`));
+  }
+});
+
+test("R2-C13: repaint reuses the window's live status node", async () => {
+  const { card, env } = await mountCard(hassFor());
+  click(card, "all");
+  const status = {};
+  const placeholder = { replaceWith(node) { this.node = node; } };
+  env.document.createElement = () => ({
+    content: { querySelector: (s) => s === ".status" ? placeholder : null },
+  });
+  const panel = {
+    querySelector: (s) => s === ".status" ? status : null,
+    setAttribute() {},
+    appendChild() {},
+  };
+  card.shadowRoot.querySelector = (s) => s === ".panel.window" ? panel : null;
+  card._flasher("Next");
+  card._paintWindow(true);
+  assert.equal(placeholder.node, status);
+  assert.equal(status.textContent, "Next");
+});
+
+test("R2-C13: a window repaint keeps the status node attached", async () => {
+  const { card, env } = await mountCard(hassFor());
+  click(card, "all");
+  const oldBody = { remove() { panel.children.shift(); } };
+  const newBody = {};
+  const status = {};
+  const slot = { remove() { fragment.children.pop(); } };
+  const fragment = {
+    children: [newBody, slot],
+    querySelector: (s) => s === ".status" ? slot : null,
+  };
+  const panel = {
+    children: [oldBody, status],
+    get firstChild() { return this.children[0]; },
+    querySelector: (s) => s === ".status" ? status : null,
+    setAttribute() {},
+    insertBefore(content, before) {
+      this.children.splice(this.children.indexOf(before), 0, ...content.children);
+    },
+  };
+  status.parentNode = panel;
+  slot.parentNode = fragment;
+  env.document.createElement = () => ({ content: fragment });
+  card.shadowRoot.querySelector = (s) => s === ".panel.window" ? panel : null;
+  card._flasher("Next");
+  card._paintWindow(true);
+  assert.deepEqual(panel.children, [newBody, status]);
+  assert.equal(status.parentNode, panel);
+  assert.equal(status.textContent, "Next");
+});
+
+test("H4: image errors use one capturing listener and coalesce index refreshes", async () => {
+  const hass = hassFor();
+  const timers = new Map();
+  let now = 10_000;
+  const { card } = await mountCard(hass, {}, { globals: {
+    Date: class extends Date { static now() { return now; } },
+    setTimeout(fn, ms, ...args) { const timer = Symbol(); timers.set(timer, () => fn(...args)); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  } });
+  const root = card.shadowRoot;
+  click(card, "all");
+  card._render();
+  assert.equal(root.listeners.error?.length, 1);
+  assert.equal(root.listenerOptions.error, true);
+  const fail = (tagName) => root.dispatch("error", { target: { tagName } });
+  const reads = () => hass.calls.ws.filter(({ type }) => type === "frame_curator/index").length;
+  const before = reads();
+  fail("DIV");
+  assert.equal(timers.size, 0);
+  fail("IMG");
+  fail("IMG");
+  assert.equal(timers.size, 1);
+  const [[timer, refresh]] = timers;
+  timers.delete(timer);
+  refresh();
+  await flush();
+  assert.equal(reads(), before + 1);
+  fail("IMG");
+  assert.equal(timers.size, 0, "a broken image does not cause a refresh loop");
+  now += 60_001;
+  fail("IMG");
+  assert.equal(timers.size, 1, "an image can trigger another refresh after the cooldown");
+});
+
+for (const primary of [true, false, undefined]) {
+  test(`R2-C2: empty library guidance for tag_edit=${primary}`, async () => {
+    const hass = hassFor({ indexes: { entryA: index({
+      items: [], tags: [], frame: { tag_edit: primary, playlist: [] },
+    }) } });
+    const { card } = await mountCard(hass);
+    const checkGuidance = (html) => {
+      assert.match(html, /No artworks yet/);
+      assert.match(html, /\/media\/frame\/inbox/);
+      assert.equal(/<button[^>]+data-act="process-inbox"/.test(html), primary === true);
+      if (primary) {
+        assert.match(html, /then press <strong>Process Inbox<\/strong>/);
+        assert.doesNotMatch(html, /Developer Tools/);
+      } else {
+        assert.match(html, /Developer Tools → Actions.*Process inbox.*Target a frame/s);
+      }
+    };
+    checkGuidance(card.shadowRoot.innerHTML);
+    click(card, "all");
+    checkGuidance(card.shadowRoot.innerHTML.split('data-panel="window"')[1]);
+    click(card, "process-inbox");
+    assert.deepEqual(hass.calls.services.map(({ service, target }) => [service, target]),
+      primary ? [["process_inbox", { entity_id: FRAME_A.media_player }]] : []);
+  });
+}
+
+test("R2-C5: rotation explains keyboard reordering before the first photo", async () => {
+  const { card } = await mountCard(hassFor());
+  click(card, "rotation");
+  assert.match(card.shadowRoot.innerHTML, /With a keyboard, open a photo for Play next and Move to end\.[\s\S]*data-act="open-photo"/);
+});
+
+test("R2-C9: the card uses US spelling in artwork controls", async () => {
+  const registry = frameRegistry(FRAME_A, "living", "a");
+  const { card } = await mountCard(hassFor({ display: registry.display, full: registry.full }));
+  click(card, "builder");
+  click(card, "manager-panel", { pane: "settings" });
+  assert.match(card.shadowRoot.innerHTML, /Matte color/);
+});
+
+test("R2-C11: a library load error tells the user to retry", async () => {
+  const { card } = await mountCard(hassFor({ indexes: { entryA: () => { throw new Error("Connection lost"); } } }));
+  assert.match(card.shadowRoot.innerHTML, /Could not load the art library\. Select Retry\./);
+  assert.match(card.shadowRoot.innerHTML, /data-act="retry"/);
 });
 
 test("C11: refreshing the same photo preserves its image node", async () => {

@@ -35,6 +35,16 @@
           "adopt_legacy_library": "Use the existing Frame Art Director library data"
         },
         "data_description": {
+          "library_dir": "Stores imported images. Use a path under /media, the Home Assistant configuration directory, or a configured media directory.",
+          "inbox_dir": "Put new images here, then run Process inbox. Use a separate path under /media, the Home Assistant configuration directory, or a configured media directory. Neither folder can contain the other.",
+          "ai_provider": "AI tagging is optional. Select Without AI (local import) to import without a cloud service. For AI tagging, only the selected provider's API key and model apply.",
+          "gemini_api_key": "Required for Gemini tagging or Smart crop back-fill. Otherwise, leave blank.",
+          "gemini_model": "The model for Gemini tagging and Smart crop back-fill. Keep the default unless you need a different model.",
+          "openai_api_key": "Required only when you select OpenAI. Otherwise, leave blank.",
+          "openai_model": "The model for OpenAI tagging. Keep the default unless you need a different model.",
+          "anthropic_api_key": "Required only when you select Anthropic. Otherwise, leave blank.",
+          "anthropic_model": "The model for Anthropic tagging. Keep the default unless you need a different model.",
+          "focus_backfill": "Find subjects for Smart crop in the background for existing images that are not 16:9 and have no saved focus. Select Gemini as the provider and enter its API key to use this option.",
           "adopt_legacy_library": "Copies the library database from the version 2 folder into this version's folder. The old folder is left untouched."
         }
       },
@@ -51,6 +61,7 @@
         }
       },
       "frame": {
+        "title": "Add a frame",
         "description": "Pick your Samsung Frame TV, or enter its IP address.",
         "data": {
           "host": "TV",
@@ -62,11 +73,12 @@
         }
       },
       "pairing": {
+        "title": "Pair the TV",
         "description": "Make sure {device} is on and showing TV, not Art Mode. Click Submit, then choose Allow on the TV within 30 seconds."
       },
       "frame_adopt": {
         "title": "Existing frame data",
-        "description": "A frame database from version 2 was found. Using it keeps this frame's rotation rule, playlist and position, favourites, shown history and uploads. The old file is copied, never changed.\n\n{candidates}",
+        "description": "A frame database from version 2 was found. Using it keeps this frame's rotation rule, playlist and position, favorites, shown history and uploads. The old file is copied, never changed.\n\n{candidates}",
         "data": {
           "adopt_frame_db": "Use this frame data"
         },
@@ -125,7 +137,7 @@
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
       "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
-      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or untick the option to start with an empty library.",
+      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or clear the checkbox to start with an empty library.",
       "overlapping_folders": "Choose a separate Inbox folder. Neither folder can contain the other.",
       "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again."
     },
@@ -155,7 +167,7 @@
               "resize_mode": "Image fit"
             },
             "data_description": {
-              "resize_mode": "'Smart' (default) always fills the screen with the best 16:9 crop: a crop you set in the card, else around the subject the AI found, else from the centre. 'Show whole' in the card still shows one image whole. 'Center Crop' fills the screen from the centre and may trim edges. 'Fit Black' shows the whole image with black bars. 'Fit Blurred' shows the whole image with blurred, darkened sides."
+              "resize_mode": "'Smart' (default) always fills the screen with the best 16:9 crop: a crop you set in the card, else around the subject the AI found, else from the center. 'Show whole' in the card still shows one image whole. 'Center Crop' fills the screen from the center and may trim edges. 'Fit Black' shows the whole image with black bars. 'Fit Blurred' shows the whole image with blurred, darkened sides."
             }
           },
           "power": {
@@ -199,7 +211,7 @@
       },
       "ai": {
         "title": "AI tagging",
-        "description": "Choose Without AI for local import with no cloud requests. Tag files still supply specified tags. These images remain eligible for Tag Untagged Library Images. Cloud providers receive the full image and may charge for usage.",
+        "description": "Choose Without AI for local import with no cloud requests. Tag files still supply specified tags. These images remain eligible for Tag untagged library images. Cloud providers receive the full image and may charge for usage.",
         "data": {
           "ai_provider": "Provider",
           "gemini_api_key": "Gemini API key",
@@ -285,15 +297,15 @@
   "issues": {
     "overlapping_folders": {
       "title": "The Inbox and Library folders overlap",
-      "description": "Process Inbox is blocked because the Inbox and Library are the same folder or one is inside the other. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Library and inbox folders. Choose a separate Inbox outside the Library, then move any pending imports to the new Inbox. This repair clears when the library reloads with separate folders."
+      "description": "Process inbox is blocked because the Inbox and Library are the same folder or one is inside the other. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Library and inbox folders. Choose a separate Inbox outside the Library, then move any pending imports to the new Inbox. This repair clears when the library reloads with separate folders."
     },
     "library_unreadable": {
       "title": "Library sync skipped: library folder unusable",
-      "description": "Sync Library did nothing because the library folder {path} is unusable: {reason}. A missing mount must not look like deleted art, so no entries were removed. Check that the folder is mounted and holds the images, then run Sync Library again."
+      "description": "Sync library did nothing because the library folder {path} is unusable: {reason}. A missing mount must not look like deleted art, so no entries were removed. Check that the folder is mounted and holds the images, then run Sync library again."
     },
     "bulk_delete_blocked": {
       "title": "Library sync kept entries without files",
-      "description": "Sync Library found {count} of {total} library entries without a file and deleted none of them, because that is more than 20 entries or 5% of the library. Deletions reach every box. If the files really are gone, run Sync Library with confirm_bulk_delete enabled."
+      "description": "Sync library found {count} of {total} library entries without a file and deleted none of them, because that is more than 20 entries or 5% of the library. Deletions reach every box. If the files really are gone, run Sync library with confirm_bulk_delete enabled."
     },
     "export_failed": {
       "title": "Library export failed",
@@ -301,15 +313,15 @@
     },
     "export_unreadable": {
       "title": "Library export kept an unreadable library.json",
-      "description": "The current {latest} cannot be read ({error}), so the export did not overwrite it: it may be the only good copy. The new state was written to {path}. Check or move the file; to replace it, run Export Library Now with accept_export_shrink enabled."
+      "description": "The current {latest} cannot be read ({error}), so the export did not overwrite it: it may be the only good copy. The new state was written to {path}. Check or move the file; to replace it, run Export library now with accept_export_shrink enabled."
     },
     "bulk_delete_blocked_purge": {
-      "title": "Purge Database was not run",
-      "description": "Purge Database empties the library table, and the empty library reaches every box. It deleted nothing because confirm_bulk_delete was not enabled. To purge anyway, run Purge Database again with confirm_bulk_delete enabled; it first writes the library export so Restore Library From Export can bring the tags back."
+      "title": "Purge database was not run",
+      "description": "Purge database empties the library table, and the empty library reaches every box. It deleted nothing because confirm_bulk_delete was not enabled. To purge anyway, run Purge database again with confirm_bulk_delete enabled; it first writes the library export so Restore library from export can bring the tags back."
     },
     "export_shrank": {
       "title": "Library export kept the previous copy",
-      "description": "The library dropped from {previous} to {current} entries ({previous_tagged} to {current_tagged} tagged) since the last export, more than 20 entries or 5%. The previous library.json was kept so a restore can recover it; the new state was written to {path}. If the removal was deliberate, run Export Library Now with accept_export_shrink enabled. Otherwise restore the library with Restore Library From Export."
+      "description": "The library dropped from {previous} to {current} entries ({previous_tagged} to {current_tagged} tagged) since the last export, more than 20 entries or 5%. The previous library.json was kept so a restore can recover it; the new state was written to {path}. If the removal was deliberate, run Export library now with accept_export_shrink enabled. Otherwise restore the library with Restore library from export."
     },
     "card_resource_manual": {
       "title": "Add the Frame Curator card resource by hand",
@@ -336,8 +348,8 @@
       "description": "The migration could not confirm {frame}'s playlist ({reason}: expected {expected} images, read back {got}). The current rotation tags were left in place and nothing was deleted. The frame keeps running and the migration is retried at the next start. If this persists, check the frame database in the frame_curator folder."
     },
     "library_restore_target_deprecated": {
-      "title": "Restore Library From Export: rename target to check_db",
-      "description": "An automation or script called Restore Library From Export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
+      "title": "Restore library from export: rename target to check_db",
+      "description": "An automation or script called Restore library from export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
     }
   },
   "entity": {
@@ -439,7 +451,7 @@
         },
         "favorite": {
           "name": "Favorite",
-          "description": "Turn on to add the artwork or off to remove it. Leave empty to toggle."
+          "description": "Turn on to add the artwork. Turn off to remove it. Neither setting sends a notification. Leave empty to toggle and receive a notification."
         }
       }
     },

@@ -93,7 +93,7 @@ test("single frame needs no config", async () => {
   assert.match(html, /<span class="lbl">All<\/span><span class="c">3<\/span>/);
   assert.match(html, /<span class="lbl">Favorites<\/span><span class="c">1<\/span>/);
   // A one-item playlist still gets the chip: no 3-match minimum.
-  assert.match(html, /<span class="lbl">Current Rotation<\/span><span class="c">1<\/span>/);
+  assert.match(html, /<span class="lbl">Current rotation<\/span><span class="c">1<\/span>/);
 });
 
 test("current rotation view lists the playlist in play order", async () => {
@@ -250,7 +250,7 @@ test("apply shows a rejected set_rule call in red", async () => {
   assert.match(card.shadowRoot.innerHTML, /class="warn" style="margin:6px 0">The Samsung Frame playlist is not ready</);
 });
 
-test("favorite sends the wanted state and Send to Frame uses the name", async () => {
+test("favorite sends the wanted state and Show now uses the name", async () => {
   const { hass } = oneFrameHass();
   const { card } = await mountCard(hass);
   const item = card._index.items.find((i) => i.id === "a.jpg");

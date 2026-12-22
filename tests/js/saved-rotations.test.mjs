@@ -255,6 +255,30 @@ test("an existing name asks before it overwrites; Replace overwrites", async () 
   assert.equal(c._savedDialog, null);
 });
 
+test("a delayed Replace prompt leaves focus in an external dialog", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+  const callWS = hass.callWS;
+  let complete;
+  hass.callWS = (msg) => msg.type === `${DOMAIN}/saved_rotations/save`
+    ? new Promise((resolve) => { complete = () => resolve(callWS(msg)); })
+    : callWS(msg);
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  const root = c.shadowRoot;
+  const replace = { focus() { root.activeElement = this; } };
+  const panel = { contains: (node) => node === replace, querySelector: () => null };
+  root.querySelector = (s) => ({
+    ".panel.window": panel,
+    '.sdialog button[data-act="saved-ok"]': replace,
+  })[s] ?? null;
+  root.activeElement = null;
+  complete();
+  await flush();
+  assert.equal(c._savedDialog.kind, "overwrite");
+  assert.equal(root.activeElement, null);
+});
+
 test("Replace retains its original frame ID if the frame disappears before confirmation", async () => {
   const { card: c, hass } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
   act(c, "b-inc", { tag: "sea" });
