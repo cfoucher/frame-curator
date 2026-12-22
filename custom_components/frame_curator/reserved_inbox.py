@@ -181,6 +181,7 @@ class _ReservedInbox:
             state.writer._require_current()
             if await async_run_library_job(state.hass, is_duplicate, pair, image):
                 commits[name] = (pair, image, None, False)
+                failures.reset_streak()
                 continue
             if unavailable:
                 kept[name] = "ai_unavailable"

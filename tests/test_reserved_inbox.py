@@ -321,6 +321,34 @@ async def test_reserved_merges_byte_identical_images(hass, enrolled_service, mon
         assert result.files[-1].row_revision == revision
 
 
+async def test_reserved_duplicate_breaks_ai_failure_streak(hass, enrolled_service, monkeypatch):
+    storage, entry, _, _ = enrolled_service
+    inventory = {}
+    for prefix, color in zip("abcde", ["red", "orange", "yellow", "green", "navy"], strict=True):
+        image, tags = _import_image(storage.inbox, f"{prefix}.png")
+        if prefix == "c":
+            image.write_bytes((storage.library / "art.png").read_bytes())
+        else:
+            Image.new("RGB", (9, 13), color).save(image)
+        inventory.update(_expected(image, tags))
+
+    calls = 0
+
+    async def analyze(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            return {"error": "fixture provider timeout", "category": "timeout", "batch_fatal": False}
+        return {"tags": ["blue"]}
+
+    result = await _adapter(hass, entry, monkeypatch, analyze).async_process_reserved_inbox(inventory)
+    assert result.status == "settled"
+    assert [(item.source_name, item.status) for item in result.files] == [
+        ("a.png", "kept"), ("b.png", "kept"), ("c.png", "merged"), ("d.png", "kept"), ("e.png", "committed"),
+    ]
+    assert calls == 4
+
+
 @pytest.mark.parametrize("outcome", ["clean", "clean_checkpoint", "cleanup_error", "finalization_error"])
 async def test_reserved_batch_cancellation_at_ready_publication(hass, enrolled_service, monkeypatch, outcome):
     storage, entry, _, _ = enrolled_service
