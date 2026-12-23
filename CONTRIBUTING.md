@@ -59,9 +59,10 @@ fixture fails and names the requirement to add to the lock.
 ### Pull requests and auto-merge
 
 `main` accepts changes only through a pull request that is up to date with
-`main`. Each pull request needs one approval (normally from Pullfrog) and six
+`main`. Each pull request needs one approval (normally from Pullfrog) and seven
 passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,
-`Pytest (latest stable HA)`, `hassfest`, and `HACS`. The Auto-merge workflow
+`Pytest (latest stable HA)`, `hassfest`, `HACS`, and
+`Check upstream sync paths`. GitHub accepts a skip for the last check. The Auto-merge workflow
 uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and SHA-only
 GitHub Actions updates. Major updates wait for a manual merge.
 
@@ -71,6 +72,11 @@ tab and select **Run workflow** once (or run `gh workflow run dependabot.yml`).
 
 To use `cfoucher-bot` in another repository:
 
+Use `main` as the default branch. Enable Actions, merge commits, and
+auto-merge. Configure Dependabot for `github-actions` in
+`.github/dependabot.yml`. Set up Pullfrog for automatic reviews. Confirm that
+the App has write access to Contents, Pull requests, and Workflows.
+
 1. In GitHub, go to **Settings → Applications → cfoucher-bot → Configure**.
    Add the repository to the App installation.
 2. Add the Actions secrets `CFOUCHER_BOT_CLIENT_ID` (the App's Client ID) and
@@ -78,7 +84,7 @@ To use `cfoucher-bot` in another repository:
    secrets. If you do not have a copy, generate a new key in the App settings.
    Add the downloaded key to the secret, then delete the PEM file.
 3. Copy `tools/dependabot_automerge.py`, `tests/test_dependabot_automerge.py`,
-   and `.github/workflows/dependabot.yml`. Enable repository auto-merge.
+   and `.github/workflows/dependabot.yml`.
    Set a ruleset that requires a review and the repository's checks.
 4. Run Auto-merge once and confirm that the App token step succeeds.
 
