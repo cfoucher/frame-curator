@@ -12,11 +12,60 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
+from custom_components.frame_curator import frame_store, library_db
 from custom_components.frame_curator.api import (
     DeviceUnavailableError,
     SamsungFrameClient,
 )
 from custom_components.frame_curator.file_access import media_identifier
+
+
+async def test_database_schema_is_checked_once_per_path_per_client_load(hass, tmp_path):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(tmp_path / "library.db"))
+
+    with (
+        patch.object(frame_store, "ensure_frame_schema", wraps=frame_store.ensure_frame_schema) as frame,
+        patch.object(library_db, "ensure_library_schema", wraps=library_db.ensure_library_schema) as library,
+    ):
+        await client.async_initialize_database(frame_only=True)
+        await asyncio.gather(client.async_get_library_data(), client.async_get_local_art_paths())
+        assert (frame.call_count, library.call_count) == (1, 1)
+
+        client.set_local_db_path(str(tmp_path / "another-library.db"))
+        await client.async_get_library_data()
+        assert (frame.call_count, library.call_count) == (1, 2)
+
+
+@pytest.mark.parametrize("missing_db", ["frame.db", "library.db"])
+async def test_database_schema_is_rechecked_when_the_file_disappears(hass, tmp_path, missing_db):
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(tmp_path / "library.db"))
+    await client.async_initialize_database()
+    path = tmp_path / missing_db
+    path.unlink()
+
+    await client.async_initialize_database()
+
+    table = "art_library" if missing_db == "frame.db" else "local_art"
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+
+
+async def test_database_schema_is_rechecked_after_a_missing_table_error(hass, tmp_path):
+    path = tmp_path / "library.db"
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    client.set_local_db_path(str(path))
+    await client.async_initialize_database()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP TABLE local_art")
+
+    with pytest.raises(sqlite3.OperationalError, match="no such table"):
+        await client.async_get_local_art_paths()
+    assert await client.async_get_local_art_paths() == []
 
 
 def _jpeg(width: int, height: int) -> bytes:
@@ -1281,6 +1330,41 @@ async def test_preprocess_honours_a_given_placement(hass):
     with Image.open(io.BytesIO(out)) as result:
         assert result.getpixel((1920, 1000))[2] > 200
         assert result.getpixel((1920, 400))[0] > 200
+
+
+@pytest.mark.parametrize(
+    ("original_size", "window", "decoded_size"),
+    [
+        ((8000, 4500), (0.25, 0.25, 0.75, 0.75), (8000, 4500)),
+        ((16000, 9375), (0.25, 0.25, 0.75, 0.75), (8000, 4688)),
+        ((16000, 9375), (0.0, 0.0, 1.0, 1.0), (4000, 2344)),
+    ],
+    ids=["full-decode-below-limit", "large-zoom-keeps-detail", "large-whole-image"],
+)
+async def test_upload_jpeg_decode_keeps_crop_detail(hass, monkeypatch, original_size, window, decoded_size):
+    from PIL import JpegImagePlugin
+
+    from custom_components.frame_curator.crop import Placement
+
+    with io.BytesIO() as buffer, Image.new("L", original_size, 120) as source:
+        source.save(buffer, "JPEG")
+        original = buffer.getvalue()
+    load = JpegImagePlugin.JpegImageFile.load
+    sizes = []
+
+    def observe_decode(image, *args, **kwargs):
+        if image.tile:
+            sizes.append(image.size)
+        return load(image, *args, **kwargs)
+
+    monkeypatch.setattr(JpegImagePlugin.JpegImageFile, "load", observe_decode)
+    client = SamsungFrameClient(hass, "frame.local")
+    converted = await client.async_preprocess_image(original, placement=Placement("crop", window))
+
+    assert sizes == [decoded_size]
+    assert decoded_size[0] * decoded_size[1] <= 40_000_000
+    with Image.open(io.BytesIO(converted)) as result:
+        assert result.size == (3840, 2160)
 
 
 def test_unknown_resize_mode_falls_back_to_smart(hass):

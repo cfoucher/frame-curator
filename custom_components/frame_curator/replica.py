@@ -7,6 +7,7 @@ the card index and the media browser read only this replica.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -17,6 +18,7 @@ REPLICA_FILE = "library_replica.db"
 _COLUMNS = ", ".join(ROW_FIELDS)
 _PLACEHOLDERS = ", ".join("?" for _ in ROW_FIELDS)
 _SAVEPOINT = "replica_apply"
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 
 
 @dataclass
@@ -74,6 +76,12 @@ def _validated(change: dict) -> tuple[str, int, list[tuple], list[str], bool]:
         name = item["name"]
         if not isinstance(name, str) or not name:
             raise ValueError(f"change row has no usable name: {item!r}")
+        size = item.get("file_size")
+        if size is not None and (type(size) is not int or not 0 <= size < 2**63):
+            raise ValueError("change row file_size must be a non-negative SQLite integer or null")
+        digest = item.get("sha256")
+        if digest is not None and (not isinstance(digest, str) or not _SHA256.fullmatch(digest)):
+            raise ValueError("change row sha256 must be a 64-digit hexadecimal string or null")
         values.append(tuple(item.get(column) for column in ROW_FIELDS))
     deleted = list(change.get("deleted") or [])
     for name in deleted:

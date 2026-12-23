@@ -25,7 +25,7 @@ You need Home Assistant 2026.11.0 or newer, the Home Assistant Marketplace (call
 
 ## What you can do
 
-- Give each frame its own rule, playlist, favourites and settings
+- Give each frame its own rule, playlist, favorites and settings
 - Shuffle, reorder, play next or show now from the bundled dashboard card, with sorting, continuous scroll, a tag filter, and one window with Back and Forward for grids, pictures (previous/next) and the rotation builder
 - Tune a rotation picture by picture with `+#id` and `-#id`, and save rotations under a name
 - Turn Art Mode on with the **Art Mode** switch, waking a sleeping TV with Wake-on-LAN first
@@ -48,7 +48,7 @@ On the primary, **Process Inbox** and **Sync Library** can send images to a clou
 | OpenAI | `gpt-4.1-mini` | [OpenAI API keys](https://platform.openai.com/api-keys) |
 | Anthropic | `claude-haiku-5-5` | [Anthropic Console](https://console.anthropic.com/settings/keys) |
 
-Only Gemini also returns the subject box used by the Smart image fit; OpenAI and Anthropic return tags and a description. The full image leaves Home Assistant when you use cloud tagging. Your provider may charge for requests. Custom model IDs must support image input.
+Only Gemini also returns the subject box used by the Smart image fit. OpenAI and Anthropic return tags and a description. Cloud tagging sends a JPEG copy up to 2,048 pixels on the long edge. Your provider may charge for requests. Custom model IDs must support image input.
 
 ## Documentation and support
 

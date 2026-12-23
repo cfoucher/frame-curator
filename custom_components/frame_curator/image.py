@@ -7,13 +7,12 @@ from io import BytesIO
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 from PIL import Image, ImageOps
 
-from .const import CONF_DUID, DOMAIN
-from .runtime import SamsungFrameConfigEntry
+from .image_access import open_image
+from .runtime import SamsungFrameConfigEntry, frame_device_info
 from .tv_entity import TvBackedEntity, tv_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,7 +23,7 @@ PREVIEW_QUALITY = 82
 def _shrink_jpeg(data: bytes) -> bytes:
     """frameart-preview-patch: return a smaller JPEG copy of the artwork."""
     try:
-        with Image.open(BytesIO(data)) as raw:
+        with open_image(BytesIO(data), render_size=(PREVIEW_EDGE, PREVIEW_EDGE)) as raw:
             image = ImageOps.exif_transpose(raw).convert("RGB")
             image.thumbnail((PREVIEW_EDGE, PREVIEW_EDGE), Image.LANCZOS)
             buffer = BytesIO()
@@ -57,13 +56,7 @@ class SamsungFrameArtImage(TvBackedEntity, ImageEntity):
         self._client = client
         self._attr_unique_id = f"{entry.entry_id}_art_preview"
         
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
         self._last_image: bytes | None = None
         self._last_content_id: str | None = None
         self._preview_source: bytes | None = None

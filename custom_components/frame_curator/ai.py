@@ -6,9 +6,10 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Any
 
-from aiohttp import ClientTimeout
+from aiohttp import ClientTimeout, ContentTypeError
 
 from .const import (
     AI_PROVIDER_ANTHROPIC,
@@ -24,13 +25,14 @@ from .const import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_MODEL,
 )
+from .image_access import MAX_LIBRARY_IMAGE_PIXELS, MAX_RENDER_IMAGE_PIXELS, open_image
 from .rules import normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
 
 AI_REQUEST_ERROR = "AI provider request failed"
 DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024
-DEFAULT_MAX_IMAGE_PIXELS = 40_000_000
+DEFAULT_MAX_IMAGE_PIXELS = MAX_RENDER_IMAGE_PIXELS
 DEFAULT_MAX_IMAGE_DIMENSION = 16_384
 ANTHROPIC_MAX_IMAGE_BYTES = 7 * 1024 * 1024
 ANTHROPIC_MAX_IMAGE_DIMENSION = 8_000
@@ -164,7 +166,9 @@ async def _async_post_provider_json(
                     category = "authentication"
                 elif status in (400, 404):
                     category = "configuration"
-                elif status == 408 or status >= 500:
+                elif status == 408:
+                    category = "timeout"
+                elif status >= 500:
                     category = "unavailable"
                 else:
                     category = "request"
@@ -173,16 +177,88 @@ async def _async_post_provider_json(
                     "provider": provider,
                     "status": status,
                     "category": category,
-                    "batch_fatal": category != "request",
+                    "batch_fatal": status in (401, 403, 429),
                 }
-            return await response.json(), None
-    except Exception:  # noqa: BLE001 - provider exceptions are untrusted
+            try:
+                return await response.json(), None
+            except (ContentTypeError, json.JSONDecodeError, UnicodeDecodeError):
+                return None, {
+                    "error": "AI provider returned a malformed response",
+                    "provider": provider,
+                }
+    except Exception as err:  # noqa: BLE001 - provider exceptions are untrusted
         _LOGGER.error("%s request failed", provider)
         return None, {
             "error": AI_REQUEST_ERROR,
             "provider": provider,
-            "category": "unavailable",
-            "batch_fatal": True,
+            "category": "timeout" if isinstance(err, TimeoutError) else "unavailable",
+            "batch_fatal": False,
+            "exception_type": type(err).__name__,
+        }
+
+
+class AnalysisFailures:
+    """Track skipped AI inputs and the error that stops this run, if any."""
+
+    def __init__(self, action: str) -> None:
+        self.action = action
+        self._provider_failure_streak = 0
+        self._names: list[str] = []
+        self.error: str | None = None
+
+    def reset_streak(self) -> None:
+        """Keep the skipped names but clear the consecutive provider failures."""
+        self._provider_failure_streak = 0
+
+    def record(self, name: str, result: dict) -> bool:
+        """Record a failed image and return whether to stop the batch."""
+        category = result.get("category")
+        if category in ("timeout", "unavailable", "configuration"):
+            self._provider_failure_streak += 1
+        else:
+            self.reset_streak()
+        self._names.append(name)
+        error = str(result["error"])
+        stop_reason = None
+        if result.get("batch_fatal"):
+            status = result.get("status")
+            if status in (401, 403, 429):
+                next_step = (
+                    "Try again after the rate limit resets."
+                    if status == 429
+                    else "Check the API key and its permissions."
+                )
+                stop_reason = f"Stopped: the AI provider refused the request (HTTP {status}). {next_step}"
+            else:
+                stop_reason = f"Stopped: {error}"
+        elif self._provider_failure_streak >= 3:
+            stop_reason = f"Stopped after 3 consecutive provider failures ({category}): {error}"
+        if stop_reason:
+            self.error = stop_reason
+        exception_type = result.get("exception_type")
+        detail = f"{error} ({exception_type})" if exception_type else error
+        _LOGGER.warning(
+            "%s: AI analysis failed for '%s': %s. %s",
+            self.action, name, detail, "Stopping the batch." if stop_reason else "Skipping this image.",
+        )
+        return stop_reason is not None
+
+    def add_to_summary(self, summary: dict) -> None:
+        if self._names:
+            summary["skipped_images"] = self._names
+        if self.error:
+            summary["error"] = self.error
+
+
+async def async_analyze_tags(analyzer, image: bytes, api_key: str) -> dict:
+    """Request tags without exposing unexpected provider exception text."""
+    try:
+        return await analyzer.analyze_image(image, prompt="Describe this image", api_key=api_key)
+    except Exception as err:  # noqa: BLE001 - provider exceptions are untrusted
+        return {
+            "error": AI_REQUEST_ERROR,
+            "category": "timeout" if isinstance(err, TimeoutError) else "unavailable",
+            "exception_type": type(err).__name__,
         }
 
 
@@ -304,21 +380,25 @@ def _unique_keys(pairs):
     return result
 
 
-def downscale_for_focus(image_bytes: bytes, max_edge: int = FOCUS_MAX_EDGE) -> bytes:
-    """Blocking: a JPEG copy no larger than ``max_edge``, or the input when small."""
-    from io import BytesIO
+def downscale_for_focus(
+    image_bytes: bytes,
+    max_edge: int = FOCUS_MAX_EDGE,
+    *,
+    max_pixels: int = MAX_LIBRARY_IMAGE_PIXELS,
+    always_copy: bool = False,
+) -> bytes:
+    """Blocking: make a bounded JPEG or keep an already-small input."""
+    from PIL import Image, ImageOps
 
-    from PIL import Image
-
-    with Image.open(BytesIO(image_bytes)) as image:
-        if max(image.size) <= max_edge:
+    with open_image(BytesIO(image_bytes), max_pixels=max_pixels, render_size=(max_edge, max_edge)) as image:
+        drafted = image.format == "JPEG" and image.decoderconfig
+        if not always_copy and not drafted and image.format != "MPO" and max(image.size) <= max_edge:
             return image_bytes
-        scale = max_edge / max(image.size)
-        size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
-        small = image.convert("RGB").resize(size, Image.LANCZOS)
-    out = BytesIO()
-    small.save(out, format="JPEG", quality=85)
-    return out.getvalue()
+        ImageOps.exif_transpose(image, in_place=True)
+        image.thumbnail((max_edge, max_edge), Image.LANCZOS)
+        with image.convert("RGB") as small, BytesIO() as out:
+            small.save(out, format="JPEG", quality=85, comment=b"")
+            return out.getvalue()
 
 
 def _analysis_result(

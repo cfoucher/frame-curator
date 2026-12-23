@@ -6,8 +6,8 @@ over the internet on a client, over loopback on the primary. One run:
 1. fetch the changes since the replica's (epoch, revision) and apply them;
 2. tell every frame when the replica changed, so playlists recompute;
 3. compute the needed set from every frame's cache window;
-4. download needed files that are not cached, in priority order;
-5. evict cached images outside the needed set.
+4. download missing files that fit the cache budget, in priority order;
+5. evict cached images outside the budgeted window.
 
 Failure rules:
 
@@ -17,9 +17,8 @@ Failure rules:
 * An error fetching one file in step 4 is recorded in ``last_error``. A
   per-file error (404, size/sha256 mismatch, local write error) lets the
   other files be fetched; a source failure (transport error, 401/403, 5xx)
-  ends the downloads for this run. Eviction still runs, because it only ever
-  removes names outside the needed set; a file that failed to download is
-  not on disk, so nothing needed is lost.
+  ends the downloads for this run. Eviction still runs. Needed files that
+  do not fit the budget count as pending.
 * With no frames at all the needed set is unknowable (frames not set up
   yet), so nothing is evicted.
 
@@ -61,7 +60,7 @@ from .replica import (
     ensure_replica_schema,
     replica_state,
 )
-from .share_client import ShareClient, SourceError
+from .share_client import DownloadTooLarge, ShareClient, SourceError
 from .windows import WindowConfig, needed_set
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,27 +102,49 @@ def _read_state(path: str) -> tuple[str | None, int | None]:
         return replica_state(conn)
 
 
-def _apply(path: str, change: dict) -> ApplyResult:
+def _apply(
+    path: str, change: dict, cache: FrameCache, retry: set[str],
+) -> tuple[ApplyResult, set[str]]:
     with sqlite_connection(path) as conn:
+        # Do not publish the change before cache files have been checked.
+        conn.execute("BEGIN")
         ensure_replica_schema(conn)
-        return apply_changes(conn, change)
+        result = apply_changes(conn, change)
+        names = retry.union(result.added, result.updated)
+        return result, _invalidate_cached_files(conn, cache, names)
 
 
-def _file_info(path: str, names: list[str]) -> dict[str, tuple[int | None, str | None]]:
-    if not names:
-        return {}
+def _invalidate_cached_files(conn: sqlite3.Connection, cache: FrameCache, names: set[str]) -> set[str]:
+    files = _file_info(conn, list(names))
+    return cache.invalidate_changed({name: (size, digest) for name, (size, digest, _) in files.items()})
+
+
+def _retry_invalidations(path: str, cache: FrameCache, retry: set[str]) -> set[str]:
     with sqlite_connection(path) as conn:
-        info: dict[str, tuple[int | None, str | None]] = {}
-        # Chunk to stay under SQLite's host-parameter limit.
-        for start in range(0, len(names), 500):
-            chunk = names[start : start + 500]
-            marks = ", ".join("?" for _ in chunk)
-            for name, size, sha256 in conn.execute(
-                f"SELECT name, file_size, sha256 FROM replica WHERE name IN ({marks})",
-                chunk,
-            ):
-                info[name] = (size, sha256)
-        return info
+        return _invalidate_cached_files(conn, cache, retry)
+
+
+def _file_info(conn: sqlite3.Connection, names: list[str]) -> dict[str, tuple[int | None, str | None, int | None]]:
+    info: dict[str, tuple[int | None, str | None, int | None]] = {}
+    # Chunk to stay under SQLite's host-parameter limit.
+    for start in range(0, len(names), 500):
+        chunk = names[start : start + 500]
+        marks = ", ".join("?" for _ in chunk)
+        for name, size, sha256, revision in conn.execute(
+            f"SELECT name, file_size, sha256, revision FROM replica WHERE name IN ({marks})",
+            chunk,
+        ):
+            info[name] = (size, sha256, revision)
+    return info
+
+
+def _download_inputs(path: str, cache: FrameCache, needed: list[str]):
+    cached = cache.sizes(needed)
+    missing = [name for name in needed if name not in cached]
+    if not missing:
+        return cached, {}
+    with sqlite_connection(path) as conn:
+        return cached, _file_info(conn, missing)
 
 
 def _item_count(path: str) -> int:
@@ -154,10 +175,10 @@ def _source_down(err: SourceError) -> bool:
     with no status for a size/sha256 mismatch or an oversized body; those
     are about one file too. ``ShareClient`` raises its transport failures
     ``from`` the aiohttp/timeout error, so a status-less error counts as a
-    transport failure only when it has a cause.
+    transport failure only when it has a cause and is not file-specific.
     """
     if err.status is None:
-        return err.__cause__ is not None
+        return not err.file_specific and err.__cause__ is not None
     return err.status in (401, 403) or err.status >= 500
 
 
@@ -206,6 +227,9 @@ class LibrarySync:
         self._etag: str | None = None
         self._etag_state: tuple[str | None, int | None] | None = None
         self._status = SyncStatus(None, 0, 0, 0, None)
+        # Name -> ((row revision, digest), largest budget the file exceeded).
+        self._oversize: dict[str, tuple[tuple[int | None, str | None], int]] = {}
+        self._failed_invalidations: set[str] = set()
 
     @property
     def status(self) -> SyncStatus:
@@ -335,6 +359,12 @@ class LibrarySync:
                 dt_util.utcnow(), self._status.items, self._status.cached_bytes,
                 self._status.pending, f"sync failed: {type(err).__name__}",
             )
+        if self._failed_invalidations:
+            name = min(self._failed_invalidations)
+            others = len(self._failed_invalidations) - 1
+            files = f"{name} and {others} more" if others else name
+            cache_error = f"Cannot clear stale artwork {files} in frame cache {self._cache.root}"
+            status.last_error = f"{cache_error}. {status.last_error}" if status.last_error else cache_error
         self._status = status
         if not self._stopped:
             async_dispatcher_send(self.hass, SIGNAL_SYNC_STATUS, status)
@@ -350,9 +380,20 @@ class LibrarySync:
             result = None
             if change is not None:
                 new_etag = change.pop("etag", None)
-                result = await self._job(_apply, self._replica, change)
+                result, self._failed_invalidations = await self._job(
+                    _apply, self._replica, change, self._cache, self._failed_invalidations,
+                )
+                if change["epoch"] != epoch:
+                    self._oversize.clear()
+                else:
+                    for name in result.added + result.updated + result.removed:
+                        self._oversize.pop(name, None)
                 self._etag = new_etag
                 self._etag_state = (change["epoch"], change["revision"])
+            elif self._failed_invalidations:
+                self._failed_invalidations = await self._job(
+                    _retry_invalidations, self._replica, self._cache, self._failed_invalidations,
+                )
         except (SourceError, ValueError, KeyError, TypeError) as err:
             _LOGGER.warning("Library sync: source not applied: %s", err)
             return await self._summary(self._needed(), str(err))
@@ -369,29 +410,50 @@ class LibrarySync:
         frames = self._frames()
         needed = self._needed(frames)
 
-        # Step 4: fetch missing files in priority order.
+        # Step 4: check the remaining budget in priority order before fetching.
+        cached, info = await self._job(_download_inputs, self._replica, self._cache, needed)
+        remaining = self._cache.cap_bytes
+        keep = []
         last_error = None
-        missing = await self._job(_missing, self._cache, needed)
-        info = await self._job(_file_info, self._replica, missing)
-        for name in missing:
-            if name not in info:
-                continue  # not in the library (yet); nothing to fetch
-            size, sha256 = info[name]
+        source_down = False
+        for name in needed:
+            if name in cached:
+                if cached[name] <= remaining:
+                    keep.append(name)
+                    remaining -= cached[name]
+                continue
+            if source_down or name not in info:
+                continue
+            size, sha256, row_revision = info[name]
+            if (size is None and not remaining) or (size is not None and size > remaining):
+                continue
+            identity = (row_revision, sha256)
+            overflow = self._oversize.get(name)
+            if size is None and overflow and overflow[0] == identity and remaining <= overflow[1]:
+                continue
             try:
-                await self._cache.fetch(self._client, name, size, sha256)
+                written = await self._cache.fetch(
+                    self._client, name, size, sha256, max_bytes=remaining,
+                )
             except SourceError as err:
-                _LOGGER.warning("Library sync: cannot fetch %s: %s", name, err)
-                last_error = str(err)
-                if _source_down(err):
-                    # Every other file would wait out its own timeout.
-                    break
+                if size is None and isinstance(err, DownloadTooLarge):
+                    self._oversize[name] = (identity, remaining)
+                    last_error = f"{name} does not fit the cache cap"
+                else:
+                    last_error = str(err)
+                _LOGGER.warning("Library sync: cannot fetch %s: %s", name, last_error)
+                source_down = _source_down(err)
             except (OSError, ValueError) as err:
                 _LOGGER.warning("Library sync: cannot fetch %s: %s", name, err)
                 last_error = str(err)
+            else:
+                self._oversize.pop(name, None)
+                keep.append(name)
+                remaining -= written
 
-        # Step 5: evict everything outside the needed set.
+        # Step 5: evict everything outside the budgeted window.
         if frames:
-            await self._job(self._cache.evict, needed)
+            await self._job(self._cache.evict, keep)
         return await self._summary(needed, last_error)
 
     def _needed(self, frames: list[FrameSyncView] | None = None) -> list[str]:

@@ -5,12 +5,129 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## 4.2.0 (unreleased)
+## 4.2.0 (2026-12-21)
+
+### Upgrade notes
+
+- The setup and folder forms reject overlapping Inbox and Library folders.
+  If you see the repair, open **Configure → Library and inbox folders** on
+  the Library primary. Choose separate folders so neither contains the other.
+  Move any pending imports to the new Inbox before you run **Process inbox**.
+  The repair clears on reload. **Tag untagged library images** still works
+  with existing Library images.
+- Review `library_restore` calls that use a custom `check_db`. Omit `check_db`
+  to reuse the default check database. For a custom check, choose a new `.db`
+  file in the Frame Curator config folder or the export folder on each run.
+  Enrolled writers use their pinned restore check folder.
+- The **Upload art** action tries every target and raises an error if any upload
+  fails. Successful uploads stay on their TVs. The error lists their hosts and
+  content IDs. Add `continue_on_error: true` to the action step if the automation
+  must continue after a failed upload. The failed action does not set its response variable.
+- **Sync library** and **Process inbox** now accept `.mpo` files. Move any `.mpo`
+  files you want to exclude out of the Library or Inbox before the next run.
+- Client libraries refuse file names with unsupported image extensions.
+  Use a supported image format and its matching extension.
+- For client setup or a changed source URL, use HTTPS for a public host or use
+  a local address. HTTP still works for local names and addresses. You can
+  change a client key without changing an existing HTTP source URL.
+
+The changes and fixes below require no action unless a note says otherwise.
+
+### Changed
+
+- Home Assistant classifies Frame Curator as a hub.
+- The library accepts originals up to 200 MiB, with or without AI. JPEGs can
+  be up to 150 megapixels. Other formats have a 40-megapixel import limit.
+  Thumbnail, TV preview, upload, and AI rendering decode large JPEGs at a
+  reduced size. AI tagging sends a JPEG copy up to 2,048 pixels on the long edge.
+- **Upload art** accepts local paths and remote downloads up to 20 MiB.
+  **Restore library from export** accepts JSON sources up to 64 MiB.
+- The card sends the favorite state you choose without a notification. Use
+  `favorite: true` or `favorite: false` to set the state without a notification.
+  Omit `favorite` to toggle the state and receive a notification.
+- The empty Art Library card explains how to import your first artworks. Select
+  **Process inbox** directly on the library primary. The setup form explains
+  the allowed folders, optional AI fields, and Smart crop back-fill.
+- The card calls the playlist **Current rotation** and the TV action **Show now**.
+- Set the cache cap and sync interval under **Cache and sync** on a library
+  primary as well as on a client.
 
 ### Fixed
 
-- Complete the German text for photo tag edits and the Inbox coordination
-  folder. Add missing field text to the Set Art Mode and Set Crop actions.
+- Shared Inbox imports stop between images during Home Assistant shutdown and
+  report what remains. The Inbox stays on hold if a move fails and Frame Curator
+  cannot confirm that the file stayed in place.
+- Enrolled Inbox imports report partial results if another write interrupts
+  a batch. They can resume after a failed preparation if the Inbox is unchanged.
+- Reserved Inbox and handoff imports merge byte-identical photos. Handoff
+  receipts report merged files and remain available for at least seven days.
+- Each legacy frame can migrate the shared rotation when multiple frames
+  upgrade against one Library.
+- Dated exports also keep the copy with more tagged rows.
+- **Purge database** reports failed writes. **Sync library** reports failed cleanup.
+- Library unload cancels scheduled exports and waits for active writes to finish.
+- German translations cover photo tag edits and the Inbox coordination folder.
+  The **Set art mode** and **Set crop** actions include the missing field text.
+- Use the keyboard to open artwork and reorder **Current rotation** from a photo's
+  **Play next** and **Move to end** actions. The card keeps focus in its window
+  and returns focus to the dashboard control that opened it. Reordering help
+  appears above the grid, and refreshes leave focus in other dialogs.
+- The window confirms successful actions and keeps their feedback visible
+  during updates. Touch controls have larger hit areas, and crop controls
+  report their position to screen readers.
+- A click that starts inside the window does not go back or close it.
+  **Manage rotation** has fallback colors for older browsers.
+- The card keeps the open photo in place during refresh and keeps a saved crop
+  visible until the library index confirms it. Press **Refresh** if the
+  library does not show a saved crop. Image errors request a limited refresh
+  to renew expired links.
+- Refresh rechecks Home Assistant entities, so renamed controls can recover.
+  The card limits `page_size` to 12–500 and keeps bounded history and cache data.
+  The browser caches metadata for libraries of 5,000 typical photos without
+  signed image URLs. Images and photo editing load with the current index.
+- **Upload art** debug logs and remote download errors omit private URL details,
+  such as query parameters. Decode errors report the image limit or an
+  unreadable file.
+- **Reset TV connection** can interrupt an artwork selection. Art Mode setting
+  controls, including the motion timer, report a failed change and keep their
+  previous value.
+- The client library serves images with the type that matches their file
+  extension.
+- The library primary logs refused share requests at a limited rate, with the
+  remote address and without the share key.
+- **Process inbox**, **Sync library**, and **Tag untagged library images** run
+  once per library even when multiple frames are targeted.
+- AI runs list the skipped images in the notification. Three consecutive
+  provider failures (timeouts, outages, or configuration errors) stop the run.
+  Success or an image-specific response failure resets the count.
+  HTTP 401, 403, and 429 stop the run immediately. The notification explains
+  why the run stopped. Automations can read the same error in the optional
+  `last_error` response.
+- **Process inbox** checks current file sizes once per run and verifies the bytes
+  of possible duplicates. It can restore claimed files without hard links on
+  file systems that support an exclusive rename.
+- AI tagging and TV uploads honor EXIF orientation, so their view of the image
+  matches the thumbnail.
+- AI JPEG copies omit embedded comments, EXIF data, and color profiles.
+- TV uploads keep the full JPEG detail up to 40 megapixels. Above that
+  limit, decoding accounts for the crop window. Multi-picture JPEGs use
+  their first frame.
+- TV rendering bounds crop and blur buffers for very wide or tall artwork.
+- **Tag untagged library images** logs the file name and exception type when
+  it cannot read or tag an image.
+- Library sync replaces stale cached images and reports files it cannot clear.
+  It skips known-size files that do not fit. If a file of unknown size exceeds
+  the available space, sync waits for the file to change or for more cache
+  space before it retries. A slow image download times out without blocking
+  the rest of the window. Sync refuses invalid file metadata.
+- Home Assistant reports a repair when the frame cache folder is not writable.
+  Fix write access, then reload the library entry.
+- Discovery keeps a paired frame's port when it updates the address.
+  **Reconfigure → TV connection** accepts a TV that does not report a device ID.
+- Missing images no longer stop thumbnail back-fill. Smart crop back-fill waits
+  for library startup even if you change its settings.
+- Logs also hide credentials from modules that load later. Frame Curator can
+  adopt older databases with quotes in table names.
 
 ## 4.1.0 (2026-12-21)
 

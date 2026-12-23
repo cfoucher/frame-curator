@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 
@@ -202,6 +203,93 @@ async def test_library_setup_deletes_old_domain_issues(http, hass, tmp_path, cac
     await hass.async_block_till_done()
 
 
+@pytest.fixture
+async def overlapping_primary(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path / "config")
+    entry.add_to_hass(hass)
+    original_options = dict(entry.options)
+    nested_inbox = os.path.join(original_options["library_dir"], "inbox")
+    hass.config_entries.async_update_entry(entry, options={**original_options, "inbox_dir": nested_inbox})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    registry = ir.async_get(hass)
+    issue = registry.async_get_issue(DOMAIN, "overlapping_folders")
+    assert issue is not None
+    assert issue.config_entry_id == entry.entry_id
+    assert issue.translation_key == "overlapping_folders"
+    return entry, original_options, registry
+
+
+async def test_primary_repairs_overlapping_folders_after_options_change(hass, overlapping_primary):
+    entry, original_options, registry = overlapping_primary
+    hass.config_entries.async_update_entry(entry, options=original_options)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.primary.inbox_dir == original_options["inbox_dir"]
+    assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
+@pytest.mark.parametrize("change", ["unload", "remove", "client"])
+async def test_overlap_repair_clears_when_primary_stops(hass, overlapping_primary, aioclient_mock, change):
+    entry, _, registry = overlapping_primary
+    if change == "unload":
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    elif change == "remove":
+        assert (await hass.config_entries.async_remove(entry.entry_id))["require_restart"] is False
+    else:
+        client = _client_entry()
+        aioclient_mock.get(client.options[CONF_SOURCE_URL] + SHARE, status=304)
+        hass.config_entries.async_update_entry(entry, data=dict(client.data), options=dict(client.options))
+    await hass.async_block_till_done()
+
+    if change == "client":
+        assert entry.state is ConfigEntryState.LOADED
+        assert entry.runtime_data.role == ROLE_CLIENT
+    assert registry.async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
+async def test_overlap_repair_survives_primary_setup_retry(http, hass, tmp_path, cache_root):
+    config_dir = tmp_path / "config"
+    entry, _, _ = _primary(config_dir)
+    entry.add_to_hass(hass)
+    nested_inbox = os.path.join(entry.options["library_dir"], "inbox")
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "inbox_dir": nested_inbox})
+    # SQLite cannot create the library database where a directory exists.
+    (config_dir / "frame_curator" / "art_library.db").mkdir(parents=True)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "Library database initialization failed" in entry.reason
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "overlapping_folders") is not None
+
+
+async def test_primary_folder_check_error_clears_old_repair(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path / "config")
+    entry.add_to_hass(hass)
+    ir.async_create_issue(
+        hass, DOMAIN, "overlapping_folders", config_entry_id=entry.entry_id,
+        is_fixable=False, severity=ir.IssueSeverity.WARNING, translation_key="overlapping_folders",
+    )
+
+    with patch(
+        "custom_components.frame_curator.library_runtime.library_folders_overlap",
+        side_effect=PermissionError("paths unavailable"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "overlapping_folders") is None
+
+
 async def test_primary_without_frames_creates_db_and_serves(
     http, hass, tmp_path, cache_root, aioclient_mock, hass_client_no_auth
 ):
@@ -315,6 +403,75 @@ async def test_client_setup_uses_configured_source(http, hass, cache_root, aiocl
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert library_runtime(hass) is None
+
+
+async def test_unwritable_cache_posts_repair_and_reload_clears_it(
+    http, hass, tmp_path, aioclient_mock,
+):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+    issues = ir.async_get(hass)
+
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is not None
+        cache_path.unlink()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        assert cache_path.is_dir()
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_library_unload_clears_cache_repair(http, hass, tmp_path, aioclient_mock):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+    issues = ir.async_get(hass)
+
+    with patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        assert issues.async_get_issue(DOMAIN, "cache_not_writable") is not None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert issues.async_get_issue(DOMAIN, "cache_not_writable") is None
+
+
+async def test_cache_repair_survives_library_setup_retry(http, hass, tmp_path, aioclient_mock):
+    aioclient_mock.get("https://primary.example" + SHARE, status=304)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    cache_path = tmp_path / "cache"
+    cache_path.touch()
+
+    with (
+        patch("custom_components.frame_curator.library_runtime.CACHE_DIR", cache_path),
+        patch.object(
+            hass.config_entries, "async_forward_entry_setups",
+            AsyncMock(side_effect=ConfigEntryNotReady("Library platform is not ready")),
+        ),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "cache_not_writable") is not None
+
+
+async def test_removing_unloaded_library_clears_cache_repair(hass):
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    # A cache admission error can leave a Repair when no runtime was set up.
+    ir.async_create_issue(
+        hass, DOMAIN, "cache_not_writable", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+        translation_key="cache_not_writable",
+    )
+
+    await hass.config_entries.async_remove(entry.entry_id)
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "cache_not_writable") is None
 
 
 async def test_frame_registry_feeds_the_sync(http, hass, cache_root, aioclient_mock):
@@ -534,6 +691,34 @@ async def test_focus_backfill_option_off_does_not_run(http, hass, tmp_path, cach
     assert runs == []
     assert entry.runtime_data.focus.status.state == "disabled"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_focus_option_change_waits_for_metadata_start(
+    http, hass, tmp_path, cache_root, aioclient_mock,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _, _ = _primary(tmp_path)
+    entry.add_to_hass(hass)
+    metadata_start = MagicMock(return_value=lambda: None)
+    focus_run = AsyncMock()
+    with (
+        patch("custom_components.frame_curator.library_runtime.async_at_started", metadata_start),
+        patch("custom_components.frame_curator.library_runtime.async_backfill", AsyncMock()),
+        patch("custom_components.frame_curator.focus_backfill.FocusBackfill.run", focus_run),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        try:
+            hass.config_entries.async_update_entry(
+                entry, options={**entry.options, "focus_backfill": True},
+            )
+            await hass.async_block_till_done()
+            assert entry.runtime_data.focus_task is None
+
+            await metadata_start.call_args.args[1](hass)
+            await entry.runtime_data.focus_task
+            focus_run.assert_awaited_once()
+        finally:
+            assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_client_never_runs_the_focus_backfill(http, hass, cache_root, aioclient_mock):

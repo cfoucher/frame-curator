@@ -35,6 +35,16 @@
           "adopt_legacy_library": "Vorhandene Bibliotheksdaten von Frame Art Director verwenden"
         },
         "data_description": {
+          "library_dir": "Hier liegen die importierten Bilder. Verwende einen Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner.",
+          "inbox_dir": "Lege hier neue Bilder ab und führe dann „Process inbox“ aus. Verwende einen separaten Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner. Keiner der beiden Ordner darf im anderen liegen.",
+          "ai_provider": "KI-Tagging ist optional. Wähle „Without AI (local import)“, um ohne Cloud-Dienst zu importieren. Beim KI-Tagging gelten nur der API-Schlüssel und das Modell des ausgewählten Anbieters.",
+          "gemini_api_key": "Für Gemini-Tagging oder Smart Crop für vorhandene Bilder erforderlich. Andernfalls leer lassen.",
+          "gemini_model": "Das Modell für Gemini-Tagging und Smart Crop für vorhandene Bilder. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "openai_api_key": "Nur erforderlich, wenn du OpenAI auswählst. Andernfalls leer lassen.",
+          "openai_model": "Das Modell für OpenAI-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "anthropic_api_key": "Nur erforderlich, wenn du Anthropic auswählst. Andernfalls leer lassen.",
+          "anthropic_model": "Das Modell für Anthropic-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
+          "focus_backfill": "Erkennt im Hintergrund Motive für Smart Crop in vorhandenen Bildern, die nicht im Format 16:9 vorliegen und keinen gespeicherten Fokus haben. Wähle dazu Gemini als Anbieter und gib den API-Schlüssel ein.",
           "adopt_legacy_library": "Kopiert die Bibliotheksdatenbank aus dem Ordner von Version 2 in den Ordner dieser Version. Der alte Ordner bleibt unverändert."
         }
       },
@@ -46,11 +56,12 @@
           "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_url": "Eine Adresse, die der Client erreichen kann, zum Beispiel {example_url}.",
           "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
       "frame": {
+        "title": "Frame hinzufügen",
         "description": "Wähle deinen Samsung Frame TV aus oder gib seine IP-Adresse ein.",
         "data": {
           "host": "TV",
@@ -62,6 +73,7 @@
         }
       },
       "pairing": {
+        "title": "Fernseher koppeln",
         "description": "Stelle sicher, dass {device} eingeschaltet ist und TV zeigt, nicht den Art Mode. Klicke auf Absenden und wähle danach innerhalb von 30 Sekunden Erlauben auf dem TV.",
         "data": {}
       },
@@ -126,8 +138,11 @@
       "ip_control_cannot_connect": "Samsung IP Control ist auf den Ports 1516 und 1515 nicht erreichbar. Aktiviere IP Remote am TV, bleib im normalen TV-Betrieb und prüfe, ob Home Assistant diese Ports erreichen kann. Die Art- und Fernbedienungssteuerung kann über die Ports 8001/8002 trotzdem funktionieren. Vorhandene Zugangsdaten wurden nicht geändert.",
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
-      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen."
+      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen.",
+      "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
+      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
     },
     "abort": {
       "already_in_progress": "Eine Konfiguration läuft bereits.",
@@ -199,7 +214,7 @@
       },
       "ai": {
         "title": "KI-Tagging",
-        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Tags aus Tag-Dateien werden weiterhin übernommen. Diese Bilder können später mit „Tag Untagged Library Images“ von der KI klassifiziert werden. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
+        "description": "Wähle „Without AI (local import)“ für den lokalen Import ohne Cloud-Anfragen. Tags aus Tag-Dateien werden weiterhin übernommen. Diese Bilder können später mit „Tag untagged library images“ von der KI klassifiziert werden. Cloud-Anbieter erhalten das vollständige Bild und können Gebühren berechnen.",
         "data": {
           "ai_provider": "Anbieter",
           "gemini_api_key": "Gemini-API-Schlüssel",
@@ -246,12 +261,13 @@
       },
       "source": {
         "title": "URL und Schlüssel des Primärsystems",
+        "description": "Wenn du den Client-Schlüssel einer bestehenden HTTP-Quelle änderst, lass ihre URL unverändert.",
         "data": {
           "source_url": "URL des Primärsystems",
           "source_key": "Client-Schlüssel"
         },
         "data_description": {
-          "source_url": "Die öffentliche Adresse des Primärsystems, zum Beispiel {example_url}.",
+          "source_url": "Eine Adresse, die der Client erreichen kann, zum Beispiel {example_url}.",
           "source_key": "Der Schlüssel, der in den Bibliotheksoptionen des Primärsystems erstellt wurde (Client-Schlüssel hinzufügen)."
         }
       },
@@ -262,30 +278,41 @@
           "sync_interval_min": "Sync-Intervall"
         },
         "data_description": {
-          "cache_cap_gb": "Obergrenze für den Frame-Cache. Im normalen Betrieb bleibt er weit darunter.",
-          "sync_interval_min": "Wie oft beim Primärsystem nach Änderungen gesucht wird."
+          "cache_cap_gb": "Bis zu dieser Grenze lädt der Sync Dateien nach Priorität herunter. Dateien, die nicht mehr hineinpassen, bleiben ausstehend.",
+          "sync_interval_min": "Wie oft dieses Home Assistant nach Bibliotheksänderungen sucht."
         }
       }
     },
     "error": {
       "invalid_auth": "Das Primärsystem hat diesen Client-Schlüssel abgelehnt.",
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
+      "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
       "name_required": "Gib einen Namen ein.",
-      "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen."
+      "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen.",
+      "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
+      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
     },
     "abort": {
       "no_client_keys": "Es gibt keine Client-Schlüssel zum Widerrufen."
     }
   },
   "issues": {
+    "overlapping_folders": {
+      "title": "Eingangs- und Bibliotheksordner überschneiden sich",
+      "description": "„Process inbox“ ist gesperrt, weil Eingangs- und Bibliotheksordner identisch sind oder einer im anderen liegt. Öffne Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator-Bibliothek > Konfigurieren > Bibliotheks- und Eingangsordner. Wähle einen separaten Eingangsordner außerhalb der Bibliothek. Verschiebe noch nicht importierte Dateien in den neuen Eingangsordner. Die Reparatur verschwindet, sobald die Bibliothek mit getrennten Ordnern neu lädt."
+    },
+    "cache_not_writable": {
+      "title": "Frame-Cache ist nicht beschreibbar",
+      "description": "Home Assistant kann nicht in den Frame-Cache unter {path} schreiben. Prüfe, ob der Medienordner mit Schreibzugriff eingebunden ist und Home Assistant in den Cache schreiben kann. Lade danach den Bibliothekseintrag von Frame Curator neu."
+    },
     "library_unreadable": {
       "title": "Bibliotheks-Sync übersprungen: Bibliotheksordner unbrauchbar",
-      "description": "Sync Library hat nichts getan, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher wurden keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe Sync Library erneut aus."
+      "description": "„Sync library“ hat nichts getan, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher wurden keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe „Sync library“ erneut aus."
     },
     "bulk_delete_blocked": {
       "title": "Bibliotheks-Sync hat Einträge ohne Datei behalten",
-      "description": "Sync Library hat {count} von {total} Bibliothekseinträgen ohne Datei gefunden und keinen davon gelöscht, weil das mehr als 20 Einträge oder 5 % der Bibliothek sind. Löschungen erreichen jedes Gerät. Wenn die Dateien wirklich fehlen, führe Sync Library mit aktiviertem confirm_bulk_delete aus."
+      "description": "„Sync library“ hat {count} von {total} Bibliothekseinträgen ohne Datei gefunden und keinen davon gelöscht, weil das mehr als 20 Einträge oder 5 % der Bibliothek sind. Löschungen erreichen jedes Gerät. Wenn die Dateien wirklich fehlen, führe „Sync library“ mit aktiviertem confirm_bulk_delete aus."
     },
     "export_failed": {
       "title": "Bibliotheksexport fehlgeschlagen",
@@ -293,15 +320,15 @@
     },
     "export_unreadable": {
       "title": "Bibliotheksexport hat eine unlesbare library.json behalten",
-      "description": "Die aktuelle {latest} kann nicht gelesen werden ({error}), daher hat der Export sie nicht überschrieben: Sie könnte die einzige gute Kopie sein. Der neue Stand wurde nach {path} geschrieben. Prüfe oder verschiebe die Datei; um sie zu ersetzen, führe Export Library Now mit aktiviertem accept_export_shrink aus."
+      "description": "Die aktuelle {latest} kann nicht gelesen werden ({error}), daher hat der Export sie nicht überschrieben: Sie könnte die einzige gute Kopie sein. Der neue Stand wurde nach {path} geschrieben. Prüfe oder verschiebe die Datei; um sie zu ersetzen, führe „Export library now“ mit aktiviertem accept_export_shrink aus."
     },
     "bulk_delete_blocked_purge": {
-      "title": "Purge Database wurde nicht ausgeführt",
-      "description": "Purge Database leert die Bibliothekstabelle, und die leere Bibliothek erreicht jedes Gerät. Es wurde nichts gelöscht, weil confirm_bulk_delete nicht aktiviert war. Um trotzdem zu leeren, führe Purge Database mit aktiviertem confirm_bulk_delete erneut aus; vorher wird der Bibliotheksexport geschrieben, damit Restore Library From Export die Tags zurückholen kann."
+      "title": "„Purge database“ wurde nicht ausgeführt",
+      "description": "„Purge database“ leert die Bibliothekstabelle, und die leere Bibliothek erreicht jedes Gerät. Es wurde nichts gelöscht, weil confirm_bulk_delete nicht aktiviert war. Um trotzdem zu leeren, führe „Purge database“ mit aktiviertem confirm_bulk_delete erneut aus; vorher wird der Bibliotheksexport geschrieben, damit „Restore library from export“ die Tags zurückholen kann."
     },
     "export_shrank": {
       "title": "Bibliotheksexport hat die vorherige Kopie behalten",
-      "description": "Die Bibliothek ist seit dem letzten Export von {previous} auf {current} Einträge geschrumpft ({previous_tagged} auf {current_tagged} getaggt), also um mehr als 20 Einträge oder 5 %. Die vorherige library.json wurde behalten, damit eine Wiederherstellung sie nutzen kann; der neue Stand wurde nach {path} geschrieben. War das Entfernen gewollt, führe Export Library Now mit aktiviertem accept_export_shrink aus. Andernfalls stelle die Bibliothek mit Restore Library From Export wieder her."
+      "description": "Die Bibliothek ist seit dem letzten Export von {previous} auf {current} Einträge geschrumpft ({previous_tagged} auf {current_tagged} getaggt), also um mehr als 20 Einträge oder 5 %. Die vorherige library.json wurde behalten, damit eine Wiederherstellung sie nutzen kann; der neue Stand wurde nach {path} geschrieben. War das Entfernen gewollt, führe „Export library now“ mit aktiviertem accept_export_shrink aus. Andernfalls stelle die Bibliothek mit „Restore library from export“ wieder her."
     },
     "card_resource_manual": {
       "title": "Frame-Curator-Karte als Ressource von Hand hinzufügen",
@@ -421,6 +448,20 @@
     }
   },
   "services": {
+    "toggle_favorite": {
+      "name": "Favorit umschalten",
+      "description": "Setze oder ändere einen Favoriten für die Rotation dieses Frames. Ohne Dateinamen gilt das aktuelle Bild der Wiedergabeliste.",
+      "fields": {
+        "name": {
+          "name": "Bild",
+          "description": "Der Dateiname des Bildes in der Bibliothek."
+        },
+        "favorite": {
+          "name": "Favorit",
+          "description": "Ein fügt das Bild hinzu. Aus entfernt es. In beiden Fällen gibt es keine Benachrichtigung. Ohne Angabe wechselt der Status und du erhältst eine Benachrichtigung."
+        }
+      }
+    },
     "update_tags": {
       "name": "Foto-Tags bearbeiten",
       "description": "Bearbeite die Tags eines Fotos in der primären Bibliothek. Gib genau einen Bibliotheksdateinamen oder eine Inhalts-ID an. Entfernte Tags bleiben ausgeblendet, bis du sie erneut hinzufügst. Lass beide Listen weg, um die Tags nur zu lesen.",

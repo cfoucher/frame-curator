@@ -8,6 +8,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -117,8 +118,16 @@ async def test_enrolled_tag_edit_does_not_mutate_a_replacement_photo(hass, enrol
     assert storage.state.read_bytes() == READY
 
 
-async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, enrolled_service, monkeypatch):
+@pytest.mark.parametrize("replace_original", [False, True])
+async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, enrolled_service, monkeypatch, replace_original):
     storage, entry, image, _ = enrolled_service
+    if replace_original:
+        old_bytes = image.read_bytes()
+        _edit(storage, "UPDATE local_art SET file_size=?, sha256=? WHERE name='art.png'", (
+            len(old_bytes), hashlib.sha256(old_bytes).hexdigest(),
+        ))
+        Image.new("RGB", (24, 15), "green").save(image)
+        assert image.stat().st_size != len(old_bytes)
     duplicate = storage.inbox / "duplicate.png"
     tag_file = storage.inbox / "duplicate.png.tags.json"
     duplicate.write_bytes(image.read_bytes())
@@ -135,6 +144,39 @@ async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, en
     assert storage.state.read_bytes() == READY
 
 
+@pytest.mark.parametrize(("statuses", "imported", "stopped"), [
+    ([400, 200, 400, 200, 400], {"1.png", "3.png"}, False),
+    ([400, 400, 400, 200], set(), True),
+])
+async def test_enrolled_inbox_counts_consecutive_provider_failures(
+    hass, enrolled_service, monkeypatch, statuses, imported, stopped,
+):
+    storage, entry, _, _ = enrolled_service
+    names = [f"{number}.png" for number in range(len(statuses))]
+    for number, name in enumerate(names):
+        Image.new("RGB", (4, 3), (number * 40, 0, 0)).save(storage.inbox / name)
+    replies = iter(statuses)
+    attempts = []
+
+    async def analyze(*args, **kwargs):
+        status = next(replies)
+        attempts.append(status)
+        if status == 200:
+            return {"tags": ["art"], "description": "Artwork"}
+        return {"error": "AI provider request failed (HTTP 400)", "status": 400, "category": "configuration"}
+
+    analyzer = SimpleNamespace(analyze_image=analyze)
+    monkeypatch.setattr(ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+
+    result = await ContentCurator(hass, entry, None).async_process_inbox()
+
+    assert attempts == (statuses[:3] if stopped else statuses)
+    assert ("error" in result) is stopped
+    assert result["count"] == len(imported)
+    assert {name for name in names if (storage.library / name).exists()} == imported
+    assert {name for name in names if (storage.inbox / name).exists()} == set(names) - imported
+
+
 @pytest.mark.parametrize("change", [None, "image", "row", "busy"])
 async def test_enrolled_tag_service_preserves_existing_metadata(hass, enrolled_service, monkeypatch, change):
     storage, _, image, _ = enrolled_service
@@ -148,7 +190,9 @@ async def test_enrolled_tag_service_preserves_existing_metadata(hass, enrolled_s
     class Analyzer:
         async def analyze_image(self, data, **kwargs):
             _assert_off_gate(hass, storage)
-            assert data == image.read_bytes()
+            with Image.open(io.BytesIO(data)) as payload:
+                assert payload.format == "JPEG"
+                assert payload.size == (8, 11)
             calls.append(data)
             if change == "image":
                 Image.new("RGB", (8, 11), "green").save(image)
@@ -598,7 +642,7 @@ async def test_enrolled_ai_does_not_send_after_settings_or_runtime_changes_durin
     storage, entry, _, _ = enrolled_service
     runtime = entry.runtime_data
     calls = []
-    real_read = curator._read_and_validate_ai_image
+    real_read = curator._read_library_image
     real_executor = hass.async_add_executor_job
 
     def executor(function, *args):

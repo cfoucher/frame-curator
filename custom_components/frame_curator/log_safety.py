@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import logging
+import pkgutil
 import re
+from ntpath import basename, splitext
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .file_access import LIBRARY_IMAGE_SUFFIXES
 
 # Covers dict/JSON fields, escaped JSON inside TV frames, and query parameters.
 # Do not match safe diagnostics such as token_present=True.
@@ -16,11 +22,39 @@ _SDK_MODULES = (
     "connection", "helper", "rest", "remote", "art", "art.art",
     "async_connection", "async_remote", "async_art", "encrypted", "encrypted.remote",
 )
-_INTEGRATION_MODULES = (
-    "api", "art_connection", "bridge", "config_flow", "curator", "ai",
-    "ip_control", "ip_control_pairing", "ip_control_actions", "media_player",
-    "image", "number", "select", "sensor", "switch", "text",
+_INTEGRATION_MODULES = tuple(
+    module.name for module in pkgutil.iter_modules([str(Path(__file__).parent)])
 )
+_MAX_LOGGED_FILENAME_LENGTH = 80
+
+
+def artwork_source_for_log(source: str) -> str:
+    """Log the scheme, host and a bounded filename with an image suffix."""
+    try:
+        parts = urlsplit(source)
+    except ValueError:
+        return "<invalid source>"
+    filename = basename(parts.path)
+    if parts.scheme and parts.hostname:
+        filename = filename.partition(";")[0]
+    stem, suffix = splitext(filename)
+    if suffix.lower() not in LIBRARY_IMAGE_SUFFIXES:
+        filename = ""
+    elif len(filename) > _MAX_LOGGED_FILENAME_LENGTH:
+        filename = f"{stem[:_MAX_LOGGED_FILENAME_LENGTH - len(suffix) - 3]}...{suffix}"
+    if parts.scheme and parts.hostname:
+        return f"{parts.scheme}://{parts.hostname}/{filename}"
+    return filename
+
+
+def exception_message_for_log(error: BaseException, secrets: set[str]) -> str:
+    """Keep diagnostics without raw credentials, authorization data or a traceback."""
+    message = str(error)
+    for secret in sorted(secrets, key=len, reverse=True):
+        message = message.replace(secret, "[redacted]")
+    if _CREDENTIAL_FIELD.search(message) or re.search(r"\b(?:bearer|password|secret)\b", message, re.IGNORECASE):
+        return "[credential-bearing details redacted]"
+    return " ".join(message.split())[:240] or "No exception message"
 
 
 class CredentialLogFilter(logging.Filter):

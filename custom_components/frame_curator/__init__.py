@@ -25,7 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
 from . import migration, roles
-from .api import DeviceUnavailableError, TvAsleepError
+from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
 from .const import (
     CONF_LIBRARY_DIR,
@@ -41,20 +41,24 @@ from .const import (
 from .database import async_adopt_frame_database, async_prepare_entry_database
 from .entity_migration import async_migrate_entity_ids, clear_adoption_paths
 from .file_access import (
+    LocalFileTooLargeError,
     UnsafeLocalPathError,
     bare_name_root,
     ensure_allowed_local_path,
     is_bare_upload_name,
     is_local_media_identifier,
+    open_regular_local_file,
+    read_limited_bytes,
     resolve_upload_source,
 )
 from .frame_runtime import FrameRuntime, windows_from_options
 from .frame_store import StaleGeneration
+from .image_access import UnsafeImageError
 from .ip_control_actions import (
     IP_CONTROL_ACTIONS,
     async_execute_ip_control_action,
 )
-from .log_safety import install_credential_log_filters
+from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .targets import async_resolve_action_targets
@@ -107,7 +111,7 @@ _LOGGER = logging.getLogger(__name__)
 # Protect config-flow pairing too, before an entry or verbose logging exists.
 install_credential_log_filters()
 
-MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_SOURCE_BYTES = 20 * 1024 * 1024
 MAX_REMOTE_REDIRECTS = 5
 MIN_KEY_HOLD_SECONDS = 0.1
 MAX_KEY_HOLD_SECONDS = 30.0
@@ -229,13 +233,13 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
     so a trusted ``http(s)://`` URL is fetched via HA's shared aiohttp client
     with a 30-second timeout and 20 MiB limit. It never has to be written to this
     host's filesystem first. Local paths keep the existing ``/media``/``/config``
-    sandboxing and are read off-loop in an executor.
+    sandboxing and are read off-loop with the same 20 MiB limit.
     """
     from urllib.parse import urljoin, urlsplit
 
     parsed_scheme = urlsplit(path).scheme.lower()
     if parsed_scheme in ("http", "https"):
-        from aiohttp import ClientTimeout
+        from aiohttp import ClientError, ClientTimeout
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
         _validate_remote_image_url(hass, path)
@@ -251,6 +255,7 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                         current_url,
                         timeout=timeout,
                         allow_redirects=False,
+                        raise_for_status=False,
                     ) as resp:
                         if resp.status in redirect_statuses:
                             location = resp.headers.get("Location")
@@ -262,18 +267,21 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                             _validate_remote_image_url(hass, current_url)
                             continue
 
+                        if resp.status != 200:
+                            raise ServiceValidationError(f"Remote image returned HTTP {resp.status}")
                         _remote_filename(current_url)
-                        resp.raise_for_status()
-                        if resp.content_length is not None and resp.content_length > MAX_REMOTE_IMAGE_BYTES:
+                        if resp.content_length is not None and resp.content_length > MAX_UPLOAD_SOURCE_BYTES:
                             raise ServiceValidationError("Remote image exceeds the 20 MiB limit")
                         image_bytes = bytearray()
                         async for chunk in resp.content.iter_chunked(64 * 1024):
-                            if len(image_bytes) + len(chunk) > MAX_REMOTE_IMAGE_BYTES:
+                            if len(image_bytes) + len(chunk) > MAX_UPLOAD_SOURCE_BYTES:
                                 raise ServiceValidationError("Remote image exceeds the 20 MiB limit")
                             image_bytes.extend(chunk)
                         return bytes(image_bytes)
-        except TimeoutError as err:
-            raise ServiceValidationError("Remote image download timed out after 30 seconds") from err
+        except TimeoutError:
+            raise ServiceValidationError("Remote image download timed out after 30 seconds") from None
+        except ClientError as err:
+            raise ServiceValidationError(f"Remote image download failed ({type(err).__name__})") from None
 
     if parsed_scheme and "://" in path:
         raise ServiceValidationError("Unsupported image URL scheme; use HTTP or HTTPS")
@@ -292,8 +300,13 @@ async def _async_read_image_bytes(hass: HomeAssistant, path: str) -> bytes:
                     "or a URL, or upload it on the library primary"
                 )
             raise ServiceValidationError("Local artwork file does not exist")
-        with resolved.open("rb") as f:
-            return f.read()
+        try:
+            with open_regular_local_file(resolved) as handle:
+                return read_limited_bytes(handle, MAX_UPLOAD_SOURCE_BYTES)
+        except LocalFileTooLargeError:
+            raise ServiceValidationError("Local image exceeds the 20 MiB limit") from None
+        except (OSError, UnsafeLocalPathError):
+            raise ServiceValidationError("Local artwork file could not be read") from None
 
     return await hass.async_add_executor_job(_read)
 
@@ -474,12 +487,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         requested_matte = call.data.get("matte")
         if not path:
             return
-        _LOGGER.debug(
-            "Action upload_art called: path=%s matte=%s tags=%s",
-            path,
-            requested_matte,
-            tags,
-        )
+        _LOGGER.debug("Action upload_art called: source=%r", artwork_source_for_log(path))
         targets = await async_resolve_action_targets(hass, call)
 
         if is_local_media_identifier(path):
@@ -499,11 +507,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             image_bytes = await _async_read_image_bytes(hass, path)
             source_file = path
 
-        content_ids: list[str] = []
+        successes: list[tuple[str, str]] = []
+        failures: list[str] = []
         for target in targets:
             client = target.runtime.client
+            host = getattr(client, "host", "?")
             matte = requested_matte or resolve_matte(target.entry.options)
-            _LOGGER.debug("upload_art: invoking client on host=%s", getattr(client, "host", "?"))
+            _LOGGER.debug("upload_art: invoking client on host=%s", host)
             try:
                 content_id = await client.async_upload_image(
                     image_bytes,
@@ -512,11 +522,28 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     tags=tags,
                 )
                 if content_id:
-                    content_ids.append(str(content_id))
+                    successes.append((host, str(content_id)))
+                else:
+                    failures.append(f"{host}: the TV returned no content ID")
                 # A one-off upload: the frame's next fill trims it.
             except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("upload_art failed on host=%s: %r", getattr(client, "host", "?"), err)
+                # Lower-level errors can include the signed artwork source.
+                if isinstance(err, (ArtworkDecodeError, UnsafeImageError)):
+                    detail = log_detail = str(err)
+                else:
+                    log_detail = type(err).__name__
+                    detail = str(err) if isinstance(err, HomeAssistantError) else log_detail
+                _LOGGER.warning("upload_art failed on host=%s: %s", host, log_detail)
+                failures.append(f"{host}: {detail}")
+        if failures:
+            message = "Upload failed on " + "; ".join(failures)
+            if successes:
+                message += ". Upload succeeded on " + "; ".join(
+                    f"{host}: {content_id}" for host, content_id in successes
+                )
+            raise HomeAssistantError(message)
         if call.return_response:
+            content_ids = [content_id for _, content_id in successes]
             return {
                 "content_id": content_ids[0] if len(content_ids) == 1 else None,
                 "content_ids": content_ids,
@@ -602,7 +629,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     )
 
     # Register Services
-    async def async_service_handler(call: ServiceCall) -> None:
+    async def async_service_handler(call: ServiceCall) -> dict | None:
         """Handle service calls."""
         from .primary_writer import enrolled_writes_required, refuse_uncovered_write
 
@@ -623,11 +650,16 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 (target.entry, target.runtime.client)
                 for target in await async_resolve_action_targets(hass, call)
             ]
+            if primary_action and library is not None:
+                # Every selected frame uses the same authoritative library.
+                owners = owners[:1]
         if call.service == "purge_database" and library is not None:
             # The empty table replicates to every box: confirm, and keep a
             # fresh export to restore from before deleting anything.
             await _async_guard_purge(call)
+        last_error = None
         for entry, client in owners:
+            result = {}
             if call.service == "process_inbox":
                 from .curator import ContentCurator
 
@@ -635,22 +667,25 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 result = await curator.async_process_inbox()
                 merged = result.get("merged_duplicates", 0)
                 merged_message = f" Merged {merged} byte-identical Inbox images." if merged else ""
+                failed_images = _ai_skips(result)
+                warning = f" {result['warning']}" if result.get("warning") else ""
 
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Inbox processing stopped: {result['error']} "
-                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}",
+                        f"Inbox processing: {result['error']} "
+                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}{failed_images}",
                         title="Frame Curator",
                     )
                 else:
                     persistent_notification.async_create(
                         hass,
-                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped.{merged_message}",
+                        f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped."
+                        f"{merged_message}{failed_images}{warning}",
                         title="Frame Curator",
                     )
             elif call.service == "tag_untagged":
-                await _async_tag_untagged(entry, client)
+                result = await _async_tag_untagged(entry, client)
             elif call.service == "sync_library":
                 from .curator import ContentCurator
 
@@ -658,11 +693,13 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 result = await curator.async_sync_library(
                     confirm_bulk_delete=bool(call.data.get("confirm_bulk_delete", False))
                 )
+                failed_images = _ai_skips(result)
 
                 if result.get("error"):
                     persistent_notification.async_create(
                         hass,
-                        f"Library sync stopped: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped).",
+                        f"Library sync: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped)."
+                        f"{failed_images}",
                         title="Frame Curator",
                     )
                 else:
@@ -675,7 +712,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                         f"{result['stale_removed']} stale removed, "
                         f"{duplicates} "
                         f"{'duplicate' if duplicates == 1 else 'duplicates'} removed."
-                        f"{warning}",
+                        f"{warning}{failed_images}",
                         title="Frame Curator",
                     )
             elif call.service == "purge_database":
@@ -685,17 +722,24 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     "Database purged successfully. Art history and local tags have been cleared.",
                     title="Frame Curator",
                 )
+            last_error = result.get("error") or last_error
+        return {"last_error": last_error} if call.return_response else None
 
-    async def _async_tag_untagged(entry, client) -> None:
+    def _ai_skips(result: dict) -> str:
+        names = result.get("skipped_images")
+        return f" Skipped after AI errors: {', '.join(names)}." if names else ""
+
+    async def _async_tag_untagged(entry, client) -> dict:
         from .curator import ContentCurator
 
         result = await ContentCurator(hass, entry, client).async_tag_untagged()
         error = f" {result['error']}" if result.get("error") else ""
         persistent_notification.async_create(
             hass,
-            f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}",
+            f"Library tagging: {result['tagged']} tagged, {result['skipped']} skipped.{error}{_ai_skips(result)}",
             title="Frame Curator",
         )
+        return result
 
     async def _async_guard_purge(call: ServiceCall) -> None:
         """Refuse a purge without confirmation, or when the export fails."""
@@ -730,9 +774,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             )
         ir.async_delete_issue(hass, DOMAIN, ISSUE_BULK_DELETE_BLOCKED)
 
-    hass.services.async_register(DOMAIN, "process_inbox", async_service_handler)
-    hass.services.async_register(DOMAIN, "sync_library", async_service_handler)
-    hass.services.async_register(DOMAIN, "tag_untagged", async_service_handler)
+    for service in ("process_inbox", "sync_library", "tag_untagged"):
+        hass.services.async_register(DOMAIN, service, async_service_handler, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, "purge_database", async_service_handler)
 
     def _require_primary():
@@ -911,25 +954,45 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             except (ValueError, OSError, sqlite3.Error) as err:
                 raise ServiceValidationError(f"Restore check failed: {err}") from err
         source = source or str(Path(primary.export_dir) / "library.json")
-        target = target or hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
-        try:
+        default_target = hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
+        target = target or default_target
+
+        def resolve_paths():
             source_path = ensure_allowed_local_path(hass, source)
-            target_path = ensure_allowed_local_path(hass, target)
-        except UnsafeLocalPathError as err:
-            raise ServiceValidationError(str(err)) from err
-        live = Path(primary.db_path).resolve()
-        replica = Path(hass.config.path(DB_DIR, REPLICA_FILE)).resolve()
-        if target_path in (live, replica):
-            raise ServiceValidationError("The restore target must not be a live database")
-        args = (restore_export, source_path, target_path, primary.library_dir, live if replace_live else None)
+            requested = Path(target).expanduser()
+            parent = ensure_allowed_local_path(hass, requested.parent)
+            # Resolve the parent only. An existing symlink at the requested
+            # name must count as an occupied output, even if it is dangling.
+            target_path = parent / requested.name
+            db_dir = Path(default_target).parent.resolve()
+            default_check = target_path == db_dir / RESTORE_CHECK_FILE
+            output_dirs = (db_dir, Path(primary.export_dir).resolve())
+            if requested.suffix != ".db" or not any(parent.is_relative_to(root) for root in output_dirs):
+                raise ServiceValidationError(
+                    "Restore check target must be a .db file in the Frame Curator config or export folder"
+                )
+            live = Path(primary.db_path).resolve()
+            replica = Path(hass.config.path(DB_DIR, REPLICA_FILE)).resolve()
+            if target_path in (live, replica):
+                raise ServiceValidationError("The restore target must not be a live database")
+            touches_media = any(
+                target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
+            )
+            return source_path, target_path, live, touches_media, default_check
 
         try:
-            if not replace_live and not any(
-                target_path.is_relative_to(Path(root).resolve()) for root in (primary.library_dir, primary.inbox_dir)
-            ):
+            source_path, target_path, live, touches_media, default_check = await hass.async_add_executor_job(resolve_paths)
+        except UnsafeLocalPathError as err:
+            raise ServiceValidationError(str(err)) from err
+        except (OSError, RuntimeError, ValueError) as err:
+            raise ServiceValidationError(f"Could not resolve restore paths: {err}") from err
+        args = (restore_export, source_path, target_path, primary.library_dir, live if replace_live else None, default_check)
+
+        try:
+            if not replace_live and not touches_media:
                 return await hass.async_add_executor_job(*args)
-            # A custom check target can replace an image or sidecar. Both
-            # media roots participate in the same guard as live restore.
+            # An export folder inside a media root participates in the same
+            # guard as live restore.
             from .library_guard import async_run_library_job, curator_lock
 
             async with curator_lock(hass):
@@ -967,27 +1030,34 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         return frame
 
     async def async_toggle_favorite(call: ServiceCall) -> None:
+        favorite = call.data.get("favorite")
         for target in await async_resolve_action_targets(hass, call):
             frame = _frame(target)
             name = call.data.get("name") or playlist_current(frame.playlist())
             if not name:
                 raise ServiceValidationError("No artwork named and the playlist is empty")
             try:
-                new_state = await frame.toggle_favorite(name)
+                new_state = await frame.toggle_favorite(name, favorite)
             except (sqlite3.Error, StaleGeneration) as err:
-                raise HomeAssistantError(f"Could not save the favourite change: {err}") from err
-            persistent_notification.async_create(
-                hass,
-                f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
-                title="Frame Curator",
-            )
+                raise HomeAssistantError(f"Could not save the favorite change: {err}") from err
+            if favorite is None:
+                persistent_notification.async_create(
+                    hass,
+                    f"{'Added to' if new_state else 'Removed from'} favorites: {name}",
+                    title="Frame Curator",
+                    notification_id=f"{DOMAIN}_favorite_{target.entry.entry_id}",
+                )
 
     hass.services.async_register(
         DOMAIN,
         "toggle_favorite",
         async_toggle_favorite,
         schema=vol.Schema(
-            {vol.Optional("name"): cv.string, vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list)}
+            {
+                vol.Optional("name"): cv.string,
+                vol.Optional("favorite"): cv.boolean,
+                vol.Optional(ATTR_ENTITY_ID): vol.Any(str, list),
+            }
         ),
     )
 
@@ -1601,6 +1671,14 @@ async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
                 _LOGGER.error("Could not unload Frame %s platforms after setup failed", entry.title)
         finally:
             entry.runtime_data = None
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear library cache Repairs even if setup never completed."""
+    if roles.entry_kind(entry) == KIND_LIBRARY:
+        from .library_runtime import async_delete_cache_issue
+
+        async_delete_cache_issue(hass)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:

@@ -10,9 +10,11 @@ import asyncio
 import logging
 import os
 import socket as _socket
+import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import datetime
+from math import ceil
 from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
@@ -21,7 +23,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import crop as crop_mod
 from . import frame_store, io_abort, library_db
-from .async_settlement import async_executor_job, async_thread_job
+from .async_settlement import async_executor_job, async_settle, async_thread_job
 from .cache import CACHE_DIR
 from .cache import check_name as check_cache_name
 from .const import CLIENT_NAME, DEFAULT_LIBRARY_DIR, DOMAIN
@@ -34,6 +36,8 @@ from .file_access import (
     media_identifier,
     resolve_upload_source,
 )
+from .image_access import UnsafeImageError
+from .log_safety import artwork_source_for_log
 from .preview_deadline import bound_preview_reads
 from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_write, validate_frame_write_path
 from .rules import normalize_tag
@@ -180,7 +184,7 @@ class UploadTimeoutError(TimeoutError):
     """An upload attempt timed out; the TV may still hold the bytes."""
 
 
-class UploadCircuitOpen(Exception):
+class UploadCircuitOpen(HomeAssistantError):
     """Uploads are paused after repeated timeouts."""
 
 
@@ -336,6 +340,9 @@ class SamsungFrameClient:
         self._local_db_path: str | None = None
         self._local_db_read_only = False
         self._db_write_job = async_thread_job
+        self._db_schema_lock = asyncio.Lock()
+        self._ready_frame_schemas: set[str] = set()
+        self._ready_local_schemas: set[str] = set()
         self._frame_generation: int | None = None
         # Loop-safe callback to persist a refreshed token (set by the integration)
         self._token_persister = None
@@ -813,17 +820,17 @@ class SamsungFrameClient:
         """Return Art Mode brightness (0-10) or None."""
         return self._coerce_int(await self._async_art("get_brightness"))
 
-    async def async_set_brightness(self, value: int) -> None:
-        """Set Art Mode brightness (0-10)."""
-        await self._async_art("set_brightness", str(int(value)))
+    async def async_set_brightness(self, value: int) -> bool:
+        """Set Art Mode brightness (0-10); return whether the TV answered."""
+        return await self._async_art("set_brightness", str(int(value))) is not None
 
     async def async_get_color_temperature(self) -> int | None:
         """Return Art Mode color temperature (-5..5) or None."""
         return self._coerce_int(await self._async_art("get_color_temperature"))
 
-    async def async_set_color_temperature(self, value: int) -> None:
-        """Set Art Mode color temperature (-5..5)."""
-        await self._async_art("set_color_temperature", str(int(value)))
+    async def async_set_color_temperature(self, value: int) -> bool:
+        """Set Art Mode color temperature (-5..5); return whether the TV answered."""
+        return await self._async_art("set_color_temperature", str(int(value))) is not None
 
     async def async_get_state(self) -> dict:
         """Fetch art-mode status AND current content id over a SINGLE connection.
@@ -880,62 +887,88 @@ class SamsungFrameClient:
             return res.get("value", res.get(setting))
         return res
 
-    async def async_set_motion_sensitivity(self, value: int) -> None:
-        await self._async_art("set_motion_sensitivity", str(int(value)))
+    async def async_set_motion_sensitivity(self, value: int) -> bool:
+        return await self._async_art("set_motion_sensitivity", str(int(value))) is not None
 
-    async def async_set_motion_timer(self, value: str) -> None:
-        await self._async_art("set_motion_timer", str(value))
+    async def async_set_motion_timer(self, value: str) -> bool:
+        return await self._async_art("set_motion_timer", str(value)) is not None
 
-    async def async_set_brightness_sensor(self, enabled: bool) -> None:
-        await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off")
+    async def async_set_brightness_sensor(self, enabled: bool) -> bool:
+        return await self._async_art("set_brightness_sensor_setting", "on" if enabled else "off") is not None
 
     @contextmanager
-    def _get_db(self, *, write=False, frame_only=False):
+    def _get_db(self, *, write=False, frame_only=False, db_path=None):
         """Yield a library DB connection and always close it on exit."""
-        import sqlite3
-
+        db_path = db_path or self._db_path
+        local_db_path = None if frame_only else self._local_db_path or db_path
         if self._local_db_read_only and write and not frame_only:
             refuse_uncovered_write(self.hass, "Legacy library write")
         if (write and frame_only) or self._local_db_read_only:
-            validate_frame_write_path(self.hass, self._db_path)
+            validate_frame_write_path(self.hass, db_path)
         connect = sqlite_readonly if self._local_db_read_only and not write else sqlite_connection
-        with connect(self._db_path) as conn:
-            if not frame_only and self._local_db_path and self._local_db_path != self._db_path:
-                local_db = self._local_db_path
-                if self._local_db_read_only:
-                    local_db = Path(local_db).as_uri() + "?mode=ro"
-                conn.execute(
-                    "ATTACH DATABASE ? AS shared_local",
-                    (local_db,),
-                )
-            conn.row_factory = sqlite3.Row
-            if write and self._frame_generation is not None:
-                frame_store.begin_owned_write(conn, self._frame_generation)
-            yield conn
+        try:
+            with connect(db_path) as conn:
+                if local_db_path and local_db_path != db_path:
+                    local_db = local_db_path
+                    if self._local_db_read_only:
+                        local_db = Path(local_db_path).as_uri() + "?mode=ro"
+                    conn.execute(
+                        "ATTACH DATABASE ? AS shared_local",
+                        (local_db,),
+                    )
+                conn.row_factory = sqlite3.Row
+                if write and self._frame_generation is not None:
+                    frame_store.begin_owned_write(conn, self._frame_generation)
+                yield conn
+        except sqlite3.OperationalError as err:
+            if str(err).startswith("no such table"):
+                self._ready_frame_schemas.discard(db_path)
+                self._ready_local_schemas.discard(db_path)
+                self._ready_local_schemas.discard(local_db_path)
+            raise
 
     async def _ensure_db(self, *, frame_only=False) -> None:
-        """Ensure the art_library table exists and has necessary columns."""
+        """Check each needed schema once per path for this loaded client."""
         if not frame_only:
             refuse_uncovered_write(self.hass, "Legacy library schema initialization")
-        if not self._db_path:
-            return
-            
+        async with self._db_schema_lock:
+            frame_path = self._db_path
+            if not frame_path:
+                return
+            local_path = None if frame_only else self._local_db_path or frame_path
+            cached_paths = self._ready_frame_schemas & {frame_path}
+            if local_path is not None and local_path in self._ready_local_schemas:
+                cached_paths.add(local_path)
+            if cached_paths:
+                missing = await asyncio.to_thread(
+                    lambda: {path for path in cached_paths if not os.path.isfile(path)}
+                )
+                self._ready_frame_schemas.difference_update(missing)
+                self._ready_local_schemas.difference_update(missing)
+            if frame_path in self._ready_frame_schemas:
+                frame_path = None
+            if local_path in self._ready_local_schemas:
+                local_path = None
+            if not (frame_path or local_path):
+                return
+
+            # The executor may still write after cancellation. Keep the
+            # lock through completion and publish only successful checks.
+            await async_settle(asyncio.create_task(self._initialize_schemas(frame_path, local_path)))
+
+    async def _initialize_schemas(self, frame_path: str | None, local_path: str | None) -> None:
         def _init_db():
-            # One initialiser for the shared tables; the library primary
-            # calls the same function.
-            _ensure_local_art_schema = library_db.ensure_library_schema
-
             try:
-                if frame_only:
-                    validate_frame_write_path(self.hass, self._db_path)
-                os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
-                local_db_path = self._local_db_path or self._db_path
-                if not frame_only and local_db_path != self._db_path:
-                    os.makedirs(os.path.dirname(local_db_path), exist_ok=True)
-                    with sqlite_connection(local_db_path) as local_conn:
-                        _ensure_local_art_schema(local_conn)
+                if local_path is not None and local_path != frame_path:
+                    os.makedirs(os.path.dirname(local_path), exist_ok=True)
+                    with sqlite_connection(local_path) as local_conn:
+                        library_db.ensure_library_schema(local_conn)
+                if frame_path is None:
+                    return
+                validate_frame_write_path(self.hass, frame_path)
+                os.makedirs(os.path.dirname(frame_path), exist_ok=True)
 
-                with self._get_db(write=True, frame_only=True) as conn:
+                with self._get_db(write=True, frame_only=True, db_path=frame_path) as conn:
                     # Create table if not exists (current schema).
                     # NOTE: keep this column set in sync with every column the
                     # rest of api.py reads/writes (track, rotate, cleanup,
@@ -958,8 +991,8 @@ class SamsungFrameClient:
             )
         """)
 
-                    if not frame_only and local_db_path == self._db_path:
-                        _ensure_local_art_schema(conn)
+                    if local_path == frame_path:
+                        library_db.ensure_library_schema(conn)
 
                     # Migration: bring older art_library tables up to the full
                     # schema. Each ALTER is guarded so it only runs when missing,
@@ -1051,6 +1084,10 @@ class SamsungFrameClient:
                 raise
 
         await self._db_write_job(_init_db)
+        if frame_path is not None:
+            self._ready_frame_schemas.add(frame_path)
+        if local_path is not None:
+            self._ready_local_schemas.add(local_path)
 
     async def async_initialize_database(self, *, frame_only=False) -> None:
         """Create or migrate the library database, raising on failure."""
@@ -1375,18 +1412,7 @@ class SamsungFrameClient:
             finally:
                 self._close_art_connection(tv, art_client)
 
-        worker = asyncio.create_task(asyncio.to_thread(_do_select))
-        try:
-            selected_content_id = await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # A blocking thread cannot be cancelled safely. Keep the caller
-            # (and its _art_lock) alive until the socket-bounded worker exits,
-            # so no late selection can race a following Art operation.
-            try:
-                await worker
-            except Exception:  # noqa: BLE001
-                pass
-            raise
+        selected_content_id = await self._async_run_blocking_contained(_do_select, 30, name="select")
         if selected_content_id:
             if select:
                 self._fire_art_changed(selected_content_id)
@@ -2225,20 +2251,40 @@ class SamsungFrameClient:
         (centre crop), 'fit' (black bars) or 'blur' (blurred sides). See
         ``crop.py``.
         """
-        try:
-            from PIL import Image
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.error("Pillow not available: %s", err)
-            raise
+        import io
+
+        from PIL import ImageOps
+
+        from .image_access import MAX_RENDER_IMAGE_PIXELS, display_dimensions, draft_jpeg, open_image
 
         mode = self._resize_mode
 
         def _process() -> bytes:
-            with Image.open(io.BytesIO(image_bytes)) as im:  # type: ignore
-                chosen = placement or crop_mod.place(im.width, im.height, None, mode)
+            with open_image(io.BytesIO(image_bytes)) as im:
+                width, height = display_dimensions(im)
+                swapped = im.size != (width, height)
+                chosen = placement
+                # Older rows can contain dimensions from the unrotated header.
+                # Their crop or resize may stretch the transposed image.
+                if swapped and chosen is not None:
+                    crop_width, crop_height = width, height
+                    if chosen.window is not None:
+                        x0, y0, x1, y1 = chosen.window
+                        crop_width *= x1 - x0
+                        crop_height *= y1 - y0
+                    if (chosen.kind == "resize" or chosen.window is not None) and not crop_mod._ratio_matches(crop_width, crop_height):
+                        chosen = None
+                chosen = chosen or crop_mod.place(width, height, None, mode)
+                if im.width * im.height > MAX_RENDER_IMAGE_PIXELS:
+                    target_w, target_h = crop_mod.TARGET_W, crop_mod.TARGET_H
+                    if chosen.kind == "crop":
+                        window = chosen.window or crop_mod.place(width, height, None, crop_mod.MODE_CROP).window
+                        x0, y0, x1, y1 = window
+                        target_w = ceil(target_w / max(x1 - x0, 1 / width))
+                        target_h = ceil(target_h / max(y1 - y0, 1 / height))
+                    draft_jpeg(im, (target_h, target_w) if swapped else (target_w, target_h))
+                ImageOps.exif_transpose(im, in_place=True)
                 return crop_mod.to_jpeg(crop_mod.render(im, chosen))
-
-        import io
 
         return await asyncio.to_thread(_process)
     async def async_upload_image(
@@ -2292,8 +2338,8 @@ class SamsungFrameClient:
                     return [str(row[0]) for row in rows]
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.warning(
-                        "Upload: existing source lookup failed for %s: %r",
-                        source_file,
+                        "Upload: existing source lookup failed for %r: %r",
+                        artwork_source_for_log(source_file),
                         err,
                     )
                     raise
@@ -2320,16 +2366,16 @@ class SamsungFrameClient:
                     crop_fp=crop_fp,
                 )
                 _LOGGER.info(
-                    "Upload: reused existing content_id=%s for source=%s on host=%s",
+                    "Upload: reused existing content_id=%s for source=%r on host=%s",
                     selected_content_id,
-                    source_file,
+                    artwork_source_for_log(source_file),
                     self._host,
                 )
                 return selected_content_id
             _LOGGER.debug(
-                "Upload: tracked content IDs for source=%s are absent from "
+                "Upload: tracked content IDs for source=%r are absent from "
                 "target host=%s; uploading",
-                source_file,
+                artwork_source_for_log(source_file),
                 self._host,
             )
             return None
@@ -2345,10 +2391,12 @@ class SamsungFrameClient:
 
         try:
             processed = await self.async_preprocess_image(image_bytes, placement=placement)
+        except UnsafeImageError as err:
+            raise ArtworkDecodeError(str(err)) from err
         except Exception as err:  # noqa: BLE001 - local decode, never the TV
             # Pillow's UnidentifiedImageError is an OSError; callers must not
             # mistake a bad file for a TV that stopped answering.
-            raise ArtworkDecodeError(f"cannot decode image: {err}") from err
+            raise ArtworkDecodeError("cannot decode image: check the file and its format") from err
         _LOGGER.debug("Upload: processed image size=%s bytes for host=%s", len(processed), self._host)
 
         # Optional preflight removed to reduce chatter; rely on upload errors for feedback
@@ -2473,7 +2521,7 @@ class SamsungFrameClient:
 
             if res:
                 self._reset_upload_breaker()
-            _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
+                _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
             if res and not select:
                 await self.async_track_art(
                     res, tags=tags, source_file=source_file, crop_fp=crop_fp
@@ -2684,34 +2732,38 @@ class SamsungFrameClient:
 
     async def async_remove_local_art_by_path(self, path: str) -> bool:
         """Remove a local_art entry by file path (stale entry cleanup)."""
-        await self._ensure_db()
         def _remove():
-            try:
-                with self._get_db(write=True) as conn:
-                    conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
-                    conn.commit()
-                    return True
-            except Exception:
-                return False
-        return await self._db_write_job(_remove)
+            with self._get_db(write=True) as conn:
+                conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
+                conn.commit()
+                return True
+
+        try:
+            await self._ensure_db()
+            return await self._db_write_job(_remove)
+        except Exception as err:
+            _LOGGER.error("Failed to remove stale library entry '%s': %s", os.path.basename(path), err)
+            raise
 
     async def async_remove_duplicate_local_art(self) -> int:
         """Remove duplicate local_art entries (keep newest per file_path). Returns count removed."""
-        await self._ensure_db()
         def _dedup():
-            try:
-                with self._get_db(write=True) as conn:
-                    # Keep the row with the highest rowid for each file_path
-                    cursor = conn.execute(
-                        "DELETE FROM local_art WHERE rowid NOT IN "
-                        "(SELECT MAX(rowid) FROM local_art GROUP BY file_path)"
-                    )
-                    removed = cursor.rowcount
-                    conn.commit()
-                    return removed
-            except Exception:
-                return 0
-        return await self._db_write_job(_dedup)
+            with self._get_db(write=True) as conn:
+                # Keep the row with the highest rowid for each file_path
+                cursor = conn.execute(
+                    "DELETE FROM local_art WHERE rowid NOT IN "
+                    "(SELECT MAX(rowid) FROM local_art GROUP BY file_path)"
+                )
+                removed = cursor.rowcount
+                conn.commit()
+                return removed
+
+        try:
+            await self._ensure_db()
+            return await self._db_write_job(_dedup)
+        except Exception as err:
+            _LOGGER.error("Failed to remove duplicate library entries: %s", err)
+            raise
 
     async def async_purge_database(self) -> None:
         """Wipe all library and local metadata while keeping connection tokens."""
@@ -2720,14 +2772,15 @@ class SamsungFrameClient:
             return
 
         def _purge():
-            try:
-                with self._get_db(write=True) as conn:
-                    conn.execute("DELETE FROM art_library")
-                    conn.execute("DELETE FROM local_art")
-                    conn.commit()
-            except Exception as e:
-                _LOGGER.error("Failed to purge database: %s", e)
+            with self._get_db(write=True) as conn:
+                conn.execute("DELETE FROM art_library")
+                conn.execute("DELETE FROM local_art")
+                conn.commit()
 
-        await self._db_write_job(_purge)
+        try:
+            await self._db_write_job(_purge)
+        except Exception as err:
+            _LOGGER.error("Failed to purge database: %s", err)
+            raise HomeAssistantError(f"Failed to purge database: {err}") from err
 
 

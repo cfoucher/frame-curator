@@ -2,6 +2,7 @@
 
 import asyncio
 import errno
+import hashlib
 import os
 import sqlite3
 import sys
@@ -95,8 +96,6 @@ async def test_inbox_duplicate_can_restore_an_explicitly_supplied_tag(hass, tmp_
 
 
 async def test_inbox_does_not_trust_a_stale_digest_or_reuse_a_tombstone(hass, tmp_path):
-    import hashlib
-
     curator, api, inbox, library = await prepare(hass, tmp_path)
     original = library / "original.png"
     data = _image(original)
@@ -880,7 +879,7 @@ async def test_sync_defers_case_variant_that_changes_before_import(hass, tmp_pat
         def max_image_bytes(self):
             if stage == "handoff" and not changed:
                 change_file()
-            return curator_module.MAX_AI_IMAGE_BYTES
+            return curator_module.DEFAULT_MAX_IMAGE_BYTES
 
     analyzer = Analyzer()
     analyzer.analyze_image = analyze_image
@@ -1087,8 +1086,8 @@ async def test_new_import_cannot_replace_a_row_registered_after_scan(import_imag
         assert _row(api)["tags"] == "legacy"
 
 
-@pytest.mark.parametrize("change", ["no-hard-links", "new-sidecar", "new-sidecar-no-hard-links"])
-async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkeypatch, caplog, change):
+@pytest.mark.parametrize("change", ["no-hard-links", "no-exclusive-rename", "new-sidecar", "new-sidecar-no-hard-links"])
+async def test_late_conflict_preserves_complete_inbox_pair(hass, tmp_path, monkeypatch, caplog, change):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     source, dest = inbox / "art.png", library / "art.png"
     original = _image(source)
@@ -1106,13 +1105,24 @@ async def test_late_conflict_keeps_complete_recovery_pair(hass, tmp_path, monkey
     def unsupported(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
-    if change.endswith("no-hard-links"):
+    if change != "new-sidecar":
         monkeypatch.setattr(os, "link", unsupported)
+    if change == "no-exclusive-rename":
+        monkeypatch.setattr(curator_module, "_rename_noreplace", unsupported)
     with patch.object(api, "async_add_local_art", side_effect=register_conflict_then_save):
         assert (await curator.async_process_inbox())["skipped"] == 1
     assert not dest.exists()
     assert not _sidecar(dest).exists()
     assert _row(api)["tags"] == "legacy"
+    if change == "no-hard-links":
+        assert source.read_bytes() == original
+        assert _sidecar(source).read_bytes() == TAG_BYTES
+        assert not list(inbox.glob(".frame-curator-*"))
+        assert (await curator.async_process_inbox())["count"] == 1
+        assert (library / "art_1.png").read_bytes() == original
+        with api._get_db() as conn:
+            assert conn.execute("SELECT specified_tags FROM local_art WHERE name='art_1.png'").fetchone()[0] == "land scape,winter"
+        return
     [recovered] = inbox.glob(".frame-curator-*/art.png")
     assert recovered.read_bytes() == original
     assert _sidecar(recovered).read_bytes() == TAG_BYTES
@@ -1463,8 +1473,8 @@ async def test_cleanup_preserves_sidecar_replaced_at_public_name(import_image, m
     assert _sidecar(dest).read_bytes() == newer
 
 
-@pytest.mark.parametrize("occupied", [True, False], ids=["new-public-file", "hard-links-unsupported"])
-async def test_cleanup_keeps_a_replacement_claim_if_it_cannot_restore(import_image, monkeypatch, caplog, occupied):
+@pytest.mark.parametrize("obstacle", ["new-public-file", "hard-links-unsupported", "rename-also-unsupported"])
+async def test_cleanup_preserves_a_replacement_claim(import_image, monkeypatch, caplog, obstacle):
     _curator, api, source, dest, perform = import_image
     original = _image(source)
     _sidecar(source).write_bytes(TAG_BYTES)
@@ -1478,24 +1488,30 @@ async def test_cleanup_keeps_a_replacement_claim_if_it_cannot_restore(import_ima
             return rename(path, claimed)
         replacement.replace(path)
         result = rename(path, claimed)
-        if occupied:
+        if obstacle == "new-public-file":
             path.write_bytes(b'{"tags":["newer"]}')
         return result
 
-    def no_hard_links(*args, **kwargs):
+    def unsupported(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "Operation not supported")
 
     monkeypatch.setattr(Path, "rename", replace_before_claim)
-    if not occupied:
-        monkeypatch.setattr(os, "link", no_hard_links)
+    if obstacle != "new-public-file":
+        monkeypatch.setattr(os, "link", unsupported)
+    if obstacle == "rename-also-unsupported":
+        monkeypatch.setattr(curator_module, "_rename_noreplace", unsupported)
     assert (await perform())["skipped"] == 0
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert dest.read_bytes() == original
     claims = list(dest.parent.glob(f".frame-curator-*/{public.name}"))
+    if obstacle == "hard-links-unsupported":
+        assert not claims
+        assert public.read_bytes() == b'{"tags":["replacement"]}'
+        return
     assert len(claims) == 1
     assert claims[0].read_bytes() == b'{"tags":["replacement"]}'
     assert str(claims[0]) in caplog.text
-    if occupied:
+    if obstacle == "new-public-file":
         assert public.read_bytes() == b'{"tags":["newer"]}'
     else:
         assert not public.exists()
@@ -1564,3 +1580,70 @@ async def test_inbox_keeps_tags_when_share_updates_ctime_on_close(hass, tmp_path
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert (library / source.name).read_bytes() == original
     assert not _sidecar(library / source.name).exists()
+
+
+async def test_inbox_duplicate_search_uses_current_size_once_per_batch(hass, tmp_path, monkeypatch):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    original = library / "original.png"
+    old_data = _image(original)
+    await api.async_add_local_art(str(original), "", "", 4, 3, len(old_data))
+    with metadata_connection(api.local_db_path, "rw") as conn:
+        conn.execute("UPDATE local_art SET sha256 = ? WHERE name = ?", (
+            hashlib.sha256(old_data).hexdigest(), original.name,
+        ))
+    Image.new("RGB", (12, 9), "blue").save(original)
+    data = original.read_bytes()
+    assert len(data) != len(old_data)
+    (inbox / "copy.png").write_bytes(data)
+    (inbox / "copy-again.png").write_bytes(data)
+    other_size = library / "different-size.png"
+    other_size.write_bytes(data + b"padding")
+    other_digest = library / "different-digest.png"
+    other_digest.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    for path in (other_size, other_digest):
+        await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    lstat = Path.lstat
+    other_size_stats = []
+
+    def observed(path, *args, **kwargs):
+        if path == other_size:
+            other_size_stats.append(path.name)
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", observed)
+    assert (await curator.async_process_inbox())["merged_duplicates"] == 2
+    assert other_size_stats == [other_size.name]
+    assert set(library.iterdir()) == {original, other_size, other_digest}
+    assert not list(inbox.iterdir())
+
+
+async def test_inbox_merges_duplicates_registered_earlier_in_the_batch(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    data = _image(inbox / "art.png")
+    copy = inbox / "copy.png"
+    copy.write_bytes(data)
+    _sidecar(copy).write_bytes(TAG_BYTES)
+
+    assert (await curator.async_process_inbox())["merged_duplicates"] == 1
+    assert set(library.iterdir()) == {library / "art.png"}
+    assert _row(api)["specified_tags"] == "land scape,winter"
+
+
+@pytest.mark.parametrize("error", [errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV])
+@pytest.mark.parametrize("occupied", [False, True])
+def test_restore_claim_falls_back_without_overwriting(tmp_path, monkeypatch, error, occupied):
+    claim = tmp_path / "private" / "photo.jpg"
+    claim.parent.mkdir()
+    claim.write_bytes(b"original")
+    path = tmp_path / "photo.jpg"
+
+    def unsupported(*args, **kwargs):
+        # Model a new file that appears after the hard-link attempt begins.
+        if occupied:
+            path.write_bytes(b"new image")
+        raise OSError(error, "hard links unavailable")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    assert curator_module._restore_claim(claim, path) is not occupied
+    assert path.read_bytes() == (b"new image" if occupied else b"original")
+    assert claim.exists() is occupied

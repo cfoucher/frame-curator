@@ -8,6 +8,24 @@ import pytest
 from PIL import Image
 
 from custom_components.frame_curator.curator import ContentCurator
+from custom_components.frame_curator.file_access import library_folders_overlap
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_overlap_detects_alias_of_an_existing_ancestor(tmp_path, monkeypatch, reverse):
+    outer = tmp_path / "outer"
+    alias = tmp_path / "mount"
+    outer.mkdir()
+    alias.mkdir()
+    # Model a second mount of `outer` without requiring mount privileges.
+    stat = Path.stat
+
+    def mounted_stat(path, **kwargs):
+        return stat(outer if path == alias else path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", mounted_stat)
+    folders = (str(outer), str(alias / "missing" / "inbox"))
+    assert library_folders_overlap(*(folders[::-1] if reverse else folders))
 
 
 def _curator(hass, *, inbox_dir: Path, library_dir: Path):
@@ -111,7 +129,7 @@ async def test_process_inbox_rejects_oversized_input_before_ai(hass):
     )
 
     with patch(
-        "custom_components.frame_curator.curator.MAX_AI_IMAGE_BYTES",
+        "custom_components.frame_curator.curator.MAX_LIBRARY_IMAGE_BYTES",
         32,
     ):
         result = await curator.async_process_inbox()
@@ -134,7 +152,7 @@ async def test_sync_library_rejects_excessive_dimensions_before_ai(hass):
     )
 
     with patch(
-        "custom_components.frame_curator.curator.MAX_AI_IMAGE_PIXELS",
+        "custom_components.frame_curator.curator.MAX_LIBRARY_IMAGE_PIXELS",
         3,
     ):
         result = await curator.async_sync_library()

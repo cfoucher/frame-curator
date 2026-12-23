@@ -261,6 +261,64 @@ def test_render_crop_window_none_is_the_centre_crop():
     assert out.getpixel((1920, 10))[0] > 200 and out.getpixel((1920, 2150))[2] > 200
 
 
+@pytest.mark.parametrize("source_size", [(16000, 8), (8, 16000)])
+@pytest.mark.parametrize(
+    ("mode", "focus", "known_size"),
+    [
+        ("smart", {"source": "ai", "box": [0.1, 0.1, 0.3, 0.3]}, True),
+        ("smart", {"source": "manual", "crop": [0.1, 0.1, 0.3, 0.3]}, True),
+        ("smart", {"source": "manual", "fit": "blur"}, True),
+        ("crop", None, True),
+        ("fit", None, True),
+        ("blur", None, True),
+        ("smart", None, False),
+        ("resize", None, True),
+    ],
+)
+def test_render_extreme_aspect_ratios_bounds_intermediates(monkeypatch, source_size, mode, focus, known_size):
+    image = _image(*source_size)
+    placement = (
+        Placement("resize", None)
+        if mode == "resize"
+        else place(*(source_size if known_size else (None, None)), focus, mode)
+    )
+    original_resize = Image.Image.resize
+    original_crop = Image.Image.crop
+    original_new = Image.new
+
+    def check_size(size):
+        assert 1 <= size[0] <= 3840 and 1 <= size[1] <= 2160, size
+
+    def resize(image, size, *args, **kwargs):
+        check_size(size)
+        box = kwargs.get("box")
+        source_rows = image.height if box is None else math.ceil(box[3] - box[1])
+        # Pillow's horizontal pass uses the new width and the source rows.
+        assert size[0] * source_rows <= 3840 * 2160
+        return original_resize(image, size, *args, **kwargs)
+
+    def crop_box(image, box=None):
+        if box is not None:
+            check_size((box[2] - box[0], box[3] - box[1]))
+        return original_crop(image, box)
+
+    def new(mode, size, *args, **kwargs):
+        check_size(size)
+        return original_new(mode, size, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "resize", resize)
+    monkeypatch.setattr(Image.Image, "crop", crop_box)
+    monkeypatch.setattr(Image, "new", new)
+
+    with crop.render(image, placement) as rendered:
+        assert rendered.size == (3840, 2160)
+        assert rendered.getpixel((1919, 1079)) == (200, 40, 40)
+        if placement.kind == "letterbox":
+            assert rendered.getpixel((0, 0)) == (0, 0, 0)
+        if placement.kind == "blur":
+            assert rendered.getpixel((0, 0)) == pytest.approx((130, 26, 26), abs=1)
+
+
 def test_jpeg_bytes_round_trip():
     data = crop.to_jpeg(_image(3840, 2160))
     with Image.open(io.BytesIO(data)) as im:

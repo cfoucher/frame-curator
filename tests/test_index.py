@@ -398,7 +398,7 @@ async def test_local_image_streams_uncached_without_caching(
 ):
     payload = b"x" * 600_000
     aioclient_mock.get(
-        f"{PREFIX}/image/d.png", content=payload, headers={"Content-Type": "image/png"}
+        f"{PREFIX}/image/d.png", content=payload, headers={"Content-Type": "application/octet-stream"}
     )
     client = await hass_client_no_auth()
 
@@ -420,6 +420,20 @@ async def test_local_image_source_errors(hass, http, aioclient_mock, hass_client
     assert (await client.get(signed_local_url(hass, "image", "gone.jpg"))).status == 404
     assert (await client.get(signed_local_url(hass, "image", "busy.jpg"))).status == 502
     assert (await client.get(signed_local_url(hass, "image", "down.jpg"))).status == 502
+
+
+@pytest.mark.parametrize("kind", ["image", "thumb"])
+async def test_local_views_reject_non_library_file_extensions(
+    hass, http, aioclient_mock, hass_client_no_auth, kind
+):
+    name = "note.txt"
+    http.cache.root.mkdir(parents=True, exist_ok=True)
+    (http.cache.root / name).write_bytes(b"plain text")
+    aioclient_mock.get(f"{PREFIX}/{kind}/{name}", content=b"plain text")
+    client = await hass_client_no_auth()
+
+    assert (await client.get(signed_local_url(hass, kind, name))).status == 404
+    assert aioclient_mock.call_count == 0
 
 
 async def test_local_views_reject_unsigned_anonymous(

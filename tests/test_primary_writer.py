@@ -652,6 +652,26 @@ async def _import_service(hass, service, **options):
     await hass.services.async_call(DOMAIN, service, options, blocking=True)
 
 
+@pytest.mark.parametrize("service", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_enrolled_library_action_with_two_targets_runs_once(hass, enrolled_service, monkeypatch, service):
+    from homeassistant.components import persistent_notification
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    targets = []
+    for _ in range(2):
+        entry = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
+        entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(client=None)
+        targets.append(registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id)
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await _import_service(hass, service, entity_id=targets)
+
+    assert len(notifications) == 1
+
+
 @pytest.mark.parametrize("service", ["process_inbox", "sync_library"])
 async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     hass, enrolled_fixture, monkeypatch, service,
@@ -670,7 +690,9 @@ async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     calls = []
 
     async def analyze(data, *, prompt, api_key):
-        assert data == image.read_bytes()
+        with Image.open(io.BytesIO(data)) as payload:
+            assert payload.format == "JPEG"
+            assert payload.size == (9, 13)
         assert api_key == "offline-credential"
         assert curator_lock(hass).available()
         assert _available_elsewhere(storage.lock)
@@ -1375,6 +1397,29 @@ async def test_enrolled_prepared_rechecks_trust_after_a_successful_read(hass, ve
     assert _available_elsewhere(storage.lock)
 
 
+async def test_verified_read_runs_full_storage_checks_off_event_loop(hass, verified_enrolled, monkeypatch):
+    _, entry, _ = verified_enrolled
+    storage = entry.runtime_data.primary.writer.storage
+    full_snapshot = storage._reader_snapshot
+    gate_records = storage._gate_records
+    from threading import get_ident
+
+    loop_thread = get_ident()
+    threads = []
+
+    def record(fn, *args, **kwargs):
+        threads.append(get_ident())
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "_reader_snapshot", lambda *a, **kw: record(full_snapshot, *a, **kw))
+    monkeypatch.setattr(storage, "_gate_records", lambda *a, **kw: record(gate_records, *a, **kw))
+    async with _verified(hass, entry).async_read_guard() as guard:
+        assert guard.mutation_generation() == (ENROLLMENT_ID, 7)
+        assert (await guard.async_read_exact("art.png")).status == "unique"
+
+    assert threads and loop_thread not in threads
+
+
 async def test_enrolled_prepared_discards_previous_generation_and_rejects_rollback(hass, verified_enrolled):
     storage, entry, identity = verified_enrolled
     cap = _verified(hass, entry)
@@ -1846,7 +1891,9 @@ def test_legacy_standalone_gate_streams_large_mount_table(storage, tmp_path, mon
 
     monkeypatch.setattr(coordination.os, "open", fake_os_open)
     monkeypatch.setattr(coordination, "open", fake_open, raising=False)
-    with coordination._lease(str(storage.gate), (storage.library, storage.inbox), [None]):
+    with coordination._lease(str(storage.gate), (storage.library, storage.inbox), [None]) as directory:
+        assert storage.state.read_bytes() == READY
+        coordination.ConsumerEffects(directory).begin()
         assert storage.state.read_bytes() == HOLD
         assert not _available_elsewhere(storage.lock, "shared")
     assert _available_elsewhere(storage.lock)

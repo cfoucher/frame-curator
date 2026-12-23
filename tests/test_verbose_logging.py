@@ -9,7 +9,26 @@ import pytest
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.log_safety import artwork_source_for_log, install_credential_log_filters
 from tests.ha_helpers import MockConfigEntry
+
+
+@pytest.mark.parametrize(("source", "description"), [
+    ("https://render.example/images/art.jpg;sig=secret?token=secret#fragment",
+     "https://render.example/art.jpg"),
+    ("https://render.example/signed/private-value", "https://render.example/"),
+    (r"C:\images\art.jpg", "art.jpg"),
+    (r"\\server\share\art.jpg", "art.jpg"),
+])
+def test_artwork_source_for_log_keeps_only_safe_source_parts(source, description):
+    assert artwork_source_for_log(source) == description
+
+
+def test_artwork_source_for_log_bounds_the_filename():
+    description = artwork_source_for_log(f"https://render.example/{'a' * 200}.jpg")
+    assert len(description.removeprefix("https://render.example/")) <= 80
+    assert description.endswith(".jpg")
+
 
 _NAMES = (
     "custom_components.frame_curator",
@@ -114,6 +133,15 @@ async def test_verbose_stays_on_while_another_frame_still_wants_it(hass, tmp_pat
 def test_token_logger_stays_clamped_without_the_option(levels):
     api_init._install_log_safety()
     assert logging.getLogger("samsungtvws.connection").getEffectiveLevel() >= logging.WARNING
+
+
+def test_credential_logging_is_redacted_in_a_late_module(caplog):
+    with patch.object(logging.Logger.manager, "loggerDict", {}):
+        install_credential_log_filters()
+        logger = logging.getLogger("custom_components.frame_curator.primary_writer")
+        logger.warning("authorization: fixture-value")
+        logger.warning("writer ready")
+    assert caplog.messages == ["[Credential-bearing TV log payload redacted]", "writer ready"]
 
 
 async def test_failed_frame_setup_restores_the_level(hass, tmp_path, levels):

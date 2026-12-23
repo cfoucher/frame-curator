@@ -14,7 +14,7 @@
 
 > Frame Curator is a fork of [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration) by [@janstrm](https://github.com/janstrm), extended with shared libraries, per-frame playlists, smart crop and a new dashboard card.
 
-Frame Curator keeps one tagged art library and plays it on any number of Samsung Frame TVs. Each frame has its own rotation rule, its own ordered playlist, its own favourites and its own settings. One Home Assistant holds the library (the **primary**); other Home Assistant installs, for example a relative's, can read it over HTTPS with a key (**clients**) without storing or tagging the library themselves. Optional cloud classification through Google Gemini, OpenAI, or Anthropic tags images placed in the primary's inbox folder; Gemini also finds each image's subject for the smart crop.
+Frame Curator keeps one tagged art library and plays it on any number of Samsung Frame TVs. Each frame has its own rotation rule, its own ordered playlist, its own favorites and its own settings. One Home Assistant holds the library (the **primary**); other Home Assistant installs, for example a relative's, can read it over HTTPS with a key (**clients**) without storing or tagging the library themselves. Optional cloud classification through Google Gemini, OpenAI, or Anthropic tags images placed in the primary's inbox folder; Gemini also finds each image's subject for the smart crop.
 
 ---
 
@@ -39,7 +39,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - **Works while the TV sleeps:** the frame entry loads with the TV off. The playlist, the rule and the card keep working, and the TV controls come back within about 90 seconds of the TV waking.
 - **Image fit and smart crop:** every image is sent to the TV at 3840×2160. Choose **Smart**, **Center Crop**, **Fit Black** or **Fit Blurred** per frame, and adjust single crops in the card. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - **Image uploads:** upload local images or fetch them from a trusted HTTP(S) URL. See [Supported image formats](#supported-image-formats).
-- **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process Inbox**. The selected provider analyses, tags, and catalogues them in the library.
+- **Auto-tagging (optional, primary):** drop images into the inbox folder and run **Process inbox**. The selected provider analyzes, tags, and catalogs them in the library.
 - **Dashboard card:** the integration ships and registers its own card, `custom:frame-curator-card`: library views with sorting and continuous scroll, a tag filter, the rule editor, the playlist, and one window with **Back** and **Forward** for grids, pictures (previous/next and a crop editor) and the rotation builder.
 - **Picture exceptions and saved rotations:** keep one picture out of a rotation, or bring one in, with `-#id` and `+#id` in the rule; save rules under a name and switch back to them later. See [Rotation rules](#rotation-rules).
 - **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
@@ -58,7 +58,7 @@ Frame Curator is installed as a custom repository. Use the **Open in Home Assist
 3. Add `https://github.com/cfoucher/frame-curator` with the type **Integration**.
 4. Open **Frame Curator** and select **Download**.
 5. Restart Home Assistant.
-6. Open **Settings → Devices & services**, select **Add integration**, and search for **Frame Curator**. Add the library first, then one frame per TV: see [Add the library](#add-the-library) and [Adding a frame](#adding-a-frame).
+6. Open **Settings → Devices & services**, select **Add integration**, and search for **Frame Curator**. Follow [Add the library](#add-the-library), [First artworks](#first-artworks), and [Adding a frame](#adding-a-frame).
 
 ### Method 2: Manual installation
 1. Download the latest [release](https://github.com/cfoucher/frame-curator/releases/latest).
@@ -80,13 +80,13 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 | Serves the share API | yes | no |
 | Reads the library from | its own share API, over loopback | the primary's URL, with a client key |
 | Stores | the library, thumbnails and the export | only what its frames will show soon |
-| Library options | AI tagging, folders, client keys | primary URL and key, cache cap, sync interval |
+| Library options | AI tagging, folders, client keys, cache cap, sync interval | primary URL and key, cache cap, sync interval |
 
 Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client.
 
 The sync runs on the library's timer (default every 15 minutes) and, on the primary, within about a minute of any import or tag change, including tag changes written to the database by tools outside Home Assistant. The **Library sync** sensor on the *Frame Curator library* device reports the last result, and its **Images** sensor the number of images.
 
-A client stores only the files of its frames' prefetch windows: about 30 files per frame with the default windows (around 80 MB). The cache cap in the client's options (default 4 GB) is a safety limit only. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
+Each box prefetches files for its frames' cache windows: about 30 files per frame with the default windows (around 80 MB). Sync downloads files in priority order within the cache cap (default 4 GB). Files that do not fit count as pending. If the primary or the link is down, each frame keeps playing what it already has, about (TV window + HA window) × interval: 30 images at a 2-hour interval is about 2.5 days.
 
 `process_inbox`, `sync_library`, `tag_untagged`, `update_tags`, `set_crop`, `purge_database`, `export_now` and `library_restore` are primary-only actions; on a client they fail with a clear error.
 
@@ -103,7 +103,13 @@ A client stores only the files of its frames' prefetch windows: about 30 files p
 
 There can be only one library entry per Home Assistant. To change it later, open the library entry's **Configure**.
 
-When a primary is added on a box that ran 2.x, the form also offers to use the existing library data (a ticked box). It copies the 2.x library databases into `<config>/frame_curator/` before the entry is created and leaves the old folder untouched. If the copy fails, the form says why and nothing is created; try again, or untick the box to start with an empty library. See [Upgrading from 2.x to 3.0](#upgrading-from-2x-to-30).
+When a primary is added on a box that ran 2.x, the form also offers to use the existing library data (a selected checkbox). It copies the 2.x library databases into `<config>/frame_curator/` before the entry is created and leaves the old folder untouched. If the copy fails, the form says why and nothing is created; try again, or clear the checkbox to start with an empty library. See [Upgrading from 2.x to 3.0](#upgrading-from-2x-to-30).
+
+### First artworks
+
+1. On the library primary, copy a few images into the Inbox folder. The default path is `/media/frame/inbox`. Clients get their images from the primary.
+2. After you [add a frame](#adding-a-frame) and its dashboard on the primary, select **Process Inbox** on the empty Art Library card. You can also open **Developer Tools → Actions**, choose **Process inbox** (`frame_curator.process_inbox`), and target your frame.
+3. Check the Home Assistant notification for the import result. The new artworks appear in **All** after the next library sync. See [Workflow](#workflow) for AI options and [tag files](#supply-tags-with-a-new-image).
 
 ## Adding a frame
 
@@ -114,15 +120,15 @@ The TV must be on (or in Art Mode) to be found on the network. Frame Curator fin
 1. If your TV is on, Home Assistant usually discovers it: look for a **Discovered** card titled **Frame Curator: <TV name>** under **Settings → Devices & services** and select **Add** (**Configure** on older Home Assistant versions). Frame Curator also looks for TVs each time the library is set up (at every start), so a TV that was found before the library existed is offered again. Otherwise select **Add integration → Frame Curator → Add a frame (TV)**.
 2. In **Add a frame**, pick your TV from the dropdown of Samsung TVs found on the network (listed as name, model and IP address), or type its IP address or host name if it isn't listed. Then enter a name (default "Samsung Frame"). Frames are listed first; a TV that reports it is not a Frame is listed last and marked "— not a Frame". TVs that are already set up are not listed, but TVs you ignored are. Looking for TVs takes a few seconds (up to about 4.5) before the form appears.
 3. Follow the prompt on your TV to **Allow** the connection. The TV lists the client as **Frame Curator**. If the setup form asks for a PIN, enter the PIN shown on the TV.
-   - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favourites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
-4. Set the frame's rotation rule, either in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
-5. Create the frame's dashboard, see [One dashboard per frame](#one-dashboard-per-frame).
+   - On a box that ran 2.x, the next page offers that version's frame data (rule, playlist count, last shown). Using it keeps the frame's rotation rule, playlist and position, favorites, shown history, uploads and Rotation auto shuffle; the file is copied when the frame first starts.
+4. [Create the frame's dashboard](#one-dashboard-per-frame). On a new primary library, [import your first artworks](#first-artworks).
+5. Set the frame's rotation rule in the card's rule editor or in `text.<frame>_rotation_rule`. The playlist fills from the matching library images and the prefetch windows fill while the TV is in Art Mode.
 
 Repeat for every TV. Each frame is its own config entry and device with its own entities; two frames never share a selection.
 
 If you ignored a TV's Discovered card and change your mind, remove the ignored entry (**Settings → Devices & services → Ignored → Stop ignoring**). Home Assistant offers the TV again the next time it announces itself on the network. **Add a frame** always lists it anyway.
 
-Use **Reconfigure → TV Connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically.
+Use **Reconfigure → TV connection** on the frame to change the TV's host or name without removing the frame. Discovery can also update the address automatically and keeps the paired port.
 
 ### Pair optional IP Control
 
@@ -139,14 +145,14 @@ and whether it timed out, refused the connection, or failed TLS, without logging
 the credential. A failed attempt preserves existing credentials and options;
 there is no need to delete and recreate the integration.
 
-After pairing, 3 explicit targeted actions are available: **Power On (IP Control)**, **Power Off (IP Control)**, and **Reboot (IP Control)**. The IP Control Power Off action requests true panel standby; the existing media-player **Turn Off** still only leaves Art Mode, exactly as before. If the paired IP Control port is unreachable in standby, Power On falls back to Wake-on-LAN when its existing option is enabled and a TV MAC address is configured. Power-on from standby still depends on the Frame model, firmware, network, and energy settings. A rejected saved token creates a Home Assistant repair that links back to the safe pairing form.
+After pairing, 3 explicit targeted actions are available: **Power on (IP control)**, **Power off (IP control)**, and **Reboot (IP control)**. The IP Control **Power off** action requests true panel standby; the existing media-player **Turn Off** still only leaves Art Mode, exactly as before. If the paired IP Control port is unreachable in standby, **Power on** falls back to Wake-on-LAN when its existing option is enabled and a TV MAC address is configured. Power-on from standby still depends on the Frame model, firmware, network, and energy settings. A rejected saved token creates a Home Assistant repair that links back to the safe pairing form.
 
 ### Frame options
 Each frame works with its defaults after pairing. Select **Configure** on the frame to adjust three sections:
 
 - **Image → Image fit:** how each image fills the 16:9 screen. The four choices, as the dialog labels them:
   - **Smart (fills the screen with the best 16:9 crop)**, the default;
-  - **Center Crop (fills from the centre; may trim edges)**;
+  - **Center Crop (fills from the center; may trim edges)**;
   - **Fit Black (whole image, black bars)**;
   - **Fit Blurred (whole image, blurred sides)**.
 
@@ -156,10 +162,10 @@ Each frame works with its defaults after pairing. Select **Configure** on the fr
   - **Send Wake-on-LAN before turning Art Mode on**: wakes a sleeping TV before Art Mode on, from the **Art Mode** switch, the media player's turn on (since 2.1.5) and `set_artmode`. See [Wake-on-LAN](#wake-on-lan).
   - **Use the power key as an ON/OFF fallback**: if the TV stays off after Art Mode on, or stays on after Art Mode off, send the TV's power key. When turning Art Mode on, it is never sent to a TV that reports it is already on, because on a TV in normal TV mode the power key turns it off; only a TV in standby without Wake-on-LAN gets one attempt that may use it.
 - **Advanced:**
-  - **Show Art-Mode setting entities**: the brightness, colour temperature, motion and auto-brightness entities (on by default; reload after changing).
+  - **Show Art-Mode setting entities**: the brightness, color temperature, motion and auto-brightness entities (on by default; reload after changing).
   - **Verbose debug logging**.
 
-> Rotation, rotation interval, matte, cache sizes, Rotation auto shuffle and favourites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
+> Rotation, rotation interval, matte, cache sizes, Rotation auto shuffle and favorites use their own switch, select, number, text or button entities. Control them from dashboards, the card's ⚙ panel or automations instead of this dialog.
 
 ### Image fit and smart crop
 
@@ -167,12 +173,12 @@ Every image is sent to the TV as a 3840×2160 JPEG. An image that is already 16:
 
 | Image fit | What the TV shows |
 |---|---|
-| **Smart** (default) | Always fills the screen with the best 16:9 crop, and never adds blurred sides on its own. The crop comes from, in order: a crop you saved in the card; the largest 16:9 window centred on the subject the AI found (even when the subject is larger than the window); the centre. **Show whole** in the card shows one image whole, with blurred sides. |
-| **Center Crop** | Fills the screen from the centre and may trim edges. Saved crops and the AI subject are not used. |
+| **Smart** (default) | Always fills the screen with the best 16:9 crop, and never adds blurred sides on its own. The crop comes from, in order: a crop you saved in the card; the largest 16:9 window centered on the subject the AI found (even when the subject is larger than the window); the center. **Show whole** in the card shows one image whole, with blurred sides. |
+| **Center Crop** | Fills the screen from the center and may trim edges. Saved crops and the AI subject are not used. |
 | **Fit Black** | The whole image with black bars. |
 | **Fit Blurred** | Every image that is not 16:9 shown whole, with blurred, darkened sides. |
 
-**Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the centre unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs a Gemini key, and its progress is on the **Smart crop back-fill** sensor.
+**Where the subject comes from.** Gemini tagging returns the main subject's box (`focus`) with the tags. It is stored with the library row and shared with every box, clients included. OpenAI and Anthropic return tags and a description only, so with them Smart crops from the center unless you save a crop. Images tagged before 2.0.4 get their box from a background **Smart crop back-fill** on the primary: one Gemini request every 2 seconds, only for images that are not 16:9, with images in a frame's windows first. It is a library option (**Smart crop back-fill**, on by default) that needs Gemini as the provider and a Gemini key. The **Smart crop back-fill** sensor reports its progress.
 
 **The crop editor.** In the card's picture view the crop window is drawn over the image. On the primary, drag it (or focus it and use the arrow keys) and select **Save crop**, or choose **Show whole** or **Reset to AI**. The same choices are available as the [`set_crop`](#set_crop) action. A manual choice always wins over the AI and reaches every box with the next library sync. A saved crop or Show whole is used only by frames on **Smart**.
 
@@ -191,7 +197,8 @@ With Wake-on-LAN set (or the power-key fallback), the **Art Mode** switch stays 
 ### Library options
 Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
-- **Client:** **Primary URL and key**, **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes).
+- **Client:** **Primary URL and key**.
+- **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
 
 #### Cloud tagging providers
 
@@ -203,7 +210,7 @@ Tagging runs on the primary only. For local import, explicitly select **Without 
 | OpenAI | `gpt-4.1-mini` | [Create an OpenAI API key](https://platform.openai.com/api-keys) |
 | Anthropic | `claude-haiku-5-5` | [Create a key in Anthropic Console](https://console.anthropic.com/settings/keys) |
 
-You may enter another model ID for the selected provider. The model must accept image input and return text. Provider usage may incur charges under your account. The full image leaves Home Assistant during classification; API keys and provider response bodies are excluded from logs and returned errors.
+You may enter another model ID for the selected provider. The model must accept image input and return text. Provider usage may incur charges under your account. Home Assistant sends a JPEG copy up to 2,048 pixels on the long edge for tagging. API keys and provider response bodies are excluded from logs and returned errors.
 
 Defaults are Gemini 3.5 Flash-Lite, GPT-4.1 mini and Claude Haiku 5.5, chosen for lightweight image classification. Saved model IDs are not overwritten by an update. To adopt a new default, enter the ID from the table above in the corresponding model field (including when an older default was saved there).
 
@@ -223,28 +230,31 @@ The table shows the default paths on the primary. Set the library and inbox path
 
 | Folder | Purpose |
 |---|---|
-| `/media/frame/inbox` | Drop new images and optional tag files here. **Process Inbox** validates and imports them. |
+| `/media/frame/inbox` | Drop new images and optional tag files here. **Process inbox** validates and imports them. |
 | `/media/frame/library` | Permanent storage for processed images. Served to every box through the share API. |
 | `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
 
 Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/frame_curator/` (the replica, each frame's database and, on the primary, `art_library.db`).
 
+If Home Assistant reports that the frame cache is not writable, check that `/media` is mounted with write access and Home Assistant can write to the cache folder. Reload the library entry after fixing access.
+
 An artwork is identified by its file name (`<filename.ext>`) on every box. Import makes names unique and keeps the original extension. Do not rename library files after import.
 
 **Storage checklist**
 
 - Use local storage or mount your NAS or SMB share where the primary's Home Assistant can see it. Use paths that resolve inside `/media`, the Home Assistant configuration directory, or a configured Home Assistant media directory.
+- Use separate Inbox and Library folders. Neither folder can contain the other.
 - Check that Home Assistant can list the folders and create, read, rename and remove files in both locations.
 - Publish complete, stable files. If you use a tag sidecar, put it in place before the finished image.
 - If an import fails, check the mount and permissions before retrying. Preserve any private claim or recovery copies until you reconcile the import.
 
 ### Workflow
 1. Under the library's **Configure → AI tagging → Provider**, choose **Without AI (local import)** or a cloud provider.
-2. Drop images into the inbox and run **Process Inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
+2. Drop images into the inbox and run **Process inbox**. The action validates images and moves them to the library. **Without AI** imports any specified tags and leaves the description empty. It sends no image to a cloud service.
 3. The next sync puts the new images into every box's replica. Images that match a frame's rule go to the end of its playlist. Rules, filters and clients use the combined list of specified and AI tags.
 
-**Sync Library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
+**Sync library** also supports local import: it registers files already in the library folder without requiring an API key when **Without AI** is selected. File validation and path protections apply in both modes.
 
 ### Supply tags with a new image
 
@@ -263,7 +273,7 @@ characters, no commas, and valid UTF-8. Use a readable regular file in an
 allowed local folder. Symbolic links do not qualify.
 
 Put the tag file in place before the image so an import can find the pair.
-**Process Inbox** moves a valid pair to the library under the same final
+**Process inbox** moves a valid pair to the library under the same final
 image name. Both file names must be free. A registered image reserves its name
 even when its file is missing.
 Both actions delete a valid tag file only after they save the library entry.
@@ -272,14 +282,14 @@ The imported image keeps its original bytes.
 An invalid tag file produces a warning and stays in place. The image can
 still import with AI tags if a provider is active. If AI analysis fails, the
 image and tag file stay in place for a retry. If a metadata save fails and
-leaves just one complete pair in the Library, **Sync Library** can recover
+leaves just one complete pair in the Library, **Sync library** can recover
 it when coordination is off and no unresolved claims remain.
-For registered images, **Sync Library** deletes a valid leftover tag file only
+For registered images, **Sync library** deletes a valid leftover tag file only
 if the entry already has all of its specified tags. It leaves other tag files
 and warns. Sync ignores tag files without an image.
 
 When the Inbox image is byte-identical to a registered Library image,
-**Process Inbox** keeps the Library image. It adds any tags from the Inbox
+**Process inbox** keeps the Library image. It adds any tags from the Inbox
 sidecar to that image and consumes the processed Inbox pair.
 If the database may already contain the merge, Frame Curator leaves the
 Inbox pair out of public scans and logs a private claim or recovery path.
@@ -290,7 +300,7 @@ Retry only if the pair remains in place and no unresolved claims or holds remain
 
 If a failure leaves files in both the Inbox and Library or leaves private
 copies, pause imports and publishers. Preserve the image and tag file at each
-location, including any `.frame-curator-*` claim directories. **Process Inbox**
+location, including any `.frame-curator-*` claim directories. **Process inbox**
 can save a copy in a `.frame-curator-recovery-*` directory in the Inbox and
 log its path. Preserve that copy too. Use the logs and the corresponding
 library rows to reconcile the files manually before you retry. File names and
@@ -300,7 +310,7 @@ recovery rules before you repeat an action.
 
 ### Shared Inbox coordination
 
-An external publisher can coordinate with **Process Inbox** and **Sync Library**.
+An external publisher can coordinate with **Process inbox** and **Sync library**.
 The library primary's **Configure → Library and inbox folders** form has an
 optional **Inbox coordination folder** field. Leave it blank for the default
 behavior. Frame Curator does not create or enroll a gate.
@@ -324,6 +334,22 @@ It releases the hold only after it verifies safe completion. To update the
 state, sync a new file, replace `gate.state` in the same directory, and sync
 the directory.
 
+The consumer keeps `ready` through read-only preparation. For a file import,
+it creates empty claim folders before it writes `consumer-hold`. It then
+claims or moves files. For database-only work, it writes the hold before the
+database change. If the first attempt fails without an effect, it returns the
+gate to `ready`. A process kill can still leave the hold between its durable
+publication and the first file or database change. An earlier kill can leave
+empty claim folders with the gate on `ready`.
+
+If a later action reports leftover claim folders, delete only the empty ones
+when no import runs. Keep non-empty claims for reconciliation. The consumer
+reserves `.state-consumer-<32 lowercase hexadecimal characters>` for its
+temporary gate files. Producers must use different temporary names. The
+consumer removes its temporary files older than one hour under the gate lock.
+During an orderly shutdown, both actions finish the current image, report
+what remains, and release the gate after verification.
+
 Both actions fail before work if the gate is busy, unavailable, or on
 `producer-hold` or `consumer-hold`. The publisher owns producer recovery.
 A consumer hold requires explicit reconciliation of the files, claims, and
@@ -338,7 +364,7 @@ remain valid. Publish complete images under unrelated names without
 overwrites. Before rollout, validate the effective identities, mount layout,
 publication and restoration operations, and crash recovery on the target.
 
-With coordination enabled, **Process Inbox** syncs the destination image,
+With coordination enabled, **Process inbox** syncs the destination image,
 its tag file if present, and the Library directory before it claims the
 source image. A sync error before the claim leaves the original Inbox pair
 in place and retains the hold. The file sync and the database commit do not
@@ -347,20 +373,46 @@ Library, database, and gate mounts before rollout.
 
 ### Offline writer enrollment
 
-**Advanced — not covered by support.** Primary writer enrollment is separate
-from the optional Inbox gate. Enrollment requires offline maintenance, a
-cold start and storage validation. The library options do not offer it.
-The enrolled Frame runtime requires a separate opt-in.
+**Advanced — not covered by support.** Primary writer enrollment requires
+offline maintenance, a cold start, and storage validation. The library
+options do not offer it. The enrolled Frame runtime requires a separate opt-in.
+
+An enrolled Primary accepts external producers only through
+`async_handoff_inbox`. Do not use the version 1 producer procedure above
+with an enrolled Primary. Replacing `gate.state` directly invalidates
+the enrollment, even if the replacement contains the same state.
 
 With Primary writer enrollment active, `purge_database` and `delete_art` are
 unavailable. Exports require a pinned export directory. Live library restore
 requires offline maintenance.
 
+After an enrolled write, only an orderly stop certifies the gate for the next
+start. After an unclean stop such as a kill, out-of-memory exit, or power loss,
+the Primary refuses to start writing until offline re-enrollment.
+
+1. Stop Home Assistant and all producers. Preserve the Inbox, Library,
+   database and its SQLite sidecars, gate files, and `continuity.record`.
+2. Reconcile any outstanding `.frame-curator-*` claims with the Inbox and
+   Library files. Check that Library rows match the files. Resolve SQLite
+   recovery before you proceed.
+3. Repeat the original offline enrollment for the reconciled storage. Install
+   the new enrollment, gate records, and clean continuity record together.
+   Do not clear a hold or edit the old continuity record to force admission.
+4. Cold-start Home Assistant. Confirm that the Primary loads before you
+   restart producers.
+
+The handoff merges byte-identical photos and reports `merged` in the receipt.
+The `specified_tags` field lists tags from that Inbox entry's sidecar. After
+successful recovery from a preparation failure, `preparation_error` names the
+exception type. The Primary prunes verified receipts only when they are older
+than 64 generations and at least seven days old. An expired receipt can
+return `unknown`. Use a fresh operation ID for each new handoff.
+
 ### Tag local imports later
 
 Select **Google Gemini**, **OpenAI**, or **Anthropic** under the library's **Configure → AI tagging**. Enter the selected provider's API key and, optionally, its model ID in the matching model field. Each provider has separate credentials and a separate model field; unused providers can remain blank. Custom models must accept images and return text. Leaving the model field blank uses that provider's default.
 
-Then run **Tag Untagged Library Images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favourites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
+Then run **Tag untagged library images** (`frame_curator.tag_untagged`). This sends registered images the AI has never classified, even if they already have specified tags. The action adds AI tags and a description. It preserves specified tags, favorites and image files. Normal library sync does not reclassify existing entries. Provider charges may apply.
 
 ```yaml
 action: frame_curator.tag_untagged
@@ -378,14 +430,14 @@ The inbox, the library, the share API and `upload_art` accept the same set of fi
 
 | Format | Suffixes | Notes |
 |---|---|---|
-| JPEG | `.jpg`, `.jpeg` | |
+| JPEG | `.jpg`, `.jpeg`, `.mpo` | For multi-picture JPEGs, Frame Curator uses the first frame. |
 | PNG | `.png` | |
 | WebP | `.webp` | |
 | GIF | `.gif` | The first frame is used. |
 | BMP | `.bmp` | |
 | AVIF | `.avif` | Only when Home Assistant's Pillow has its AVIF codec (Pillow 11.3 and later). |
 
-Everything is sent to the TV as a 3840×2160 JPEG. GIF, BMP and AVIF go to an AI provider as a JPEG copy. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
+Everything is sent to the TV as a 3840×2160 JPEG. The AI provider receives a smaller JPEG copy of every format. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
 
 ---
 
@@ -406,7 +458,15 @@ The share API is read-only and has three endpoints under `/api/frame_curator/sha
 
 ## Exposing the share API behind a reverse proxy
 
-Use a URL the client can reach. A client on the same network can use the primary's local URL. If you need remote access over HTTPS, a reverse proxy can expose only the share API prefix, `/api/frame_curator/share/`. In this nginx example, substitute your host name, certificate paths and primary address:
+Use a URL the client can reach. For a new or changed source URL, use HTTPS for
+public hosts. HTTP is allowed for private, loopback, link-local, IPv6 unique
+local and carrier-grade NAT (`100.64.0.0/10`) IP addresses. HTTP also works for
+`localhost`, single-label names such as `nas`, and names that end in `.local`,
+`.lan`, `.home.arpa`, `.internal` or `.localdomain`. You can change the client
+key while keeping an existing HTTP source URL. To provide remote access, a
+reverse proxy can expose only the share API
+prefix, `/api/frame_curator/share/`. In this nginx example, substitute your host
+name, certificate paths and primary address:
 
 ```nginx
 # In the http {} context: one request bucket per client IP.
@@ -475,13 +535,13 @@ The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still
 
 ## Rotation rules
 
-A frame's playlist is built from its **rotation rule**: comma-separated OR groups of `+tag` (must have) and `-tag` (must not have) terms. `favorites` (or `favourites`, `faves`) means this frame's favourites.
+A frame's playlist is built from its **rotation rule**: comma-separated OR groups of `+tag` (must have) and `-tag` (must not have) terms. `favorites` (or `favourites`, `faves`) means this frame's favorites.
 
 ```text
 nature+sky-neon, favorites
 ```
 
-This plays everything tagged both `nature` and `sky` but not `neon`, plus the frame's favourites. A hyphenated tag such as `black-and-white` stays one tag when the library has that tag. Set the rule in the card's builder, with the `frame_curator.set_rule` action (see [Playlist actions](#playlist-actions)), or through the frame's **Rotation rule** text entity.
+This plays everything tagged both `nature` and `sky` but not `neon`, plus the frame's favorites. A hyphenated tag such as `black-and-white` stays one tag when the library has that tag. Set the rule in the card's builder, with the `frame_curator.set_rule` action (see [Playlist actions](#playlist-actions)), or through the frame's **Rotation rule** text entity.
 
 ### Picture exceptions
 
@@ -530,24 +590,26 @@ title: ""
 |---|---|---|
 | `frame` | the only frame | The frame's media player. Required when the box has more than one frame; a card without it then shows a configuration error instead of guessing. |
 | `title` | `Art Library` | The card's title line. `title: ""` removes it; use that when a `heading` card above names the section. |
-| `page_size` | `60` | How many photos a view loads at a time before continuous scroll loads more. |
+| `page_size` | `60` | How many photos a view loads at a time. The card limits the value to 12–500. |
 
-The card finds the frame's rule, cache and favourite entities through the frame's device, so `frame:` is the only line that differs between frames.
+The card finds the frame's rule, cache and favorite entities through the frame's device, so `frame:` is the only line that differs between frames.
 
-**Views.** The header holds the **All**, **Favorites** and **Current Rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
+**Views.** The header holds the **All**, **Favorites** and **Current rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
 - **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
-- **Current Rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**.
+- **Current rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
 - Every view loads more photos as you scroll.
+- On a cached first load, the card can show tags and photo names while it fetches images and photo editing controls.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
-- The editor keeps the rule text exactly as written. Each tag or picture action changes its own term. New terms go at the end of their group or rule. If a group contains both `+tag` and `-tag`, either button removes both terms. When an edit would combine neighbouring terms into another known hyphenated tag, the editor keeps their original meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) cannot be written as one term. The editor reports that error.
-- The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favourites, the playlist and the rule follow the card's frame.
+- The editor keeps the rule text exactly as written. Each tag or picture action changes its own term. New terms go at the end of their group or rule. If a group contains both `+tag` and `-tag`, either button removes both terms. When an edit would combine neighboring terms into another known hyphenated tag, the editor keeps their original meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) cannot be written as one term. The editor reports that error.
+- The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favorites, the playlist and the rule follow the card's frame.
 
 **The window.** Grids, single pictures and Manage rotation open in one window. On phones, Manage rotation fills the screen:
 
-- **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
+- **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. The window keeps up to 50 previous views. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
+- Tab stays inside the window. When you close it, focus returns to its opener. Action feedback appears in the window.
 
 **Manage rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
 
@@ -562,7 +624,7 @@ Use the arrow beside **Add to rotation** to show or hide the group controls and 
 **A picture.** Select a photo to open it:
 
 - **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the picture was opened from, in its order. They don't add to the Back history. A counter such as *12 / 45* shows by the title.
-- **Send to Frame** shows the photo now; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** toggles the frame's favourite, and the tag chips below add the photo's tags to a rule group.
+- **Show now** shows the photo on the TV; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** changes the frame's favorite without a Home Assistant notification. The tag chips below add the photo's tags to a rule group.
 - The picture's ID (for example `#3fa9c21b`) shows by its title. **Include** and **Exclude** add that picture to the builder as `+#id` or `-#id` (see [Picture exceptions](#picture-exceptions)); they read **Included** and **Excluded** while on, and **Apply to rotation** sets them. Each button adds or removes only its own term: turning Include off removes `+#id` and leaves a `-#id` in place, and turning one on doesn't remove the other. A picture both included and excluded stays out (the exclusion wins), and the card warns about it.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
@@ -767,9 +829,10 @@ Pair IP Control under **Reconfigure → IP Control** before using these three ac
 
 #### upload_art
 Upload and immediately display an image from your HA filesystem, an opaque
-`local-…` library ID, or a trusted HTTP(S) URL. Remote downloads have a
-30-second timeout and a 20 MiB size limit. The upload is a one-off: the frame's
-next fill removes it from the TV once something else is shown.
+`local-…` library ID, or a trusted HTTP(S) URL. Local paths and remote downloads
+have a 20 MiB size limit. Remote downloads have a 30-second timeout.
+The upload is a one-off: the frame's next fill removes it from the TV once
+the frame shows something else.
 
 Local file (substitute your artwork path):
 ```yaml
@@ -818,6 +881,10 @@ allowed prefix as narrow as your renderer permits. The 30-second timeout and
 When `response_variable` is requested, `upload_result.content_id` contains the
 exact TV content ID for a single target and `upload_result.content_ids` contains
 all returned IDs when multiple Frames are targeted.
+If any upload fails, the action reports an error after it tries every target.
+Any successful uploads stay on their target TVs. The error includes their
+host names and content IDs. The failed action does not set `response_variable`.
+Set `continue_on_error: true` on the action step if the automation must continue.
 
 Repeated calls with the same path or URL reuse the image already stored on the
 target Frame instead of uploading another copy. The integration verifies the
@@ -836,7 +903,7 @@ action: frame_curator.set_rule   # response: {error, count}
 target:
   entity_id: media_player.samsung_frame
 data:
-  rule: "nature+sky-neon, favorites"   # favorites = this Frame's favourites
+  rule: "nature+sky-neon, favorites"   # favorites = this Frame's favorites
 ```
 
 The rule is comma-separated OR groups of `+tag` (must have) and `-tag` (must not
@@ -870,21 +937,24 @@ An empty rule, or one that matches nothing, leaves the playlist unchanged and
 returns the reason in `error`.
 
 #### toggle_favorite
-Toggle an artwork as this frame's favourite. Frame Curator stores favourites
+Set or toggle an artwork as this frame's favorite. Frame Curator stores favorites
 per configured frame in Home Assistant and uses them for `favorites` in the
-rotation rule. The TV's own favourites are separate. Omit `name` to use the
-current playlist artwork.
+rotation rule. The TV's own favorites are separate. Omit `name` to use the
+current playlist artwork. Use `favorite: true` to add it or `favorite: false`
+to remove it without a notification. Omit `favorite` to toggle it. Each frame
+keeps one notification for its most recent toggle.
 ```yaml
 action: frame_curator.toggle_favorite
 target:
   entity_id: media_player.samsung_frame
 data:
   name: "sunrise-over-hills.jpg"
+  favorite: true
 ```
 
 #### TV storage
 The TV keeps the current artwork, the next 15 playlist items (prefetched while
-the Frame is in Art Mode), the 2 behind it, and this Frame's favourites. Every
+the Frame is in Art Mode), the 2 behind it, and this Frame's favorites. Every
 other upload the integration tracks is deleted after each fill, including
 `upload_art` and `show_now` one-offs. Art the integration did not upload, such
 as *My Photos* and Art Store items, is never deleted, and nothing is deleted
@@ -927,10 +997,11 @@ Remove wins if both lists contain the same tag. Adding an existing specified
 tag or removing an absent tag succeeds without changing the photo.
 
 Removing a tag keeps it hidden after a Library sync or later AI classification.
-Frame Curator keeps the original AI tags separate. The tag returns only if you
-add it explicitly through the action, the card, or the sidecar for a new
-byte-identical Inbox file. An import of a different file does not affect this
-photo. Removing tags does not delete the photo.
+Frame Curator keeps the original AI tags separate. Add the tag through
+`update_tags` or **Edit tags** to restore it. A sidecar for a byte-identical
+Inbox photo also counts as an explicit add and restores its listed tags.
+An import of a different file does not affect this photo. Removing tags does
+not delete the photo.
 
 The optional response contains `name`, `tags` (the visible combined tags),
 `specified_tags`, and `ai_tags`. Omit both lists to read the current tags.
@@ -956,21 +1027,44 @@ Import [specified tags](#supply-tags-with-a-new-image) with or without an AI pro
 When a registered Library image has identical bytes, the action merges the
 Inbox sidecar tags into that photo without AI analysis or a second Library
 copy. The notification reports merged duplicates as part of the processed total.
+
+The Inbox and Library must be separate folders. Neither folder can contain the
+other. If they overlap, Frame Curator raises a repair and blocks **Process inbox**.
+Open **Configure → Library and inbox folders** on the Library primary to fix
+the paths. Move any pending imports to the new Inbox. The repair clears on
+reload. **Tag untagged library images** reads registered Library images and can still run.
+
 ```yaml
 action: frame_curator.process_inbox
 target:
   entity_id: media_player.samsung_frame
 ```
 > **Note:** A cloud provider needs its API key in the library options.
-> The full image leaves Home Assistant and is sent to that provider. The library
-> accepts JPEG, PNG, WebP, GIF, BMP and, when Home Assistant's Pillow can open it,
-> AVIF. GIF, BMP and AVIF are sent to the provider as a JPEG copy. Inputs are
-> validated before submission and normally limited to 20 MiB,
-> 40 megapixels and 16,384 pixels on either side. Anthropic's direct API has a
-> stricter request limit, so its inputs are capped at 7 MiB and 8,000 pixels per
-> side. Authentication, model, rate-limit, timeout, and provider-wide failures
-> stop the batch instead of retrying every remaining image. API keys and provider
-> response bodies are never included in logs or returned errors.
+> With or without AI, imports accept JPEG, PNG, WebP, GIF, BMP and, when Pillow
+> supports it, AVIF. Originals can be up to 200 MiB. JPEGs can be up to 150
+> megapixels. Other formats can be up to 40 megapixels. The action leaves
+> files that exceed these limits in the Inbox and logs the file name and limit.
+> Thumbnail, TV preview, and AI rendering reduce large JPEGs as they decode
+> them. TV upload conversion keeps full detail up to 40 megapixels and uses
+> the crop size to choose how much detail to keep above that limit.
+> AI tagging sends a JPEG copy up to 2,048 pixels on the long edge and checks
+> its size against the provider's limit. The AI copy omits embedded comments,
+> EXIF data, and color profiles. The AI copy, thumbnail, and TV upload use the
+> image's EXIF orientation. The original stays in the library.
+
+**Process inbox**, **Sync library**, and **Tag untagged library images** run once
+per library even if you target several frames. If the AI cannot tag an image,
+the run skips it, continues with the next image, and names the skipped image in the notification.
+HTTP 401, 403, and 429 stop the run immediately. The run also stops when
+three consecutive images fail due to timeouts, provider outages, or
+configuration errors. An HTTP 400 can count as a configuration error because
+some providers return it for an invalid API key. Success resets the count.
+An image-specific response failure, such as a malformed reply or a reply
+with no usable tags, also resets the count.
+Logs and errors omit API keys and provider response bodies.
+To use the error in an automation, request a response with `response_variable`.
+The `last_error` field contains the action error, or `null` when the run
+finishes without a stop error.
 
 #### sync_library
 Reconcile the library folder with the library database:
@@ -986,12 +1080,12 @@ Deletions reach every box, so step 2 is guarded. It does nothing when the
 library folder is missing, empty or unreadable, and it deletes nothing when
 more than 20 entries or 5% of the library have no file; it raises a repair
 issue instead. If the files really are gone, run it again with
-`confirm_bulk_delete: true`.
+`confirm_bulk_delete: true`. If database cleanup fails, the sync summary reports the error.
 
 #### purge_database
-Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync Library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
+Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
 
-It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused.
+It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused. The action raises an error if the database write fails.
 ```yaml
 action: frame_curator.purge_database
 target:
@@ -1043,7 +1137,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Media player
 | Entity | Description |
 |---|---|
-| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Turn on and off work like the **Art Mode** switch (since 2.1.5): On wakes the TV with the Wake-on-LAN or power-key option, waits and retries, sharing one sequence with the switch and `set_artmode`; with a wake path it stays available while the TV sleeps and shows off. Attributes: `art_mode_status`, the current `content_id`, `connected` (false whenever the TV is asleep) and `tv_reachable` (the TV answered its last poll). Supports browse/play from the Media panel. **Behaviour changes in 2.1.5:** `turn_off` on a sleeping TV now raises an error (it was a silent no-op), so a broad `media_player.turn_off` can fail a script; add `continue_on_error: true` to that step. `turn_on` can block the caller for up to about 145 s. With a wake path, a sleeping TV shows `off` instead of `unavailable`; check `tv_reachable` instead. |
+| `media_player.samsung_frame` | Main control entity. State reflects Art Mode. Turn on and off work like the **Art Mode** switch (since 2.1.5): On wakes the TV with the Wake-on-LAN or power-key option, waits and retries, sharing one sequence with the switch and `set_artmode`; with a wake path it stays available while the TV sleeps and shows off. Attributes: `art_mode_status`, the current `content_id`, `connected` (false whenever the TV is asleep) and `tv_reachable` (the TV answered its last poll). Supports browse/play from the Media panel. **Behavior changes in 2.1.5:** `turn_off` on a sleeping TV now raises an error (it was a silent no-op), so a broad `media_player.turn_off` can fail a script; add `continue_on_error: true` to that step. `turn_on` can block the caller for up to about 145 s. With a wake path, a sleeping TV shows `off` instead of `unavailable`; check `tv_reachable` instead. |
 
 ### Image
 | Entity | Description |
@@ -1140,9 +1234,12 @@ apply. Request the optional response to check `{exported, path}`:
 `exported: true` returns the path to `library.json`. If the action returns
 `exported: false`, the export did not complete and `path` is `null`. The action
 can also raise an error, for example if no primary is loaded. Frame Curator
-never replaces a dated copy with one that has fewer rows.
+keeps the dated copy if the new export has fewer rows or fewer tagged rows.
 
-**Restore.** `library_restore` rebuilds the library from an export into a check database first and returns the row counts and a sample diff. Substitute your export path or omit `source` to use `library.json`:
+**Restore.** `library_restore` rebuilds the library from an export into a check
+database first and returns the row counts and a sample diff. The source JSON
+file can be up to 64 MiB. Substitute your export path or omit `source` to use
+`library.json`:
 
 ```yaml
 action: frame_curator.library_restore
@@ -1151,13 +1248,18 @@ data:
 response_variable: restore
 ```
 
-Read the response. The check database defaults to
-`frame_curator/restore-check.db` in the config folder (the
-`check_db` field under `data:` changes it; it must not be the live database).
+Read the response. On a primary without offline writer enrollment, the default
+check database is `<config>/frame_curator/restore-check.db`. You can reuse it
+by naming that path or omitting `check_db`. For a custom check, use a new `.db`
+file in `<config>/frame_curator/` or the export folder. Choose a name with no existing
+file, `.part` file or SQLite sidecars. With offline writer enrollment, use an
+unused `.db` file in the pinned restore check directory.
 Before 2.1.5 that field was called `target`; the old name still works but logs
 a warning and raises a repair, so rename it in your automations. To replace the live library,
-run it again with `replace_live: true`. The live database is first copied to
-`art_library.db.pre-restore`, and every client then resyncs in full.
+run it again with `replace_live: true`. If the first run used a custom check database,
+omit `check_db` on the second run or choose a new `.db` name. Frame Curator
+first copies the live database to `art_library.db.pre-restore`, and every client
+then resyncs in full.
 
 **Outside Home Assistant.** The export folder defaults to the storage that
 holds the images. Keep a copy of `library.json` on separate storage. If the
@@ -1231,7 +1333,7 @@ the pre-upgrade backup. If you only need to recover library rows on 3.5.1 after
 restoring the corresponding media, use the saved format 1 export. Run
 `frame_curator.library_restore` into a check database first and read the
 result before choosing `replace_live`. The export does not restore images,
-Home Assistant settings, playlists, per-frame favourites or saved rotations.
+Home Assistant settings, playlists, per-frame favorites or saved rotations.
 
 ## Upgrading from 3.0 to 3.1
 
@@ -1265,7 +1367,7 @@ Steps (the [changelog](CHANGELOG.md) has the details):
 2. Note your frame options (image fit, MAC, Wake-on-LAN, windows) and entity settings; they are not carried over.
 3. Delete the frame entries, then the library entry, and any ignored Frame Curator discoveries. The database files stay on disk. Do **not** press **Update** (it fails because the ID changed) and do not use **Delete and uninstall**.
 4. In the Marketplace, uninstall Frame Curator, install 3.0.0, and restart.
-5. Add the library with the adoption box ticked, then each frame: accept **Frame Curator** on the TV, give the frame **its old name** so its entity IDs stay the same, and use its old data.
+5. Add the library with the adoption checkbox selected, then each frame: accept **Frame Curator** on the TV, give the frame **its old name** so its entity IDs stay the same, and use its old data.
 6. Re-apply the frame options, change automations, the card type and the proxy path to the new names, and create new client keys.
 
 While a 2.x entry is still configured, adding Frame Curator stops and asks you to remove it first.
@@ -1314,10 +1416,15 @@ trigger:
 | "The TV did not enter Art Mode within 45 s" | The TV answered but did not switch to Art Mode within the retries. Try the switch again, or use the TV remote. Automations that should not stop on this can call `set_artmode` with `continue_on_error: true`. |
 | An image is cropped where it should be whole, or the reverse | Check the frame's **Image fit**. A saved crop or Show whole applies only under **Smart**; use **Fit Blurred** or **Fit Black** to show every image whole. |
 | No smart crop around the subject | Only Gemini returns the subject box. Check the **Smart crop back-fill** sensor (`backoff` or `last_error`), or save a crop in the card's picture view. |
-| The card shows a configuration error | Several frames are set up: add `frame: media_player.<frame>` to the card. |
+| The card asks you to set `frame:` | Open the card configuration and set `frame:` to a media player from the message. |
+| The card says no Frame Curator frame is loaded | Open **Settings → Devices & services → Frame Curator**. [Add a frame](#adding-a-frame) if none is set up. If Home Assistant just started, wait for the frame to load. |
+| The card says a specific frame is not loaded | Check the frame in **Settings → Devices & services → Frame Curator**. If the message lists loaded frames, use the correct `media_player` entity ID in the card's `frame:` field. |
+| "The TV is asleep or off the network" | Turn the TV on and check its network connection. To wake it from Home Assistant, set up [Wake-on-LAN](#wake-on-lan). |
+| The card cannot load or refresh the art library | Select **Retry**. If the error persists, check the **Library sync** sensor and the `frame_curator` logs. |
+| The card says a saved crop has not appeared | Press **Refresh** on the card. If the crop still does not appear, check the **Library sync** sensor. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
-| The card shows no images | On the primary, ensure images exist in the library folder and run **Sync Library**; then check Library sync. |
+| The card shows no images | On the primary, put new images in the Inbox and run **Process inbox**. If the files already sit in the Library folder, run **Sync library**. Then check the **Library sync** sensor on the affected Home Assistant. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
 
 Check HA logs filtered by `frame_curator` for detailed error messages.

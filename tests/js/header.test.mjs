@@ -59,7 +59,7 @@ test("header items come in order: pills, filter, settings, refresh", async () =>
   const h = head(card.shadowRoot.innerHTML);
   assert.match(
     h,
-    /^\s*<div class="views">\s*<button class="chip [^"]*" data-act="all"><span class="lbl">All<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip [^"]*" data-act="favs"><span class="lbl">Favorites<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip marker [^"]*" data-act="rotation"><span class="lbl">Current Rotation<\/span><span class="c">\d+<\/span><\/button>\s*<\/div>\s*<input class="search"[^>]*><button class="search-clear" data-act="clear-tag-filter"[^>]*>×<\/button>\s*<button class="hbtn" data-act="builder"[^>]*><svg[^]*?<\/svg><\/button>\s*<button class="hbtn" data-act="refresh"[^>]*><svg[^]*?<\/svg><\/button>\s*$/,
+    /^\s*<div class="views">\s*<button class="chip [^"]*" data-act="all"><span class="lbl">All<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip [^"]*" data-act="favs"><span class="lbl">Favorites<\/span><span class="c">\d+<\/span><\/button>\s*<button class="chip marker [^"]*" data-act="rotation"><span class="lbl">Current rotation<\/span><span class="c">\d+<\/span><\/button>\s*<\/div>\s*<input class="search"[^>]*><button class="search-clear" data-act="clear-tag-filter"[^>]*>×<\/button>\s*<button class="hbtn" data-act="builder"[^>]*><svg[^]*?<\/svg><\/button>\s*<button class="hbtn" data-act="refresh"[^>]*><svg[^]*?<\/svg><\/button>\s*$/,
   );
   // The tag row no longer holds the view chips or the tools.
   const html = card.shadowRoot.innerHTML;
@@ -158,7 +158,7 @@ test("header controls keep working", async () => {
 test("narrow pills: the label ellipsizes in its own span, the count stays", async () => {
   const card = await mounted();
   const h = head(card.shadowRoot.innerHTML);
-  for (const label of ["All", "Favorites", "Current Rotation"]) {
+  for (const label of ["All", "Favorites", "Current rotation"]) {
     assert.match(h, new RegExp(`<span class="lbl">${label}</span><span class="c">\\d+</span></button>`));
   }
   const css = card.shadowRoot.innerHTML;

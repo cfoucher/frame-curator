@@ -6,16 +6,14 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 
 from .const import (
-    CONF_DUID,
     CONF_ENABLE_ART_SETTINGS,
     CONF_SLIDESHOW_ENABLED,
     DEFAULT_ENABLE_ART_SETTINGS,
-    DOMAIN,
 )
 from .media_player import ensure_art_coordinator
 from .runtime import SamsungFrameConfigEntry, frame_device_info
@@ -59,13 +57,7 @@ class SamsungFrameSlideshowSwitch(SwitchEntity):
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_slideshow_enabled"
         # Use duid for device identifiers to ensure all platforms group together
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def is_on(self) -> bool:
@@ -221,13 +213,7 @@ class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
         self._client = client
         self._is_on: bool | None = None
         self._attr_unique_id = f"{entry.entry_id}_brightness_sensor"
-        device_id = entry.data.get(CONF_DUID) or entry.entry_id
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, device_id)},
-            name=entry.title,
-            manufacturer="Samsung",
-            model="The Frame",
-        )
+        self._attr_device_info = frame_device_info(entry)
 
     @property
     def is_on(self) -> bool | None:
@@ -237,12 +223,14 @@ class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
         val = await self._client.async_get_artmode_setting("brightness_sensor_setting")
         self._is_on = str(val).lower() in ("on", "1", "true") if val is not None else None
 
-    async def async_turn_on(self, **kwargs) -> None:
-        await self._client.async_set_brightness_sensor(True)
-        self._is_on = True
+    async def _async_set(self, enabled: bool) -> None:
+        if not await self._client.async_set_brightness_sensor(enabled):
+            raise HomeAssistantError("The TV did not confirm the auto-brightness change")
+        self._is_on = enabled
         self.async_write_ha_state()
 
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._async_set(True)
+
     async def async_turn_off(self, **kwargs) -> None:
-        await self._client.async_set_brightness_sensor(False)
-        self._is_on = False
-        self.async_write_ha_state()
+        await self._async_set(False)
