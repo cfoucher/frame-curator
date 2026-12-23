@@ -76,13 +76,16 @@ To use `cfoucher-bot` in another repository:
 2. Add the Actions secrets `CFOUCHER_BOT_CLIENT_ID` (the App's Client ID) and
    `CFOUCHER_BOT_PRIVATE_KEY` (the private key). The key lives only in Actions
    secrets. If you do not have a copy, generate a new key in the App settings.
+   Add the downloaded key to the secret, then delete the PEM file.
 3. Copy `tools/dependabot_automerge.py`, `tests/test_dependabot_automerge.py`,
    and `.github/workflows/dependabot.yml`. Enable repository auto-merge.
    Set a ruleset that requires a review and the repository's checks.
 4. Run Auto-merge once and confirm that the App token step succeeds.
 
-If someone exposes a key, generate a new key. Update both repositories'
-private-key secrets, then delete the old key in the App settings.
+If a private key is exposed, generate a new key. Update the
+`CFOUCHER_BOT_PRIVATE_KEY` secret in every repository that uses the App.
+Then delete the old key in the App settings and delete the downloaded PEM
+file.
 
 ### Coverage gate
 
