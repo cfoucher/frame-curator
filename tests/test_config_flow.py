@@ -1,5 +1,7 @@
 """Tests for the config flow (user pairing, reconfigure guard)."""
 import json
+import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -9,7 +11,7 @@ from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.frame_curator.bridge import PairResult
-from custom_components.frame_curator.const import DOMAIN, RESULT_SUCCESS
+from custom_components.frame_curator.const import DOMAIN, RESULT_AUTH_MISSING, RESULT_SUCCESS
 from custom_components.frame_curator.ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -44,6 +46,16 @@ _ALL_STRINGS = [
     Path("custom_components/frame_curator/translations/en.json"),
     Path("custom_components/frame_curator/translations/de.json"),
 ]
+
+
+@pytest.mark.parametrize("path", _ALL_STRINGS)
+def test_first_run_forms_supply_help_for_each_primary_field_and_titles(path):
+    steps = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]
+    primary = steps["library_primary"]
+    assert primary["data"].keys() == primary["data_description"].keys()
+    assert all(primary["data_description"].values())
+    assert steps["frame"]["title"]
+    assert steps["pairing"]["title"]
 
 
 @pytest.mark.parametrize("path", _ALL_STRINGS)
@@ -86,6 +98,44 @@ async def _start_frame_flow(hass):
     return await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "frame"}
     )
+
+
+@pytest.mark.parametrize("reauth", [False, True])
+async def test_pairing_creates_the_token_directory_off_the_event_loop(hass, tmp_path, reauth):
+    hass.config.config_dir = str(tmp_path)
+    _add_library(hass)
+    host = "frame.local"
+    if reauth:
+        entry = MockConfigEntry(domain=DOMAIN, data={"host": host, "port": 8002})
+        entry.add_to_hass(hass)
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_REAUTH, "entry_id": entry.entry_id},
+            data=dict(entry.data),
+        )
+    else:
+        with patch(f"{_CF}.async_probe_device_info", return_value=(8002, {"device": {}})):
+            result = await _start_frame_flow(hass)
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], {"host": host})
+
+    loop_thread = threading.get_ident()
+    mkdir_threads = []
+    real_makedirs = os.makedirs
+
+    def makedirs(path, *args, **kwargs):
+        if Path(path) == tmp_path / "pairing_tokens":
+            mkdir_threads.append(threading.get_ident())
+        return real_makedirs(path, *args, **kwargs)
+
+    with (
+        patch(f"{_CF}.os.makedirs", side_effect=makedirs),
+        patch(f"{_CF}.async_try_connect", return_value=PairResult(RESULT_AUTH_MISSING)),
+    ):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+
+    assert result["errors"] == {"base": RESULT_AUTH_MISSING}
+    assert (tmp_path / "pairing_tokens").is_dir()
+    assert len(mkdir_threads) == 1
+    assert mkdir_threads[0] != loop_thread
 
 
 async def test_user_flow_success(hass, tmp_path):
@@ -170,6 +220,27 @@ async def test_reconfigure_rejects_different_device(hass):
         )
         assert result["type"] == FlowResultType.ABORT
         assert result["reason"] == "wrong_device"
+
+
+async def test_reconfigure_updates_host_when_probe_has_no_device_id(hass):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="old.example", data={"host": "old.example"})
+    entry.add_to_hass(hass)
+    with (
+        patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, {"device": {}}))),
+        patch.object(hass.config_entries, "async_schedule_reload"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "reconfigure_connection"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"host": "new.example"},
+        )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data["host"] == "new.example"
+    assert entry.unique_id == "old.example"
 
 
 async def test_ip_control_pairing_preserves_entry_data_and_replaces_stale_token(hass):

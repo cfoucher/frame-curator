@@ -652,6 +652,26 @@ async def _import_service(hass, service, **options):
     await hass.services.async_call(DOMAIN, service, options, blocking=True)
 
 
+@pytest.mark.parametrize("service", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_enrolled_library_action_with_two_targets_runs_once(hass, enrolled_service, monkeypatch, service):
+    from homeassistant.components import persistent_notification
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    targets = []
+    for _ in range(2):
+        entry = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
+        entry.add_to_hass(hass)
+        entry.runtime_data = SimpleNamespace(client=None)
+        targets.append(registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id)
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await _import_service(hass, service, entity_id=targets)
+
+    assert len(notifications) == 1
+
+
 @pytest.mark.parametrize("service", ["process_inbox", "sync_library"])
 async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     hass, enrolled_fixture, monkeypatch, service,
@@ -670,7 +690,9 @@ async def test_enrolled_import_analyzes_off_lock_and_confirms_exact_row(
     calls = []
 
     async def analyze(data, *, prompt, api_key):
-        assert data == image.read_bytes()
+        with Image.open(io.BytesIO(data)) as payload:
+            assert payload.format == "JPEG"
+            assert payload.size == (9, 13)
         assert api_key == "offline-credential"
         assert curator_lock(hass).available()
         assert _available_elsewhere(storage.lock)
@@ -977,7 +999,7 @@ async def test_enrolled_sync_preserves_sqlite_read_lock_during_concurrent_scan(
     assert _sqlite_exclusive_available(storage.db)
 
 
-@pytest.mark.parametrize("rollback", ["proved", "claim left"])
+@pytest.mark.parametrize("rollback", ["proved", "claim left", "claim missing", "sidecar ctime"])
 async def test_enrolled_inbox_conflict_requires_proof_of_rollback(hass, enrolled_fixture, monkeypatch, rollback):
     from custom_components.frame_curator import curator
     from custom_components.frame_curator.primary_writer import WriterUncertain
@@ -1002,13 +1024,28 @@ async def test_enrolled_inbox_conflict_requires_proof_of_rollback(hass, enrolled
         return move(*args, **kwargs)
 
     monkeypatch.setattr(curator, "_move_import_pair", observe_before_move)
-    if rollback == "claim left":
-        monkeypatch.setattr(curator, "_restore_claim", lambda *args: False)
+    rollback_import = curator._rollback_inbox_import
+
+    def change_before_rollback(hass, pending):
+        if rollback == "claim missing":
+            (pending.source_claims / source.name).unlink()
+        elif rollback == "sidecar ctime":
+            before = tags.lstat()
+            os.utime(tags, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert tags.lstat().st_ctime_ns != before.st_ctime_ns
+        return rollback_import(hass, pending)
+
+    monkeypatch.setattr(curator, "_rollback_inbox_import", change_before_rollback)
+    if rollback in {"claim left", "claim missing"}:
+        if rollback == "claim left":
+            monkeypatch.setattr(curator, "_restore_claim", lambda *args: False)
         with pytest.raises(WriterUncertain, match="reconcile before retrying"):
             await _import_service(hass, "process_inbox")
         [held] = storage.inbox.glob(".frame-curator-*/conflict.png")
         assert held.read_bytes() == source_bytes
         assert held.with_name(tags.name).read_bytes() == tag_bytes
+        if rollback == "claim missing":
+            assert held.parent.name.startswith(".frame-curator-recovery-")
         assert storage.state.read_bytes() == HOLD
     else:
         await _import_service(hass, "process_inbox")
@@ -1023,6 +1060,58 @@ async def test_enrolled_inbox_conflict_requires_proof_of_rollback(hass, enrolled
     with closing(sqlite3.connect(storage.db)) as conn:
         assert conn.execute("SELECT 1 FROM local_art WHERE name = 'conflict.png'").fetchone() is None
         assert conn.execute("SELECT value FROM library_meta WHERE key='next_revision'").fetchone() == revision
+
+
+@pytest.mark.parametrize("settles_at", [1, 3], ids=["commit-readback", "before-ready"])
+async def test_enrolled_inbox_uses_verified_destination_ctime_after_commit(hass, enrolled_service, monkeypatch, settles_at):
+    from custom_components.frame_curator import curator
+    from custom_components.frame_curator.primary_imports import EnrolledImports
+
+    storage, _, _, _ = enrolled_service
+    source, tags = _import_image(storage.inbox, "settling.png")
+    original = source.read_bytes()
+    dest = storage.library / source.name
+    confirm = EnrolledImports._confirm_row
+    confirmations = 0
+
+    def confirm_then_change_ctime(self, epoch, path, row, specified):
+        nonlocal confirmations
+        confirm(self, epoch, path, row, specified)
+        if path == dest:
+            confirmations += 1
+            if confirmations == settles_at:
+                before = dest.lstat()
+                os.utime(dest, ns=(before.st_atime_ns, before.st_mtime_ns))
+                assert dest.lstat().st_ctime_ns != before.st_ctime_ns
+
+    monkeypatch.setattr(EnrolledImports, "_confirm_row", confirm_then_change_ctime)
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda self: (None, "", None))
+    await _import_service(hass, "process_inbox")
+    assert confirmations >= settles_at and dest.read_bytes() == original
+    assert not dest.with_name(tags.name).exists()
+    assert not list(storage.inbox.iterdir())
+    assert storage.state.read_bytes() == READY
+
+
+@pytest.mark.parametrize("service", ["process_inbox", "sync_library"])
+async def test_enrolled_import_reopens_cold_tag_metadata_before_admission(hass, enrolled_service, monkeypatch, service):
+    from custom_components.frame_curator import curator
+
+    from .test_tag_files import model_cold_tag_open
+
+    storage, _, _, _ = enrolled_service
+    source, tags = _import_image(storage.inbox if service == "process_inbox" else storage.library, "cold.png")
+    original = source.read_bytes()
+    opened = model_cold_tag_open(monkeypatch, tags, shift_mtime=True)
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda self: (None, "", None))
+    await _import_service(hass, service)
+    assert opened == [tags, tags]
+    dest = storage.library / source.name
+    assert dest.read_bytes() == original
+    assert not tags.exists() and not dest.with_name(tags.name).exists()
+    assert storage.state.read_bytes() == READY
+    with closing(sqlite3.connect(storage.db)) as conn:
+        assert conn.execute("SELECT specified_tags FROM local_art WHERE name = 'cold.png'").fetchone() == ("winter,gallery",)
 
 
 @pytest.mark.parametrize("service", ["process_inbox", "sync_library"])
@@ -1306,6 +1395,29 @@ async def test_enrolled_prepared_rechecks_trust_after_a_successful_read(hass, ve
         assert await guard.async_lookup_many((identity,)) is None
     assert not guard.still_trusted()
     assert _available_elsewhere(storage.lock)
+
+
+async def test_verified_read_runs_full_storage_checks_off_event_loop(hass, verified_enrolled, monkeypatch):
+    _, entry, _ = verified_enrolled
+    storage = entry.runtime_data.primary.writer.storage
+    full_snapshot = storage._reader_snapshot
+    gate_records = storage._gate_records
+    from threading import get_ident
+
+    loop_thread = get_ident()
+    threads = []
+
+    def record(fn, *args, **kwargs):
+        threads.append(get_ident())
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "_reader_snapshot", lambda *a, **kw: record(full_snapshot, *a, **kw))
+    monkeypatch.setattr(storage, "_gate_records", lambda *a, **kw: record(gate_records, *a, **kw))
+    async with _verified(hass, entry).async_read_guard() as guard:
+        assert guard.mutation_generation() == (ENROLLMENT_ID, 7)
+        assert (await guard.async_read_exact("art.png")).status == "unique"
+
+    assert threads and loop_thread not in threads
 
 
 async def test_enrolled_prepared_discards_previous_generation_and_rejects_rollback(hass, verified_enrolled):
@@ -1779,7 +1891,9 @@ def test_legacy_standalone_gate_streams_large_mount_table(storage, tmp_path, mon
 
     monkeypatch.setattr(coordination.os, "open", fake_os_open)
     monkeypatch.setattr(coordination, "open", fake_open, raising=False)
-    with coordination._lease(str(storage.gate), (storage.library, storage.inbox), [None]):
+    with coordination._lease(str(storage.gate), (storage.library, storage.inbox), [None]) as directory:
+        assert storage.state.read_bytes() == READY
+        coordination.ConsumerEffects(directory).begin()
         assert storage.state.read_bytes() == HOLD
         assert not _available_elsewhere(storage.lock, "shared")
     assert _available_elsewhere(storage.lock)

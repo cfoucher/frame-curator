@@ -151,6 +151,18 @@ def _wrapped_websocket_timeout():
     return err
 
 
+async def test_upload_does_not_log_success_without_an_id(hass, caplog, monkeypatch):
+    art = _UploadArt()
+    monkeypatch.setattr(art, "upload", Mock(return_value=None))
+    client = _client(hass)
+    with (
+        caplog.at_level("INFO", logger=api.__name__),
+        patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}),
+    ):
+        assert await client.async_upload_image(_jpeg()) is None
+    assert "Upload success" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "upload_error",
     [TimeoutError("upload hung"), WebSocketTimeoutException("upload hung"), _wrapped_websocket_timeout()],

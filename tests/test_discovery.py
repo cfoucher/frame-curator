@@ -804,6 +804,24 @@ async def test_integration_discovery_aborts_for_a_configured_tv(hass):
     assert frame.data["host"] == "10.0.0.2"
 
 
+async def test_discovery_retains_the_paired_port_after_probe_fallback(hass):
+    _add_library(hass)
+    frame = MockConfigEntry(
+        domain=DOMAIN, version=4, unique_id="uuid:B",
+        data={"kind": "frame", "host": "old.example", "port": 8002, "token": "paired"},
+    )
+    frame.add_to_hass(hass)
+    with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8001, _info("uuid:B", "Frame")))):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_INTEGRATION_DISCOVERY},
+            data={"host": "new.example"},
+        )
+    assert result["reason"] == "already_configured"
+    assert frame.data["host"] == "new.example"
+    assert frame.data["port"] == 8002
+    assert frame.data["token"] == "paired"
+
+
 async def test_integration_discovery_confirm_proceeds_to_pairing(hass):
     _add_library(hass)
     with patch(f"{_CF}.async_probe_device_info", AsyncMock(return_value=(8002, _info("uuid:B", "Bedroom")))):

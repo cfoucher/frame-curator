@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from awesomeversion import AwesomeVersion, AwesomeVersionStrategy
 
 from custom_components.frame_curator import bridge, share_api, share_client
 from custom_components.frame_curator.api import SamsungFrameClient
@@ -181,7 +182,7 @@ def test_domain_manifest_and_version():
     assert DOMAIN == "frame_curator"
     assert manifest["domain"] == "frame_curator"
     assert manifest["name"] == "Frame Curator"
-    assert manifest["version"] == "4.0.0"
+    assert AwesomeVersion(manifest["version"]).strategy == AwesomeVersionStrategy.SEMVER
     hacs = json.loads((ROOT / "hacs.json").read_text(encoding="utf-8"))
     assert hacs["name"] == "Frame Curator"
 

@@ -286,7 +286,7 @@ async def test_truncated_provider_json_is_rejected_instead_of_stored_as_tags():
 
 @pytest.mark.parametrize(
     ("status", "category"),
-    [(401, "authentication"), (404, "configuration"), (429, "rate_limited"), (503, "unavailable")],
+    [(401, "authentication"), (403, "authentication"), (429, "rate_limited")],
 )
 async def test_provider_wide_http_errors_stop_the_batch(status, category):
     """Provider-wide HTTP failures carry machine-readable batch semantics."""
@@ -305,6 +305,94 @@ async def test_provider_wide_http_errors_stop_the_batch(status, category):
     assert result["status"] == status
     assert result["category"] == category
     assert result["batch_fatal"] is True
+
+
+@pytest.mark.parametrize(
+    ("responses", "skipped", "stop_reason"),
+    [
+        ([400, 200, 200], ["a.png"], None),
+        ([404, 200, 200], ["a.png"], None),
+        ([None, 200, 200], ["a.png"], None),
+        ([503, 200, 200], ["a.png"], None),
+        ([422, 200, 200], ["a.png"], None),
+        pytest.param(
+            [400, 400, 400, 400], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (configuration): AI provider request failed (HTTP 400)",
+            id="bad-key",
+        ),
+        pytest.param([400, 200, 400, 200, 400], ["a.png", "c.png", "e.png"], None, id="success-resets"),
+        pytest.param([None, 422, None, 200], ["a.png", "b.png", "c.png"], None, id="request-skip-resets"),
+        pytest.param(
+            [None, None, "malformed", None, None, 200],
+            ["a.png", "b.png", "c.png", "d.png", "e.png"],
+            None,
+            id="malformed-response-resets",
+        ),
+        pytest.param(
+            [None, None, None, 200], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (timeout): AI provider request failed",
+            id="three-timeouts",
+        ),
+        pytest.param(
+            [400, 503, None, 200], ["a.png", "b.png", "c.png"],
+            "Stopped after 3 consecutive provider failures (timeout): AI provider request failed",
+            id="mixed-provider-failures",
+        ),
+        ([422, 200, 422, 200], ["a.png", "c.png"], None),
+        (["malformed", "no tags", "malformed", 200], ["a.png", "b.png", "c.png"], None),
+        (["not JSON", "not JSON", 200], ["a.png", "b.png"], None),
+        ([401, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 401). Check the API key and its permissions."),
+        ([403, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 403). Check the API key and its permissions."),
+        ([429, 200], ["a.png"], "Stopped: the AI provider refused the request (HTTP 429). Try again after the rate limit resets."),
+    ],
+)
+async def test_inbox_batch_stops_after_consecutive_provider_failures(hass, responses, skipped, stop_reason):
+    inbox = Path(hass.config.path("www", "batch-inbox"))
+    library = Path(hass.config.path("www", "batch-library"))
+    inbox.mkdir(parents=True, exist_ok=True)
+    names = [f"{chr(ord('a') + i)}.png" for i in range(len(responses))]
+    for name in names:
+        (inbox / name).write_bytes(_png_bytes())
+    responses = iter(responses)
+
+    class Session:
+        def post(self, *args, **kwargs):
+            status = next(responses)
+            if status is None:
+                raise TimeoutError
+            if status == 200:
+                return _FakeGeminiResponse()
+            if status == "malformed":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(return_value={"candidates": [{}]})
+                return response
+            if status == "no tags":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(return_value={
+                    "candidates": [{"content": {"parts": [{"text": '{"tags":[],"description":"Art"}'}]}}]
+                })
+                return response
+            if status == "not JSON":
+                response = _FakeGeminiResponse()
+                response.json = AsyncMock(side_effect=json.JSONDecodeError("Invalid JSON", "", 0))
+                return response
+            return _FakeStatusResponse(status)
+
+    entry = SimpleNamespace(options={
+        "inbox_dir": str(inbox), "library_dir": str(library),
+        "ai_provider": "gemini", "gemini_api_key": "test-key",
+    })
+    api = SimpleNamespace(async_add_local_art=AsyncMock(), async_get_reserved_local_art_names=AsyncMock(return_value=set()))
+    curator = ContentCurator(hass, entry, api)
+    with patch("homeassistant.helpers.aiohttp_client.async_get_clientsession", return_value=Session()):
+        result = await curator.async_process_inbox()
+
+    assert result.get("error") == stop_reason
+    assert result["skipped_images"] == skipped
+    considered = names[: names.index(skipped[-1]) + 1] if stop_reason else names
+    imported = set(considered) - set(skipped)
+    assert {path.name for path in library.iterdir()} == imported
+    assert {path.name for path in inbox.iterdir()} == set(names) - imported
 
 
 async def test_openai_uses_detected_png_mime_type():

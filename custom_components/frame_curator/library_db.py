@@ -18,7 +18,7 @@ from datetime import datetime
 from enum import IntEnum
 from typing import TypeGuard
 
-from .rules import normalize_tag
+from .rules import known_tags, normalize_tag
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ ROW_FIELDS = (
 
 # Local backups include tag origins and any pending legacy playlist marker.
 # Shares and replicas use ROW_FIELDS only.
-EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at", "legacy_playlist_marker")
+EXPORT_ROW_FIELDS = (*ROW_FIELDS, "specified_tags", "ai_tags", "ai_tagged_at", "legacy_playlist_marker", "suppressed_tags")
 
 # Columns whose change is a library change. ``revision`` and ``name`` are
 # deliberately absent so the trigger's own write cannot re-fire it, and
@@ -106,14 +106,71 @@ def _columns(conn: sqlite3.Connection) -> list[str]:
     return [row[1] for row in conn.execute("PRAGMA table_info(local_art)")]
 
 
-def combine_tags(specified: str, ai: str) -> str:
+def combine_tags(specified: str, ai: str, suppressed: str = "") -> str:
     """Combine tags in source order, keeping the first spelling of each tag."""
+    excluded = known_tags([suppressed])
     unique: dict[str, str] = {}
     for source in (specified, ai):
         for part in source.split(","):
-            if name := normalize_tag(part):
+            if (name := normalize_tag(part)) and name not in excluded:
                 unique.setdefault(name, part)
     return ",".join(unique.values())
+
+
+def specified_tag_changes(row: sqlite3.Row, add: list[str], remove: list[str]) -> tuple[str, str] | None:
+    """Return changed specified and suppressed text, or None for a no-op."""
+    specified = row["specified_tags"]
+    old_suppression = row["suppressed_tags"] if "suppressed_tags" in row.keys() else ""
+    removed = set(remove)
+    parts = specified.split(",") if specified else []
+    present = known_tags([specified])
+    additions = set(add) - removed
+    remaining = [part for part in parts if normalize_tag(part) not in removed]
+    remaining.extend(tag for tag in add if tag in additions and tag not in present)
+    suppressed = known_tags([old_suppression]) - additions
+    suppressed.update(removed & (present | known_tags([row["ai_tags"], row["tags"]])))
+    new = ",".join(remaining), ",".join(sorted(suppressed))
+    return new if new != (specified, old_suppression) else None
+
+
+def update_specified_tags(
+    conn: sqlite3.Connection, row: sqlite3.Row, add: list[str], remove: list[str], *, preserve_revision=False,
+) -> bool:
+    """Edit a row in the caller's write transaction and let the revision trigger run."""
+    if (changes := specified_tag_changes(row, add, remove)) is None:
+        return False
+    specified, suppressed = changes
+    combined = combine_tags(specified, row["ai_tags"], suppressed)
+    assignments = ["specified_tags=?"]
+    values = [specified]
+    if suppressed or "suppressed_tags" in row.keys():
+        if "suppressed_tags" not in row.keys():
+            ensure_tag_suppression_column(conn)
+        assignments.append("suppressed_tags=?")
+        values.append(suppressed)
+    if not preserve_revision or combined != row["tags"]:
+        assignments.append("tags=?")
+        values.append(combined)
+    conn.execute(f"UPDATE local_art SET {', '.join(assignments)} WHERE rowid=?", (*values, row["rowid"]))
+    stored = conn.execute(
+        f"SELECT specified_tags, tags, ai_tags, {tag_suppression_sql(conn)} FROM local_art WHERE rowid=?",
+        (row["rowid"],),
+    ).fetchone()
+    if stored is None or tuple(stored) != (specified, combined, row["ai_tags"], suppressed):
+        raise OSError("The Library did not confirm the tag edit")
+    return True
+
+
+def tag_suppression_sql(conn: sqlite3.Connection) -> str:
+    """Select suppression from current and pre-suppression Library databases."""
+    columns = conn.execute(f"PRAGMA {_q(conn)}table_info(local_art)")
+    return "suppressed_tags" if any(row[1] == "suppressed_tags" for row in columns) else "''"
+
+
+def ensure_tag_suppression_column(conn: sqlite3.Connection) -> None:
+    """Allow older enrolled databases to upgrade under writer admission."""
+    if tag_suppression_sql(conn) == "''":
+        conn.execute(f"ALTER TABLE {_q(conn)}local_art ADD COLUMN suppressed_tags TEXT NOT NULL DEFAULT ''")
 
 
 def is_iso_timestamp(value: object) -> TypeGuard[str]:
@@ -178,6 +235,7 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     if "ai_tagged_at" not in columns:
         _upgrade_tag_schema(conn)
     ensure_revision_schema(conn)
+    ensure_tag_suppression_column(conn)
 
 
 def _upgrade_tag_schema(conn: sqlite3.Connection) -> None:
@@ -448,8 +506,9 @@ def changes_since(
     revision = max_revision(conn)
     full = since is None or epoch != current or since > revision
     fields = EXPORT_ROW_FIELDS if for_export else ROW_FIELDS
+    selected = (*fields[:-1], tag_suppression_sql(conn)) if for_export else fields
     select = (
-        f"SELECT {', '.join(fields)} FROM {schema}local_art "
+        f"SELECT {', '.join(selected)} FROM {schema}local_art "
         "WHERE name IS NOT NULL"
     )
     if full:
@@ -509,12 +568,12 @@ def tag_local_art(conn, path, tags, description, focus, *, provenance_only_when_
     from .crop import dump_focus
 
     row = conn.execute(
-        "SELECT specified_tags, tags, description, focus FROM local_art "
+        f"SELECT specified_tags, tags, description, focus, {tag_suppression_sql(conn)} FROM local_art "
         "WHERE file_path = ? AND ai_tagged_at IS NULL", (path,),
     ).fetchone()
     if row is None:
         return False
-    combined = combine_tags(row[0], tags)
+    combined = combine_tags(row[0], tags, row[4])
     raw_focus = dump_focus(focus)
     assignments = "ai_tags=?, ai_tagged_at=?, legacy_playlist_marker=CASE WHEN legacy_playlist_marker <> 0 THEN ? ELSE 0 END"
     params = (tags, datetime.now().isoformat(), LegacyPlaylistMarker.REPLACED_TAG)

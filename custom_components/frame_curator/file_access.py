@@ -16,9 +16,29 @@ class UnsafeLocalPathError(ValueError):
     """Raised when a local artwork path leaves the configured trust boundary."""
 
 
+class LocalFileTooLargeError(ValueError):
+    """A local read exceeded its byte limit."""
+
+
 def _canonical(path: str | os.PathLike[str]) -> Path:
     """Return a normalized path with existing symlinks resolved."""
     return Path(path).expanduser().resolve(strict=False)
+
+
+def library_folders_overlap(library_dir: str, inbox_dir: str) -> bool:
+    """Check equality, nesting, and aliases of existing media folders."""
+    library, inbox = _canonical(library_dir), _canonical(inbox_dir)
+    if library.is_relative_to(inbox) or inbox.is_relative_to(library):
+        return True
+    for inner, outer in ((library, inbox), (inbox, library)):
+        for candidate in (inner, *inner.parents):
+            try:
+                if candidate.samefile(outer):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):
+                # The final folder need not exist for an ancestor to be an alias.
+                continue
+    return False
 
 
 def allowed_local_roots(hass: HomeAssistant) -> tuple[Path, ...]:
@@ -56,6 +76,16 @@ def open_regular_local_file(path: Path, *, dir_fd: int | None = None) -> BinaryI
         raise
 
 
+def read_limited_bytes(handle: BinaryIO, max_bytes: int) -> bytes:
+    """Reject an oversized file before reading and bound reads if it grows."""
+    if os.fstat(handle.fileno()).st_size > max_bytes:
+        raise LocalFileTooLargeError
+    data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise LocalFileTooLargeError
+    return data
+
+
 def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_ctime: bool = False) -> bool:
     """Compare identity and content metadata without comparing access time."""
     return (
@@ -63,6 +93,15 @@ def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_c
         and first.st_size == second.st_size
         and first.st_mtime_ns == second.st_mtime_ns
         and (ignore_ctime or first.st_ctime_ns == second.st_ctime_ns)
+    )
+
+
+def same_file_identity_and_attributes(first: os.stat_result, second: os.stat_result) -> bool:
+    """Compare identity and non-time attributes before a fresh content check."""
+    return (
+        os.path.samestat(first, second)
+        and (first.st_size, first.st_mode, first.st_nlink, first.st_uid, first.st_gid)
+        == (second.st_size, second.st_mode, second.st_nlink, second.st_uid, second.st_gid)
     )
 
 
@@ -97,6 +136,7 @@ def _pillow_opens_avif() -> bool:
 _SUFFIX_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
+    ".mpo": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
     ".gif": "image/gif",
@@ -105,6 +145,7 @@ _SUFFIX_CONTENT_TYPES = {
 _SUFFIX_FORMATS = {
     ".jpg": "JPEG",
     ".jpeg": "JPEG",
+    ".mpo": "JPEG",
     ".png": "PNG",
     ".webp": "WEBP",
     ".gif": "GIF",

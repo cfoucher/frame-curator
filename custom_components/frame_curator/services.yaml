@@ -1,11 +1,12 @@
 set_artmode:
-  name: Set Art Mode
+  name: Set art mode
   description: Enable or disable Art Mode on the Samsung Frame TV.
   target:
     entity:
       domain: media_player
   fields:
     enabled:
+      name: Enabled
       description: Whether Art Mode should be enabled.
       example: true
       required: true
@@ -13,7 +14,7 @@ set_artmode:
         boolean:
 
 send_key:
-  name: Send Remote Key
+  name: Send remote key
   description: >-
     Send a Samsung remote-control key to the selected Frame. Optionally hold
     the key using a real press/release sequence instead of repeating taps.
@@ -41,7 +42,7 @@ send_key:
           mode: box
 
 power_on:
-  name: Power On (IP Control)
+  name: Power on (IP control)
   description: >-
     Request true panel power-on through Samsung IP Control. Pair IP Control
     first under Reconfigure. If the IP Control port sleeps in standby, the
@@ -52,7 +53,7 @@ power_on:
       domain: media_player
 
 power_off:
-  name: Power Off (IP Control)
+  name: Power off (IP control)
   description: >-
     Request true panel standby through Samsung IP Control. Unlike the existing
     media-player Turn Off command, this is intended to power down the panel
@@ -62,7 +63,7 @@ power_off:
       domain: media_player
 
 reboot:
-  name: Reboot (IP Control)
+  name: Reboot (IP control)
   description: >-
     Request a panel reboot through Samsung IP Control. Pair IP Control first
     under Reconfigure and use it only on a trusted local network.
@@ -71,7 +72,7 @@ reboot:
       domain: media_player
 
 playlist_next:
-  name: Next Artwork
+  name: Next artwork
   description: >-
     Move the playlist one step forward and show that artwork now. It is
     recorded as shown, and the new artwork starts a fresh seen-time count.
@@ -81,7 +82,7 @@ playlist_next:
       domain: media_player
 
 playlist_previous:
-  name: Previous Artwork
+  name: Previous artwork
   description: >-
     Move the playlist one step back and show that artwork now. The new
     artwork starts a fresh seen-time count. Does nothing while the Frame is
@@ -91,14 +92,14 @@ playlist_previous:
       domain: media_player
 
 playlist_shuffle:
-  name: Shuffle Playlist
+  name: Shuffle playlist
   description: Shuffle the whole playlist once, keeping the current artwork first.
   target:
     entity:
       domain: media_player
 
 playlist_move:
-  name: Move In Playlist
+  name: Move in playlist
   description: Move an artwork to a position in the playlist (0 is the top).
   target:
     entity:
@@ -124,7 +125,7 @@ playlist_move:
           mode: box
 
 playlist_play_next:
-  name: Play Next
+  name: Play next
   description: Place an artwork right after the current one.
   target:
     entity:
@@ -139,7 +140,7 @@ playlist_play_next:
         text:
 
 playlist_move_to_end:
-  name: Move To End
+  name: Move to end
   description: Move an artwork to the end of the playlist.
   target:
     entity:
@@ -154,7 +155,7 @@ playlist_move_to_end:
         text:
 
 show_now:
-  name: Show Now
+  name: Show now
   description: >-
     Show one library artwork now; it starts a fresh seen-time count. A
     playlist item becomes the current item, so the next rotation shows the
@@ -173,22 +174,22 @@ show_now:
         text:
 
 trim_tv:
-  name: Trim TV Now
+  name: Trim TV now
   description: >-
     Upload the missing artworks of the TV window, then delete every upload the
     integration tracks that is not shown now, not in the TV window or the back
-    buffer, and not a favourite. Art the integration did not upload is never
+    buffer, and not a favorite. Art the integration did not upload is never
     touched. Runs only while the Frame is in Art Mode.
   target:
     entity:
       domain: media_player
 
 set_rule:
-  name: Set Rotation Rule
+  name: Set rotation rule
   description: >-
     Set the Frame's rotation rule and recompute its playlist. The grammar is
     comma-separated OR groups of +tag and -tag terms, for example
-    "winter+snow-neon, favorites"; favorites means this Frame's favourites.
+    "winter+snow-neon, favorites"; favorites means this Frame's favorites.
     +#id and -#id always include or exclude one picture by its 8-character
     picture ID (an exclusion wins; an unknown ID matches nothing). The rule
     has no length limit, unlike the Rotation rule entity's 255 characters. An
@@ -215,16 +216,19 @@ set_rule:
         Frame to it.
         Left out, the Frame links to a saved rotation whose rule is exactly
         this rule, and otherwise to none. An unknown ID changes nothing.
+        When applying a saved rotation by ID, the card also sends the optional
+        verify_saved_rule flag to refuse the apply if the saved rule changed.
       required: false
       selector:
         text:
 
 toggle_favorite:
-  name: Toggle Favorite
+  name: Toggle favorite
   description: >-
-    Toggle an artwork as this Frame's favourite. Favourites stay on the TV and
-    match "favorites" in the rotation rule. Without a name the playlist's
-    current artwork is used.
+    Set or toggle an artwork as this frame's favorite. Frame Curator stores favorites
+    per configured frame in Home Assistant and uses them for "favorites" in the
+    rotation rule. The TV's own favorites are separate. Omit the name to use
+    the current playlist artwork.
   target:
     entity:
       domain: media_player
@@ -235,14 +239,22 @@ toggle_favorite:
       example: "sunrise-over-hills.jpg"
       selector:
         text:
+    favorite:
+      name: Favorite
+      description: Turn on to add the artwork. Turn off to remove it. Neither setting sends a notification. Leave empty to toggle and receive a notification.
+      selector:
+        boolean:
 
 upload_art:
-  name: Upload Art
+  name: Upload art
   description: >-
     Upload an image and display it on the Frame. The integration preprocesses the
     image to 3840 × 2160 before sending it through the TV's internal Art API. When
     a response is requested, it returns the exact TV content ID and the list of
-    IDs for multiple targets.
+    IDs for multiple targets. If any upload fails, the action reports an error
+    after it tries every target. The error lists any successful uploads by host
+    and content ID. Set continue_on_error on the action step to continue an
+    automation after an upload failure.
   target:
     entity:
       domain: media_player
@@ -256,9 +268,10 @@ upload_art:
         looked up in the library folder configured on the library entry; on a
         client library, which has no library folder, in its frame cache. An http(s):// URL is also
         accepted and fetched directly (handy when the image is rendered on another
-        host on the network). Remote downloads have a 30-second timeout and a 20 MiB
-        limit. The URL and every redirect must match Home Assistant's
-        allowlist_external_urls; embedded credentials are rejected.
+        host on the network). Local paths and remote downloads have a 20 MiB
+        limit. Remote downloads also have a 30-second timeout. The URL and
+        every redirect must match Home Assistant's allowlist_external_urls.
+        The action rejects embedded credentials.
       example: /media/frame/library/example.jpg
       required: true
       selector:
@@ -279,29 +292,34 @@ upload_art:
         text:
 
 art_diagnostics:
-  name: Art Diagnostics
+  name: Art diagnostics
   description: Log Art Mode support, status, current and a sample of available IDs.
   target:
     entity:
       domain: media_player
 
 process_inbox:
-  name: "Process Inbox"
-  description: "Primary only. Validates inbox images and moves them to the library. Imports specified tags from adjacent .tags.json files, with or without AI."
+  name: "Process inbox"
+  description: >-
+    Runs once on the library primary. Validates inbox images and moves them to
+    the library. Imports specified tags from adjacent .tags.json files, with or
+    without AI. If the Inbox and Library overlap, choose separate paths in the
+    library folder options before you run this action.
+    The optional response includes last_error.
   target:
     entity:
       domain: media_player
 
 tag_untagged:
-  name: "Tag Untagged Library Images"
-  description: "Primary only. Sends registered images the AI has never classified to the selected AI provider. Keeps specified tags, favorites and image files. Provider charges may apply."
+  name: "Tag untagged library images"
+  description: "Runs once on the library primary. Sends smaller JPEG copies of unclassified images to the selected AI provider. Keeps specified tags, favorites and originals. Provider charges may apply. The optional response includes last_error."
   target:
     entity:
       domain: media_player
 
 sync_library:
-  name: "Sync Library"
-  description: "Primary only. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images."
+  name: "Sync library"
+  description: "Runs once on the library primary. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images. The optional response includes last_error."
   target:
     entity:
       domain: media_player
@@ -314,41 +332,71 @@ sync_library:
         boolean:
 
 library_restore:
-  name: "Restore Library From Export"
-  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. Replaces the live library only when asked; the live database is first copied to art_library.db.pre-restore and every client then resyncs fully."
+  name: "Restore library from export"
+  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. When you request live replacement, Frame Curator backs up the live database to art_library.db.pre-restore and each client resyncs. With offline writer enrollment, live restore requires offline maintenance."
   fields:
     source:
       name: "Source"
-      description: "Export file to restore. Defaults to library.json in the export folder."
+      description: "Path to your JSON export file, up to 64 MiB. Defaults to library.json in the export folder."
       example: "/media/frame/.export/library-20261201.json"
       selector:
         text:
     check_db:
       name: "Check database"
-      description: "Database file the export is rebuilt into, for checking before anything replaces the live library. Defaults to frame_curator/restore-check.db in the config folder. Must not be the live database. (Called target before 2.1.5; that name still works but is deprecated.)"
-      example: "/config/frame_curator/restore-check.db"
+      description: "Use or omit the default frame_curator/restore-check.db in the config folder to reuse it. For a custom path, choose a new .db file in the Frame Curator config folder or export folder. The custom file, its .part file and SQLite sidecars must not exist. With offline writer enrollment, use a new .db file in the pinned restore check directory. The deprecated target alias follows the same rules."
+      example: "/config/frame_curator/my-check.db"
       selector:
         text:
     replace_live:
       name: "Replace live library"
-      description: "Also replace the live library with the export."
+      description: "Also replace the live library with the export. If a previous run used a custom check database, omit check_db or choose a new .db name."
       default: false
       selector:
         boolean:
 
 export_now:
-  name: "Export Library Now"
-  description: "Primary only. Writes the library export (library.json and today's dated copy) now. An export whose rows or tagged rows dropped by more than 20 or 5% is written to a library-suspect file instead and raises a repair issue."
+  name: "Export library now"
+  description: "Primary only. Attempts a library export now. If the existing library.json is unreadable or the total or tagged row count fell by more than 20 rows or 5%, Frame Curator keeps it, writes a library-suspect file and raises a repair issue. The optional response contains exported and path. Offline writer enrollment requires a pinned export directory."
   fields:
     accept_export_shrink:
-      name: "Accept a shrunken library"
-      description: "Write library.json even though the library shrank sharply, after a deliberate removal. Today's dated copy is still never replaced by one with fewer rows."
+      name: "Override export protection"
+      description: "Allow replacement after a deliberate removal or when the baseline is unreadable. Preserve and inspect an unreadable baseline first. Frame Curator keeps the dated copy if the new export has fewer rows or fewer tagged rows."
       default: false
       selector:
         boolean:
 
+update_tags:
+  name: "Update photo tags"
+  description: "Edit one photo on the Library primary. Supply exactly one selector: Library file name or Content ID. Removed tags stay hidden until you add them again. Omit both lists to read tags."
+  fields:
+    name:
+      name: "Library file name"
+      description: "Exact, case-sensitive file name with extension, up to 255 characters. Do not include a path. Supply either this field or Content ID."
+      example: "forest-at-dawn.jpg"
+      selector:
+        text:
+    content_id:
+      name: "Content ID"
+      description: "Library ID: local- followed by 64 lowercase hexadecimal characters. Supply either this field or the Library file name."
+      selector:
+        text:
+    add:
+      name: "Add"
+      description: "Up to 50 tags to add as specified tags or restore after removal."
+      example: '["winter", "landscape"]'
+      selector:
+        text:
+          multiple: true
+    remove:
+      name: "Remove"
+      description: "Up to 50 tags to remove and keep hidden from AI. An explicit add restores a removed tag, including from the sidecar of a byte-identical Inbox image. Remove wins if a tag appears in both lists."
+      example: '["summer"]'
+      selector:
+        text:
+          multiple: true
+
 set_crop:
-  name: "Set Crop"
+  name: "Set crop"
   description: "Primary only. Choose how a library image fills the Frame in Smart fit: a manual 16:9 window (crop), the whole image with blurred sides (whole), or back to the AI's subject box (reset). A manual choice wins over the AI and reaches every box with the next library sync; frames re-upload the image the next time they show or fill it."
   fields:
     name:
@@ -359,6 +407,7 @@ set_crop:
         text:
     action:
       name: "Action"
+      description: "Set a manual window (crop), show the whole image (whole), or return to automatic focus (reset)."
       default: crop
       selector:
         select:
@@ -368,13 +417,13 @@ set_crop:
             - reset
     crop:
       name: "Crop window"
-      description: "For action crop: [x0, y0, x1, y1] as fractions (0-1) of the image width and height. It is forced to 16:9 around its centre and kept inside the image."
+      description: "For action crop: [x0, y0, x1, y1] as fractions (0-1) of the image width and height. It is forced to 16:9 around its center and kept inside the image."
       selector:
         object:
 
 purge_database:
-  name: "Purge Database"
-  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync Library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete, and first writes the library export; if that export fails or is refused, nothing is deleted."
+  name: "Purge database"
+  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export. Unavailable with offline writer enrollment."
   target:
     entity:
       domain: media_player
@@ -387,8 +436,8 @@ purge_database:
         boolean:
 
 delete_art:
-  name: "Delete Art"
-  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected."
+  name: "Delete art"
+  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected. Unavailable with offline writer enrollment."
   target:
     entity:
       domain: media_player

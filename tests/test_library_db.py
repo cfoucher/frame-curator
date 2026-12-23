@@ -332,6 +332,8 @@ async def test_frame_migration_only_consumes_legacy_marker_provenance(hass, tmp_
         str(tmp_path / "second-frame.db"), str(restored), rule=None, current_content_id=None,
     )
     assert second_frame.markers == []
+    assert second_frame.read_back == ["look-again.jpg", "old.jpg"]
+    assert second_frame.report.stripped == 0
 
 
 @pytest.mark.parametrize("ai_succeeded", [None, True])

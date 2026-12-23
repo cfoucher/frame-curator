@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+from functools import partial
+from ipaddress import IPv6Address, ip_address, ip_network
+from socket import inet_aton
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -98,6 +101,7 @@ from .const import (
     ROLE_PRIMARY,
 )
 from .discovery import FoundTV, async_scan_tvs, ssdp_info_host, unconfigured
+from .file_access import library_folders_overlap
 from .ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -173,29 +177,62 @@ def _normalize_host(raw: str) -> str:
 # hassfest rejects URLs inside strings.json, so the example comes in as a placeholder.
 SOURCE_URL_PLACEHOLDERS = {"example_url": "https://frameart.example.com"}
 
+_PRIVATE_SOURCE_NETWORKS = tuple(
+    ip_network(network)
+    for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "100.64.0.0/10")
+)
+_LOCAL_SOURCE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localdomain")
 
-def _normalize_source_url(raw: str) -> str | None:
-    """Return the primary's base URL without a trailing slash, or None if unusable."""
+
+def _normalize_source_url(raw: str, *, saved_url: str = "") -> tuple[str | None, str | None]:
+    """Return the primary's base URL without a trailing slash, or a form error."""
     url = (raw or "").strip().rstrip("/")
     try:
         parts = urlsplit(url)
     except ValueError:
-        return None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        return None
+        return None, "invalid_url"
+    host = parts.hostname
+    if parts.scheme not in ("http", "https") or not host:
+        return None, "invalid_url"
     if parts.username is not None or parts.password is not None:
-        return None
-    return url
+        return None, "invalid_url"
+    if (
+        parts.scheme == "http"
+        and url != saved_url.strip().rstrip("/")
+        and not _is_local_source_host(host)
+    ):
+        return None, "source_requires_https"
+    return url, None
 
 
-async def _async_validate_source(hass, raw_url: str, key: str) -> tuple[str | None, str | None]:
+def _is_local_source_host(host: str) -> bool:
+    """Allow local IP literals and local host names without a DNS lookup."""
+    name = host.removesuffix(".")
+    try:
+        address = ip_address(name)
+    except ValueError:
+        try:
+            # The socket layer also accepts legacy numeric IPv4 spellings.
+            address = ip_address(inet_aton(name))
+        except OSError:
+            return bool(name) and ("." not in name or name.endswith(_LOCAL_SOURCE_SUFFIXES))
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback or address.is_link_local or any(
+        address in network for network in _PRIVATE_SOURCE_NETWORKS
+    )
+
+
+async def _async_validate_source(
+    hass, raw_url: str, key: str, *, saved_url: str = ""
+) -> tuple[str | None, str | None]:
     """Check a library source with one change-set request.
 
     Return ``(url, None)`` when the source answers, else ``(None, error)``.
     """
-    url = _normalize_source_url(raw_url)
+    url, error = _normalize_source_url(raw_url, saved_url=saved_url)
     if url is None:
-        return None, "invalid_url"
+        return None, error
     key = (key or "").strip()
     if not key:
         return None, "invalid_auth"
@@ -260,6 +297,18 @@ def _folder_fields(opts) -> dict:
         vol.Required(CONF_LIBRARY_DIR, default=opts.get(CONF_LIBRARY_DIR, DEFAULT_LIBRARY_DIR)): _TEXT,
         vol.Required(CONF_INBOX_DIR, default=opts.get(CONF_INBOX_DIR, DEFAULT_INBOX_DIR)): _TEXT,
     }
+
+
+async def _async_folder_errors(hass, options) -> dict[str, str]:
+    try:
+        overlaps = await hass.async_add_executor_job(
+            library_folders_overlap,
+            options.get(CONF_LIBRARY_DIR) or DEFAULT_LIBRARY_DIR,
+            options.get(CONF_INBOX_DIR) or DEFAULT_INBOX_DIR,
+        )
+    except (OSError, RuntimeError, ValueError):
+        return {CONF_INBOX_DIR: "folders_unavailable"}
+    return {CONF_INBOX_DIR: "overlapping_folders"} if overlaps else {}
 
 
 def _source_fields(opts) -> dict:
@@ -327,9 +376,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         src_dir = self.hass.config.path(LEGACY_DB_DIR)
         dst_dir = self.hass.config.path(DB_DIR)
         offer = await self.hass.async_add_executor_job(adoption.library_adoption_offered, src_dir, dst_dir)
-        errors: dict[str, str] = {}
+        errors = await _async_folder_errors(self.hass, user_input) if user_input is not None else {}
         reason = ""
-        if user_input is not None:
+        if user_input is not None and not errors:
             options = dict(user_input)
             adopt = options.pop(CONF_ADOPT_LEGACY_LIBRARY, False)
             secret, internal = new_key(INTERNAL_KEY_NAME, internal=True)
@@ -481,7 +530,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             if not enrolled:
                 token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
                 try:
-                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                    await self.hass.async_add_executor_job(
+                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                    )
                 except Exception:  # noqa: BLE001
                     pass
             _LOGGER.debug("Pairing token_file_path=%s", token_file_path)
@@ -646,7 +697,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             if not enrolled:
                 token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
                 try:
-                    os.makedirs(os.path.dirname(token_file_path), exist_ok=True)
+                    await self.hass.async_add_executor_job(
+                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                    )
                 except Exception:  # noqa: BLE001
                     pass
             # Re-pair without the old token to force a fresh acceptance + token.
@@ -744,7 +797,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._name = dev.get("name") or fallback_name or "Samsung Frame"
 
         await self.async_set_unique_id(self._duid)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
+        # A metadata probe may fall back to a port that cannot use the pairing.
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
 
         self.context["title_placeholders"] = {"device": self._name or self._host}
         return await self.async_step_discovery_confirm()
@@ -788,9 +842,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
                 errors = {"base": RESULT_CANNOT_CONNECT}
             else:
                 dev = (info or {}).get("device", {}) if isinstance(info, dict) else {}
-                duid = dev.get("duid") or dev.get("udn") or new_host
+                duid = dev.get("duid") or dev.get("udn")
                 # Guard against pointing the entry at a different TV.
-                if entry.unique_id and duid != entry.unique_id:
+                if duid and entry.unique_id and duid != entry.unique_id:
                     return self.async_abort(reason="wrong_device")
                 new_data = {**entry.data, CONF_HOST: new_host, CONF_PORT: port}
                 if user_input.get(CONF_NAME):
@@ -883,7 +937,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     SelectSelectorConfig(
                         options=[
                             SelectOptionDict(value=RESIZE_MODE_SMART, label="Smart (fills the screen with the best 16:9 crop)"),
-                            SelectOptionDict(value=RESIZE_MODE_CROP, label="Center Crop (fills from the centre; may trim edges)"),
+                            SelectOptionDict(value=RESIZE_MODE_CROP, label="Center Crop (fills from the center; may trim edges)"),
                             SelectOptionDict(value=RESIZE_MODE_FIT, label="Fit Black (whole image, black bars)"),
                             SelectOptionDict(value=RESIZE_MODE_BLUR, label="Fit Blurred (whole image, blurred sides)"),
                         ],
@@ -923,7 +977,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
 # Library options flow
 class LibraryOptionsFlow(config_entries.OptionsFlow):
-    """Primary: AI, folders and keys. Client: source and cache."""
+    """Primary: AI, folders and keys. Client: source. Both: cache and sync."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._entry = config_entry
@@ -940,10 +994,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         return self.async_create_entry(title="", data={**self._options(), **updates})
 
     async def async_step_init(self, user_input: dict | None = None):
+        from .enrolled_frames import FRAME_RUNTIME_OPTION
+        from .primary_writer import ENROLLMENT_OPTION
+
         if self._entry.data.get(CONF_ROLE) == ROLE_CLIENT:
             menu = ["source", "cache"]
         else:
-            menu = ["ai", "folders", "client_keys_add", "client_keys_revoke", "recreate_internal_key"]
+            options = self._entry.options
+            menu = ["ai", "folders"]
+            if ENROLLMENT_OPTION not in options or options.get(FRAME_RUNTIME_OPTION):
+                menu.append("cache")
+            menu.extend(["client_keys_add", "client_keys_revoke", "recreate_internal_key"])
         # Own step id: "init" carries the frame form's translations.
         return self.async_show_menu(step_id="library", menu_options=menu)
 
@@ -959,14 +1020,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_folders(self, user_input: dict | None = None):
         options = self._options()
+        errors = {}
         if user_input is not None:
             options.update(user_input)
-            if options.get(CONF_INBOX_COORDINATION_DIR) == "":
-                options.pop(CONF_INBOX_COORDINATION_DIR)
-            return self.async_create_entry(title="", data=options)
+            errors = await _async_folder_errors(self.hass, options)
+            if not errors:
+                if options.get(CONF_INBOX_COORDINATION_DIR) == "":
+                    options.pop(CONF_INBOX_COORDINATION_DIR)
+                return self.async_create_entry(title="", data=options)
         fields = _folder_fields(options)
         fields[vol.Optional(CONF_INBOX_COORDINATION_DIR, default=options.get(CONF_INBOX_COORDINATION_DIR, ""))] = _TEXT
-        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields))
+        return self.async_show_form(step_id="folders", data_schema=vol.Schema(fields), errors=errors)
 
     async def async_step_client_keys_add(self, user_input: dict | None = None):
         errors: dict[str, str] = {}
@@ -1057,7 +1121,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             url, error = await _async_validate_source(
-                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY]
+                self.hass, user_input[CONF_SOURCE_URL], user_input[CONF_SOURCE_KEY],
+                saved_url=self._options().get(CONF_SOURCE_URL) or "",
             )
             if error is None:
                 return self._save(

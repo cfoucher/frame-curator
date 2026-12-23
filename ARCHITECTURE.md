@@ -222,6 +222,32 @@ ARCHITECTURE.md         # (this file)
 - **`thumbs.py`** — 420 px thumbnails beside the library and `sha256` in
   `local_art`, for new imports and as a one-time resumable backfill.
 
+### Primary writer, Inbox coordination, and supporting modules
+
+| Module | Responsibility |
+|---|---|
+| `primary_writer.py` | Admits enrolled Primary writes after it verifies storage and generation continuity. Owns the write lease and fences unfinished work. |
+| `primary_imports.py` | Prepares enrolled Inbox imports and Library scans outside the writer lease, then revalidates files and rows before it commits. |
+| `primary_recovery.py` | Exports the enrolled Library and runs restore checks in isolated outputs outside protected storage. |
+| `primary_metadata.py` | Captures a row and its file identity so metadata writers can commit only while that same row and file are current. |
+| `primary_tags.py` | Finds the authoritative photo by name or local content ID, reads its tags, and applies specified-tag and suppression changes. |
+| `primary_crop.py` | Prepares manual crop or reset metadata outside the writer lease and commits it against the verified photo version. |
+| `primary_share.py` | Gives share routes nonblocking read leases on a published enrolled Primary generation. |
+| `share_digest_cache.py` | Keeps bounded, runtime-local proofs that tie share digests to verified file versions. |
+| `thumbnail_storage.py` | Validates an isolated directory for enrolled thumbnails and reads or atomically publishes bounded thumbnail files relative to its descriptor. |
+| `enrolled_frames.py` | Admits and validates local frame databases separately from authoritative Primary storage. |
+| `inbox_coordination.py` | Implements the shared Inbox gate: validates storage, takes file locks, and records whether work can proceed or needs reconciliation. |
+| `inbox_handoff.py` | Publishes files into an enrolled Inbox for a local caller and records owner-bound receipts for later lookup. |
+| `reserved_inbox.py` | Imports only the exact Inbox files reserved by an enrolled local caller and returns a result for each file. |
+| `library_guard.py` | Serializes Library work and holds the curator lock until submitted executor jobs settle. |
+| `async_settlement.py` | Waits for executor and thread jobs to finish even if the caller receives repeated cancellations. |
+| `mountinfo.py` | Resolves Linux mount IDs and backing paths to find storage overlaps, including bind-mount aliases. |
+| `tag_files.py` | Reads and validates bounded `.tags.json` sidecars and checks their file versions before use. |
+| `verified_artwork.py` | Provides trusted in-process callers with bounded artwork identity reads and conditional specified-tag additions. |
+| `prepared_artwork.py` | Builds a reusable artwork identity view in bounded slices and validates the caller's lease on lookup. |
+| `discovery.py` | Finds Samsung TVs via cached and active SSDP, confirms them with the device-info probe, and offers unconfigured devices. |
+| `saved_links.py` | Checks frame-control permission and coordinates linking a frame and updating unchanged followers of a saved rotation. |
+
 ### Frame modules
 
 - **`frame_store.py`** — per-frame tables in `art_library_<entry>.db`.
@@ -355,8 +381,8 @@ or modify any WebSocket Art Mode behavior.
 
 ### `curator.py` — `ContentCurator`
 
-Owns the `/media/frame/inbox` → `/media/frame/library` pipeline. Built fresh per
-service call. See [§6 flows](#process-inbox).
+Owns the import pipeline from the configured Inbox to the configured Library.
+Built fresh per service call. See [Process Inbox](#process-inbox).
 
 ### `ai.py`
 
@@ -426,7 +452,11 @@ table; they read the replica.
 |---|---|
 | `file_path` (PK) | absolute path on the primary's filesystem |
 | `name` | the file name, the artwork's identity on every box |
-| `tags` | comma-separated tags (real tags only; no marker tag) |
+| `tags` | comma-separated visible tags, combined from specified and AI tags with duplicates and suppressions removed |
+| `specified_tags` | comma-separated tags from a sidecar or an explicit tag edit |
+| `ai_tags` | comma-separated tags from AI classification |
+| `ai_tagged_at` | classification timestamp, or null if not classified |
+| `suppressed_tags` | comma-separated per-photo removals that stay hidden until explicitly added again |
 | `description` | AI description text |
 | `processed_at` | ISO timestamp; new matching items are appended in this order |
 | `width`, `height`, `file_size` | probed metadata |
@@ -606,20 +636,23 @@ The `upload_art` service obtains the source bytes, then calls
    Assistant's optional service response enabled, callers receive `content_id`
    for a single target and `content_ids` for all targets.
 
-### Process Inbox {#process-inbox}
+### Process Inbox
 
 `ContentCurator.async_process_inbox()`:
 
-1. Build the analyzer via `_build_analyzer()`; bail with a notification if no
-   key/provider is configured.
-2. List images in `/media/frame/inbox`.
-3. For each: validate bytes/dimensions and **analyze first** through the selected
-   provider. Provider-wide authentication, configuration, rate-limit, timeout,
-   and availability failures stop the batch; image-specific failures skip one file.
-4. Only after a successful analysis: **move** the file to
-   `/media/frame/library` (unique-name collision handling), then write the row
-   into `local_art`. This ordering guarantees a file is never moved without a
-   successful tag, and never lost if the DB write fails (recoverable via Sync).
+1. Use the configured provider or **Without AI (local import)**. Missing
+   tagging configuration or credentials can stop the run before the scan.
+2. List images in the configured Inbox. Validate each image and read its
+   optional tag sidecar.
+3. If a registered Library image has identical bytes, merge the specified
+   tags into that row before any AI request. Consume the Inbox files after
+   the merge and its cleanup checks.
+4. For a new image, call the selected provider if AI tagging is enabled.
+   Provider-wide failures stop the batch; image-specific failures skip the
+   image. Without AI, the import uses the specified tags and an empty description.
+5. Put the original image bytes and any valid sidecar in the Library under a
+   unique name and register the image in `local_art`. If the transaction or
+   cleanup cannot be confirmed, follow the [Inbox recovery guidance](README.md#supply-tags-with-a-new-image).
 
 ### Sync Library
 
@@ -791,9 +824,9 @@ provider constant in `const.py`, and add its option(s) to the options flow in
 
 ## 9. Services, entities & the dashboard
 
-Service schemas live in `services.yaml`; handlers, the thumbnail view, and the
-WebSocket command are registered once in domain `async_setup()` (a single
-source of truth). Every Frame action resolves its entity target through
+`services.yaml` supplies action labels, descriptions and selectors for the UI.
+Domain `async_setup()` registers the Python handlers and validation schemas,
+the thumbnail view, and the WebSocket command. Every Frame action resolves its entity target through
 `targets.async_resolve_action_targets()` to a loaded ConfigEntry runtime. With
 exactly one loaded Frame, a missing target selects it for backward
 compatibility; with zero or multiple loaded Frames, or an invalid/unloaded

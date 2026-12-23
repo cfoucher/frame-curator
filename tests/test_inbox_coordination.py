@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from homeassistant.exceptions import HomeAssistantError
 from PIL import Image
 
 from custom_components.frame_curator import async_setup, curator, inbox_coordination, library_runtime
+from custom_components.frame_curator.api import LocalArtConflictError
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.frame_runtime import FrameRuntime
 from custom_components.frame_curator.verified_artwork import get_verified_artwork
@@ -84,6 +86,85 @@ async def setup_actions(hass, tmp_path, gate, monkeypatch, *, enabled=True, path
 
 async def call(hass, action, **data):
     return await hass.services.async_call(DOMAIN, action, data, blocking=True)
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_targeted_library_action_reports_once_for_two_frames(hass, tmp_path, monkeypatch, action):
+    from homeassistant.helpers import entity_registry as er
+
+    _, api, _, _ = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    first = next(entry for entry in hass.config_entries.async_entries(DOMAIN) if entry.data["kind"] == "frame")
+    second = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
+    second.add_to_hass(hass)
+    second.runtime_data = SimpleNamespace(client=api)
+    registry = er.async_get(hass)
+    targets = [
+        registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id
+        for entry in (first, second)
+    ]
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    await call(hass, action, entity_id=targets)
+
+    assert len(notifications) == 1
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+async def test_library_action_skips_and_reports_separated_ai_failures(hass, tmp_path, monkeypatch, action):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    folder = inbox if action == "process_inbox" else library
+    names = ["a-failed.png", "b-good.png", "c-failed.png", "d-good.png", "e-failed.png", "f-good.png"]
+    for name, color in zip(names, ["white", "red", "green", "blue", "yellow", "purple"], strict=True):
+        path = folder / name
+        image(path, color)
+        if action == "tag_untagged":
+            await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    failed = {"error": "AI provider request failed (HTTP 400)", "category": "configuration", "batch_fatal": False}
+    good = {"tags": ["art"], "description": "Artwork"}
+    responses = AsyncMock(side_effect=[failed, good, failed, good, failed, good])
+    analyzer = SimpleNamespace(analyze_image=responses)
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    response = await hass.services.async_call(DOMAIN, action, {}, blocking=True, return_response=True)
+    assert response == {"last_error": None}
+    assert len(notifications) == 1
+    for name in names[::2]:
+        assert name in notifications[0]
+    for name in names[1::2]:
+        assert name not in notifications[0]
+    untagged = set(await api.async_get_untagged_local_art_paths())
+    registered = set(await api.async_get_local_art_paths())
+    assert {str(library / name) for name in names[1::2]} <= registered - untagged
+
+
+@pytest.mark.parametrize("action", ["process_inbox", "sync_library", "tag_untagged"])
+@pytest.mark.parametrize(("status", "category", "expected"), [
+    (400, "configuration", "Stopped after 3 consecutive provider failures (configuration): AI provider request failed (HTTP 400)"),
+    (429, "rate_limited", "Stopped: the AI provider refused the request (HTTP 429). Try again after the rate limit resets."),
+])
+async def test_library_action_reports_ai_stop_reason(hass, tmp_path, monkeypatch, action, status, category, expected):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    folder = inbox if action == "process_inbox" else library
+    for number in range(4):
+        path = folder / f"{number}.png"
+        image(path)
+        if action == "tag_untagged":
+            await api.async_add_local_art(str(path), "", "", 4, 3, path.stat().st_size)
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={
+        "error": f"AI provider request failed (HTTP {status})",
+        "status": status, "category": category, "batch_fatal": status == 429,
+    }))
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+    notifications = []
+    monkeypatch.setattr(persistent_notification, "async_create", lambda hass, message, **kw: notifications.append(message))
+
+    response = await hass.services.async_call(DOMAIN, action, {}, blocking=True, return_response=True)
+
+    assert response == {"last_error": expected}
+    assert len(notifications) == 1 and expected in notifications[0]
 
 
 def image(path, color="white"):
@@ -215,6 +296,352 @@ async def test_disabled_import_does_not_touch_guard(hass, tmp_path, gate, monkey
     assert (gate / "gate.state").read_bytes() == PRODUCER_HOLD
 
 
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_existing_claim_refuses_admission_without_replacing_ready(hass, tmp_path, gate, monkeypatch, action):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    claims = [inbox / ".frame-curator-inbox-claim", library / ".frame-curator-library-claim"]
+    for claim in claims:
+        claim.mkdir()
+    image(inbox / "pending.png")
+    ready = (gate / "gate.state").stat()
+
+    with pytest.raises(HomeAssistantError, match="No work ran") as refused:
+        await call(hass, action)
+
+    assert all(claim.name in str(refused.value) for claim in claims)
+    assert "delete empty claim folders when no import is running" in str(refused.value)
+    assert (gate / "gate.state").read_bytes() == READY
+    assert os.path.samestat(ready, (gate / "gate.state").stat())
+    assert not rows(api)
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize("stop_after", [0, 1])
+async def test_coordinated_scan_stops_between_images(hass, tmp_path, gate, monkeypatch, action, stop_after):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox if action == "process_inbox" else library
+    image(source / "first.png")
+    image(source / "second.png", "blue")
+    content = curator.ContentCurator(hass, primary, api)
+    stopping = False
+    monkeypatch.setattr(type(hass), "is_stopping", property(lambda self: stopping))
+    add = api.async_add_local_art
+    build = content._build_analyzer
+
+    def build_then_stop():
+        nonlocal stopping
+        stopping = stop_after == 0
+        return build()
+
+    async def add_then_stop(**kwargs):
+        nonlocal stopping
+        await add(**kwargs)
+        stopping = True
+
+    monkeypatch.setattr(content, "_build_analyzer", build_then_stop)
+    monkeypatch.setattr(api, "async_add_local_art", add_then_stop)
+    summary = await getattr(content, f"async_{action}")()
+
+    assert summary["count" if action == "process_inbox" else "added"] == stop_after
+    assert summary["skipped"] == 0
+    assert "Home Assistant is shutting down" in summary["warning"]
+    assert ("1 image left" if stop_after else "2 images left") in summary["warning"]
+    assert len(rows(api)) == stop_after
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_stop_summary_reaches_registered_action_notification(hass, tmp_path, gate, monkeypatch, action):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    folder = inbox if action == "process_inbox" else library
+    image(folder / "first.png")
+    image(folder / "next.png", "blue")
+    stopping = False
+    monkeypatch.setattr(type(hass), "is_stopping", property(lambda self: stopping))
+    add = api.async_add_local_art
+
+    async def add_then_stop(**kwargs):
+        nonlocal stopping
+        await add(**kwargs)
+        stopping = True
+
+    monkeypatch.setattr(api, "async_add_local_art", add_then_stop)
+    notify = MagicMock()
+    monkeypatch.setattr(persistent_notification, "async_create", notify)
+    await call(hass, action)
+
+    assert len(rows(api)) == 1
+    assert (gate / "gate.state").read_bytes() == READY
+    notify.assert_called_once()
+    message = notify.call_args.args[1]
+    assert "Home Assistant is shutting down" in message and "1 image left" in message
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+@pytest.mark.parametrize(
+    "fault", ["after-claim", "rename-reported-failure", "rename-no-effect", "source-replaced", "claim-present"],
+)
+async def test_v1_claim_holds_when_a_move_may_have_happened(
+    hass, tmp_path, gate, monkeypatch, action, fault,
+):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    target = library / "original.png"
+    data = image(target)
+    await api.async_add_local_art(str(target), "", "", 4, 3, len(data), specified_tags="winter")
+    source = inbox / "same.png" if action == "process_inbox" else tags(target)
+    source.write_bytes(data if action == "process_inbox" else b'{"tags":["winter"]}')
+    rename, sync, unlink = Path.rename, curator._sync_import_directory, Path.unlink
+
+    def rename_with_fault(path, destination):
+        if path != source or fault == "after-claim":
+            return rename(path, destination)
+        if fault == "rename-reported-failure":
+            rename(path, destination)
+        elif fault == "source-replaced":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(path.read_bytes())
+            replacement.replace(path)
+        elif fault == "claim-present":
+            destination.write_bytes(b"unexpected claim")
+        raise OSError(errno.EIO, "fixture rename reported failure")
+
+    def fail_claim_sync(path):
+        if path.parent == inbox and path.name.startswith(".frame-curator-"):
+            raise OSError(errno.EIO, "fixture claim sync failed")
+        sync(path)
+
+    def fail_claim_unlink(path, *args, **kwargs):
+        if path.name == source.name and path.parent.name.startswith(".frame-curator-"):
+            raise OSError(errno.EIO, "fixture claim unlink failed")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", rename_with_fault)
+    if fault == "after-claim":
+        monkeypatch.setattr(curator, "_sync_import_directory", fail_claim_sync)
+        if action == "sync_library":
+            monkeypatch.setattr(Path, "unlink", fail_claim_unlink)
+    run = getattr(curator.ContentCurator(hass, primary, api), f"async_{action}")
+    if fault == "rename-no-effect":
+        await run()
+        assert (gate / "gate.state").read_bytes() == READY
+        assert source.exists()
+    else:
+        with pytest.raises(inbox_coordination.ReconciliationRequired):
+            await run()
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        if fault == "rename-reported-failure":
+            assert not source.exists()
+            [claim] = source.parent.glob(f".frame-curator-*/{source.name}")
+            assert claim.is_file()
+    assert rows(api) == {str(target): ("winter", "")}
+
+
+async def test_v1_prunes_only_old_consumer_temporaries_while_locked(hass, tmp_path, gate, monkeypatch):
+    _, _, inbox, _ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    image(inbox / "art.png")
+    old, recent, producer = [gate / name for name in (
+        ".state-consumer-" + "a" * 32, ".state-consumer-" + "b" * 32, ".state-" + "c" * 32,
+    )]
+    alias = gate / (".state-consumer-" + "d" * 32)
+    for path in (old, recent, producer):
+        path.touch(mode=0o600)
+    for path in (old, producer):
+        timestamp = path.stat().st_mtime - 3700
+        os.utime(path, (timestamp, timestamp))
+    alias.symlink_to(producer)
+    os.utime(alias, (timestamp, timestamp), follow_symlinks=False)
+    unlink, replace = os.unlink, os.replace
+    state_temporaries = []
+
+    def check_unlink(name, **kwargs):
+        if name == old.name:
+            with (gate / "gate.lock").open("r+b") as other:
+                with pytest.raises(BlockingIOError):
+                    inbox_coordination.fcntl.flock(other, inbox_coordination.fcntl.LOCK_EX | inbox_coordination.fcntl.LOCK_NB)
+        return unlink(name, **kwargs)
+
+    def record_replace(source, dest, **kwargs):
+        if dest == "gate.state":
+            state_temporaries.append(source)
+        return replace(source, dest, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", check_unlink)
+    monkeypatch.setattr(os, "replace", record_replace)
+    await call(hass, "process_inbox")
+    assert not old.exists()
+    assert recent.exists() and producer.exists() and alias.is_symlink()
+    assert len(state_temporaries) == 2
+    assert all(re.fullmatch(r"\.state-consumer-[0-9a-f]{32}", name) for name in state_temporaries)
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+async def test_duplicate_sidecar_appearing_before_claim_leaves_ready(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, target = inbox / "same.png", library / "original.png"
+    data = image(source)
+    target.write_bytes(data)
+    await api.async_add_local_art(str(target), "", "", 4, 3, len(data))
+    find = curator._find_inbox_duplicate
+
+    def find_with_new_sidecar(*args):
+        match = find(*args)
+        assert match is not None
+        tags(source).write_text('{"tags":["new"]}')
+        return match
+
+    monkeypatch.setattr(curator, "_find_inbox_duplicate", find_with_new_sidecar)
+    summary = await curator.ContentCurator(hass, primary, api).async_process_inbox()
+    assert summary == {"count": 0, "skipped": 1}
+    assert source.read_bytes() == target.read_bytes() == data
+    assert tags(source).exists()
+    assert rows(api) == {str(target): ("", "")}
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+async def test_first_destination_create_failure_leaves_ready(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox / "art.png"
+    original = image(source)
+    open_file = Path.open
+
+    def deny_first_output(path, mode="r", *args, **kwargs):
+        if path.parent == library and mode == "xb":
+            raise OSError(errno.ENOSPC, "fixture destination create failed")
+        return open_file(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_first_output)
+    summary = await curator.ContentCurator(hass, primary, api).async_process_inbox()
+    assert summary == {"count": 0, "skipped": 1}
+    assert source.read_bytes() == original
+    assert not list(library.iterdir()) and not rows(api)
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("phase", ["before-write", "after-commit"])
+async def test_sync_registration_error_fences_only_possible_db_effects(hass, tmp_path, gate, monkeypatch, phase):
+    primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = library / "art.png"
+    content = image(source)
+    add = api.async_add_local_art
+
+    async def fail_registration(**kwargs):
+        if phase == "after-commit":
+            await add(**kwargs)
+        raise OSError(errno.EIO, "fixture registration failed")
+
+    monkeypatch.setattr(api, "async_add_local_art", fail_registration)
+    sync = curator.ContentCurator(hass, primary, api).async_sync_library
+    if phase == "before-write":
+        assert (await sync())["skipped"] == 1
+        assert rows(api) == {}
+        assert (gate / "gate.state").read_bytes() == READY
+    else:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await sync()
+        assert rows(api) == {str(source): ("", "")}
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert source.read_bytes() == content
+
+
+@pytest.mark.parametrize(
+    "stage", ["roots", "read-pair", "lookup", "claim-folders", "write-sidecar", "write-image", "claim-source"],
+)
+async def test_killed_consumer_fences_the_first_file_effect(tmp_path, gate, stage):
+    inbox, library = tmp_path / "inbox", tmp_path / "library"
+    inbox.mkdir()
+    library.mkdir()
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_text('{"tags":["fixture"]}')
+    proc = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", _KILL_CONSUMER, str(tmp_path), stage],
+        capture_output=True, timeout=10, check=False,
+    )
+    assert proc.returncode == -signal.SIGKILL, proc.stderr.decode()
+    if stage in {"roots", "read-pair", "lookup", "claim-folders"}:
+        assert (gate / "gate.state").read_bytes() == READY
+        assert source.read_bytes() == original and tags(source).is_file()
+        for root in (inbox, library):
+            claims = list(root.glob(".frame-curator-*"))
+            if stage == "claim-folders":
+                [claim] = claims
+                assert not list(claim.iterdir())
+            else:
+                assert not claims
+        assert not dest.exists() and not tags(dest).exists()
+    else:
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        assert tags(dest).is_file()
+        if stage != "write-sidecar":
+            assert dest.read_bytes() == original
+        if stage == "claim-source":
+            assert not source.exists()
+            [claim] = inbox.glob(".frame-curator-*/art.png")
+            assert claim.read_bytes() == original
+
+
+_KILL_CONSUMER = """
+import asyncio
+import os
+from pathlib import Path
+import signal
+import sys
+from types import SimpleNamespace
+
+from custom_components.frame_curator import curator, inbox_coordination
+
+root, stage = Path(sys.argv[1]), sys.argv[2]
+folders = (root / "inbox", root / "library")
+source = folders[0] / "art.png"
+
+class FixtureHA:
+    config = SimpleNamespace(path=lambda: str(root), media_dirs={"local": str(root)})
+
+hass = FixtureHA()
+
+def stop(at):
+    if stage == at:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+write, rename, lstat = curator._write_exclusive, Path.rename, Path.lstat
+
+def write_then_stop(hass, path, *args, **kwargs):
+    if path.parent == folders[1]:
+        stop("claim-folders")
+    write(hass, path, *args, **kwargs)
+    if path.parent == folders[1]:
+        stop("write-image" if path.suffix == ".png" else "write-sidecar")
+
+def rename_then_stop(path, target):
+    result = rename(path, target)
+    if path == source:
+        stop("claim-source")
+    return result
+
+def lookup_then_stop(path):
+    if path == folders[1] / "art.png.tags.json":
+        stop("lookup")
+    return lstat(path)
+
+curator._write_exclusive = write_then_stop
+Path.rename = rename_then_stop
+Path.lstat = lookup_then_stop
+
+async def work(effects=None):
+    curator._CoordinationEvidence().check_roots(hass, folders, False)
+    stop("roots")
+    image, tags = curator._read_import_pair(hass, source, "Process Inbox")
+    stop("read-pair")
+    kwargs = {} if effects is None else {"effects": effects}
+    curator._move_import_pair(hass, source, folders[1], image, tags, set(), True, **kwargs)
+    raise AssertionError("Expected the process to stop during work")
+
+gate = inbox_coordination.InboxCoordination(hass, str(root / "coordination"))
+asyncio.run(gate.async_run(folders, work, None, "Process Inbox"))
+"""
+
+
 async def test_queued_uncoordinated_action_rejects_retired_primary_before_opt_in(hass, tmp_path, gate, monkeypatch):
     primary, api, inbox, _ = await setup_actions(hass, tmp_path, gate, monkeypatch, enabled=False)
     monkeypatch.setattr(hass.config_entries, "async_schedule_reload", MagicMock())
@@ -329,6 +756,683 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
         await call(hass, "sync_library")
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["timestamp-only", "same-size-rewrite"])
+async def test_inbox_confirms_library_sidecar_cleanup_after_commit(hass, tmp_path, gate, monkeypatch, rewrite):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_bytes(b'{"tags":["winter"]}')
+    replacement = b'{"tags":["summer"]}'
+    rename = Path.rename
+
+    def change_at_first_library_claim(path, target):
+        claimed = rename(path, target)
+        if path == tags(dest):
+            assert rows(api) == {str(dest): ("winter", "")}
+            before = claimed.lstat()
+            if rewrite:
+                claimed.write_bytes(replacement)
+            mtime = before.st_mtime_ns if rewrite else before.st_mtime_ns + 10_000_000_000
+            os.utime(claimed, ns=(before.st_atime_ns, mtime))
+            after = claimed.lstat()
+            assert os.path.samestat(before, after) and before.st_size == after.st_size
+        return claimed
+
+    monkeypatch.setattr(Path, "rename", change_at_first_library_claim)
+    if rewrite:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert tags(dest).read_bytes() == replacement
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert not tags(dest).exists()
+        assert (gate / "gate.state").read_bytes() == READY
+
+    assert rows(api) == {str(dest): ("winter", "")}
+    assert dest.read_bytes() == original
+    assert not list(inbox.iterdir())
+    assert not list(library.glob(".frame-curator-*"))
+
+
+@pytest.mark.parametrize("loss", ["missing", "replaced", "recovery-write-error", "recovery-sync-error"])
+async def test_conflict_preserves_original_pair_when_private_claim_is_lost(hass, tmp_path, gate, monkeypatch, loss):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    replacement = original[:-1] + bytes([original[-1] ^ 1])
+    save, open_file, sync = api.async_add_local_art, Path.open, curator._sync_import_file
+    changed_claim = None
+
+    async def conflict(**_kwargs):
+        nonlocal changed_claim
+        [changed_claim] = inbox.glob(".frame-curator-*/art.png")
+        if loss == "replaced":
+            alternate = changed_claim.with_name("alternate")
+            alternate.write_bytes(replacement)
+            alternate.replace(changed_claim)
+        else:
+            changed_claim.unlink()
+        await save(str(dest), "foreign", "", 4, 3, 0)
+        raise LocalArtConflictError("fixture registration conflict")
+
+    def fail_recovery_write(path, mode="r", *args, **kwargs):
+        if loss == "recovery-write-error" and path.parent.name.startswith(".frame-curator-recovery-") and mode == "xb":
+            raise OSError(errno.ENOSPC, "fixture recovery write failed")
+        return open_file(path, mode, *args, **kwargs)
+
+    def fail_recovery_sync(hass, path, version):
+        if loss == "recovery-sync-error" and path.parent.name.startswith(".frame-curator-recovery-"):
+            raise OSError(errno.EIO, "fixture recovery sync failed")
+        return sync(hass, path, version)
+
+    monkeypatch.setattr(api, "async_add_local_art", conflict)
+    monkeypatch.setattr(Path, "open", fail_recovery_write)
+    monkeypatch.setattr(curator, "_sync_import_file", fail_recovery_sync)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert rows(api) == {str(dest): ("", "foreign")}
+    assert changed_claim is not None and not source.exists()
+    if loss == "replaced":
+        assert changed_claim.read_bytes() == replacement
+    else:
+        assert not changed_claim.exists()
+    if loss.endswith("-error"):
+        assert tags(source).read_bytes() == original_tags
+        assert dest.read_bytes() == original
+        assert tags(dest).read_bytes() == original_tags
+    else:
+        [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+        assert recovery.read_bytes() == original
+        assert tags(recovery).read_bytes() == original_tags
+        assert not dest.exists() and not tags(dest).exists()
+
+
+async def test_inbox_finish_keeps_replacement_private_sidecar(hass, tmp_path, gate, monkeypatch):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_bytes(b'{"tags":["winter"]}')
+    changed = b'{"tags":["summer"]}'
+    save = api.async_add_local_art
+    private_image = None
+
+    async def save_then_replace_private_tag(**kwargs):
+        nonlocal private_image
+        await save(**kwargs)
+        [private_image] = inbox.glob(".frame-curator-*/art.png")
+        new = private_image.with_name("alternate")
+        new.write_bytes(changed)
+        new.replace(tags(private_image))
+
+    monkeypatch.setattr(api, "async_add_local_art", save_then_replace_private_tag)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert private_image.read_bytes() == original
+    assert tags(private_image).read_bytes() == changed
+    assert dest.read_bytes() == original
+    assert tags(dest).read_bytes() == b'{"tags":["winter"]}'
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
+async def test_inbox_finish_rechecks_private_image_after_verifying_private_tag(hass, tmp_path, gate, monkeypatch):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_bytes(b'{"tags":["winter"]}')
+    replacement = b"foreign private image"
+    save, open_file = api.async_add_local_art, curator.open_regular_local_file
+    private_image = None
+
+    async def observe_commit(**kwargs):
+        nonlocal private_image
+        await save(**kwargs)
+        [private_image] = inbox.glob(".frame-curator-*/art.png")
+
+    def replace_private_image_during_tag_read(path, **kwargs):
+        if private_image is not None and path == tags(private_image):
+            new = path.with_name("alternate")
+            new.write_bytes(replacement)
+            new.replace(private_image)
+        return open_file(path, **kwargs)
+
+    monkeypatch.setattr(api, "async_add_local_art", observe_commit)
+    monkeypatch.setattr(curator, "open_regular_local_file", replace_private_image_during_tag_read)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert private_image.read_bytes() == replacement
+    assert tags(private_image).read_bytes() == b'{"tags":["winter"]}'
+    assert dest.read_bytes() == original
+    assert tags(dest).read_bytes() == b'{"tags":["winter"]}'
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
+def _change_ctime_with_same_mtime(path, data=None):
+    before = path.lstat()
+    if data is not None:
+        path.write_bytes(data)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.lstat()
+    assert os.path.samestat(before, after)
+    assert before.st_size == after.st_size and before.st_mtime_ns == after.st_mtime_ns
+    assert before.st_ctime_ns != after.st_ctime_ns
+
+
+@pytest.mark.parametrize("stage", ["copy", "registration", "private-tag", "sidecar-claim", "final", "final-rewrite", "source"])
+async def test_inbox_accepts_delayed_ctime_only_for_its_library_output(hass, tmp_path, gate, monkeypatch, stage):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_bytes(b'{"tags":["winter"]}')
+    mtime = 1_765_432_100_123_456_700
+    os.utime(source, ns=(mtime, mtime))
+    lstat, fstat = Path.lstat, os.fstat
+    write, move, open_file, rename = curator._write_exclusive, curator._move_import_pair, curator.open_regular_local_file, Path.rename
+    check_files = curator._CoordinationEvidence.check_files
+    changed_inode = None
+    stage_seen = []
+    moved = False
+
+    def settle(path):
+        nonlocal changed_inode
+        if stage_seen:
+            return
+        version = lstat(path)
+        assert version.st_ctime_ns != version.st_mtime_ns == mtime
+        changed_inode = (version.st_dev, version.st_ino)
+        stage_seen.append(path)
+
+    def reported(info):
+        if (info.st_dev, info.st_ino) != changed_inode:
+            return info
+        return os.stat_result(tuple(info), {
+            "st_atime_ns": info.st_atime_ns, "st_mtime_ns": info.st_mtime_ns, "st_ctime_ns": info.st_mtime_ns,
+        })
+
+    def write_then_settle(hass, path, data, version, created, **kwargs):
+        write(hass, path, data, version, created, **kwargs)
+        if path == dest and stage in {"copy", "source"}:
+            assert tags(dest) in created
+            settle(source if stage == "source" else dest)
+
+    def move_then_settle(*args, **kwargs):
+        nonlocal moved
+        pending = move(*args, **kwargs)
+        moved = True
+        if stage == "registration":
+            settle(dest)
+        return pending
+
+    def open_private_tag(path, **kwargs):
+        if stage == "private-tag" and moved and path.name == tags(source).name and path.parent.parent == inbox:
+            settle(dest)
+        return open_file(path, **kwargs)
+
+    def rename_then_settle(path, target):
+        claimed = rename(path, target)
+        if stage == "sidecar-claim" and path == tags(dest):
+            settle(dest)
+        return claimed
+
+    def settle_at_final(self, *args):
+        if stage == "final-rewrite":
+            _change_ctime_with_same_mtime(dest, original[:-1] + bytes([original[-1] ^ 1]))
+        if stage in {"final", "final-rewrite"}:
+            settle(dest)
+        return check_files(self, *args)
+
+    monkeypatch.setattr(Path, "lstat", lambda path: reported(lstat(path)))
+    monkeypatch.setattr(os, "fstat", lambda fd: reported(fstat(fd)))
+    monkeypatch.setattr(curator, "_write_exclusive", write_then_settle)
+    monkeypatch.setattr(curator, "_move_import_pair", move_then_settle)
+    monkeypatch.setattr(curator, "open_regular_local_file", open_private_tag)
+    monkeypatch.setattr(Path, "rename", rename_then_settle)
+    monkeypatch.setattr(curator._CoordinationEvidence, "check_files", settle_at_final)
+    if stage == "source":
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert source.read_bytes() == original and tags(source).exists()
+        assert not list(library.iterdir()) and not rows(api)
+        assert stage_seen == [source]
+    elif stage == "final-rewrite":
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert stage_seen == [dest]
+        assert dest.read_bytes() != original
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert stage_seen == [dest]
+        assert set(library.iterdir()) == {dest}
+        assert dest.read_bytes() == original
+        assert rows(api) == {str(dest): ("winter", "")}
+        assert not list(inbox.iterdir())
+        assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("change", ["missing", "replaced"])
+async def test_finish_keeps_private_pair_if_library_changes_during_private_tag_read(hass, tmp_path, gate, monkeypatch, change):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    open_file, save = curator.open_regular_local_file, api.async_add_local_art
+    changed = False
+    registered = False
+
+    async def save_then_mark_registered(**kwargs):
+        nonlocal registered
+        result = await save(**kwargs)
+        registered = True
+        return result
+
+    def change_dest(path, **kwargs):
+        nonlocal changed
+        if registered and not changed and path.parent.parent == inbox and path.name == tags(source).name:
+            changed = True
+            if change == "missing":
+                dest.unlink()
+            else:
+                new = library / "alternate"
+                new.write_bytes(original)
+                new.replace(dest)
+        return open_file(path, **kwargs)
+
+    monkeypatch.setattr(curator, "open_regular_local_file", change_dest)
+    monkeypatch.setattr(api, "async_add_local_art", save_then_mark_registered)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert changed and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    [private_image] = inbox.glob(".frame-curator-*/art.png")
+    assert private_image.read_bytes() == original
+    assert tags(private_image).read_bytes() == original_tags
+    assert tags(dest).read_bytes() == original_tags
+    assert rows(api) == {str(dest): ("winter", "")}
+
+
+@pytest.mark.parametrize("recovery_fails", [False, True])
+@pytest.mark.parametrize("claim_change", ["lost", "swapped", "edited"])
+@pytest.mark.parametrize("replace_tag", [False, True], ids=["original-tag", "foreign-tag"])
+async def test_failed_initial_source_claim_keeps_a_verified_pair(
+    hass, tmp_path, gate, monkeypatch, recovery_fails, claim_change, replace_tag,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    changed_image = original[:-1] + bytes([original[-1] ^ 1])
+    foreign_tags = b'{"tags":["summer"]}'
+    tags(source).write_bytes(original_tags)
+    rename, open_file = Path.rename, Path.open
+
+    def change_claim(path, target):
+        claimed = rename(path, target)
+        if path == source:
+            if claim_change == "lost":
+                claimed.unlink()
+            elif claim_change == "edited":
+                _change_ctime_with_same_mtime(claimed, changed_image)
+            else:
+                alternate = tmp_path / "foreign.png"
+                alternate.write_bytes(changed_image)
+                rename(alternate, claimed)
+            if replace_tag:
+                alternate = tmp_path / "foreign.tags.json"
+                alternate.write_bytes(foreign_tags)
+                rename(alternate, tags(source))
+        return claimed
+
+    def fail_recovery(path, mode="r", *args, **kwargs):
+        if recovery_fails and path.parent.name.startswith(".frame-curator-recovery-") and mode == "xb":
+            raise OSError(errno.ENOSPC, "fixture recovery failed")
+        return open_file(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "rename", change_claim)
+    monkeypatch.setattr(Path, "open", fail_recovery)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert not rows(api) and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert not source.exists()
+    if claim_change != "lost":
+        [rejected] = [
+            path for path in inbox.glob(".frame-curator-*/art.png") if path.read_bytes() == changed_image
+        ]
+        assert not tags(rejected).exists()
+    if replace_tag:
+        assert tags(source).read_bytes() == foreign_tags
+    else:
+        assert not tags(source).exists()
+        [detached] = inbox.glob(".frame-curator-*/.claimed-source-tag")
+        assert detached.read_bytes() == original_tags
+    if recovery_fails:
+        assert dest.read_bytes() == original
+        assert tags(dest).read_bytes() == original_tags
+    else:
+        [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+        assert recovery.read_bytes() == original
+        assert tags(recovery).read_bytes() == original_tags
+        assert not dest.exists() and not tags(dest).exists()
+
+
+async def test_failed_source_claim_keeps_sidecar_swapped_during_detach(hass, tmp_path, gate, monkeypatch):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    changed = original[:-1] + bytes([original[-1] ^ 1])
+    public_image = image(tmp_path / "new.png", "red")
+    foreign_tag = tmp_path / "new.tags.json"
+    foreign_tag.write_bytes(b'{"tags":["summer"]}')
+    foreign_inode = foreign_tag.stat().st_ino
+    rename = Path.rename
+
+    def substitute_during_rename(path, target):
+        if path == tags(source):
+            rename(foreign_tag, path)
+        moved = rename(path, target)
+        if path == source:
+            _change_ctime_with_same_mtime(moved, changed)
+            rename(tmp_path / "new.png", source)
+        return moved
+
+    monkeypatch.setattr(Path, "rename", substitute_during_rename)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert not rows(api) and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert source.read_bytes() == public_image
+    assert tags(source).read_bytes() == b'{"tags":["summer"]}'
+    assert tags(source).stat().st_ino == foreign_inode
+    [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+    assert recovery.read_bytes() == original and tags(recovery).read_bytes() == original_tags
+    assert not list(library.iterdir())
+
+
+async def test_failed_rename_leaves_verified_public_pair_in_place(hass, tmp_path, gate, monkeypatch):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    rename = Path.rename
+
+    def deny_source_rename(path, target):
+        if path == source:
+            raise OSError(errno.EACCES, "fixture source rename failed")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", deny_source_rename)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert not rows(api) and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert source.read_bytes() == original and tags(source).read_bytes() == original_tags
+    assert not list(inbox.glob(".frame-curator-*")) and not list(library.iterdir())
+
+
+@pytest.mark.parametrize("timing", ["before-rollback", "at-claim"])
+@pytest.mark.parametrize("tagged", [False, True], ids=["placeholder", "tagged"])
+@pytest.mark.parametrize("tamper", [False, True], ids=["ctime-only", "foreign-output"])
+async def test_late_collision_rechecks_ctime_before_rolling_back_sidecar(
+    hass, tmp_path, gate, monkeypatch, timing, tagged, tamper,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    if tagged:
+        tags(source).write_bytes(b'{"tags":["winter"]}')
+    foreign = b"foreign image"
+    changed_tags = b'{"tags":["summer"]}' if tagged else b""
+    open_file, claim = Path.open, curator._claim_import_file
+    changed = False
+
+    def change_sidecar():
+        nonlocal changed
+        assert not changed
+        changed = True
+        sidecar = tags(dest)
+        if tamper and not tagged:
+            before = sidecar.lstat()
+            replacement = library / "alternate"
+            replacement.write_bytes(b"")
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            replacement.replace(sidecar)
+            assert not os.path.samestat(before, sidecar.lstat())
+        else:
+            _change_ctime_with_same_mtime(sidecar, changed_tags if tamper else None)
+
+    def collide_after_tag_check(path, mode="r", *args, **kwargs):
+        if path == dest and mode == "xb":
+            if timing == "before-rollback":
+                change_sidecar()
+            dest.write_bytes(foreign)
+        return open_file(path, mode, *args, **kwargs)
+
+    def change_at_claim(hass, path, *args, **kwargs):
+        if timing == "at-claim" and path == tags(dest):
+            change_sidecar()
+        return claim(hass, path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", collide_after_tag_check)
+    monkeypatch.setattr(curator, "_claim_import_file", change_at_claim)
+    retry = dest.with_stem("art_1")
+    if tamper:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert tags(dest).read_bytes() == changed_tags
+        assert set(library.iterdir()) == {dest, tags(dest)}
+        assert source.read_bytes() == original and not rows(api)
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert retry.read_bytes() == original
+        assert set(library.iterdir()) == {dest, retry}
+        assert rows(api) == {str(retry): ("winter" if tagged else "", "")}
+        assert (gate / "gate.state").read_bytes() == READY
+    assert changed and dest.read_bytes() == foreign
+
+
+@pytest.mark.parametrize("timing", ["file-sync", "directory-sync"])
+@pytest.mark.parametrize("change", ["ctime-only", "mtime-and-ctime", "same-size-rewrite"])
+async def test_initial_claim_recovery_checks_late_ctime_before_removing_library_outputs(
+    hass, tmp_path, gate, monkeypatch, timing, change,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    changed_tags = b'{"tags":["summer"]}'
+    rename, sync_file, sync_dir = Path.rename, curator._sync_import_file, curator._sync_import_directory
+    changed = False
+
+    def settle_metadata(path):
+        if change == "mtime-and-ctime":
+            before = path.lstat()
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10_000_000_000))
+        else:
+            _change_ctime_with_same_mtime(path, changed_tags if change == "same-size-rewrite" else None)
+
+    def lose_claim(path, target):
+        claimed = rename(path, target)
+        if path == source:
+            claimed.unlink()
+        return claimed
+
+    def change_during_file_sync(hass, path, expected):
+        nonlocal changed
+        if timing == "file-sync" and path.parent.name.startswith(".frame-curator-recovery-") and path.name == tags(source).name:
+            if not changed:
+                changed = True
+                settle_metadata(path)
+        return sync_file(hass, path, expected)
+
+    def change_after_directory_sync(path):
+        nonlocal changed
+        sync_dir(path)
+        if timing == "directory-sync" and path.name.startswith(".frame-curator-recovery-"):
+            changed = True
+            settle_metadata(path / tags(source).name)
+
+    monkeypatch.setattr(Path, "rename", lose_claim)
+    monkeypatch.setattr(curator, "_sync_import_file", change_during_file_sync)
+    monkeypatch.setattr(curator, "_sync_import_directory", change_after_directory_sync)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert changed and not rows(api)
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+    assert recovery.read_bytes() == original
+    if change == "same-size-rewrite":
+        assert tags(recovery).read_bytes() == changed_tags
+        assert dest.read_bytes() == original
+        assert tags(dest).read_bytes() == original_tags
+    else:
+        assert tags(recovery).read_bytes() == original_tags
+        assert not dest.exists() and not tags(dest).exists()
+
+
+@pytest.mark.parametrize("change", ["settled-timestamps", "drifting-timestamps", "rewrite", "swap"])
+async def test_recovery_rechecks_pair_when_sidecar_changes_after_readback(hass, tmp_path, gate, monkeypatch, change):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    changed_tags = b'{"tags":["summer"]}'
+    tags(source).write_bytes(original_tags)
+    rename, recheck = Path.rename, curator._recheck_new_recovery_file
+    edited_image = original[:-1] + bytes([original[-1] ^ 1])
+    changes = 0
+
+    def edit_claim(path, target):
+        claimed = rename(path, target)
+        if path == source:
+            _change_ctime_with_same_mtime(claimed, edited_image)
+        return claimed
+
+    def change_tag_after_pair_readback(hass, path, output):
+        nonlocal changes
+        version = recheck(hass, path, output)
+        if path.name == source.name and (changes == 0 or change == "drifting-timestamps"):
+            changes += 1
+            sidecar = tags(path)
+            before = sidecar.lstat()
+            if change == "swap":
+                replacement = tmp_path / "replacement.tags.json"
+                replacement.write_bytes(original_tags)
+                os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+                rename(replacement, sidecar)
+            elif change == "rewrite":
+                _change_ctime_with_same_mtime(sidecar, changed_tags)
+            else:
+                os.utime(sidecar, ns=(before.st_atime_ns, before.st_mtime_ns + 10_000_000_000))
+        return version
+
+    monkeypatch.setattr(Path, "rename", edit_claim)
+    monkeypatch.setattr(curator, "_recheck_new_recovery_file", change_tag_after_pair_readback)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert changes == (2 if change == "drifting-timestamps" else 1)
+    assert not rows(api) and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    [rejected] = [path for path in inbox.glob(".frame-curator-*/art.png") if path.read_bytes() == edited_image]
+    assert not tags(rejected).exists()
+    assert not source.exists() and not tags(source).exists()
+    [recovery] = inbox.glob(".frame-curator-recovery-*/art.png")
+    assert recovery.read_bytes() == original
+    assert tags(recovery).read_bytes() == (changed_tags if change == "rewrite" else original_tags)
+    if change == "settled-timestamps":
+        assert not list(library.iterdir())
+    else:
+        assert dest.read_bytes() == original and tags(dest).read_bytes() == original_tags
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["ctime-only", "same-size-rewrite"])
+async def test_inbox_rechecks_library_copy_when_ctime_settles_after_commit(hass, tmp_path, gate, monkeypatch, rewrite):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    tags(source).write_bytes(b'{"tags":["winter"]}')
+    changed = original[:-1] + bytes([original[-1] ^ 1])
+    save = api.async_add_local_art
+
+    async def save_then_change_ctime(**kwargs):
+        await save(**kwargs)
+        _change_ctime_with_same_mtime(dest, changed if rewrite else None)
+
+    monkeypatch.setattr(api, "async_add_local_art", save_then_change_ctime)
+    if rewrite:
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert dest.read_bytes() == changed
+        assert tags(dest).read_bytes() == b'{"tags":["winter"]}'
+        [private_image] = inbox.glob(".frame-curator-*/art.png")
+        assert private_image.read_bytes() == original
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        await call(hass, "process_inbox")
+        assert dest.read_bytes() == original
+        assert not tags(dest).exists()
+        assert not list(inbox.iterdir())
+        assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("timing", ["before-rollback", "at-claim"])
+@pytest.mark.parametrize("change", ["ctime-only", "same-size-rewrite", "replacement"])
+async def test_conflict_rechecks_public_tag_ctime_before_claim(hass, tmp_path, gate, monkeypatch, timing, change):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original = image(source)
+    original_tags = b'{"tags":["winter"]}'
+    tags(source).write_bytes(original_tags)
+    replacement, changed_tags = b"foreign image", b'{"tags":["summer"]}'
+    save, claim = api.async_add_local_art, curator._claim_import_file
+    changed = False
+
+    def change_source_tag():
+        nonlocal changed
+        assert not changed
+        changed = True
+        path = tags(source)
+        if change == "replacement":
+            before = path.lstat()
+            alternate = path.with_suffix(".new")
+            alternate.write_bytes(changed_tags)
+            os.utime(alternate, ns=(before.st_atime_ns, before.st_mtime_ns))
+            alternate.replace(path)
+        else:
+            _change_ctime_with_same_mtime(path, changed_tags if change == "same-size-rewrite" else None)
+
+    async def conflict(**_kwargs):
+        source.write_bytes(replacement)
+        if timing == "before-rollback":
+            change_source_tag()
+        await save(str(dest), "foreign", "", 4, 3, 0)
+        raise LocalArtConflictError("fixture registration conflict")
+
+    def change_at_claim(hass, path, *args, **kwargs):
+        if timing == "at-claim" and path == tags(source):
+            change_source_tag()
+        return claim(hass, path, *args, **kwargs)
+
+    monkeypatch.setattr(api, "async_add_local_art", conflict)
+    monkeypatch.setattr(curator, "_claim_import_file", change_at_claim)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert changed and source.read_bytes() == replacement
+    [private_image] = inbox.glob(".frame-curator-*/art.png")
+    assert private_image.read_bytes() == original
+    assert tags(private_image).read_bytes() == original_tags
+    assert not dest.exists() and not tags(dest).exists()
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    if change != "ctime-only":
+        assert tags(source).read_bytes() == changed_tags
+    else:
+        assert not tags(source).exists()
+
+
 @pytest.mark.parametrize("rollback_fails", [False, True], ids=["rolled-back", "uncertain"])
 async def test_inbox_collision_requires_verified_rollback(hass, tmp_path, gate, monkeypatch, rollback_fails):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
@@ -425,12 +1529,11 @@ async def test_inbox_checks_sidecar_beyond_reported_byte_limit(hass, tmp_path, g
     monkeypatch.setattr(Path, "lstat", mount_lstat)
     suffixed = dest.with_name(dest.stem + "_1.png")
     if lookup_error:
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
+        await call(hass, "process_inbox")
         assert source.read_bytes() == original
         assert not suffixed.exists()
         assert rows(api) == {}
-        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        assert (gate / "gate.state").read_bytes() == READY
     else:
         await call(hass, "process_inbox")
         assert suffixed.read_bytes() == original
@@ -497,11 +1600,11 @@ async def test_inbox_syncs_destination_before_claiming_source(hass, tmp_path, ga
                 raise OSError(errno.EIO, f"fixture failed {stage} sync")
         sync(fd)
 
-    def observe_claim(hass, path, *args):
+    def observe_claim(hass, path, *args, **kwargs):
         if path == source:
             assert set(synced) == {"image", "sidecar", "directory"}
             assert synced[-1] == "directory"
-        return claim(hass, path, *args)
+        return claim(hass, path, *args, **kwargs)
 
     monkeypatch.setattr(os, "fsync", observe_sync)
     monkeypatch.setattr(curator, "_claim_import_file", observe_claim)
@@ -599,16 +1702,16 @@ async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, g
     failed = False
     io_error = OSError(errno.EIO, "synthetic ready failure")
 
-    def fail_ready(directory, state):
+    def fail_ready(directory, state, **kwargs):
         nonlocal failed
         if state == "ready":
             if fault != "before-rename":
-                write(directory, state)
+                write(directory, state, **kwargs)
             failed = True
             raise io_error
         if failed and fault == "invalidate":
             raise OSError(errno.EIO, "synthetic hold restoration failure")
-        write(directory, state)
+        write(directory, state, **kwargs)
 
     monkeypatch.setattr(inbox_coordination, "_write_state", fail_ready)
     with pytest.raises(HomeAssistantError, match="finalize") as caught:
@@ -684,11 +1787,11 @@ async def test_unfenced_ready_failure_refuses_work_even_after_entry_reload(hass,
     notify = MagicMock()
     monkeypatch.setattr(persistent_notification, "async_create", notify)
 
-    def fail_ready(directory, state):
+    def fail_ready(directory, state, **kwargs):
         nonlocal had_ready_failure
         if had_ready_failure:
             raise OSError(errno.EIO, "synthetic hold write failure")
-        write(directory, state)
+        write(directory, state, **kwargs)
         if state == "ready":
             loop.call_soon_threadsafe(active.set)
             if cancelled:
@@ -698,7 +1801,7 @@ async def test_unfenced_ready_failure_refuses_work_even_after_entry_reload(hass,
 
     with monkeypatch.context() as faults:
         faults.setattr(inbox_coordination, "_write_state", fail_ready)
-        faults.setattr(inbox_coordination, "_fence", lambda _: False)
+        faults.setattr(inbox_coordination, "_fence", lambda *_args, **_kwargs: False)
         if cancelled:
             request = asyncio.create_task(call(hass, "process_inbox"))
             try:

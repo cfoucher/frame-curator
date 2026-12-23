@@ -15,6 +15,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.components import persistent_notification
+from homeassistant.components.persistent_notification.const import UpdateType
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from PIL import Image
 from samsungtvws.exceptions import ConnectionFailure
 from websocket import WebSocketConnectionClosedException, WebSocketTimeoutException
@@ -822,18 +826,30 @@ async def test_a_retired_runtimes_late_write_never_overwrites_its_replacement(
         await replacement.async_shutdown()
 
 
-async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame):
+async def test_a_switch_cut_off_by_unload_is_all_or_nothing_and_says_so(hass, frame, monkeypatch):
     """Astra round 4: the save lock is held, set_rule starts, unload begins,
     the lock is released and unload drains. The rule and its playlist are
     either both stored (and None returned) or neither (and an error)."""
     assert await frame.set_rule("sky") is None
     assert _stored(frame.db_path) == ("sky", ["a.jpg"])
-    await frame._save_lock.acquire()
-    switch = asyncio.ensure_future(frame.set_rule("city"))
-    await asyncio.sleep(0.1)  # set_rule is past its membership read
-    shutdown = asyncio.ensure_future(frame.async_shutdown())
-    await asyncio.sleep(0)
-    frame._save_lock.release()
+    lock = frame._save_lock
+    acquire = lock.acquire
+    switch_waiting = asyncio.Event()
+    unload_waiting = asyncio.Event()
+
+    async def observe_wait():
+        (unload_waiting if frame._closed else switch_waiting).set()
+        return await acquire()
+
+    await acquire()
+    monkeypatch.setattr(lock, "acquire", observe_wait)
+    try:
+        switch = asyncio.create_task(frame.set_rule("city"))
+        await asyncio.wait_for(switch_waiting.wait(), 5)
+        shutdown = asyncio.create_task(frame.async_shutdown())
+        await asyncio.wait_for(unload_waiting.wait(), 5)
+    finally:
+        lock.release()
     await asyncio.wait_for(shutdown, 15)
     result = await asyncio.wait_for(switch, 5)
     # The unload began before the commit: nothing is stored, and Switch says so.
@@ -1243,6 +1259,61 @@ async def services(hass, frame):
     return frame
 
 
+@pytest.fixture
+def service_target(hass, services):
+    other = MockConfigEntry(domain=DOMAIN, data={"host": "other-frame.local"})
+    other.add_to_hass(hass)
+    other.runtime_data = SamsungFrameRuntimeData(client=MagicMock())
+    return er.async_get(hass).async_get_or_create(
+        "media_player", DOMAIN, f"{services.entry.entry_id}_frame", config_entry=services.entry
+    ).entity_id
+
+
+async def test_art_diagnostics_action_calls_the_target_tv(hass, service_target, tv):
+    tv.async_art_diagnostics = AsyncMock()
+
+    await hass.services.async_call(DOMAIN, "art_diagnostics", {"entity_id": service_target}, blocking=True)
+
+    tv.async_art_diagnostics.assert_awaited_once_with()
+
+
+async def test_show_now_action_recentres_the_target_playlist(hass, services, service_target, tv):
+    await _set_playlist(services, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(services, "b.jpg", "MY_B")
+    services.fill_and_trim = AsyncMock()
+
+    await hass.services.async_call(
+        DOMAIN, "show_now", {"entity_id": service_target, "name": "b.jpg"}, blocking=True
+    )
+
+    tv.async_select_content.assert_awaited_once_with("MY_B", "none")
+    assert services.playlist() == Playlist(["a.jpg", "b.jpg"], 1)
+
+
+async def test_trim_tv_action_removes_uploads_outside_the_target_playlist(hass, services, service_target, tv):
+    await _set_playlist(services, ["a.jpg"], 0)
+    _mark_uploaded(services, "a.jpg", "MY_A")
+    _mark_uploaded(services, "x.jpg", "MY_X")
+
+    await hass.services.async_call(DOMAIN, "trim_tv", {"entity_id": service_target}, blocking=True)
+
+    tv.async_delete_content.assert_awaited_once()
+    assert tv.async_delete_content.await_args.args == (["MY_X"],)
+
+
+async def test_playlist_shuffle_action_preserves_the_target_current_item(hass, services, service_target):
+    await _set_playlist(services, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 1)
+    services.fill_and_trim = AsyncMock()
+
+    await hass.services.async_call(DOMAIN, "playlist_shuffle", {"entity_id": service_target}, blocking=True)
+
+    playlist = services.playlist()
+    assert playlist.cursor == 0
+    assert playlist.names[0] == "b.jpg"
+    assert sorted(playlist.names) == ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+    assert _saved(services) == playlist
+
+
 async def test_services_drive_the_frame(hass, services, tv, library):
     frame = services
     await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg"], 0)
@@ -1288,6 +1359,73 @@ async def test_services_drive_the_frame(hass, services, tv, library):
         assert not hass.services.has_service(DOMAIN, removed)
     for added in ("playlist_next", "playlist_shuffle", "show_now", "trim_tv"):
         assert hass.services.has_service(DOMAIN, added)
+
+
+async def test_favorite_service_sets_the_requested_state_and_follows_the_rule(hass, services):
+    frame = services
+    assert await frame.set_rule("favorites, sky") is None
+    await frame.toggle_favorite("c.jpg")
+    assert frame.playlist().names == ["a.jpg", "c.jpg"]
+
+    for favorite, names in ((True, ["a.jpg", "c.jpg"]), (False, ["a.jpg"]), (False, ["a.jpg"])):
+        await hass.services.async_call(
+            DOMAIN, "toggle_favorite", {"name": "c.jpg", "favorite": favorite}, blocking=True
+        )
+        with closing(sqlite3.connect(frame.db_path)) as conn:
+            assert frame_store.favorites(conn) == ({"c.jpg"} if favorite else set())
+        assert frame.playlist().names == names
+
+    await hass.services.async_call(DOMAIN, "toggle_favorite", {"name": "c.jpg"}, blocking=True)
+    assert frame.playlist().names == ["a.jpg", "c.jpg"]
+
+
+@pytest.mark.parametrize(("favorite", "expected"), [("on", True), ("true", True), ("off", False)])
+async def test_favorite_service_accepts_boolean_words(hass, services, favorite, expected):
+    if not expected:
+        await services.toggle_favorite("c.jpg")
+    await hass.services.async_call(
+        DOMAIN, "toggle_favorite", {"name": "c.jpg", "favorite": favorite}, blocking=True
+    )
+    with closing(sqlite3.connect(services.db_path)) as conn:
+        assert frame_store.favorites(conn) == ({"c.jpg"} if expected else set())
+
+
+async def test_favorite_service_replaces_the_frames_previous_notification(hass, services):
+    updates = []
+
+    @callback
+    def record(update_type, notifications):
+        updates.append((update_type, notifications))
+
+    unsubscribe = persistent_notification.async_register_callback(hass, record)
+    try:
+        for name in ("a.jpg", "b.jpg"):
+            await hass.services.async_call(DOMAIN, "toggle_favorite", {"name": name}, blocking=True)
+        await hass.async_block_till_done()
+    finally:
+        unsubscribe()
+    assert [update for update, _ in updates] == [UpdateType.ADDED, UpdateType.UPDATED]
+    assert list(updates[0][1]) == list(updates[1][1])
+    assert next(iter(updates[1][1].values()))["message"] == "Added to favorites: b.jpg"
+
+
+async def test_explicit_favorite_state_does_not_raise_a_notification(hass, services):
+    updates = []
+
+    @callback
+    def record(update_type, notifications):
+        updates.append((update_type, notifications))
+
+    unsubscribe = persistent_notification.async_register_callback(hass, record)
+    try:
+        for favorite in (True, False):
+            await hass.services.async_call(
+                DOMAIN, "toggle_favorite", {"name": "a.jpg", "favorite": favorite}, blocking=True
+            )
+        await hass.async_block_till_done()
+    finally:
+        unsubscribe()
+    assert updates == []
 
 
 # -- the TV client -------------------------------------------------------------

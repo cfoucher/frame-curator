@@ -241,6 +241,7 @@ def build_index_data(
                 "title": _title(name),
                 "tags": tags,
                 "processed_at": row["processed_at"],
+                "revision": row["revision"],
                 # 2.1.0, optional for older cards: last shown on this frame.
                 "last_shown": shown.get(name),
                 "cached": name in cached,
@@ -353,6 +354,7 @@ class CardIndex:
                     # edit crops (the library primary; clients are read-only).
                     "fit": mode,
                     "crop_edit": getattr(library, "primary", None) is not None,
+                    "tag_edit": getattr(library, "primary", None) is not None,
                     # 3.5.0: the saved rotation this frame is on, or None.
                     "saved": frame.saved_link(),
                 },
@@ -500,7 +502,7 @@ def _valid(name: str) -> bool:
         check_name(name)
     except ValueError:
         return False
-    return True
+    return is_library_image(name)
 
 
 class LocalThumbView(HomeAssistantView):
@@ -606,7 +608,7 @@ class LocalImageView(HomeAssistantView):
     ) -> web.StreamResponse:
         try:
             response = web.StreamResponse(headers={hdrs.CACHE_CONTROL: _CACHE_CONTROL})
-            response.content_type = content_type_for(name)
+            response.content_type = image_content_type(name)
             response.content_length = size
             await response.prepare(request)
             while chunk := await self.hass.async_add_executor_job(handle.read, CHUNK_SIZE):
@@ -625,9 +627,8 @@ class LocalImageView(HomeAssistantView):
             stream = client.stream(kind, name, published_only=True) if published_only else client.stream(kind, name)
             async with stream as source:
                 response = web.StreamResponse(headers={hdrs.CACHE_CONTROL: _CACHE_CONTROL})
-                content_type = source.headers.get(hdrs.CONTENT_TYPE, "").split(";")[0].strip()
-                response.content_type = content_type or (
-                    _THUMB_CONTENT_TYPE if kind == "thumb" else content_type_for(name)
+                response.content_type = (
+                    _THUMB_CONTENT_TYPE if kind == "thumb" else image_content_type(name)
                 )
                 length = source.headers.get(hdrs.CONTENT_LENGTH)
                 if length is not None and length.isdigit():

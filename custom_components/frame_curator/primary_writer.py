@@ -21,6 +21,7 @@ from .async_settlement import Drain, async_settle
 from .const import CONF_INBOX_COORDINATION_DIR, CONF_ROLE, DB_DIR, DB_FILE, DOMAIN, ROLE_PRIMARY
 from .file_access import is_enrolled_image_name, is_single_link_regular_file
 from .library_guard import async_run_library_job, curator_lock, submit_library_job
+from .log_safety import exception_message_for_log
 from .roles import library_entry, library_runtime
 
 ENROLLMENT_OPTION = "primary_writer_enrollment"
@@ -43,6 +44,10 @@ UNLINK_REFUSAL = "filesystem unlink has no durable recovery across the SQLite co
 
 class WriterBlocked(ServiceValidationError):
     """The common writer scope could not admit a commit."""
+
+
+class WriterGenerationChanged(WriterBlocked):
+    """Another admitted write advanced the generation during preparation."""
 
 
 class WriterUncertain(HomeAssistantError):
@@ -247,7 +252,13 @@ def _compare_schema(actual, expected):
         if (kind, name) not in present:
             raise WriterBlocked("Primary schema needs offline migration")
         if kind == "table":
-            if columns(actual, name) != columns(expected, name):
+            actual_columns = columns(actual, name)
+            expected_columns = columns(expected, name)
+            # Suppression did not exist in earlier enrolled databases. Only
+            # an admitted tag edit needs to add the missing optional column.
+            if name == "local_art" and not any(col[0] == "suppressed_tags" for col in actual_columns):
+                expected_columns = {col for col in expected_columns if col[0] != "suppressed_tags"}
+            if actual_columns != expected_columns:
                 raise WriterBlocked("Primary schema needs offline migration")
         elif present[kind, name] != sql:
             raise WriterBlocked("Primary schema needs offline migration")
@@ -444,7 +455,14 @@ class WriterStorage:
             raise WriterBlocked("Primary writer mount namespace pins changed")
 
     def _probe(self, stack, errors, cold=True):
-        directory, _, _, counter, _, _ = self._open_storage(stack, errors, cold=cold)
+        directory, _, mount_id, counter, _, _ = self._open_storage(stack, errors, cold=cold)
+        if cold:
+            from .inbox_handoff import _prune_verified
+
+            gate._remove_stale_temporaries(directory)
+            with self._continuity_directory() as independent:
+                gate._remove_stale_temporaries(independent)
+            _prune_verified(directory, mount_id, counter, self.enrollment)
         return counter, self._gate_records(directory)
 
     async def async_probe(self, hass):
@@ -519,6 +537,26 @@ class WriterStorage:
         if errors or counter == _COUNTER_MAX:
             raise WriterBlocked("Primary reader storage unavailable")
         return counter, records, version
+
+    def _reader_watch(self):
+        """Collect only file identities for the non-yielding last check."""
+        files = (
+            self.gate_path / "gate.state", self.gate_path / _GENERATION_FILE,
+            self.gate_path / "gate.lock", self.continuity_dir / _CONTINUITY_FILE,
+            self.database, self.database.parent,
+        )
+        roots = (self.gate_path, self.continuity_dir, self.library, self.inbox, "/proc/self/ns/mnt")
+        return (
+            tuple(_record_version(os.stat(path, follow_symlinks=False)) for path in files),
+            tuple((info.st_dev, info.st_ino) for info in map(os.stat, roots)),
+        )
+
+    def _admit_reader(self, descriptors, errors):
+        before = self._reader_watch()
+        counter, records, _ = self._reader_snapshot(*descriptors, errors=errors)
+        if self._reader_watch() != before:
+            raise WriterBlocked("Primary reader storage changed during admission")
+        return counter, records, before
 
     def _activate_continuity(self, directory, counter):
         with self._continuity_directory() as independent:
@@ -596,14 +634,12 @@ class WriterStorage:
 class _ReadLease:
     """The acquiring task owns these descriptors until its read jobs settle."""
 
-    def __init__(self, writer, stack, descriptors, counter, version, errors):
+    def __init__(self, writer, stack, counter, watch):
         self.writer = writer
         self._stack = stack
-        self._descriptors = descriptors
         self._counter = counter
         self._owner = asyncio.current_task()
-        self._snapshot = version
-        self._errors = errors
+        self._watch = watch
         self._revoked = False
 
     def generation(self):
@@ -618,15 +654,13 @@ class _ReadLease:
             return None
         enrollment = writer.storage.enrollment
         try:
-            counter, records, database = writer.storage._reader_snapshot(*self._descriptors, errors=self._errors)
-            if counter != self._counter or database != self._snapshot:
+            if writer.storage._reader_watch() != self._watch:
                 raise WriterBlocked("Primary storage changed under the shared lease")
-            _observe_generation(writer._hass, enrollment, counter, records)
         except (OSError, ValueError, RuntimeError, ServiceValidationError):
             _invalidate_enrollment(writer._hass, enrollment)
             self._revoked = True
             return None
-        return counter
+        return self._counter
 
     def release(self):
         self._revoked = True
@@ -708,6 +742,8 @@ class PrimaryWriter:
         self._primary = runtime.primary
         self.storage = storage
         self._readers = set()
+        self._reservations = set()
+        self._preparing_reservations = set()
 
     def _require_current(self, *, require_fence=True):
         from .library_runtime import primary_paths
@@ -766,6 +802,10 @@ class PrimaryWriter:
 
     @asynccontextmanager
     async def _async_read_owned(self):
+        try:
+            self._require_not_reserved()
+        except gate.CoordinationBlocked as err:
+            raise WriterReadBusy("Primary reader gate is busy") from err
         errors = []
         try:
             with ExitStack() as stack:
@@ -777,10 +817,14 @@ class PrimaryWriter:
                     if err.reason == "busy":
                         raise WriterReadBusy("Primary reader gate is busy") from err
                     raise
-                directory, lock, mount_id, counter, database, _ = descriptors
-                lease = _ReadLease(
-                    self, stack, (directory, lock, mount_id), counter, _record_version(os.fstat(database)), errors,
+                directory, lock, mount_id, initial, _, _ = descriptors
+                counter, records, watch = await async_run_library_job(
+                    self._hass, self.storage._admit_reader, (directory, lock, mount_id), errors,
                 )
+                if counter != initial:
+                    raise WriterBlocked("Primary reader generation changed during admission")
+                _observe_generation(self._hass, self.storage.enrollment, counter, records)
+                lease = _ReadLease(self, stack, counter, watch)
                 async with try_reader_curator(self._hass, lease.release) as admitted:
                     if not admitted:
                         raise WriterReadBusy("Primary curator guard is busy")
@@ -805,7 +849,12 @@ class PrimaryWriter:
     @staticmethod
     def _require_generation(expected, current):
         if expected is not None and expected != current:
-            raise WriterBlocked("The Primary mutation generation changed during import preparation")
+            raise WriterGenerationChanged("The Primary mutation generation changed during import preparation")
+
+    def _require_not_reserved(self):
+        settled = _generation_history(self._hass).get(self.storage.enrollment)
+        if settled is not None and settled[1] is _RESERVED_HOLD:
+            raise gate.CoordinationBlocked("busy")
 
     async def async_check_ready(self, *, expected_generation=None):
         """Reject a busy or unreconciled gate before an import prepares AI work."""
@@ -813,6 +862,7 @@ class PrimaryWriter:
             raise WriterBlocked("Use the already-owned Primary write scope")
         async with curator_lock(self._hass):
             self._require_current()
+            self._require_not_reserved()
             errors = []
             with ExitStack() as stack:
                 counter, records = await async_run_library_job(self._hass, self.storage._probe, stack, errors, False)
@@ -832,13 +882,15 @@ class PrimaryWriter:
             self._require_current()
             async with self._async_storage(
                 expected_generation=expected_generation, preflight=preflight,
-            ) as (directory, lock, mount_id, previous):
+            ) as (directory, lock, mount_id, previous, _):
                 return await self._async_run_scope(work, verify, directory, lock, mount_id, previous + 1)
 
     @asynccontextmanager
     async def _async_storage(
-        self, *, expected_state=gate.READY, expected_generation=None, preflight=None, receipt_only=False,
+        self, *, expected_state=gate.READY, expected_generation=None, preflight=None, receipt_only=False, recovering=False,
     ):
+        if expected_state == gate.READY:
+            self._require_not_reserved()
         errors = []
         admitted = None
         try:
@@ -855,8 +907,10 @@ class PrimaryWriter:
                     ),
                 )
                 drain.propagate()
-                self._require_current(require_fence=not receipt_only)
-                records = self.storage._gate_records(directory)
+                records = await drain.wait(submit_library_job(self._hass, self.storage._gate_records, directory))
+                drain.propagate()
+                if not recovering:
+                    self._require_current(require_fence=not receipt_only)
                 if expected_state == gate.READY:
                     _observe_generation(self._hass, self.storage.enrollment, previous, records)
                 self._require_generation(expected_generation, (self.storage.enrollment, previous))
@@ -865,7 +919,7 @@ class PrimaryWriter:
                     drain.propagate()
                     self._require_current()
                 admitted = previous, records
-                yield directory, lock, mount_id, previous
+                yield directory, lock, mount_id, previous, database
         except BaseException as err:
             gate._attach_cleanup_errors(err, errors)
             raise
@@ -880,16 +934,41 @@ class PrimaryWriter:
             gate._attach_cleanup_errors(error, errors)
             raise error
 
-    async def async_reserved_commit(self, validate, prepare, work, verify, *, handoff=None):
+    async def async_reserved_commit(self, validate, prepare, work, verify, *, handoff=None, recover=None, before_work=None):
         """Reserve a validated unit, prepare off-scope, then settle the same hold."""
         if _ACTIVE_PRIMARY.get() is self._hass:
             raise WriterBlocked("Use the already-owned Primary write scope")
+        if recover is not None:
+            with self._track_reservation():
+                return await self._async_reserved_commit(validate, prepare, work, verify, handoff, recover, before_work)
+        return await self._async_reserved_commit(validate, prepare, work, verify, handoff, None, before_work)
+
+    @contextmanager
+    def _track_reservation(self):
+        settled = asyncio.get_running_loop().create_future()
+        self._reservations.add(settled)
+        try:
+            yield
+        finally:
+            self._reservations.remove(settled)
+            settled.set_result(None)
+
+    async def _async_reserved_commit(self, validate, prepare, work, verify, handoff, recover, before_work):
         begun = False
+        recovered = False
         finalization_drain = Drain()
+
+        def credentials():
+            return {
+                value for key, value in self._entry.options.items()
+                if isinstance(value, str) and value and any(label in key for label in ("key", "token", "secret", "password"))
+            }
+
+        original_credentials = credentials() if recover is not None else set()
         try:
             async with curator_lock(self._hass):
                 self._require_current()
-                async with self._async_storage() as (directory, lock, mount_id, previous):
+                async with self._async_storage() as (directory, lock, mount_id, previous, database):
                     if handoff is None:
                         plan = await async_run_library_job(self._hass, validate)
                     else:
@@ -905,23 +984,54 @@ class PrimaryWriter:
                     )
                     if handoff is not None:
                         await async_run_library_job(self._hass, handoff.validate_consumer, directory, mount_id, plan)
+                    version = _record_version(os.fstat(database)) if recover is not None else None
 
-            prepared = await prepare(plan)
+            try:
+                if recover is None:
+                    prepared = await prepare(plan)
+                else:
+                    self._require_current()
+                    preparation = asyncio.create_task(prepare(plan), name="Frame Curator reserved Inbox preparation")
+                    self._preparing_reservations.add(preparation)
+                    try:
+                        prepared = await preparation
+                    finally:
+                        self._preparing_reservations.remove(preparation)
+                async with curator_lock(self._hass):
+                    self._require_current()
+                    async with self._async_storage(expected_state=gate.CONSUMER_HOLD) as (directory, lock, mount_id, held, _):
+                        if held != counter:
+                            raise WriterUncertain("The durable Primary reservation changed")
 
-            async with curator_lock(self._hass):
-                self._require_current()
-                async with self._async_storage(expected_state=gate.CONSUMER_HOLD) as (directory, lock, mount_id, held):
-                    if held != counter:
-                        raise WriterUncertain("The durable Primary reservation changed")
-
-                    if handoff is not None:
-                        await async_run_library_job(self._hass, handoff.bind_commit, directory, mount_id, counter)
-                    await self._async_run_scope(
-                        lambda scope: work(scope, prepared), verify,
-                        directory, lock, mount_id, counter, hold_records=hold_records,
-                        finalization_drain=finalization_drain,
-                    )
+                        if handoff is not None:
+                            await async_run_library_job(self._hass, handoff.bind_commit, directory, mount_id, counter)
+                        if before_work is not None:
+                            before_work()
+                        self._require_current()
+                        recover = None
+                        await self._async_run_scope(
+                            lambda scope: work(scope, prepared), verify,
+                            directory, lock, mount_id, counter, hold_records=hold_records,
+                            finalization_drain=finalization_drain,
+                        )
+            except (Exception, asyncio.CancelledError) as err:
+                if recover is None:
+                    raise
+                error_type = type(err).__name__
+                recovery = asyncio.create_task(
+                    self._async_recover_reservation(counter, hold_records, version, plan, recover, handoff, error_type),
+                )
+                await finalization_drain.wait(recovery)
+                recovered = True
+                _LOGGER.warning(
+                    "Primary Inbox reservation released after preparation failed: %s: %s",
+                    error_type, exception_message_for_log(err, original_credentials | credentials()),
+                )
+                if isinstance(err, asyncio.CancelledError):
+                    raise
         except BaseException as err:
+            if recovered:
+                raise
             claimed = handoff is not None and handoff.claimed
             if begun or claimed:
                 _invalidate_enrollment(self._hass, self.storage.enrollment)
@@ -931,12 +1041,44 @@ class PrimaryWriter:
                         gate._attach_cleanup_errors(finalization_drain.cancelled, getattr(err, "cleanup_errors", ()))
                         finalization_drain.propagate()
                     raise WriterUncertain("Primary reservation could not settle; reconcile before retrying") from err
+                if isinstance(err, gate.CoordinationBlocked):
+                    raise WriterBlocked(str(err)) from err
                 raise WriterBlocked("Primary reservation refused before effects") from err
             raise
         # Only a successful finalization and descriptor release can keep the
         # observed ready identities when the caller cancels.
         finalization_drain.propagate()
         return self.storage.enrollment, counter
+
+    async def _async_recover_reservation(self, counter, hold_records, version, plan, recover, handoff, error_type):
+        enrollment = self.storage.enrollment
+        async with curator_lock(self._hass):
+            gate.require_local_fence(self._hass)
+            _require_continuity(self._hass, enrollment)
+            async with self._async_storage(expected_state=gate.CONSUMER_HOLD, recovering=True) as (
+                directory, lock, mount_id, held, database,
+            ):
+                if held != counter or _generation_history(self._hass).get(enrollment) != (counter, _RESERVED_HOLD):
+                    raise WriterUncertain("The durable Primary reservation changed")
+
+                def confirm():
+                    if _record_version(os.fstat(database)) != version:
+                        raise WriterUncertain("The Primary library database changed during reservation")
+                    if handoff is not None:
+                        handoff.bind_commit(directory, mount_id, counter)
+                    recover(plan, error_type)
+
+                try:
+                    ready = await async_run_library_job(
+                        self._hass, partial(self.storage._finish, before_ready=confirm),
+                        directory, lock, mount_id, counter, hold_records,
+                    )
+                except Exception:
+                    if not await async_run_library_job(self._hass, gate._fence, directory):
+                        gate._UNFENCED_HA.add(self._hass)
+                    raise
+                _generation_history(self._hass)[enrollment] = counter, None
+                _observe_generation(self._hass, enrollment, counter, ready)
 
     async def _async_run_scope(
         self, work, verify, directory, lock, mount_id, counter, *,
@@ -949,7 +1091,7 @@ class PrimaryWriter:
         try:
             if continuing:
                 if (_generation_history(self._hass).get(enrollment) != (counter, _RESERVED_HOLD)
-                        or self.storage._gate_records(directory) != hold_records):
+                         or await async_run_library_job(self._hass, self.storage._gate_records, directory) != hold_records):
                     raise WriterUncertain("The durable Primary reservation changed")
             else:
                 begin = self.storage._begin
@@ -1014,6 +1156,10 @@ class PrimaryWriter:
                 pass
             if self._readers:
                 await asyncio.gather(*self._readers)
+            for task in self._preparing_reservations:
+                task.cancel()
+            if self._reservations:
+                await asyncio.gather(*self._reservations)
             async with curator_lock(self._hass):
                 enrollment = self.storage.enrollment
                 settled = _generation_history(self._hass).get(enrollment)

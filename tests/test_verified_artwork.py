@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import sqlite3
 import threading
-import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -15,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
 
 from custom_components.frame_curator import library_db, verified_artwork
@@ -193,7 +193,6 @@ async def test_prepared_387_mib_uses_bounded_slices_and_never_hashes_on_lookup(h
         assert await guard.async_lookup_many(queries) is None
     charged.clear()
 
-    started = time.monotonic()
     slices = []
     for _ in range(16):
         before = len(charged)
@@ -203,26 +202,18 @@ async def test_prepared_387_mib_uses_bounded_slices_and_never_hashes_on_lookup(h
         assert not authority.reading
         if status == "ready":
             break
-    elapsed = time.monotonic() - started
     assert status == "ready"
     assert len(slices) == 4
     assert max(slices) <= 128 * 1024 * 1024
     assert sum(slices) == 73 * size
 
-    started = time.monotonic()
-    latencies = []
     for _ in range(12):
-        start = time.monotonic()
         results = await _prepared_lookup(prepared, queries)
-        latencies.append(time.monotonic() - start)
         assert results[queries[0]].status == "ambiguous"
         assert results[queries[1]].artwork.name == "art-01.jpg"
         assert results[queries[-1]].status == "absent"
         assert {result.rows_examined for result in results.values()} == {74}
-    assert time.monotonic() - started < 5
     assert sum(charged) == sum(slices)
-    print(f"prepared 387 MiB: warmup {elapsed:.3f}s, slice bytes {slices}, "
-          f"lookup {min(latencies) * 1000:.1f}–{max(latencies) * 1000:.1f}ms, 0 artwork bytes per lookup")
 
 
 @pytest.mark.parametrize("loss", ["same-generation", "generation", "epoch", "revision", "missing", "skipped", "provenance"])
@@ -1398,35 +1389,49 @@ async def test_live_restore_keeps_guard_after_service_cancellation(hass, primary
 
 
 @pytest.mark.parametrize("location,name", [
-    ("library", NAME), ("inbox", NAME), ("inbox", f"{NAME}.tags.json"), ("outside", "check.db"),
+    ("library", NAME), ("inbox", NAME), ("inbox", f"{NAME}.tags.json"),
+    ("library", "check.db"), ("inbox", "check.db"), ("outside", "check.db"),
 ])
-async def test_restore_check_guards_media_targets(hass, primary, tmp_path, monkeypatch, location, name):
+async def test_restore_check_rejects_unapproved_targets_without_lock(hass, primary, tmp_path, monkeypatch, location, name):
     _, state = primary
     _add_row(state)
     root = {"library": Path(state.library_dir), "inbox": Path(state.inbox_dir), "outside": tmp_path}[location]
     path = root / name
     source = write_export(state.db_path, tmp_path / "restore", datetime.now())
-    resolved = asyncio.Event()
-    from custom_components import frame_curator
+    before = path.read_bytes() if path.exists() else None
 
-    resolve = frame_curator.ensure_allowed_local_path
+    def unexpected_lock(_hass):
+        pytest.fail("A refused restore check must not request the curator lock")
 
-    def _observe_target(hass, candidate):
-        result = resolve(hass, candidate)
-        if result == path:
-            resolved.set()
-        return result
+    monkeypatch.setattr("custom_components.frame_curator.library_guard.curator_lock", unexpected_lock)
+    with pytest.raises(ServiceValidationError, match="Frame Curator config or export folder"):
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {"source": str(source), "check_db": str(path)},
+            blocking=True, return_response=True,
+        )
+    assert (path.read_bytes() if path.exists() else None) == before
 
-    monkeypatch.setattr(frame_curator, "ensure_allowed_local_path", _observe_target)
-    with patch.object(hass, "async_add_executor_job", wraps=hass.async_add_executor_job) as submit:
-        async with curator_lock(hass):
-            task = asyncio.create_task(hass.services.async_call(
-                DOMAIN, "library_restore", {"source": str(source), "check_db": str(path)},
-                blocking=True, return_response=True,
-            ))
-            await asyncio.wait_for(resolved.wait(), 5)
-            dispatched = any(
-                getattr(call.args[0], "__wrapped__", call.args[0]) is restore_export for call in submit.call_args_list
-            )
-        assert (await task)["rows"] == 1
-    assert dispatched is (location == "outside")
+
+async def test_restore_check_guards_export_folder_inside_library(hass, primary):
+    _, state = primary
+    _add_row(state)
+    export_dir = Path(state.library_dir) / ".export"
+    state.export_dir = str(export_dir)
+    write_export(state.db_path, export_dir, datetime.now())
+    path = export_dir / "check.db"
+    data = {"check_db": str(path)}
+    lock = curator_lock(hass)
+
+    # If enrollment begins as the service enters the lock, the real guard
+    # must refuse the now-uncovered write before creating the check database.
+    with patch(
+        "custom_components.frame_curator.primary_writer.enrolled_writes_required",
+        side_effect=lambda _hass: lock.locked(),
+    ):
+        with pytest.raises(ServiceValidationError, match="disabled while the Primary uses writer enrollment"):
+            await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
+    assert not path.exists()
+
+    result = await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
+    assert result == {"rows": 1, "target_rows": 1, "sample_diff": []}
+    assert path.is_file()

@@ -173,12 +173,12 @@ function holdNextIndex(hass) {
   return { started: started.promise, release: release.resolve };
 }
 
-test("the builder lists the saved rotations, each with Switch to, Rename and Delete", async () => {
+test("the builder lists the saved rotations, each with Apply, Rename and Delete", async () => {
   const { card: c, hass } = await openBuilder({ saved: [{ name: "Winter only", rule: "winter" }, { name: "beach", rule: "sea" }] });
   assert.equal(savedWs(hass, "list").length, 1);
   const s = section(c);
   assert.match(s, /Saved rotations/);
-  assert.match(s, /data-act="saved-save"[^>]*>Save current as…</);
+  assert.match(s, /data-act="saved-save"[^>]*>.*Save as…</);
   // Sorted as the backend sends them: beach, then Winter only.
   assert.ok(s.indexOf("beach") < s.indexOf("Winter only"));
   for (const name of ["beach", "Winter only"]) {
@@ -208,7 +208,7 @@ test("the list is fetched again each time the builder opens (two frames share it
   assert.equal(savedWs(hass, "list").length, 2);
 });
 
-test("Save current as… asks for a name in the card and saves the current rule", async () => {
+test("Save as… asks for a name in the card and saves the displayed rule", async () => {
   const { card: c, hass, store } = await openBuilder({ rule: "winter, +#aaaaaaaa" });
   act(c, "saved-save");
   assert.match(section(c), /<input[^>]*class="saved-name"/);
@@ -249,9 +249,104 @@ test("an existing name asks before it overwrites; Replace overwrites", async () 
   const saves = savedWs(hass, "save");
   assert.equal(saves.length, 2);
   assert.equal(saves[1].overwrite, true);
+  assert.equal(saves[1].follow_origin, false);
   assert.equal(saves[1].rule, "sea");
   assert.deepEqual(store.items, [{ name: "mine", rule: "sea" }]);
   assert.equal(c._savedDialog, null);
+});
+
+test("a delayed Replace prompt leaves focus in an external dialog", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Mine", rule: "sea" }] });
+  const callWS = hass.callWS;
+  let complete;
+  hass.callWS = (msg) => msg.type === `${DOMAIN}/saved_rotations/save`
+    ? new Promise((resolve) => { complete = () => resolve(callWS(msg)); })
+    : callWS(msg);
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  const root = c.shadowRoot;
+  const replace = { focus() { root.activeElement = this; } };
+  const panel = { contains: (node) => node === replace, querySelector: () => null };
+  root.querySelector = (s) => ({
+    ".panel.window": panel,
+    '.sdialog button[data-act="saved-ok"]': replace,
+  })[s] ?? null;
+  root.activeElement = null;
+  complete();
+  await flush();
+  assert.equal(c._savedDialog.kind, "overwrite");
+  assert.equal(root.activeElement, null);
+});
+
+test("Replace retains its original frame ID if the frame disappears before confirmation", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "saved-save");
+  type(c, "Mine");
+  act(c, "saved-ok");
+  await flush();
+  assert.equal(c._savedDialog.kind, "overwrite");
+  const callWS = hass.callWS;
+  hass.callWS = async (message) => {
+    if (message.type === `${DOMAIN}/index`) throw { code: "not_found" };
+    return callWS(message);
+  };
+  await c._load();
+  assert.equal(c._frame, null);
+  act(c, "saved-ok");
+  await flush();
+  const overwrite = savedWs(hass, "save")[1];
+  assert.equal(overwrite.entry_id, "entryA");
+  assert.equal(overwrite.follow_origin, false);
+});
+
+test("an index rule change refreshes the open editor's saved matches", async () => {
+  const { card: c, store, changeIndex } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "sea" });
+  changeIndex("sea");
+  await c._load();
+  await flush();
+  assert.equal(c._saved[0].rule, "sea");
+  assert.match(section(c), /Applied to this frame/);
+});
+
+test("a saved list that started before a rule change is refreshed after it returns", async () => {
+  const { card: c, hass, store, changeIndex } = await openBuilder({ saved: [{ name: "Mine", rule: "winter" }] });
+  const callWS = hass.callWS;
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  hass.callWS = async (message) => {
+    const reply = await callWS(message);
+    if (message.type !== `${DOMAIN}/saved_rotations/list`) return reply;
+    hass.callWS = callWS;
+    started.resolve();
+    await release.promise;
+    return reply;
+  };
+  const pending = c._loadSaved();
+  await started.promise;
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "sea" });
+  changeIndex("sea");
+  await c._load();
+  release.resolve();
+  await pending;
+  await flush();
+  assert.equal(c._saved[0].rule, "sea");
+  assert.match(section(c), /Applied to this frame/);
+});
+
+test("stale Apply to frame refreshes the list after the server refuses it", async () => {
+  const { card: c, store, hass } = await openBuilder({
+    saved: [{ name: "Mine", rule: "sea" }],
+    service: () => ({ response: { error: "The saved rotation changed. Review it and apply again." } }),
+  });
+  store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Mine", overwrite: true, rule: "winter" });
+  act(c, "saved-switch", { name: "Mine" });
+  await flush();
+  assert.equal(serviceCalls(hass, DOMAIN, "set_rule")[0].data.verify_saved_rule, true);
+  assert.equal(c._saved[0].rule, "winter");
+  assert.match(section(c), /The saved rotation changed/);
 });
 
 test("Cancel on the overwrite question keeps the old rule", async () => {
@@ -297,7 +392,7 @@ test("a draft change after Save prompts for fresh confirmation without saving th
   act(c, "saved-ok");
   await flush();
   assert.equal(savedWs(hass, "save").length, 0);
-  assert.match(section(c), /Draft changed/);
+  assert.match(section(c), /The rules changed/);
   act(c, "saved-ok");
   await flush();
   assert.deepEqual(store.items, [{ name: "Mine", rule: "winter+snow" }]);
@@ -436,7 +531,7 @@ test("Switch to calls set_rule with the exact saved rule, then refreshes and loa
   await flush();
   const calls = serviceCalls(hass, DOMAIN, "set_rule");
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc", saved_link: "id-Beach" });
+  assert.deepEqual(calls[0].data, { rule: "sea-winter, +#cccccccc", saved_link: "id-Beach", verify_saved_rule: true });
   assert.deepEqual(calls[0].target, { entity_id: FRAME_A.media_player });
   assert.equal(calls[0].returnResponse, true);
   assert.ok(indexCalls() > before, "the index is refreshed");
@@ -815,6 +910,7 @@ test("an Apply rejection re-enables the Switch buttons rendered by an intervenin
     service: () => new Promise((resolve) => { reply = resolve; }),
   });
   act(c, "manager-panel", { pane: "saved" });
+  act(c, "b-inc", { tag: "snow" });
   act(c, "apply");
   hass.states["number.living_room_frame_cache_on_tv"] = { state: "21", attributes: {} };
   c.hass = hass;
@@ -842,7 +938,7 @@ test("an Apply rejection re-enables the Switch buttons rendered by an intervenin
   assert.deepEqual([apply.disabled, discard.disabled, ...buttons.map(({ disabled }) => disabled)], [false, false, false, false]);
 });
 
-test("Save current as… saves a long draft rule whole", async () => {
+test("Save as… saves a long editor rule whole", async () => {
   const { card: c, hass } = await openBuilder({ rule: LONG_RULE });
   act(c, "saved-save");
   type(c, "Long");
@@ -1073,7 +1169,7 @@ test("Rename and Delete are disabled while a Switch to runs", async () => {
   await flush();
   const s = section(c);
   for (const op of ["switch", "rename", "delete"]) {
-    assert.match(s, new RegExp(`data-act="saved-${op}" data-name="Beach" disabled`), op);
+    assert.match(s, new RegExp(`data-act="saved-${op}" data-name="Beach"[^>]* disabled`), op);
   }
   act(c, "saved-rename", { name: "Beach" });
   act(c, "saved-delete", { name: "Beach" });
@@ -1105,7 +1201,7 @@ test("after a long-rule Switch to, the exception rows and the count are right", 
   assert.equal((included.match(/pidchip missing/g) || []).length, 14);
   assert.equal((excluded.match(/pidchip missing/g) || []).length, 14);
   // winter (b, c) + a - c = a, b.
-  assert.match(out, /class="ruleline"[\s\S]*?<span class="c">2 photos<\/span>/);
+  assert.match(out, /class="manager-summary"[\s\S]*?<span class="summary-count">2 photos<\/span>/);
   assert.equal(c._previewCount(), 2);
   assert.equal(c._ruleText(), rule);
 });
@@ -1131,7 +1227,7 @@ test("the rule in a row's title and the name in the dialogs are escaped", async 
 
 test("a long rule's tooltip is cut to 200 characters plus …", async () => {
   const { card: c } = await openBuilder({ saved: [{ name: "Long", rule: LONG_RULE }, { name: "Short", rule: "sea" }] });
-  const titles = [...section(c).matchAll(/<span class="sname" title="([^"]*)">/g)].map((m) => m[1]);
+  const titles = [...section(c).matchAll(/<div class="saved-description" title="([^"]*)">/g)].map((m) => m[1]);
   assert.equal(titles.length, 2);
   assert.equal(titles[0], `${LONG_RULE.slice(0, 200)}…`);
   assert.equal(titles[1], "sea");

@@ -21,6 +21,88 @@ release (`requirements_test.lock`). Update the minimum test input and lock if
 the runtime floor changes. See [Contributing](../../CONTRIBUTING.md) for the
 lock commands.
 
+## Steps
+
+1. Create a release branch from `main`. Bump `version` in
+   `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
+   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
+   with the same summary the GitHub release will carry.
+   For each behavior change, name the user action or state that none is needed.
+2. Commit the bump:
+   `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
+   `git commit -m "chore(release): X.Y.Z"`
+3. Push the release branch and open a pull request to `main`. Merge the pull
+   request when it has the required approval and checks.
+4. Fetch `main`, then tag and push the pull request's merge commit:
+   `git fetch origin main`
+   `git tag -a vX.Y.Z <merge-commit-sha> -m "X.Y.Z"`
+   `git push origin vX.Y.Z`
+5. Check that the `Tests` and `Validate` workflows pass on the tagged commit
+   (`gh run list --repo cfoucher/frame-curator --branch main --commit <merge-commit-sha>`).
+   Then publish the GitHub release:
+   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
+   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
+   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
+   become a tab and a form feed (the published 2.1.0 notes lost `title` and
+   `frame_curator` that way).
+6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
+   Home Assistant.
+7. After the restart, run the [4.x smoke checklist](#4x-smoke-checklist).
+
+## 4.x smoke checklist
+
+Use a test library with your own sample images and a frame available to your
+test setup. Keep a copy of the test library and its export before you start.
+
+1. Confirm the card resource query `?v=` matches the installed Frame Curator
+   version. Check that the card opens, image previews render, and Library Sync
+   succeeds.
+2. Open **Manage rotation** and edit a rule. Confirm the preview says
+   **Edited — not applied** and the playlist stays the same. Discard the
+   edits and check that the applied rule returns. Make a new edit, apply it,
+   and check that the playlist matches.
+3. On the primary, open a photo and use **Edit tags** to add a tag and remove
+   another. Reopen the photo after sync and check that the edits persist.
+4. Put a byte-identical copy of a registered image and a tag sidecar in the
+   test Inbox. Run **Process inbox** and check that it adds the tag to the
+   existing row, reports a merge, and creates no second library image.
+5. In disposable test storage, export once and then replace the test baseline
+   with invalid JSON. Run `export_now` with a response variable. Check that
+   `exported` is `false`, `library.json` is unchanged, and the new snapshot
+   goes to a suspect file. Restore the baseline after the check.
+6. If a compatible TV is available, restart Home Assistant, confirm the
+   frame entities recover, and advance the rotation in Art Mode. Check
+   Wake-on-LAN and IP Control only if the TV supports them and you enabled them.
+7. In a test Inbox run, confirm that a malformed AI response or a response
+   without usable tags skips the image and resets the provider failure count.
+   Check that a success also resets the count. Check that three consecutive
+   provider failures stop the run, while HTTP 401, 403, and 429 stop it at once.
+
+### Additional 4.2.0 smoke checks
+
+1. Set and clear a favorite from the card. Refresh after each change and
+   confirm that the saved state matches the card and no repair or persistent
+   notification appears.
+2. In the Library options, try to save an Inbox inside the Library. Confirm
+   that the form rejects it. Upgrade a disposable 4.1.0 primary with that saved
+   layout and confirm that a repair opens and **Process inbox** reports an error.
+   Save separate folders. Confirm that the repair clears and imports resume.
+3. Call `upload_art` with a reachable TV and an unreachable TV. Confirm that
+   the reachable TV shows the image and the action reports an error with the
+   successful host and content ID. Repeat with `continue_on_error: true` and
+   confirm that the next automation step runs.
+4. Import a JPEG between 40 and 150 megapixels and under 200 MiB. Confirm that
+   the Library keeps the original and the card shows its thumbnail.
+5. Run **Process inbox** with AI. Give two images that get no usable tags names
+   that sort before a third image the provider can tag. Confirm that the run
+   names both skipped images and tags the third image.
+   This check depends on [PR #48](https://github.com/cfoucher/frame-curator/pull/48).
+
+## Historical release notes
+
+The 2.x sections below record checks and observations for those releases.
+Use the 4.x checklist above for current releases.
+
 ## 2.0.0: primary/client libraries and per-frame playlists
 
 Release notes must list what 2.0.0 removed: the `rotate_art_now`,
@@ -223,9 +305,9 @@ After installing, verify:
 
 After installing, verify:
 
-- a client library downloads `calm-luminism-babson-and-ellery-houses-by-fi.png`
-  and `cottage-gardens-rear-view-of-craigenputtock-in.png`: no 404 for them in
-  the client's sync log, and both show in its card with thumbnails;
+- a client library downloads tester-supplied PNG images in its frame's cache
+  window. Check that the client's sync log has no 404 for the files and that
+  the card shows their thumbnails;
 - `/api/frame_curator/share/image/<name>.png` answers
   `Content-Type: image/png`.
 
@@ -343,48 +425,17 @@ automations and scripts that use it:
 After installing, verify:
 
 - the card resource reads `?v=2.1.5`;
-- `upload_art` with `path: calm-luminism-babson-and-ellery-houses-by-fi.png`
-  shows that image (no "does not exist");
+- `upload_art` with `path` set to the bare file name of a tester-supplied PNG
+  in the configured Library shows that image;
 - with the TV asleep, `media_player.<frame>` is `off` (not unavailable) and
   turning it on brings the TV up in Art Mode; its `connected` attribute is
   `false` while asleep;
 - an automation still calling `library_restore` with `target:` runs, and a
   repair asks to rename it.
 
-## Steps
-
-1. Create a release branch from `main`. Bump `version` in
-   `custom_components/frame_curator/manifest.json` to `X.Y.Z`,
-   and add an `## X.Y.Z (YYYY-MM-DD)` section at the top of `CHANGELOG.md`
-   with the same summary the GitHub release will carry.
-2. Commit the bump:
-   `git add custom_components/frame_curator/manifest.json CHANGELOG.md`
-   `git commit -m "chore(release): X.Y.Z"`
-3. Push the release branch and open a pull request to `main`. Merge the pull
-   request when it has the required approval and checks.
-4. Fetch `main`, then tag and push the pull request's merge commit:
-   `git fetch origin main`
-   `git tag -a vX.Y.Z <merge-commit-sha> -m "X.Y.Z"`
-   `git push origin vX.Y.Z`
-5. Check that the `Tests` and `Validate` workflows pass on the tagged commit
-   (`gh run list --repo cfoucher/frame-curator --branch main --commit <merge-commit-sha>`).
-   Then publish the GitHub release:
-   `gh release create vX.Y.Z --repo cfoucher/frame-curator --title "Frame Curator X.Y.Z" --notes-file <notes.md>`
-   Use a notes file rather than `--notes "..."`: in PowerShell a backtick in a
-   double-quoted string is an escape, so `` `t `` and `` `f `` in inline notes
-   become a tab and a form feed (the published 2.1.0 notes lost `title` and
-   `frame_curator` that way).
-6. In the Home Assistant Marketplace (HACS), update Frame Curator, then restart
-   Home Assistant.
-7. After the restart, verify:
-   - preview: cold/warm timing and the 900 px size (measured before: cold 1.4 s,
-     warm 0.06 s);
-   - rotation: force one tick while the TV is reachable, confirm a new content id;
-   - no reauth prompt after the restart;
-   - entities present and available after the restart.
-
 ## Wake-gate coupling
 
+Historical 2.1.x behavior:
 `async_connect_and_pair` waits for the TV's REST `PowerState` to answer "on"
 before opening any websocket. Since 2.1.0, entry setup does not depend on it.
 Setup waits at most 8 s for the handshake, then the background connect loop

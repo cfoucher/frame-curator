@@ -1,5 +1,6 @@
 """The integration serves the card and registers it as a Lovelace resource."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -130,15 +131,17 @@ async def test_legacy_resource_removed(hass):
 
 
 async def test_2x_resource_is_replaced_by_the_new_one(hass):
-    """A8: the 2.x card resource is deleted and the 3.0 one created; exactly one remains."""
+    """The 2.x resource is replaced with one at the current manifest version."""
+    assert await async_setup_component(hass, "http", {})
     resources = await _storage_resources(hass)
     await resources.async_create_item({"res_type": "module", "url": f"{LEGACY_CARD_URL_PATH}?v=2.1.5"})
-    url = await _expected_url(hass)
+    manifest = await hass.async_add_executor_job((CARD_FILE.parents[1] / "manifest.json").read_text, "utf-8")
+    version = json.loads(manifest)["version"]
 
-    await async_ensure_card_resource(hass, url)
+    await async_register_frontend(hass)
+    await hass.async_block_till_done()
 
-    assert url == "/frame_curator/frame-curator-card.js?v=4.0.0"
-    assert [item["url"] for item in resources.async_items()] == [url]
+    assert [item["url"] for item in resources.async_items()] == [f"/frame_curator/frame-curator-card.js?v={version}"]
     assert resources.async_items()[0]["type"] == "module"
 
 

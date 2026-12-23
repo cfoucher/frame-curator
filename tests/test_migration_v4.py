@@ -7,7 +7,9 @@ one ``local_art`` favourite and one legacy content-ID favourite.
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -32,6 +34,7 @@ from custom_components.frame_curator.const import (
     ROLE_PRIMARY,
 )
 from custom_components.frame_curator.library_db import ensure_library_schema
+from custom_components.frame_curator.library_guard import curator_lock
 from custom_components.frame_curator.migration import (
     CONF_MIGRATE_FRAME_DATA,
     CONF_PENDING_LIBRARY,
@@ -159,6 +162,40 @@ def _frame(frame_db: str):
             frame_store.favorites(conn),
             dict(conn.execute("SELECT key, value FROM frame_state")),
         )
+
+
+async def test_two_legacy_frames_copy_the_same_rotation(hass, tmp_path):
+    library_db, first_db, library = build_fixture(tmp_path, "E1")
+    second_db = str(Path(first_db).with_name("art_library_E2.db"))
+    Path(second_db).write_bytes(Path(first_db).read_bytes())
+    first, second = _migrated_frame(hass, "E1"), _migrated_frame(hass, "E2")
+
+    for entry, db in ((first, first_db), (second, second_db)):
+        await async_migrate_frame_data(hass, entry, frame_db=db, library_db=library_db, name_dirs=[library])
+
+    assert _frame(first_db)[0].names == _frame(second_db)[0].names == expected_markers()
+
+
+async def test_legacy_migration_waits_for_curator(hass, tmp_path, monkeypatch):
+    library_db, frame_db, library = build_fixture(tmp_path, "E1")
+    entered = threading.Event()
+    real_migrate = migration.migrate_frame_data
+
+    def mark_migration(*args, **kwargs):
+        entered.set()
+        return real_migrate(*args, **kwargs)
+
+    monkeypatch.setattr(migration, "migrate_frame_data", mark_migration)
+    lock = curator_lock(hass)
+    async with lock:
+        task = asyncio.create_task(async_migrate_frame_data(
+            hass, _migrated_frame(hass), frame_db=frame_db, library_db=library_db, name_dirs=[library],
+        ))
+        # Give an unguarded executor call a chance to start before release.
+        started = await asyncio.to_thread(entered.wait, 0.1)
+    await task
+    assert not started
+    assert _frame(frame_db)[0].names == expected_markers()
 
 
 # -- the blocking data function ---------------------------------------------

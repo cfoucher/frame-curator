@@ -200,7 +200,7 @@ def _restore_check(storage, source, target):
             raise WriterBlocked("Restore source must be in a pinned export or restore check directory")
         if source.suffix != ".json":
             raise WriterBlocked("Restore source must be a .json export")
-        rows = export._restore_rows(source_dir.read(source, export.read_export))
+        rows = source_dir.read(source, export.read_restore_rows)
         with closing(sqlite3.connect(":memory:")) as conn:
             with conn:
                 library_db.ensure_library_schema(conn)

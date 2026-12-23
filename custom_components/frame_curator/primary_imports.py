@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import curator, library_db
 from . import inbox_coordination as gate
+from .ai import AnalysisFailures, async_analyze_tags
 from .api import LocalArtConflictError, _store_local_art
 from .const import BULK_DELETE_MAX_FRACTION, BULK_DELETE_MAX_ROWS
 from .database import sqlite_connection
@@ -21,7 +22,7 @@ from .file_access import (
     same_file_version,
 )
 from .library_guard import async_run_library_job
-from .primary_writer import WriterBlocked, _require_media_version
+from .primary_writer import WriterBlocked, WriterGenerationChanged, _require_media_version
 from .rules import known_tags
 from .tag_files import TagFile, tag_file_path
 
@@ -95,6 +96,7 @@ class _Registration:
     epoch: str
     row: sqlite3.Row
     specified: frozenset[str]
+    digest: curator._ImportDigest | None = None
 
 
 class EnrolledImports:
@@ -149,14 +151,18 @@ class EnrolledImports:
         self.evidence.check_roots(self.hass, self.roots, False)
         return _Scan(epoch, images, rows)
 
-    def _prepare_pair(self, path, version, action, limits):
+    def _prepare_pair(self, path, version, action):
         self._require_image(path, version)
         tag_version = _exact_version(tag_file_path(path))
-        image, tags = curator._read_import_pair(self.hass, path, action, *limits)
-        pair = _Pair(path, version, tag_version, tags)
+        image, tags = curator._read_import_pair(self.hass, path, action)
+        # Only the tag reader can restart before it reads any bytes. A
+        # different snapshot at its first lookup is still a source change.
         if (not same_file_version(version, image.version)
-                or (tags is not None and (tag_version is None or not same_file_version(tag_version, tags.version)))):
+                or (tags is not None and (
+                    tag_version is None or not same_file_version(tag_version, tags.initial_version or tags.version)
+                ))):
             raise curator._ImportFileChangedError(f"File changed since the scan: {path.name}")
+        pair = _Pair(path, version, tags.version if tags is not None else tag_version, tags)
         pair.require_current()
         return pair, image
 
@@ -194,12 +200,21 @@ class EnrolledImports:
             self.evidence.check_roots(self.hass, self.roots, True)
             if isinstance(result, _Registration):
                 self._confirm_row(result.epoch, result.path, result.row, result.specified)
+            elif isinstance(result, curator._MergedInboxDuplicate):
+                self._confirm_row(
+                    result.epoch, result.duplicate.path, result.row, known_tags([result.row["specified_tags"]]),
+                )
 
         async def verify(scope):
             if result is not None:
                 await scope.async_run_job(confirm)
             if isinstance(result, _Registration):
-                scope.check_before_ready(self._require_image, result.path, result.version)
+                if result.digest is None:
+                    scope.check_before_ready(self._require_image, result.path, result.version)
+                else:
+                    scope.check_before_ready(self._confirm_inbox_output, result.path, result.version, result.digest)
+            elif isinstance(result, curator._MergedInboxDuplicate):
+                scope.check_before_ready(self._confirm_duplicate_cleanup, result)
             return True
 
         result = await self.writer.async_commit(work, verify, expected_generation=self.generation)
@@ -251,6 +266,7 @@ class EnrolledImports:
                         recheck_source=pair.require_current,
                     )
                     path = pending.dest
+                    curator._refresh_inbox_outputs(self.hass, pending.created)
                     destination = _Pair(
                         path, pending.version, pending.dest_tag.version if pending.dest_tag else None, pending.dest_tag,
                     )
@@ -270,6 +286,10 @@ class EnrolledImports:
                 )
                 inserted = _row(conn, path)
             self._confirm_row(epoch, path, inserted, expected_tags)
+            if pending is not None:
+                curator._refresh_inbox_outputs(self.hass, pending.created)
+                tag = pending.dest_tag
+                destination = _Pair(path, pending.version, tag.version if tag else None, tag)
             destination.require_current()
         except LocalArtConflictError:
             if pending is None:
@@ -290,14 +310,24 @@ class EnrolledImports:
         else:
             curator._consume_tag_file(self.hass, path, pair.version, pair.tags, "Sync Library")
         retained = pair.tag_version if not inbox and pair.tags is None else None
-        self._confirm_consumption(path, destination.version, retained)
+        digest = None
+        if pending is None:
+            version = destination.version
+            self._confirm_consumption(path, version, retained)
+        else:
+            digest = curator._ImportDigest.from_bytes(image.original)
+            version = self._confirm_inbox_output(path, pending.version, digest, sync=True)
         self._confirm_row(epoch, path, inserted, expected_tags)
-        return _Registration(path, destination.version, epoch, inserted, frozenset(expected_tags))
+        return _Registration(path, version, epoch, inserted, frozenset(expected_tags), digest)
 
     def _confirm_inbox_rollback(self, epoch, pair, pending):
         restored = _exact_version(pair.path)
+        tag_path = tag_file_path(pair.path)
+        tag_version = pair.tag_version
+        if pair.tags is not None:
+            tag_version = curator._refresh_cleanup_version(self.hass, tag_path, pair.tags.version, pair.tags.data)
         if (restored is None or not same_file_version(restored, pair.version, ignore_ctime=True)
-                or not _same_entry(tag_file_path(pair.path), pair.tag_version)
+                or not _same_entry(tag_path, tag_version)
                 or not _same_entry(pending.dest, None) or not _same_entry(tag_file_path(pending.dest), None)):
             raise OSError("The Inbox registration conflict did not restore the original pair")
         with self._database(admitted=True) as conn:
@@ -320,47 +350,108 @@ class EnrolledImports:
         if sync:
             curator._sync_import_file(self.hass, path, version)
 
-    async def _analyze(self, scan, images, action, analyzer, api_key):
-        succeeded = skipped = 0
+    def _confirm_inbox_output(self, path, version, digest, *, sync=False):
+        if not _same_entry(tag_file_path(path), None):
+            raise OSError("The Library sidecar did not settle as planned")
+        version = curator._refresh_cleanup_version(self.hass, path, version, digest)
+        self._require_image(path, version)
+        if sync:
+            version = curator._sync_inbox_output(self.hass, path, version, digest)
+        return version
+
+    def _merge_duplicate(self, pair, image, duplicate):
+        pair.require_current()
+        self._require_image(pair.path, pair.version)
+        self._require_image(duplicate.path, duplicate.version)
+        return curator._merge_inbox_duplicate(
+            self.hass, lambda *, write: self._database(write=write, admitted=True),
+            duplicate, pair.path, image, pair.tags, coordinated=True, recheck=pair.require_current,
+        )
+
+    def _confirm_duplicate_cleanup(self, result):
+        match = result.duplicate
+        self._require_image(match.path, match.version)
+        if any(not _same_entry(path, None) for path in result.absent):
+            raise OSError("The duplicate Inbox pair did not settle as planned")
+
+    async def _analyze(self, scan, images, failures, analyzer, api_key, candidates=None):
+        succeeded = skipped = merged = 0
+        action = failures.action
+        inbox = action == "Process Inbox"
         limits = curator._analyzer_limits(analyzer)
         for path, version in images:
             if self.content._options() != self.options:
-                return succeeded, skipped, "Primary import configuration changed"
+                failures.error = "Primary import configuration changed"
+                break
             try:
                 pair, image = await async_run_library_job(
-                    self.hass, self._prepare_pair, path, version, action, limits,
+                    self.hass, self._prepare_pair, path, version, action,
                 )
-            except Exception:
+            except Exception as err:
                 skipped += 1
-                _LOGGER.warning("%s: Could not prepare '%s' for import", action, path.name)
+                _LOGGER.warning("%s: Could not prepare '%s' for import: %s", action, path.name, err)
                 continue
             self.writer._require_current()
+            if candidates is not None:
+                try:
+                    duplicate = await async_run_library_job(
+                        self.hass, curator._find_inbox_duplicate, self.hass, candidates, path, image,
+                    )
+                except (OSError, ValueError, sqlite3.Error) as err:
+                    skipped += 1
+                    _LOGGER.warning("Process Inbox: Could not check '%s' for duplicates: %s", path.name, err)
+                    continue
+                if duplicate is not None:
+                    try:
+                        saved = await self._commit(self._merge_duplicate, pair, image, duplicate, require_options=True)
+                    except WriterGenerationChanged as err:
+                        failures.error = str(err)
+                        break
+                    if saved is None:
+                        skipped += 1
+                    else:
+                        self.content._request_duplicate_export(saved)
+                        merged += 1
+                        succeeded += 1
+                        failures.reset_streak()
+                    continue
             if analyzer is not None:
-                await self.writer.async_check_ready(expected_generation=self.generation)
+                try:
+                    payload = await async_run_library_job(self.hass, curator._ai_payload, image.original, limits)
+                except (OSError, ValueError) as err:
+                    skipped += 1
+                    _LOGGER.warning("%s: Could not prepare '%s' for AI: %s", action, path.name, err)
+                    continue
+                try:
+                    await self.writer.async_check_ready(expected_generation=self.generation)
+                except WriterGenerationChanged as err:
+                    failures.error = str(err)
+                    break
             if self.content._options() != self.options:
-                return succeeded, skipped, "Primary import configuration changed"
-            try:
-                result = (await analyzer.analyze_image(image.data, prompt="Describe this image", api_key=api_key)
-                          if analyzer is not None else {})
-            except Exception:
-                skipped += 1
-                _LOGGER.warning("%s: Could not analyze '%s'", action, path.name)
-                continue
+                failures.error = "Primary import configuration changed"
+                break
+            result = await async_analyze_tags(analyzer, payload, api_key) if analyzer is not None else {}
             if "error" in result:
                 skipped += 1
-                if result.get("batch_fatal"):
-                    return succeeded, skipped, str(result["error"])
-                _LOGGER.warning("%s: Analysis failed for '%s'", action, path.name)
+                if failures.record(path.name, result):
+                    break
                 continue
-            saved = await self._commit(
-                self._register, scan.epoch, pair, image, result, analyzer is not None, action == "Process Inbox",
-                require_options=True,
-            )
+            failures.reset_streak()
+            try:
+                saved = await self._commit(
+                    self._register, scan.epoch, pair, image, result, analyzer is not None, inbox,
+                    require_options=True,
+                )
+            except WriterGenerationChanged as err:
+                failures.error = str(err)
+                break
             if saved is None:
                 skipped += 1
             else:
+                if candidates is not None:
+                    candidates.setdefault(saved.version.st_size, {})[saved.path] = saved.version
                 succeeded += 1
-        return succeeded, skipped, None
+        return succeeded, skipped, merged
 
     async def async_process(self):
         self.generation = await self.writer.async_check_ready()
@@ -370,10 +461,21 @@ class EnrolledImports:
         if error:
             return {"count": 0, "error": error}
         scan = await self.hass.async_add_executor_job(self._scan, True)
-        count, skipped, error = await self._analyze(scan, scan.images, "Process Inbox", analyzer, api_key)
+        if not scan.images:
+            return {"count": 0, "skipped": 0}
+        try:
+            candidates = await async_run_library_job(
+                self.hass, curator._snapshot_inbox_candidates, self.hass, self.storage.database, self.library,
+            )
+        except (OSError, ValueError, sqlite3.Error) as err:
+            _LOGGER.warning("Process Inbox: Could not inspect registered library images: %s", err)
+            return {"count": 0, "error": "Could not read registered library names. Nothing was moved."}
+        failures = AnalysisFailures("Process Inbox")
+        count, skipped, merged = await self._analyze(scan, scan.images, failures, analyzer, api_key, candidates)
         summary = {"count": count, "skipped": skipped}
-        if error:
-            summary["error"] = error
+        if merged:
+            summary["merged_duplicates"] = merged
+        failures.add_to_summary(summary)
         return summary
 
     def _missing(self, row):
@@ -492,11 +594,11 @@ class EnrolledImports:
             if error:
                 warnings.append(error)
             else:
-                summary["added"], summary["skipped"], error = await self._analyze(
-                    scan, additions, "Sync Library", analyzer, api_key,
+                failures = AnalysisFailures("Sync Library")
+                summary["added"], summary["skipped"], _ = await self._analyze(
+                    scan, additions, failures, analyzer, api_key,
                 )
-                if error:
-                    summary["error"] = error
+                failures.add_to_summary(summary)
         if warnings:
             summary["warning"] = " ".join(warnings)
         return summary

@@ -22,6 +22,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from aiohttp import hdrs, web
@@ -58,6 +59,9 @@ _LOGGER = logging.getLogger(__name__)
 
 SHARE_CONTEXT_KEY = "share_context"
 _VIEWS_REGISTERED_KEY = "share_views_registered"
+_REFUSED_KEY_LOG = "share_refused_key_log"
+_REFUSED_KEY_LOG_INTERVAL = 60
+_REFUSED_KEY_LOG_CAP = 256
 URL_PREFIX = "/api/frame_curator/share"
 # Thumbnails are JPEG whatever the source's name and format.
 _THUMB_CONTENT_TYPE = "image/jpeg"
@@ -144,6 +148,20 @@ class _ShareView(HomeAssistantView):
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
 
+    def _log_refused_key(self, remote: str) -> None:
+        # Shared by all share routes. The cap also bounds logging and memory
+        # when requests arrive from many different addresses.
+        last_logged = self.hass.data[DOMAIN].setdefault(_REFUSED_KEY_LOG, {})
+        now = monotonic()
+        while last_logged:
+            address = next(iter(last_logged))
+            if last_logged[address] > now - _REFUSED_KEY_LOG_INTERVAL:
+                break
+            del last_logged[address]
+        if remote not in last_logged and len(last_logged) < _REFUSED_KEY_LOG_CAP:
+            last_logged[remote] = now
+            _LOGGER.warning("Refused library share key from %s", remote)
+
     def _authorize(
         self, request: web.Request
     ) -> tuple[ShareContext | None, web.Response | None]:
@@ -156,6 +174,7 @@ class _ShareView(HomeAssistantView):
         # The header value is never logged.
         key = verify(request.headers.get(hdrs.AUTHORIZATION), context.keys)
         if key is None:
+            self._log_refused_key(request.remote or "unknown address")
             return None, _unauthorized()
         if context.enrolled:
             try:

@@ -62,21 +62,31 @@ const EMPTY_STATES = ["", "unknown", "unavailable", "none"];
 const SAVED_NAME_MAX = 40;
 // A saved row's tooltip shows at most this much of its rule, then "…".
 const SAVED_TITLE_MAX = 200;
+const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M9 6V3h6v3M7 6l1 15h8l1-15M10 10v7m4-7v7"/></svg>';
+const ICON_RENAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16zm9-9 4 4"/></svg>';
 // A failed load (config error or index error) retries on later hass updates
 // after these delays; the last one repeats.
 const RETRY_DELAYS = [2000, 5000, 15000, 30000, 60000];
 // Multiple successful Apply calls can precede their rule entity updates.
 const RULE_ECHO_MS = 30000;
 const RULE_ECHO_LIMIT = 8;
-// ⚙ panel controls: unique-ID suffix, label and kind, in display order.
+const HISTORY_LIMIT = 50;
+const INDEX_CACHE_PREFIX = "frame_curator.index.v3:";
+const INDEX_CACHE_LIMIT = 1_500_000; // characters per frame
+const ENTITY_RETRY_MS = 1000;
+const ENTITY_LOOKUP_TIMEOUT_MS = 5000;
+const CROP_CONFIRM_MS = 10000;
+const IMAGE_REFRESH_COOLDOWN_MS = 60000;
+const FOCUSABLE = "button, input, select, textarea, a[href], summary, [tabindex]";
+// Frame settings: unique-ID suffix, label, kind, section and optional unit.
 const SETTINGS = [
-  ["slideshow_enabled", "Rotation", "switch"],
-  ["slideshow_interval", "Rotation interval", "number"],
-  ["matte_style", "Matte style", "select"],
-  ["matte_color", "Matte colour", "select"],
-  ["art_brightness", "Brightness", "number"],
-  ["tv_window", "Cache on TV", "number"],
-  ["ha_window", "Cache in HA", "number"],
+  ["slideshow_enabled", "Enabled", "switch", "Rotation"],
+  ["slideshow_interval", "Interval", "number", "Rotation", "min"],
+  ["matte_style", "Matte style", "select", "Display"],
+  ["matte_color", "Matte color", "select", "Display"],
+  ["art_brightness", "Brightness", "number", "Display"],
+  ["tv_window", "On TV", "number", "Cache", "photos"],
+  ["ha_window", "In Home Assistant", "number", "Cache", "photos"],
 ];
 // Rotation interval presets (minutes, label) for frame-curator-interval-row.
 const INTERVAL_PRESETS = [
@@ -133,12 +143,13 @@ class FrameCuratorCard extends HTMLElement {
   static FAV_VIEW = "\u0000fav";
   static ROTATION_VIEW = "\u0000rotation";
   static MANAGER_PANELS = [
-    ["saved", "Saved rotations"],
-    ["playback", "Playback"],
-    ["settings", "Frame settings"],
+    ["saved", "Saved rotations", "Saved"],
+    ["playback", "Playback", "Playback"],
+    ["settings", "Frame settings", "Frame"],
   ];
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
+  static TV_ASLEEP_HELP = `${FrameCuratorCard.TV_ASLEEP}. Turn it on and check its network connection.`;
   // Sorts for the All, Favorites and tag views (2.1.0): [value, label].
   static SORTS = [
     ["newest", "Newest first"],
@@ -155,6 +166,7 @@ class FrameCuratorCard extends HTMLElement {
   // same action config object on every tap).
   static _cards = new Set();
   static _claimed = new WeakSet();
+  static _keyWindows = new Set();
   // Header icons as SVG (Material Design Icons: cog, refresh) so both render
   // at one size; text glyphs differ per font. Constants, no user data.
   static ICON_SETTINGS = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>';
@@ -176,6 +188,8 @@ class FrameCuratorCard extends HTMLElement {
     this._frameScope = { entryId: null }; // survives rediscovery of the same entry
     this._entities = {};      // unique-ID suffix -> entity_id, plus library_sync
     this._entitiesFor = null; // entry_id the entities were resolved for
+    this._entityRetryStep = 0;
+    this._detachEpoch = 0;
     // 3.4.0: one window, and its view history. An entry is one of
     // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
     // or {kind: "builder", scrollTop}. _view, _lightbox and _builder follow `cur`.
@@ -212,6 +226,7 @@ class FrameCuratorCard extends HTMLElement {
     this._refreshTimer = null;
     this._refreshKind = null;
     this._refreshDelay = 1500;
+    this._imageRefreshAt = 0;
     this._status = "";
     this._loading = false;
     this._loadAgain = false;
@@ -227,6 +242,7 @@ class FrameCuratorCard extends HTMLElement {
     this._drag = null;        // { name } while a playlist tile is dragged
     this._cropEdit = null;    // { id, window } unsaved crop in the photo popup
     this._cropDrag = null;    // the crop window being dragged
+    this._photoTags = null;   // tag draft for the open photo
     // 3.4.0 saved rotations (one list per Home Assistant), in the builder.
     this._saved = null;       // [{name, rule}] once fetched
     this._savedError = "";
@@ -249,17 +265,33 @@ class FrameCuratorCard extends HTMLElement {
     for (const key of LEGACY_CONFIG_KEYS) delete clean[key];
     // 2.1.0: "Art Library" by default; `title: ""` (or null) hides the line.
     if (clean.title === undefined) delete clean.title;
-    const next = { title: "Art Library", page_size: 60, ...clean };
-    if (next.frame !== this._config.frame) this._resetFrame();
+    const pageSizeValue = clean.page_size;
+    const size = typeof pageSizeValue === "number" || (typeof pageSizeValue === "string" && pageSizeValue.trim())
+      ? Number(pageSizeValue) : NaN;
+    const pageSize = Number.isFinite(size) ? Math.max(12, Math.min(500, Math.trunc(size))) : 60;
+    const next = { title: "Art Library", ...clean, page_size: pageSize };
+    const frameChanged = next.frame !== this._config.frame;
+    const pageChanged = pageSize !== this._config.page_size;
+    if (frameChanged) this._resetFrame();
     this._config = next;
     this._configError = null;
     this._retryStep = 0;
     this._retryAt = 0;
-    this._load();
+    if (pageChanged && this._view) {
+      this._resetPaging();
+      this._visible = this._gridEntry(this._view).visible;
+    }
+    if (frameChanged || (!this._index && !this._loading)) this._load();
+    else this._render();
   }
 
   _resetFrame() {
     this._cancelScheduledRefresh();
+    this._imageRefreshAt = 0;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    this._entityRetryAt = 0;
+    this._entityRetryStep = 0;
     this._frames = null;
     this._frame = null;
     this._frameScope = { entryId: null };
@@ -267,6 +299,7 @@ class FrameCuratorCard extends HTMLElement {
     this._entitiesFor = null;
     this._index = null;
     this._close({ reopening: true });
+    this._windowOpener = null;
     this._releaseHistory();
     this._syncScrollLock();
     this._syncWindowKeys();
@@ -297,9 +330,11 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   set hass(hass) {
-    const first = !this._hass;
+    const previous = this._hass;
+    const first = !previous;
     this._hass = hass;
     if (first) this._load();
+    if (this._frame && previous) this._watchEntities(previous, hass);
     this._followRule(hass);
     this._watchFreshness(hass);
     this._followSettings();
@@ -321,6 +356,10 @@ class FrameCuratorCard extends HTMLElement {
     this._syncHistory();
     this._syncObserver();
     this._syncCustomAction();
+    if (this._frame && this._entityRetryStep && this._entityRetryTimer == null
+        && this._entityLookup?.frame !== this._frame) {
+      this._scheduleEntityRetry(RETRY_DELAYS[this._entityRetryStep - 1]);
+    }
     const pendingRefresh = this._refreshTimer === null ? this._refreshKind : null;
     if (pendingRefresh === "library_sync" || (!this._index && !this._loading)) this._load();
     if (pendingRefresh && pendingRefresh !== "library_sync") this._scheduleRefresh(pendingRefresh);
@@ -338,7 +377,14 @@ class FrameCuratorCard extends HTMLElement {
 
   disconnectedCallback() {
     this._detached = true;
+    this._detachEpoch += 1;
     this._lastOpenAction = null;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    clearTimeout(this._cropConfirmTimer);
+    this._cropConfirmTimer = null;
+    if (this._cropEdit?.savedAction) this._cropEdit = null;
+    if (this._refreshKind === "crop") this._cancelScheduledRefresh();
     this._syncScrollLock();
     // Removed with the window open: take our history entry off, so the
     // next browser Back is not swallowed (only if it is still on top).
@@ -477,8 +523,11 @@ class FrameCuratorCard extends HTMLElement {
   _scheduleRefresh(kind = "index") {
     // An active load or the next attach can take a ready library refresh.
     if (this._libraryRefreshReady() && (this._loading || this._detached)) return;
-    // A playlist tick can reset the timer without losing another reason to load.
-    if (this._refreshKind !== "library_sync" && (kind !== "playlist" || this._refreshKind === null)) {
+    // A crop check can share another refresh, but only a crop-only check is
+    // cancelled on detach. A playlist tick can also share a queued refresh.
+    const replace = this._refreshKind === null || (kind !== "crop"
+      && (kind !== "playlist" || this._refreshKind === "crop"));
+    if (this._refreshKind !== "library_sync" && replace) {
       this._refreshKind = kind;
     }
     if (this._detached && this._refreshKind === "library_sync") {
@@ -519,13 +568,16 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _paintStatus() {
-    const el = this.shadowRoot ? this.shadowRoot.querySelector(".status") : null;
+    const el = this._windowNode()?.querySelector(".status") || this.shadowRoot?.querySelector(".status");
     if (!el) {
       this._render();
       return;
     }
-    el.textContent = this._status || "";
-    el.hidden = !this._status;
+    el.textContent = this._status;
+  }
+
+  _statusHtml(message) {
+    return `<div class="status" role="status">${this._esc(message)}</div>`;
   }
 
   // A data change (index refresh, favourite, playlist move): patch the open
@@ -571,8 +623,16 @@ class FrameCuratorCard extends HTMLElement {
       const name = ids[i];
       const item = byId.get(name);
       const current = rotation ? i === cursor : name === currentName;
-      head.innerHTML = rotation ? this._ptileHeadInner(i, current) : this._libHeadInner(current);
-      foot.innerHTML = this._tileFootInner(item, this._esc(name), onTv.has(name));
+      const nextHead = rotation ? this._ptileHeadInner(i, current) : this._libHeadInner(current);
+      if (head.innerHTML !== nextHead) head.innerHTML = nextHead;
+      const tv = onTv.has(name);
+      const footState = this._tileFootState(item, tv);
+      if (el.dataset.foot !== footState) {
+        const focus = this._focusIn(foot);
+        foot.innerHTML = this._tileFootInner(item, this._esc(name), tv);
+        el.dataset.foot = footState;
+        this._restoreControl(foot, focus);
+      }
       if (rotation && el.classList) el.classList.toggle("current", current);
       this._patchThumb(el, item);
     });
@@ -618,9 +678,6 @@ class FrameCuratorCard extends HTMLElement {
     const img = el.querySelector("img.thumb");
     if (!img || typeof img.getAttribute !== "function") return;
     if (img.getAttribute("src") !== item.thumb) img.setAttribute("src", item.thumb);
-    // Lazy loaders that keep the real URL in data-src (none in this card yet).
-    const lazy = img.getAttribute("data-src");
-    if (lazy !== null && lazy !== item.thumb) img.setAttribute("data-src", item.thumb);
   }
 
   _countText() {
@@ -653,29 +710,53 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _errorText(err) {
-    if (err && typeof err === "object" && err.message) return String(err.message);
-    return String(err);
+    const message = String(err && typeof err === "object" && err.message ? err.message : err);
+    return message === FrameCuratorCard.TV_ASLEEP ? FrameCuratorCard.TV_ASLEEP_HELP : message;
   }
 
   _frameEntity() {
     return (this._frame && this._frame.media_player) || this._config.frame;
   }
 
-  _cacheKey() {
+  _cacheKey(frame = this._frame) {
     // v3 (3.4.0): items carry `pid`; a 3.3.x index (v2) is never painted.
-    return `frame_curator.index.v3:${this._frame ? this._frame.entry_id : ""}`;
+    return `${INDEX_CACHE_PREFIX}${frame?.entry_id || ""}`;
+  }
+
+  _clearCache(key) {
+    try { localStorage.removeItem(key); } catch (err) { /* storage disabled */ }
+  }
+
+  _pruneCaches(frames) {
+    const known = new Set(frames.map((frame) => this._cacheKey(frame)));
+    try {
+      // Walk backwards because each removal shifts later storage keys.
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const key = localStorage.key(i);
+        if (key?.startsWith("frame_curator.index.v2:")) this._clearCache(key);
+        if (key?.startsWith(INDEX_CACHE_PREFIX)) {
+          const raw = known.has(key) ? localStorage.getItem(key) : null;
+          // Old v3 entries held signed URLs. Do not keep or paint them.
+          if (!raw?.startsWith('{"metadata":true,') || raw.length > INDEX_CACHE_LIMIT) this._clearCache(key);
+        }
+      }
+    } catch (err) {
+      /* storage disabled */
+    }
   }
 
   _readCache() {
     if (!this._frame) return null;
     try {
       const raw = localStorage.getItem(this._cacheKey());
-      if (!raw) return null;
+      if (!raw || raw.length > INDEX_CACHE_LIMIT) return null;
       const data = JSON.parse(raw);
-      if (!data || !Array.isArray(data.items) || !data.items.length) return null;
+      if (!data?.metadata || !Array.isArray(data.items) || !data.items.length) return null;
       if (!data.frame || data.frame.entry_id !== this._frame.entry_id) return null;
       // An index from before picture IDs would paint chips as missing.
-      if (!data.items.every((item) => item && typeof item.pid === "string" && item.pid)) return null;
+      if (!data.items.every((item) => typeof item?.id === "string" && typeof item.pid === "string" && item.pid
+          && Array.isArray(item.tags) && item.tags.every((tag) => typeof tag === "string"))) return null;
+      if (!Array.isArray(data.tags) || !data.tags.every((entry) => typeof entry?.tag === "string")) return null;
       return this._prepare(data);
     } catch (err) {
       return null;
@@ -683,10 +764,20 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _writeCache(data) {
+    const key = this._cacheKey();
     try {
-      localStorage.setItem(this._cacheKey(), JSON.stringify(data));
+      const { entry_id, rule, cursor, playlist, favorites, on_tv, on_tv_ids, saved } = data.frame;
+      const raw = JSON.stringify({
+        metadata: true,
+        frame: { entry_id, rule, cursor, playlist, favorites, on_tv, on_tv_ids, saved },
+        items: data.items.map(({ id, pid, title, tags, processed_at, last_shown, cached }) =>
+          ({ id, pid, title, tags, processed_at, last_shown, cached })),
+        tags: data.tags.map(({ tag, count }) => ({ tag, count })),
+      });
+      if (raw.length <= INDEX_CACHE_LIMIT) localStorage.setItem(key, raw);
+      else this._clearCache(key);
     } catch (err) {
-      /* storage full or disabled */
+      this._clearCache(key);
     }
   }
 
@@ -733,6 +824,7 @@ class FrameCuratorCard extends HTMLElement {
     this._error = null;
     this._update();
     let scope = this._frameScope;
+    const epoch = this._detachEpoch;
     try {
       const frame = await this._resolveFrame();
       if (!frame || this._frame !== frame) return;
@@ -756,13 +848,20 @@ class FrameCuratorCard extends HTMLElement {
       // A config change re-pinned the card meanwhile; the next pass loads it.
       if (this._frame !== frame) return;
       this._setIndex(data, appliedBeforeFetch, awaitingBeforeFetch);
+      if (epoch === this._detachEpoch && this._lightbox) {
+        this._confirmCrop(this._lightbox.missing ? null : this._lightbox);
+      }
       this._successfulIndexRead = read;
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._error = this._errorText(err);
+      if (epoch === this._detachEpoch) this._expireCrop(this._cropEdit);
       // The pinned frame's entry is gone (removed, or re-added under a new
       // entry): resolve the frame and its entities again on the next load.
       if (err && err.code === "not_found") {
+        clearTimeout(this._entityRetryTimer);
+        this._entityRetryTimer = null;
+        this._entityRetryStep = 0;
         this._frame = null;
         this._frames = null;
         this._entitiesFor = null;
@@ -780,9 +879,11 @@ class FrameCuratorCard extends HTMLElement {
         this._hass.callWS({ type: `${DOMAIN}/frames` }), 15000, "frame list timeout");
       if (scope !== this._frameScope) return null;
       this._frames = frames;
+      if (Array.isArray(frames)) this._pruneCaches(frames);
     }
     const frames = Array.isArray(this._frames) ? this._frames : [];
     const names = frames.map((f) => f.media_player || f.title || f.entry_id).join(", ");
+    const noFrames = "Check Frame Curator under Settings → Devices & services. Add a frame if none is set up, or wait for it to load.";
     const wanted = this._config.frame;
     let frame = null;
     if (wanted) {
@@ -790,14 +891,14 @@ class FrameCuratorCard extends HTMLElement {
       if (!frame) {
         this._configError = frames.length
           ? `Frame "${wanted}" is not loaded. Set "frame:" to one of: ${names}`
-          : `Frame "${wanted}" is not loaded, and no Frame Curator frame is.`;
+          : `Frame "${wanted}" is not loaded. ${noFrames}`;
       }
     } else if (frames.length === 1) {
       frame = frames[0];
     } else if (frames.length > 1) {
       this._configError = `Set "frame:" to one of: ${names}`;
     } else {
-      this._configError = "No Frame Curator frame is loaded.";
+      this._configError = `No Frame Curator frame is loaded. ${noFrames}`;
     }
     if (!frame) {
       this._frames = null;
@@ -811,10 +912,79 @@ class FrameCuratorCard extends HTMLElement {
     return frame;
   }
 
-  async _resolveEntities() {
-    const entryId = this._frame.entry_id;
-    if (this._entitiesFor === entryId) return;
+  _resolveEntities() {
+    const frame = this._frame;
+    if (this._entityLookup?.frame === frame) {
+      const pending = this._entityLookup.promise;
+      return this._refreshEntities
+        ? pending.then(() => { if (this._frame === frame) return this._resolveEntities(); })
+        : pending;
+    }
+    if (!this._refreshEntities && (this._entitiesFor === frame.entry_id || this._entityRetryStep)) {
+      return Promise.resolve();
+    }
+    this._refreshEntities = false;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    const request = { frame };
+    request.promise = this._findEntities(frame).finally(() => {
+      if (this._entityLookup === request) this._entityLookup = null;
+    });
+    this._entityLookup = request;
+    return request.promise;
+  }
+
+  _watchEntities(previous, hass) {
+    if (this._detached || this._entityRetryStep) return;
+    const registryChanged = previous.entities !== hass.entities;
+    const missing = Object.values(this._entities).some((id) =>
+      (previous.states?.[id] && !hass.states?.[id])
+      || (registryChanged && previous.entities?.[id] && !hass.entities?.[id]));
+    if (missing) {
+      this._recheckEntities();
+      return;
+    }
+    if (!registryChanged || !hass.entities || (!this._entitiesPartial && this._entitiesFor)
+        || this._entityRetryTimer != null) return;
+    const device = hass.entities[this._frame.media_player]?.device_id;
+    const couldAddEntity = Object.entries(hass.entities).some(([id, entry]) => {
+      if (entry.platform !== DOMAIN) return false;
+      const prior = previous.entities?.[id];
+      if (prior?.platform === DOMAIN && prior.device_id === entry.device_id
+          && !(prior.disabled_by && !entry.disabled_by)) return false;
+      // Library sync is shared. Other entities normally belong to this device.
+      return !device || !entry.device_id || entry.device_id === device
+        || (!this._entities.library_sync && id.startsWith("sensor."));
+    });
+    if (!couldAddEntity) return;
+    const delay = (this._entityRetryAt || 0) - Date.now();
+    if (delay <= 0) this._recheckEntities();
+    else this._scheduleEntityRetry(delay);
+  }
+
+  _scheduleEntityRetry(delay) {
+    if (this._detached) return;
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = setTimeout(() => this._recheckEntities(), delay);
+  }
+
+  _recheckEntities() {
+    clearTimeout(this._entityRetryTimer);
+    this._entityRetryTimer = null;
+    const frame = this._frame;
+    if (!frame || this._detached) return;
+    this._entityRetryAt = Date.now() + ENTITY_RETRY_MS;
+    const previous = this._entities;
+    this._refreshEntities = true;
+    this._resolveEntities().then(() => {
+      if (this._frame === frame && this._entities !== previous && !this._loading && !this._detached) this._update();
+    });
+  }
+
+  async _findEntities(frame) {
+    const entryId = frame.entry_id;
     const hass = this._hass;
+    let failed = false;
     let display;
     if (hass.entities && Object.keys(hass.entities).length) {
       display = Object.entries(hass.entities).map(([id, e]) => ({
@@ -822,11 +992,14 @@ class FrameCuratorCard extends HTMLElement {
       }));
     } else {
       try {
-        const result = await hass.callWS({ type: "config/entity_registry/list_for_display" });
+        const result = await this._withTimeout(
+          hass.callWS({ type: "config/entity_registry/list_for_display" }),
+          ENTITY_LOOKUP_TIMEOUT_MS, "entity registry list timeout");
         display = ((result && result.entities) || []).map((e) => ({
           id: e.ei, platform: e.pl, device: e.di,
         }));
       } catch (err) {
+        failed = true;
         display = [];
       }
     }
@@ -834,10 +1007,9 @@ class FrameCuratorCard extends HTMLElement {
     const found = {};
     if (ours.length) {
       try {
-        const entries = await hass.callWS({
-          type: "config/entity_registry/get_entries",
-          entity_ids: ours.map((e) => e.id),
-        });
+        const entries = await this._withTimeout(
+          hass.callWS({ type: "config/entity_registry/get_entries", entity_ids: ours.map((e) => e.id) }),
+          ENTITY_LOOKUP_TIMEOUT_MS, "entity registry lookup timeout");
         const prefix = `${entryId}_`;
         for (const [id, entry] of Object.entries(entries || {})) {
           const uid = entry && entry.unique_id;
@@ -850,6 +1022,7 @@ class FrameCuratorCard extends HTMLElement {
           }
         }
       } catch (err) {
+        failed = true;
         // No unique IDs: the media player's device and default entity IDs.
         const player = ours.find((e) => e.id === this._frameEntity());
         const device = player && player.device;
@@ -868,9 +1041,19 @@ class FrameCuratorCard extends HTMLElement {
         }
       }
     }
-    if (!this._frame || this._frame.entry_id !== entryId) return;
+    if (this._frame !== frame) return;
+    this._entitiesFor = failed ? null : entryId;
+    if (failed) {
+      const step = Math.min(this._entityRetryStep, RETRY_DELAYS.length - 1);
+      this._entityRetryStep = step + 1;
+      this._scheduleEntityRetry(RETRY_DELAYS[step]);
+    } else {
+      this._entityRetryStep = 0;
+    }
+    this._entitiesPartial = !found.library_sync || FRAME_ENTITY_SUFFIXES.some((suffix) => !found[suffix]);
+    const keys = Object.keys(found);
+    if (keys.length === Object.keys(this._entities).length && keys.every((key) => found[key] === this._entities[key])) return;
     this._entities = found;
-    this._entitiesFor = entryId;
     this._followRule(this._hass);
     this._watchFreshness(this._hass);
   }
@@ -906,6 +1089,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _setIndex(data, appliedBeforeFetch, awaitingBeforeFetch) {
+    const previousRule = this._index?.frame?.rule;
+    const previousSaved = this._frameSaved();
     this._index = this._prepare(data);
     this._draftFollowsIndex();
     const rule = this._index.frame.rule;
@@ -928,7 +1113,15 @@ class FrameCuratorCard extends HTMLElement {
     this._error = null;
     if (this._lightbox) {
       const id = this._lightbox.id;
-      this._lightbox = data.items.find((i) => i.id === id) || this._lightbox;
+      const photo = data.items.find((i) => i.id === id);
+      if (!photo || !data.frame.tag_edit || photo.revision !== this._lightbox.revision
+          || photo.processed_at !== this._lightbox.processed_at) this._photoTags = null;
+      this._lightbox = photo || { ...this._lightbox, missing: true };
+    }
+    const saved = this._frameSaved();
+    if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
+        || previousSaved?.name !== saved?.name || previousSaved?.edited !== saved?.edited)) {
+      this._loadSaved({ afterPending: true });
     }
   }
 
@@ -948,24 +1141,26 @@ class FrameCuratorCard extends HTMLElement {
   _viewItems(view = this._view) {
     if (!this._index || !view) return [];
     const items = this._index.items;
-    if (view === FrameCuratorCard.ROTATION_VIEW) {
-      const byId = new Map(items.map((i) => [i.id, i]));
-      return this._playlist().map((name) => byId.get(name)).filter(Boolean);
-    }
     // Memoised on (index, view, sort, favourites): paging, the popup and
     // patches call this often (2.1.0). The list is shared: callers copy.
     const sort = this._sortFor(view);
     const memo = this._memo;
+    const playlist = view === FrameCuratorCard.ROTATION_VIEW ? this._playlist() : null;
     if (memo && memo.index === this._index && memo.view === view
-        && memo.sort === sort && memo.fav === this._favRev) {
+        && memo.sort === sort && memo.fav === this._favRev && memo.playlist === playlist) {
       return memo.list;
     }
     let list;
-    if (view === FrameCuratorCard.ALL_VIEW) list = items;
-    else if (view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
-    else list = items.filter((i) => i.tags.includes(view));
-    list = this._sorted(list, sort);
-    this._memo = { index: this._index, view, sort, fav: this._favRev, list };
+    if (playlist) {
+      const byId = new Map(items.map((i) => [i.id, i]));
+      list = playlist.map((name) => byId.get(name)).filter(Boolean);
+    } else {
+      if (view === FrameCuratorCard.ALL_VIEW) list = items;
+      else if (view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
+      else list = items.filter((i) => i.tags.includes(view));
+      list = this._sorted(list, sort);
+    }
+    this._memo = { index: this._index, view, sort, fav: this._favRev, playlist, list };
     return list;
   }
 
@@ -1090,11 +1285,44 @@ class FrameCuratorCard extends HTMLElement {
     return this._view || "";
   }
 
-  _call(service, data) {
-    if (!this._hass || !this._frame) return Promise.resolve();
-    return Promise.resolve(
-      this._hass.callService(DOMAIN, service, data, { entity_id: this._frameEntity() }),
-    );
+  async _call(service, data) {
+    if (!this._hass || !this._frame) return;
+    return this._hass.callService(DOMAIN, service, data, { entity_id: this._frameEntity() }, false);
+  }
+
+  _canProcessInbox() {
+    // The server sets tag_edit only on a library primary. Old and cached
+    // indexes that omit it must not offer the action.
+    return this._index?.items.length === 0 && this._index.frame?.tag_edit === true;
+  }
+
+  async _processInbox() {
+    const scope = this._frameScope;
+    if (!this._canProcessInbox() || !this._frame || this._inboxRun === scope) return;
+    this._inboxRun = scope;
+    this._flasher("Processing Inbox…", 4000);
+    try {
+      await this._call("process_inbox", {});
+      if (this._frameScope !== scope || this._detached) return;
+      this._flasher("Check the Home Assistant notification for the Inbox result.", 4000);
+      this._scheduleRefresh();
+    } catch (err) {
+      if (this._frameScope === scope && !this._detached) {
+        this._flasher(`Process Inbox failed: ${this._errorText(err)}. Check the library configuration and try again.`, 4000);
+      }
+    } finally {
+      if (this._inboxRun === scope) this._inboxRun = null;
+    }
+  }
+
+  _onImageError(event) {
+    if (event.target?.tagName !== "IMG" || this._detached || !this._index) return;
+    // Signed URLs can expire while a view stays open. Back off in case
+    // the image still fails after the refresh, and share an existing read.
+    const now = Date.now();
+    if (now < this._imageRefreshAt) return;
+    this._imageRefreshAt = now + IMAGE_REFRESH_COOLDOWN_MS;
+    if (this._refreshTimer === null) this._scheduleRefresh();
   }
 
   _setFav(item, fav) {
@@ -1113,7 +1341,11 @@ class FrameCuratorCard extends HTMLElement {
     const wanted = !item.fav;
     this._setFav(item, wanted);
     this._update();
-    this._call("toggle_favorite", { name: item.id }).catch((err) => {
+    this._call("toggle_favorite", { name: item.id, favorite: wanted }).then(() => {
+      if (scope === this._frameScope && item.fav === wanted) {
+        this._flasher(wanted ? "Added to favorites" : "Removed from favorites");
+      }
+    }, (err) => {
       if (scope !== this._frameScope) return;
       if (item.fav === wanted) {
         this._setFav(item, !wanted);
@@ -1121,7 +1353,6 @@ class FrameCuratorCard extends HTMLElement {
       }
       this._flasher(`Favorite failed: ${this._errorText(err)}`, 4000);
     });
-    this._flasher(wanted ? "Added to favorites" : "Removed from favorites");
   }
 
   _inPlaylist(name) {
@@ -1130,10 +1361,14 @@ class FrameCuratorCard extends HTMLElement {
 
   // The playlist sensor does not change on a pure reorder, so a successful
   // call refreshes the index itself; a failed one reloads the true order.
-  _playlistAction(service, data, label) {
+  _playlistAction(service, data, label, success) {
     const scope = this._frameScope;
     return this._call(service, data).then(
-      () => { if (scope === this._frameScope) this._scheduleRefresh(); },
+      () => {
+        if (scope !== this._frameScope) return;
+        if (success) this._flasher(success);
+        this._scheduleRefresh();
+      },
       (err) => {
         if (scope !== this._frameScope) return;
         this._flasher(`${label} failed: ${this._errorText(err)}`, 4000);
@@ -1146,7 +1381,7 @@ class FrameCuratorCard extends HTMLElement {
   // playlist.py `move`: removed, then inserted; the cursor stays on the
   // current item. The local order follows at once; a failure reloads.
   _movePlaylist(name, index) {
-    const playlist = this._playlist();
+    const playlist = [...this._playlist()];
     const from = playlist.indexOf(name);
     if (from === -1 || !Number.isInteger(index) || index < 0 || index >= playlist.length) return;
     if (from === index) return;
@@ -1154,10 +1389,10 @@ class FrameCuratorCard extends HTMLElement {
     const head = Number.isInteger(frame.cursor) ? playlist[frame.cursor] : undefined;
     playlist.splice(from, 1);
     playlist.splice(index, 0, name);
+    frame.playlist = playlist;
     if (head !== undefined) frame.cursor = playlist.indexOf(head);
-    this._playlistAction("playlist_move", { name, index }, "Move");
+    this._playlistAction("playlist_move", { name, index }, "Move", `Moved to position ${index + 1}`);
     this._update();
-    this._flasher(`Moved to position ${index + 1}`);
   }
 
   // 2.1.0: the frame entry runs while the TV sleeps; its media player is
@@ -1173,18 +1408,19 @@ class FrameCuratorCard extends HTMLElement {
 
   _asleepFlash() {
     if (!this._tvAsleep()) return false;
-    this._flasher(FrameCuratorCard.TV_ASLEEP, 4000);
+    this._flasher(FrameCuratorCard.TV_ASLEEP_HELP, 4000);
     return true;
   }
 
   _sendToTv(item) {
     if (this._asleepFlash()) return;
     const scope = this._frameScope;
-    this._call("show_now", { name: item.id }).catch((err) => {
+    this._call("show_now", { name: item.id }).then(() => {
+      if (scope === this._frameScope) this._flasher(`Showing ${item.name} on the Frame`, 3000);
+    }, (err) => {
       if (scope !== this._frameScope) return;
       this._flasher(`Show now failed: ${this._errorText(err)}`, 4000);
     });
-    this._flasher(`Showing ${item.name} on the Frame`, 3000);
   }
 
   // Must split exactly like rules.py `_split_group`: a term joins the
@@ -1446,6 +1682,22 @@ class FrameCuratorCard extends HTMLElement {
       sorted(model.include),
       sorted(model.exclude),
     ].join("\u0003");
+  }
+
+  // Compare the stored rule grammar, independently of the editor's group order
+  // and blank slots. Keep _modelKey order-sensitive for text edit validation.
+  _rotationKey(rule) {
+    const { groups, include, exclude } = this._parseRule(rule);
+    const sorted = (set) => [...set].sort();
+    const keys = groups.map(({ inc, exc, fav, favExc }) =>
+      JSON.stringify([sorted(inc), sorted(exc), fav, favExc]));
+    return JSON.stringify([sorted(new Set(keys)), sorted(include), sorted(exclude)]);
+  }
+
+  _rotationComparison() {
+    const applied = this._rotationKey(this._appliedRule());
+    const edited = this._rotationKey(this._draftText());
+    return { applied, edited, changed: applied !== edited };
   }
 
   // Take `items` when they read back as `expected`; otherwise keep the draft
@@ -1765,7 +2017,7 @@ class FrameCuratorCard extends HTMLElement {
     return `${index + 1} ${first}${extra ? `+${extra}` : ""}`;
   }
 
-  _ruleLine(label = "Current Rotation Tags:") {
+  _ruleLine(label = "Current rotation:") {
     const count = this._previewCount();
     const tail = count === 0
       ? `<span class="warn">no matches</span>`
@@ -1887,9 +2139,16 @@ class FrameCuratorCard extends HTMLElement {
 
   // Fetch the list (each time the builder opens: another frame may have
   // changed it). Reuse only a request for the current frame scope.
-  _loadSaved() {
-    if (!this._hass || this._savedLoad) return this._savedLoad;
+  _loadSaved({ afterPending = false } = {}) {
+    if (!this._hass) return this._savedLoad;
     const scope = this._frameScope;
+    if (this._savedLoad) {
+      if (!afterPending) return this._savedLoad;
+      // A request that left before a rule change may carry the old list.
+      return this._savedLoad.then(() => {
+        if (scope === this._frameScope && this._builder) return this._loadSaved();
+      });
+    }
     const seq = this._savedRequest();
     this._savedLoad = (async () => {
       try {
@@ -1931,9 +2190,13 @@ class FrameCuratorCard extends HTMLElement {
     const caret = this._savedFieldFocus();
     const active = this.shadowRoot.activeElement;
     const focused = active && panel.contains(active) ? active.dataset : null;
-    const scrollTop = panel.querySelector(".saved")?.scrollTop;
-    panel.innerHTML = this._savedHtml();
-    if (scrollTop) panel.querySelector(".saved").scrollTop = scrollTop;
+    const rotation = this._rotationComparison();
+    panel.innerHTML = this._savedHtml(rotation);
+    const status = this.shadowRoot.querySelector(".manager-status");
+    if (status) {
+      const text = this._managerStatusHtml(rotation);
+      if (status.innerHTML !== text) status.innerHTML = text;
+    }
     if (focused?.act && !caret && !this._savedFocus) this._restoreManagerButton(focused);
     this._restoreSavedFocus(caret);
   }
@@ -1966,11 +2229,12 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  // Save current as…: the draft shown as the current rotation.
+  // Save as… takes the rule shown in the editor.
   _startSave() {
     this._ensureSelection();
+    if (this._builder) this._nav.cur.pane = "saved";
     if (!this._validateDraftSave()) return;
-    this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true });
+    this._openSavedDialog({ kind: "save", rule: this._ruleText(), fromDraft: true, fromEntry: this._frameScope.entryId });
   }
 
   _validateDraftSave() {
@@ -1988,12 +2252,13 @@ class FrameCuratorCard extends HTMLElement {
     const dialog = this._savedDialog;
     if (!dialog || dialog.busy || !this._hass) return;
     const scope = this._frameScope;
+    const entry = dialog.fromDraft && dialog.fromEntry ? { entry_id: dialog.fromEntry } : this._entryRef();
     if (dialog.fromDraft) {
       if (!this._validateDraftSave()) return;
       const rule = this._ruleText();
       if (dialog.rule !== rule) {
         // An overwrite confirmation applies only to the rule the user saw.
-        this._openSavedDialog({ ...dialog, kind: "save", rule, error: "Draft changed. Confirm the current draft." });
+        this._openSavedDialog({ ...dialog, kind: "save", rule, error: "The rules changed. Confirm the rules shown in the editor." });
         return;
       }
     }
@@ -2006,11 +2271,12 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       request = dialog.kind === "save"
-        ? ["save", { name, rule: dialog.rule, overwrite: false, ...this._entryRef() }]
+        ? ["save", { name, rule: dialog.rule, overwrite: false, ...entry }]
         : ["rename", { name: dialog.name, new_name: name }];
       dialog.name = dialog.kind === "save" ? name : dialog.name;
     } else if (dialog.kind === "overwrite") {
-      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...this._entryRef() }];
+      request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...entry }];
+      if (dialog.fromDraft) request[1].follow_origin = false;
     } else {
       // 3.5.0: by the id the confirmation was opened for, never by name (the
       // name may belong to another rotation by now). Without an id, nothing
@@ -2037,7 +2303,7 @@ class FrameCuratorCard extends HTMLElement {
       if (dialog.kind === "save" && code === "name_exists") {
         // Ask before overwriting.
         this._savedDialog = { ...dialog, kind: "overwrite", error: "" };
-        this._savedFocus = true;
+        this._savedFocus = !!this._windowNode()?.contains(this.shadowRoot.activeElement);
       } else if ((dialog.kind === "save" || dialog.kind === "rename")
           && (code === "name_exists" || code === "name_invalid")) {
         dialog.error = this._savedErrorText(err);
@@ -2156,7 +2422,7 @@ class FrameCuratorCard extends HTMLElement {
     const frame = this._index && this._index.frame ? this._index.frame : null;
     if (!frame || typeof frame.rule !== "string") return;
     if (!frame.rule.trim()) {
-      // As the builder's Save current as…: an empty rule is not worth a name.
+      // As in the editor, an empty rule is not worth a name.
       this._savedDialog = null;
       this._savedNotes();
       this._savedError = "Nothing to save: The rotation rule is empty.";
@@ -2210,8 +2476,10 @@ class FrameCuratorCard extends HTMLElement {
     let error = null;
     let count = null;
     try {
+      const data = { rule: item.rule, saved_link: item.id };
+      if (item.id) data.verify_saved_rule = true;
       const result = await this._hass.callService(
-        DOMAIN, "set_rule", { rule: item.rule, saved_link: item.id }, { entity_id: this._frameEntity() }, false, true);
+        DOMAIN, "set_rule", data, { entity_id: this._frameEntity() }, false, true);
       const response = result && result.response ? result.response : null;
       if (response && response.error) error = String(response.error);
       else if (response && Number.isFinite(response.count)) count = response.count;
@@ -2224,6 +2492,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedError = error;
       this._render();
       this._flasher(error, 4000);
+      this._loadSaved({ afterPending: true });
       return;
     }
     // Only replace the draft if nobody edited it while the service ran.
@@ -2275,13 +2544,16 @@ class FrameCuratorCard extends HTMLElement {
     let body;
     let ok;
     if (d.kind === "save" || d.kind === "rename") {
-      const label = d.kind === "save" ? "Save the current rotation as" : `Rename “${name}” to`;
+      const label = d.kind === "save"
+        ? (d.fromDraft ? "Save these rules as" : "Save the current rotation as")
+        : `Rename “${name}” to`;
       body = `<label class="sd-label">${label}
           <input class="saved-name" type="text" maxlength="${SAVED_NAME_MAX}" value="${this._esc(d.value)}" placeholder="Name" aria-label="Name"${off}>
         </label>`;
       ok = d.kind === "save" ? "Save" : "Rename";
     } else if (d.kind === "overwrite") {
-      body = `<div>A saved rotation is already called “${name}”. Replace it with the current rotation?</div>`;
+      body = `<div>A saved rotation is already called “${name}”. Replace it with ${d.fromDraft ? "these rules" : "the current rotation"}?
+        ${d.fromDraft ? "Other frames that follow this rotation can change." : ""}</div>`;
       ok = "Replace";
     } else {
       body = `<div>Delete the saved rotation “${name}”?</div>`;
@@ -2327,28 +2599,40 @@ class FrameCuratorCard extends HTMLElement {
     return text.length > max ? `${text.slice(0, max)}…` : text;
   }
 
-  _savedHtml() {
+  _savedHtml(rotation) {
     const list = this._saved || [];
     const off = this._savedActionPending() ? " disabled" : "";
     const switchOff = this._applying ? " disabled" : off;
-    const linked = this._frameSaved();
     const rows = list.map((item) => {
       const name = this._esc(item.name);
-      const badge = linked && item.id !== undefined && linked.id === item.id
-        ? `<span class="badge">${linked.edited ? "current (edited)" : "current"}</span>` : "";
+      const key = this._rotationKey(item.rule);
+      const rule = this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX));
+      const status = key === rotation.applied
+        ? `<span class="applied-check" aria-hidden="true">✓</span> Applied to this frame`
+        : key === rotation.edited ? "Matches edits" : rule;
       return `<div class="srow">
-          <span class="sname" title="${this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX))}">${name}</span>${badge}
-           <button class="pill small" data-act="saved-switch" data-name="${name}"${switchOff}>Switch to</button>
-          <button class="pill small" data-act="saved-rename" data-name="${name}"${off}>Rename</button>
-          <button class="pill small" data-act="saved-delete" data-name="${name}"${off}>Delete</button>
+          <div class="saved-description" title="${rule}">
+            <strong class="sname">${name}</strong><span class="saved-status">${status}</span>
+          </div>
+          <button class="pill saved-apply" data-act="saved-switch" data-name="${name}" aria-label="Apply ${name} to this frame"${switchOff}>
+            ${FrameCuratorCard.ICON_FORWARD}<span class="wide-only">Apply to frame</span>
+          </button>
+          <div class="manager-actions">
+            <button class="pill quiet" data-act="saved-rename" data-name="${name}"${off}>${ICON_RENAME} Rename</button>
+            <button class="pill quiet danger" data-act="saved-delete" data-name="${name}"${off}>${ICON_TRASH} Delete</button>
+          </div>
+          ${this._managerOverflow(`Actions for ${name}`, `
+            <button class="pill quiet" data-act="saved-rename" data-name="${name}" data-compact${off}>Rename</button>
+            <button class="pill quiet danger" data-act="saved-delete" data-name="${name}" data-compact${off}>Delete</button>`)}
         </div>`;
     }).join("");
     const empty = this._saved === null
       ? (this._savedError ? "" : `<div class="muted">Loading…</div>`)
       : `<div class="muted">No saved rotations yet.</div>`;
     return `<div class="saved">
-        <div class="saved-head"><span class="rl-label">Saved rotations</span>
-          <button class="pill small" data-act="saved-save">Save current as…</button></div>
+        <div class="saved-head"><h2>Saved rotations</h2>
+          <button class="pill" data-act="saved-save"><span aria-hidden="true">+</span> Save as…</button></div>
+        <p class="manager-hint">Apply a saved rule to this frame.</p>
         ${this._savedDialogHtml()}
         ${this._savedNotesHtml()}
         ${rows || empty}
@@ -2369,6 +2653,10 @@ class FrameCuratorCard extends HTMLElement {
     const fresh = this._savedFocus;
     this._savedFocus = false;
     if (!caret && !fresh) return;
+    if (fresh && this._builder) {
+      const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
+      if (scroll) scroll.scrollTop = 0;
+    }
     const input = this.shadowRoot.querySelector(".saved-name");
     if (!input) {
       const ok = this.shadowRoot.querySelector('.sdialog button[data-act="saved-ok"]');
@@ -2437,8 +2725,8 @@ class FrameCuratorCard extends HTMLElement {
 
   _settingsHtml() {
     const states = this._hass ? this._hass.states : {};
-    const rows = [];
-    for (const [key, label, kind] of SETTINGS) {
+    const sections = { Rotation: [], Display: [], Cache: [] };
+    for (const [key, label, kind, section, unit] of SETTINGS) {
       const id = this._entities[key];
       if (!id) continue;
       const state = states[id];
@@ -2447,7 +2735,7 @@ class FrameCuratorCard extends HTMLElement {
       const value = state ? state.state : "";
       let control;
       if (kind === "switch") {
-        control = `<input type="checkbox" data-set="${key}" ${value === "on" ? "checked" : ""}${disabled}>`;
+        control = `<input type="checkbox" role="switch" data-set="${key}" ${value === "on" ? "checked" : ""}${disabled}>`;
       } else if (kind === "select") {
         const options = Array.isArray(attrs.options) ? [...attrs.options] : [];
         if (value && !EMPTY_STATES.includes(value) && !options.includes(value)) options.unshift(value);
@@ -2459,17 +2747,19 @@ class FrameCuratorCard extends HTMLElement {
           ? ` ${name}="${this._esc(attrs[name])}"` : "");
         const type = attrs.mode === "slider" ? "range" : "number";
         control = `<input type="${type}" data-set="${key}"${bound("min")}${bound("max")}${bound("step")} value="${this._esc(EMPTY_STATES.includes(value) ? "" : value)}"${disabled}>`;
-        if (type === "range") control += `<span class="c">${this._esc(value)}</span>`;
+        if (type === "range") control += `<span class="c" aria-hidden="true">${this._esc(value)}</span>`;
+        else if (unit) control += `<span class="setting-unit">${unit}</span>`;
       }
-      rows.push(`<label class="setting"><span class="sl">${this._esc(label)}</span>${control}</label>`);
+      sections[section].push(`<label class="setting"><span class="sl">${label}</span><span class="setting-control">${control}</span></label>`);
     }
     const trim = this._pressButtons([["trim_tv", "Trim TV now"]]);
-    const title = this._frame?.title || this._frame?.media_player || "Frame";
+    if (trim) sections.Cache.push(`<div class="setting-trim">${trim}</div>`);
+    const cards = Object.entries(sections).filter(([, rows]) => rows.length).map(([title, rows]) =>
+      `<div class="settings-section" data-setting-section="${title}"><h3>${title}</h3>${rows.join("")}</div>`).join("");
     return `<div class="settings">
-      <div class="settings-head">${this._esc(title)} settings</div>
-      ${rows.length ? `<div class="sgrid">${rows.join("")}</div>` : ""}
-      ${trim ? `<div class="row">${trim}</div>` : ""}
-      ${!rows.length && !trim ? `<div class="muted">No frame settings available.</div>` : ""}
+      <h2>Frame settings</h2>
+      <p class="manager-hint">These controls change the frame directly.</p>
+      ${cards ? `<div class="sgrid">${cards}</div>` : `<div class="muted">No frame settings available.</div>`}
     </div>`;
   }
 
@@ -2540,7 +2830,7 @@ class FrameCuratorCard extends HTMLElement {
     if (target && target.state === "unavailable" && this._asleepFlash()) return;
     const scope = this._frameScope;
     Promise.resolve()
-      .then(() => this._hass.callService(domain, service, data, { entity_id: entityId }))
+      .then(() => this._hass.callService(domain, service, data, { entity_id: entityId }, false))
       .catch((err) => {
         if (scope !== this._frameScope) return;
         // The control shows the value it was set to; put hass's value back.
@@ -2563,6 +2853,15 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="tfoot">${this._tileFootInner(item, id, onTv)}</div>`;
   }
 
+  _tileFootState(item, onTv) {
+    return `${item ? (item.fav ? "favorite" : "photo") : "missing"}:${onTv ? "tv" : item?.cached ? "ha" : ""}`;
+  }
+
+  _openPhotoButton(item) {
+    return `<button type="button" class="tile-open" data-act="open-photo" data-id="${this._esc(item.id)}"
+      aria-label="Open ${this._esc(item.name)}"></button>`;
+  }
+
   // Top rows: a library tile's centred Now badge; a playlist tile's
   // position, Now badge and drag handle.
   _libHeadInner(current) {
@@ -2583,7 +2882,7 @@ class FrameCuratorCard extends HTMLElement {
         title="${item.fav ? "Remove from favorites" : "Add to favorites"}">${item.fav ? "♥" : "♡"}</button>`
       : `<span></span>`;
     const send = item
-      ? `<button class="ov tv" data-act="tv" data-id="${id}" title="Show now on the Frame">▣</button>`
+      ? `<button class="ov tv" data-act="tv" data-id="${id}" title="Show now" aria-label="Show now">▣</button>`
       : `<span></span>`;
     return `${fav}<span class="tmid">${this._statusChip(item, onTv)}</span>${send}`;
   }
@@ -2604,9 +2903,10 @@ class FrameCuratorCard extends HTMLElement {
   _playlistTile(name, pos, item, current, onTv) {
     const n = this._esc(name);
     const picture = item
-      ? `<img class="thumb" loading="lazy" draggable="false" src="${this._esc(item.thumb)}" alt="${this._esc(item.name)}">`
+      ? `<img class="thumb" loading="lazy" draggable="false"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      ${this._openPhotoButton(item)}`
       : `<div class="missing">${n}</div>`;
-    return `<div class="tile ptile${current ? " current" : ""}" data-id="${n}" data-pos="${pos}" data-name="${n}" draggable="true">
+    return `<div class="tile ptile${current ? " current" : ""}" data-id="${n}" data-pos="${pos}" data-name="${n}" draggable="true" data-foot="${this._tileFootState(item, onTv)}">
       ${picture}
       <div class="thead">${this._ptileHeadInner(pos, current)}</div>
       ${this._tileFoot(item, n, onTv)}
@@ -2631,7 +2931,7 @@ class FrameCuratorCard extends HTMLElement {
           ${split}
           ${this._sortHtml()}
           <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head" : "")}
-        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Rotation draft"${open ? "" : " hidden"}>
+        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
           <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(items.length) : ""}</div>
           ${this._draftFeedbackHtml(open)}
         </section>` : ""}
@@ -2648,10 +2948,10 @@ class FrameCuratorCard extends HTMLElement {
       .map((name, pos) => this._playlistTile(name, pos, byId.get(name), pos === cursor, onTv.has(name)))
       .join("");
     const body = playlist.length
-      ? `<div class="grid">${tiles}</div>
-        ${this._pageEndHtml(shown.length, playlist.length)}
-        <div class="muted pad-s">Drag a tile, or its ⠿ handle on touch, to reorder.</div>`
-      : `<div class="muted pad">Nothing here yet.</div>`;
+      ? `<p class="muted reorder-hint">Drag a tile, or its ⠿ handle on touch, to reorder. With a keyboard, open a photo for Play next and Move to end.</p>
+        <div class="grid">${tiles}</div>
+        ${this._pageEndHtml(shown.length, playlist.length)}`
+      : this._index?.items.length === 0 ? this._emptyLibraryHtml() : `<div class="muted pad">Nothing here yet.</div>`;
     const state = this._rotationState();
     const notes = `${this._savedDialogHtml()}${this._savedNotesHtml()}`;
     return `${this._windowHead(`<strong>${this._esc(`${this._viewTitle()} · ${state.label}`)}</strong>
@@ -2764,20 +3064,37 @@ class FrameCuratorCard extends HTMLElement {
   _tile(item, onTv = this._onTvSet()) {
     const id = this._esc(item.id);
     const current = this._currentName() === item.id;
-    return `<div class="tile" data-id="${id}">
-      <img class="thumb" loading="lazy" src="${this._esc(item.thumb)}" alt="${this._esc(item.name)}">
+    const tv = onTv.has(item.id);
+    return `<div class="tile" data-id="${id}" data-foot="${this._tileFootState(item, tv)}">
+      <img class="thumb" loading="lazy"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      ${this._openPhotoButton(item)}
       <div class="thead">${this._libHeadInner(current)}</div>
-      ${this._tileFoot(item, id, onTv.has(item.id))}
+      ${this._tileFoot(item, id, tv)}
     </div>`;
   }
 
   _grid(items, cap) {
+    if (this._index?.items.length === 0) return this._emptyLibraryHtml();
     if (!items.length) return `<div class="muted pad">Nothing here yet.</div>`;
     const shown = cap ? items.slice(0, cap) : items;
     const onTv = this._onTvSet();
     return `
       <div class="grid">${shown.map((i) => this._tile(i, onTv)).join("")}</div>
       ${this._pageEndHtml(shown.length, items.length)}`;
+  }
+
+  _emptyLibraryHtml() {
+    const inbox = "the configured Inbox folder (default: <code>/media/frame/inbox</code>)";
+    if (this._canProcessInbox()) {
+      return `<div class="muted pad">
+        <p>No artworks yet. Add photos to ${inbox}, then press <strong>Process Inbox</strong>.</p>
+        <button class="pill" data-act="process-inbox">Process Inbox</button>
+      </div>`;
+    }
+    return `<div class="muted pad">
+      <p>No artworks yet. On the library primary, put images in ${inbox}.</p>
+      <p>On that Home Assistant, open Developer Tools → Actions and run <strong>Process inbox</strong> (<code>frame_curator.process_inbox</code>). Target a frame on the primary.</p>
+    </div>`;
   }
 
   // ---- paging (2.1.0) ----
@@ -2965,7 +3282,7 @@ class FrameCuratorCard extends HTMLElement {
     if (input && typeof input.focus === "function") input.focus({ preventScroll: true });
   }
 
-  _render() {
+  _render(focusWindow = false) {
     if (this._configError) {
       // A config error replaces the whole card, overlays included.
       this._syncScrollLock();
@@ -2973,7 +3290,7 @@ class FrameCuratorCard extends HTMLElement {
         <style>
           :host { display: block; }
           ha-card { padding: 12px; }
-          .warn { color: #e0695f; font-size: 13px; }
+          .warn { color: var(--error-color); font-size: 13px; }
         </style>
         <ha-card><div class="warn">${this._esc(this._configError)}</div></ha-card>`;
       return;
@@ -2982,6 +3299,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     if (this._holdRender()) return;
     const filterFocus = this._tagFilterFocus();
+    const windowFocus = this._focusIn(this._windowNode());
     const managerSearchFocus = this._tagFilterFocus("manager-search");
     const managerButton = this._builder && this._shownEntry === this._nav.cur
       ? this.shadowRoot.activeElement?.closest?.(".builder button[data-act]")?.dataset : null;
@@ -3001,35 +3319,35 @@ class FrameCuratorCard extends HTMLElement {
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
-      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
+      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
     const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
       + `<button class="search-clear" data-act="clear-tag-filter" title="Clear tag filter" aria-label="Clear tag filter"${filter ? "" : " hidden"}>×</button>`;
     const tagChips = tags
-      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${t.count}</span></button>`)
+      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${this._esc(t.count)}</span></button>`)
       .join("");
 
     // 3.4.0: one overlay and one window for every view.
     const windowHtml = this._windowOpen()
       ? `<div class="overlay" data-panel="window">
-        <div class="panel window ${this._windowKind()}">${this._windowInner()}</div>
+        <div class="panel window ${this._windowKind()}" role="dialog" aria-modal="true" aria-label="${this._esc(this._windowLabel())}" tabindex="-1">${this._windowInner()}</div>
       </div>`
       : "";
 
     const ready = !!this._index;
     let body;
     if (this._error) {
-      body = `<div class="muted pad">${ready ? "Could not refresh" : "Could not load"} the index: ${this._esc(this._error)}</div>
+      body = `<div class="muted pad">${ready ? "Could not refresh" : "Could not load"} the art library. Select Retry. (${this._esc(this._error)})</div>
               <div class="row"><button class="pill" data-act="retry">Retry</button></div>`;
     } else if (!ready) {
       body = `<div class="loading"><span class="spinner"></span>Loading art</div>`;
     } else {
-      body = "";
+      body = total === 0 ? this._emptyLibraryHtml() : "";
     }
 
-    this.shadowRoot.innerHTML = `
+    this._replaceWindowMarkup(this.shadowRoot, `
       <style>
         :host { display: block; container-type: inline-size; container-name: fab-card; --fab-header-h: 40px; --fab-header-gap: 8px; }
         ha-card { padding: 12px; }
@@ -3056,7 +3374,7 @@ class FrameCuratorCard extends HTMLElement {
         .head [data-act="builder"] { grid-area: cfg; }
         .head [data-act="refresh"] { grid-area: ref; }
         /* One row needs about 718px of card: pills ~450 with 4-digit counts
-           (All ~92, Favorites ~140, "Current Rotation 1880" ~196, two gaps),
+            (All ~92, Favorites ~140, "Current rotation 1880" ~196, two gaps),
            filter >= 140, two 40px buttons, three 8px gaps, 24px card padding. */
         @container fab-card (min-width: 720px) {
           .head { grid-template-columns: auto minmax(140px, 1fr) auto auto; grid-template-areas: "views search cfg ref"; }
@@ -3075,17 +3393,17 @@ class FrameCuratorCard extends HTMLElement {
           border: 2.5px solid var(--divider-color); border-top-color: var(--primary-color);
           animation: fa-spin 0.9s linear infinite; }
         @keyframes fa-spin { to { transform: rotate(360deg); } }
+        @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
         .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
         .chip { border: 1px solid var(--divider-color); background: var(--card-background-color);
           color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
         .chip.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
-        .chip.marker.active { background: var(--primary-color); color: var(--text-primary-color); }
         .chip .c { opacity: .65; font-size: 11px; margin-left: 3px; }
-        .search { flex: 1 1 140px; min-width: 120px; padding: 5px 10px; border-radius: 999px; font-size: 12px;
-          border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
         .tile { position: relative; border-radius: 8px; overflow: hidden; background: var(--secondary-background-color); cursor: zoom-in; }
         .tile img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; }
+        .tile-open { position: absolute; inset: 0; background: none; border: 0; padding: 0; pointer-events: none; }
+        .tile-open:focus { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ov { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%; padding: 0;
           border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 1; cursor: pointer; }
         .ov.fav.on { color: #ff5a7a; }
@@ -3149,24 +3467,33 @@ class FrameCuratorCard extends HTMLElement {
         .pill.on { border-color: var(--primary-color); color: var(--primary-color); }
         .pill[disabled] { opacity: 0.55; cursor: default; }
         .tags { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+        .photo-tag-editor { margin-block: 10px; padding: 12px; border-radius: 8px;
+          border: 1px solid var(--divider-color); }
+        .photo-tag-editor .row { flex-wrap: wrap; }
+        .photo-tag-editor .pill, .photo-tag-editor input { min-height: 44px; }
+        .photo-tag-editor .pill { max-width: 100%; overflow-wrap: anywhere; }
+        .photo-tag-editor input { box-sizing: border-box; width: 100%; min-width: 0; padding: 6px;
+          border: 1px solid var(--divider-color); border-radius: 4px;
+          background: var(--card-background-color); color: var(--primary-text-color); font: inherit; }
+        .photo-tag-editor :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .tchip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--divider-color);
           border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; color: var(--secondary-text-color); }
         .tchip.inc { border-color: var(--primary-color); color: var(--primary-color); }
-        .tchip.exc { border-color: #b3261e; color: #e0695f; }
+        .tchip.exc { border-color: var(--error-color); color: var(--error-color); }
         .tlabel { border: 0; padding: 0 4px 0 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
         .tlabel:hover { text-decoration: underline; }
         .missing.gone { aspect-ratio: auto; padding: 48px 12px; font-size: 14px; }
         .tb { width: 20px; height: 20px; border: 0; border-radius: 50%; cursor: pointer;
           background: var(--secondary-background-color); color: var(--primary-text-color); line-height: 1; }
-        .status[hidden] { display: none; }
-        .status { font-size: 12px; color: var(--primary-color); min-height: 16px; margin-top: 8px; }
-        .warn { color: #e0695f; }
+        .status { flex: 0 0 auto; font-size: 12px; color: var(--primary-color); }
+        .status:not(:empty) { min-height: 16px; margin-top: 8px; }
+        .warn { color: var(--error-color); }
         .ok { color: var(--success-color, #43a047); }
         .ruleline { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
           gap: 6px; font-size: 13px; margin: 10px 0 4px; color: var(--primary-text-color); }
         .ruleline .rl-label { color: var(--secondary-text-color); }
         .ruleline .c { color: var(--secondary-text-color); font-size: 12px; }
-        .ruleline .warn { color: #e0695f; font-size: 12px; }
+        .ruleline .warn { font-size: 12px; }
         .exrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
           gap: 4px; margin: 2px 0 6px; font-size: 12px; }
         .exrow .rl-label { color: var(--secondary-text-color); }
@@ -3177,7 +3504,7 @@ class FrameCuratorCard extends HTMLElement {
         .exrow.exc .pidchip { border-color: #b3261e; }
         .pidchip img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
         .pidchip.missing { cursor: default; padding-left: 8px; opacity: .6; text-decoration: line-through; }
-        .exboth { color: #e0695f; font-size: 12px; text-align: center; }
+        .exboth { color: var(--error-color); font-size: 12px; text-align: center; }
         .whead .pid { color: var(--secondary-text-color); font: 12px monospace; margin-left: 6px; }
         .groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
         .light-groups { justify-content: center; margin: 10px 0 6px; }
@@ -3185,12 +3512,11 @@ class FrameCuratorCard extends HTMLElement {
           color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
         .gchip.on { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
         .gchip.add { border-style: dashed; }
-        .gchip.del { color: #e0695f; border-color: #b3261e; }
+        .gchip.del { color: var(--error-color); border-color: var(--error-color); }
         .favtoggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;
           font-size: 12px; color: var(--secondary-text-color); }
         .favtoggle .bt { margin-right: 2px; }
         .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
-        .bgrid.scroll { padding: 2px 2px 10px; overflow-anchor: none; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }
         .b { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--divider-color);
@@ -3218,40 +3544,124 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-draft .ruleline { margin-top: 0; justify-content: flex-start; overflow-wrap: anywhere; }
         .rotation-draft .ruleline b { min-width: 0; }
         .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
-        .manager-head { flex-wrap: wrap; }
-        .manager-head strong { flex: 1 1 12ch; white-space: normal; }
-        .manager-tools, .manager-find, .active-terms, .now-playing {
-          display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
-        .manager-tools { margin-bottom: 10px; }
-        .manager-context { flex: 1 1 16ch; overflow-wrap: anywhere; }
-        .manager-tools [aria-expanded="true"] { background: var(--primary-color); color: var(--text-primary-color); }
-        .manager-pane { margin-bottom: 10px; padding: 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
-        .manager-group { margin-bottom: 10px; padding: 10px 12px; border-radius: 10px; background: var(--secondary-background-color); }
-        .manager-group .groups { margin-block: 8px; }
-        .manager-group .gchip, .active-terms button { min-width: 0; overflow-wrap: anywhere; }
-        .active-terms .inc { color: var(--primary-color); border-color: var(--primary-color); }
-        .active-terms .exc { color: #e0695f; border-color: #b3261e; }
-        .manager-find { justify-content: space-between; margin-bottom: 8px; }
-        .manager-search { box-sizing: border-box; width: min(100%, 275px); border: 1px solid var(--divider-color);
-          padding: 8px 12px; border-radius: 8px; color: inherit; background: var(--card-background-color); font: inherit; }
-        .taglist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); gap: 8px 12px; }
+        .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
+        .panel.window.builder {
+          --rotation-padding: 22px;
+          --rotation-surface: var(--card-background-color);
+          --rotation-muted: var(--secondary-background-color);
+          --rotation-blue: var(--primary-color);
+          --rotation-red: var(--error-color, #d34539);
+          --rotation-blue-tint: var(--rotation-muted);
+          --rotation-red-tint: var(--rotation-muted);
+          padding: 16px var(--rotation-padding) 20px; font-size: 14px;
+        }
+        @supports (color: color-mix(in srgb, red, blue)) {
+          .panel.window.builder {
+            --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
+            --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
+            --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
+            --rotation-red-tint: color-mix(in srgb, var(--rotation-red) 10%, var(--rotation-surface));
+          }
+        }
+        .builder h2, .builder h3, .builder h4, .builder p { margin: 0; }
+        .builder h2, .builder .settings-head { font-size: 19px; line-height: 1.2; font-weight: 700; }
+        .builder h3 { font-size: 15px; line-height: 1.2; }
+        .builder h4 { font-size: 13px; }
+        .builder .pill { min-height: 40px; padding: 0 10px; border-radius: 8px; font: inherit;
+          font-weight: 650; font-size: 13px; color: var(--rotation-blue); }
+        .builder .quiet { border-color: transparent; color: inherit; }
+        .builder .danger { color: var(--rotation-red); }
+        .builder .quiet svg { width: 14px; height: 14px; margin-inline-end: 3px; vertical-align: -2px;
+          fill: none; stroke: currentColor; stroke-width: 1.7; }
+        .builder .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
+        .builder :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
+        .builder :is(.compact-only, .compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
+        .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
+        .manager-head strong { font-size: 21px; }
+        .manager-head .close { min-width: 36px; min-height: 36px; }
+        .manager-tools, .manager-disclosures, .manager-group-head, .conditions-head, .manager-find, .manager-actions, .now-playing,
+        .saved-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+        .manager-tools { padding: 12px 2px 16px; justify-content: space-between; }
+        .manager-context { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.15; }
+        .manager-status, .manager-hint { font-size: 13px; color: var(--secondary-text-color); }
+        .save-link { padding: 0; border: 0; background: none; color: var(--rotation-blue); font: inherit;
+          font-weight: 650; text-decoration: underline; cursor: pointer; }
+        .manager-disclosures { flex: none; }
+        .manager-disclosures [aria-expanded="true"] { background: var(--rotation-muted); border-color: var(--rotation-blue); }
+        .bgrid.scroll { padding: 2px 2px 10px; overflow-anchor: none; }
+        .manager-pane { margin-bottom: 18px; padding: 14px 16px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .manager-hint { line-height: 1.3; }
+        .builder p.manager-hint { margin-top: 2px; }
+        .manager-group { margin-bottom: 18px; }
+        .manager-group-head { justify-content: space-between; margin-bottom: 10px; }
+        .group-strip { display: flex; align-items: center; gap: 8px; overflow-x: auto;
+          overscroll-behavior-inline: contain; border-bottom: 1px solid var(--divider-color); }
+        .group-tabs { display: flex; flex: 0 0 auto; align-items: stretch; gap: 12px; }
+        .group-tab { display: grid; gap: 4px; text-align: start; padding: 5px 12px 8px; min-height: 52px;
+          border: 0; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent;
+          background: transparent; color: var(--secondary-text-color); font: inherit; white-space: nowrap; cursor: pointer; }
+        .group-tab span { font-size: 12px; }
+        .group-tab[aria-selected="true"] { color: var(--rotation-blue); border-color: currentColor; background: var(--rotation-muted); }
+        .builder .group-tab:focus-visible { outline-offset: -3px; }
+        .group-conditions { margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .conditions-head { justify-content: space-between; padding: 6px 14px; }
+        .condition-columns { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid var(--divider-color); }
+        .condition-columns > div { min-width: 0; padding: 9px 14px 11px; }
+        .condition-columns > div + div { border-inline-start: 1px solid var(--divider-color); }
+        .condition-columns h4 { color: var(--rotation-blue); margin-bottom: 4px; }
+        .condition-columns > div + div h4 { color: var(--rotation-red); }
+        .active-terms { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        .term-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px;
+          border: 0; border-radius: 999px; color: inherit; background: var(--rotation-muted); overflow-wrap: anywhere;
+          min-height: 32px; font: inherit; font-size: 13px; cursor: pointer; }
+        .term-chip span { color: var(--secondary-text-color); font-size: 15px; line-height: 1; }
+        .remove-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px;
+          border-top: 1px solid var(--divider-color); background: var(--rotation-red-tint); }
+        .remove-group strong { flex: 1 1 auto; }
+        .manager-find { margin-bottom: 8px; }
+        .manager-find h2 { font-size: 17px; }
+        .manager-search-box { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; width: min(100%, 275px);
+          box-sizing: border-box; padding: 0 10px; border: 1px solid var(--divider-color); border-radius: 8px; }
+        .manager-search-box:focus-within { outline: 2px solid var(--rotation-blue); }
+        .manager-search-box svg { display: none; flex: none; width: 18px; height: 18px;
+          fill: none; stroke: var(--secondary-text-color); stroke-width: 2; }
+        .manager-search { width: 100%; min-width: 0; box-sizing: border-box; border: 0;
+          min-height: 32px; color: inherit; background: transparent; font: inherit; }
+        .builder .manager-search:focus-visible { outline: 0; }
+        .taglist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
         .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
         .taglist .brow[hidden] { display: none; }
         .taglist .bt { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 10px;
           border: 0; border-radius: 9px 0 0 9px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
         .taglist .bt:hover .tag-name { text-decoration: underline; }
-        .tag-name { min-width: 0; overflow-wrap: anywhere; }
+        .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .taglist .c { flex: none; padding: 2px 6px; border-radius: 999px; background: var(--secondary-background-color);
           font-variant-numeric: tabular-nums; }
-        .taglist .b { flex: none; width: 40px; height: auto; min-height: 40px; border: 0;
-          border-radius: 0; border-inline-start: 1px solid var(--divider-color); font-size: 18px; }
+        .taglist .b { display: flex; align-items: center; justify-content: center; gap: 4px;
+          flex: none; width: 78px; height: auto; min-height: 44px; padding: 0; border: 0; border-radius: 0;
+          border-inline-start: 1px solid var(--divider-color); color: var(--secondary-text-color); font: inherit; font-size: 12px; }
+        .taglist .b span:first-child { font-size: 16px; }
+        .taglist .b.inc { background: var(--rotation-blue-tint); color: var(--rotation-blue); font-weight: 700; }
+        .taglist .b.exc { background: var(--rotation-red-tint); color: var(--rotation-red); font-weight: 700; }
         .taglist .b:last-child { border-radius: 0 9px 9px 0; }
-        .taglist button:focus-visible { outline-offset: -3px; }
-        .builder > .rotation-draft { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; flex: 0 0 auto; }
-        .builder .draft-preview { flex: 1 1 240px; min-width: 0; max-height: min(20vh, 150px); overflow: auto; }
-        .builder .draft-feedback { flex-basis: 100%; overflow-wrap: anywhere; }
-        .builder .rotation-draft .row { margin-block: 6px 0; }
+        .builder .taglist button:focus-visible { outline-offset: -3px; }
+        .builder > .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+          align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
+        .manager-summary { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 0;
+          min-width: 0; min-height: 28px; color: inherit; background: transparent; font: inherit;
+          text-align: start; cursor: pointer; }
+        .manager-summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .manager-summary .rl-label, .summary-count, .summary-arrow { flex: none; color: var(--secondary-text-color); font-size: 12px; }
+        .summary-arrow { margin-inline-start: 2px; font-size: 16px; line-height: 1; }
+        .builder .draft-preview { grid-column: 1 / -1; order: 2; min-width: 0; max-height: min(20vh, 150px);
+          overflow: auto; overflow-wrap: anywhere; font-size: 13px; }
+        .builder .rotation-draft .row { margin: 0; justify-content: flex-end; }
+        .builder .rotation-draft .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
+        .builder .rotation-draft .primary:disabled { background: var(--rotation-muted); color: var(--secondary-text-color); }
+        .builder .draft-feedback { grid-column: 1 / -1; order: 3; overflow-wrap: anywhere; }
+        .builder .draft-feedback:not(:empty), .builder .draft-preview:not([hidden]) { margin-top: 8px; }
+        .now-playing { flex-wrap: wrap; margin-top: 8px; }
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
         .ptile { cursor: grab; }
@@ -3261,24 +3671,137 @@ class FrameCuratorCard extends HTMLElement {
         .ptile .handle { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
           background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 26px; text-align: center;
           cursor: grab; touch-action: none; user-select: none; }
+        @media (pointer: coarse) {
+          .ov, .tb, .ptile .handle { position: relative; }
+          .ov::after, .tb::after, .ptile .handle::after { content: ""; position: absolute; }
+          .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
+          .ov.tv::after { inset-inline: -14px -4px; }
+          .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
+          /* Keep the neighboring tag buttons' hit areas separate. */
+          .tb::after { inset: -12px -1px; }
+        }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
-        .pad-s { padding: 8px 2px 0; }
-        .settings-head, .saved-head .rl-label { font-size: 14px; font-weight: 600; margin-bottom: 6px; }
-        .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 10px 24px; }
-        .setting { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; }
-        /* 3.4.1: the label keeps its own width, so each control sits right
-           after its label; the wide column gap separates it from the next. */
-        .setting .sl { flex: 0 0 auto; max-width: 100%; color: var(--secondary-text-color); }
-        .setting select, .setting input:not([type="checkbox"]) { box-sizing: border-box; max-width: min(130px, 100%); }
+        .reorder-hint { margin: 0 2px 8px; }
+        .sgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; margin-top: 14px; }
+        .settings-section { min-width: 0; padding: 9px 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .settings-section h3 { margin-bottom: 4px; }
+        .setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 51%); align-items: center;
+          gap: 8px; box-sizing: border-box; min-height: 43px; padding: 3px 0; font-size: 13px; }
+        .setting + .setting, .setting + .setting-trim { border-top: 1px solid var(--divider-color); }
+        .setting .sl { overflow-wrap: anywhere; }
+        .setting-control { position: relative; display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 4px; }
+        .setting :is(select, input[type="number"]) { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px;
+          padding: 4px 8px; border: 1px solid var(--divider-color); border-radius: 6px; color: inherit;
+          background: var(--rotation-muted); font: inherit; }
+        .setting input[type="range"] { width: 100%; min-width: 0; accent-color: var(--rotation-blue); }
+        .setting-control:has(.setting-unit) input { appearance: textfield; padding-inline-end: 48px; }
+        .setting-control:has(.setting-unit) input::-webkit-inner-spin-button { appearance: none; }
+        .setting-unit { position: absolute; inset-inline-end: 8px; pointer-events: none;
+          font-size: 11px; color: var(--secondary-text-color); }
+        .setting input[type="checkbox"] { appearance: none; width: 42px; height: 24px; box-sizing: border-box; padding: 2px;
+          margin: 0; border: 1px solid var(--divider-color); border-radius: 999px; background: var(--rotation-muted);
+          color: var(--secondary-text-color); cursor: pointer; }
+        .setting input[type="checkbox"]:checked { background: var(--rotation-blue); color: var(--rotation-surface); }
+        .setting input[type="checkbox"]::before { content: ""; display: block; width: 18px; height: 18px;
+          border-radius: 50%; background: currentColor; }
+        .setting input[type="checkbox"]:checked::before { margin-inline-start: auto; }
+        .setting input:disabled, .setting select:disabled { opacity: .55; cursor: default; }
+        .setting-trim { display: flex; justify-content: flex-end; padding-top: 6px; }
         .manager-pane .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
         .now-playing .row { margin-block: 0; }
-        .saved { font-size: 12px; max-height: 30vh; overflow: auto; }
-        .saved-head { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-        .srow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 0; }
-        .srow .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .srow .badge { flex: 0 0 auto; font-size: 11px; padding: 1px 8px; border-radius: 999px;
-          background: var(--primary-color); color: var(--text-primary-color, #fff); }
+        .saved-head { justify-content: space-between; }
+        .saved > .manager-hint { margin-block: 0 10px; }
+        .srow { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--divider-color); }
+        .saved-description { flex: 1; min-width: 0; }
+        .saved-description > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .saved-status { font-size: 13px; color: var(--secondary-text-color); }
+        .applied-check { color: var(--success-color, #297d53); }
+        .saved-apply { flex: none; }
+        .saved-apply svg { width: 16px; height: 16px; vertical-align: -3px; margin-inline-end: 4px; }
+        .manager-overflow { flex: none; position: relative; }
+        .manager-overflow summary { display: grid; place-items: center; width: 44px; height: 44px;
+          list-style: none; cursor: pointer; border-radius: 8px; }
+        .manager-overflow summary svg { width: 18px; height: 18px; fill: currentColor; }
+        .manager-overflow summary::-webkit-details-marker { display: none; }
+        .manager-menu { position: absolute; inset-inline-end: 0; z-index: 3; display: grid; min-width: max-content;
+          padding: 4px; border: 1px solid var(--divider-color); border-radius: 8px; box-shadow: 0 4px 12px #0004;
+          background: var(--rotation-surface); }
+        .manager-menu .pill { text-align: start; }
+        @media (max-width: 900px) {
+          .panel.window.builder { --rotation-padding: 22px; width: min(100%, calc(100vw - 48px)); padding: 0; }
+          .builder :is(.wide-only, .manager-disclosures, .manager-actions) { display: none; }
+          .builder :is(.compact-only, .manager-overflow) { display: block; }
+          .builder .pill { min-height: 44px; }
+          .manager-head { display: grid; grid-template-columns: 36px 36px 1fr 36px 36px;
+            padding: 6px var(--rotation-padding); min-height: 44px; gap: 8px; }
+          .manager-head strong { text-align: center; font-size: 20px; }
+          .manager-head .navb { border: 0; border-radius: 8px; height: 44px; }
+          .manager-head .close { grid-column: 5; min-height: 44px; }
+          .manager-tools { padding: 8px var(--rotation-padding) 10px; border-bottom: 1px solid var(--divider-color); }
+          .manager-context { font-size: 13px; }
+          .builder .manager-sections { flex: 0 0 54%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+            padding: 3px; border: 1px solid var(--divider-color); border-radius: 10px;
+            background: var(--rotation-muted); }
+          .manager-sections button { min-height: 36px; padding: 0 2px; border: 1px solid transparent;
+            border-radius: 8px; background: transparent; color: var(--secondary-text-color);
+            font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
+          .manager-sections button[aria-pressed="true"] { border-color: var(--divider-color);
+            background: var(--rotation-surface); color: var(--rotation-blue); }
+          .bgrid.scroll { padding: 10px var(--rotation-padding); }
+          .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
+          .manager-pane { margin: 0; padding: 0; border: 0; }
+          .manager-group { margin-bottom: 12px; }
+          .manager-group-head { margin-bottom: 10px; }
+          .group-tabs { gap: 4px; }
+          .group-tab { padding: 3px 9px 6px; min-height: 46px; text-align: center; }
+          .group-tab[aria-selected="true"] { background: var(--rotation-blue-tint); }
+          .builder .compact-counts { display: flex; gap: 4px; justify-content: center; font-weight: 700; }
+          .compact-counts span { padding: 0 4px; border-radius: 5px; line-height: 1.2; }
+          .compact-counts span:first-child { color: var(--rotation-blue); background: var(--rotation-blue-tint); }
+          .compact-counts span:last-child { color: var(--rotation-red); background: var(--rotation-red-tint); }
+          .builder .group-add { display: block; flex: none; min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
+          .group-conditions { margin-top: 8px; }
+          .conditions-head { padding: 0 6px 0 10px; }
+          .condition-columns { grid-template-columns: minmax(0, 1fr); }
+          .condition-columns > div { padding: 5px 10px 6px; }
+          .term-chip { min-height: 28px; }
+          .condition-columns > div + div { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
+          .manager-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+          .manager-find h2 { font-size: 19px; }
+          .manager-search-box { grid-column: 1 / -1; width: 100%; gap: 16px; }
+          .manager-search-box svg { display: block; }
+          .manager-search { min-height: 42px; }
+          .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+          .taglist .b { width: 44px; }
+          .taglist .b span:first-child { font-size: 22px; line-height: 1; }
+          .builder > .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
+            padding: 4px var(--rotation-padding) max(8px, env(safe-area-inset-bottom)); }
+          .manager-summary { min-height: 32px; padding: 2px 0; }
+          .manager-summary .rl-label { font-weight: 650; }
+          .summary-count { margin-inline-start: auto; padding: 2px 7px; border-radius: 999px; background: var(--rotation-muted); }
+          .builder .rotation-draft .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2px; }
+          .builder .draft-preview { order: 0; }
+          .builder .draft-preview:not([hidden]) { margin: 0 0 6px; }
+          .sgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .setting { grid-template-columns: minmax(0, 1fr) min(48%, 144px); }
+          .settings-section[data-setting-section="Cache"] { grid-column: 1 / -1; }
+          .setting-trim .pill { width: 100%; }
+          .saved-head { min-height: 44px; }
+          .srow { padding: 12px 0; gap: 4px; }
+          .builder .saved-apply { width: 44px; background: var(--rotation-blue-tint); border-color: transparent; }
+          .saved-apply svg { margin: 0; width: 22px; height: 22px; }
+        }
+        @media (max-width: 600px) {
+          .panel.window.builder { --rotation-padding: 16px; width: 100%; height: 100%; height: 100dvh;
+            max-height: 100%; border-radius: 0; }
+          .overlay:has(> .builder) { padding: 0; }
+          .manager-head { grid-template-columns: 38px 38px 1fr 38px 38px; gap: 8px; }
+          .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
+            padding: 8px var(--rotation-padding) 10px; }
+          .bgrid.scroll { padding-top: 10px; }
+          .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
+        }
         /* 3.5.0: the Current rotation header's buttons wrap below the title on narrow cards. */
         .panel-head.rothead { flex-wrap: wrap; }
         .panel-head.rothead strong { flex: 1 1 16em; }
@@ -3292,7 +3815,7 @@ class FrameCuratorCard extends HTMLElement {
         .sdialog .row { justify-content: flex-start; flex-wrap: wrap; margin: 6px 0 0; }
         .saved .warn, .saved .ok { margin: 4px 0; }
       </style>
-      <ha-card>
+      <ha-card${windowHtml ? " inert" : ""}>
         ${this._titleHtml()}<div class="head">
           ${ready ? `<div class="views">${pills}</div>
           ${searchInput}
@@ -3301,9 +3824,9 @@ class FrameCuratorCard extends HTMLElement {
         </div>
         ${ready ? `<div class="chips">${tagChips}</div>` : ""}
         ${body}
-        <div class="status"${this._status ? "" : " hidden"}>${this._esc(this._status)}</div>
+        ${windowHtml ? "" : this._statusHtml(this._status)}
       </ha-card>
-      ${windowHtml}`;
+      ${windowHtml}`);
 
     if (!this._bound) {
       this._bound = true;
@@ -3311,6 +3834,7 @@ class FrameCuratorCard extends HTMLElement {
       this.shadowRoot.addEventListener("input", (event) => {
         this._onSavedInput(event);
         const field = event.target;
+        if (field?.id === "photo-tag-input") this._photoTagInput(field.value);
         if (this._builder && field?.classList?.contains("manager-search")) {
           this._nav.cur.search = String(field.value ?? "");
           const query = this._managerQuery();
@@ -3324,6 +3848,13 @@ class FrameCuratorCard extends HTMLElement {
         this._applyTagFilter();
       });
       const root = this.shadowRoot;
+      root.addEventListener("error", (event) => this._onImageError(event), true);
+      root.addEventListener("submit", (event) => {
+        if (event.target?.classList?.contains("photo-tag-editor")) {
+          event.preventDefault();
+          this._photoTagAction("photo-tag-add");
+        }
+      });
       root.addEventListener("change", (event) => {
         this._onChange(event);
         this._settingsEditDone(event);
@@ -3335,15 +3866,28 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("drop", (event) => this._onDrop(event));
       root.addEventListener("dragend", () => { if (this._drag && !this._drag.pointer) this._endDrag(); });
       root.addEventListener("pointerdown", (event) => {
+        this._backdropPress = event.button === 0 && event.target?.classList?.contains("overlay")
+          ? { overlay: event.target, pointerId: event.pointerId, released: false } : null;
         if (!this._onCropPointerDown(event)) this._onPointerDown(event);
       });
       root.addEventListener("pointermove", (event) => this._onCropPointerMove(event));
       root.addEventListener("pointerup", (event) => {
+        const press = this._backdropPress;
+        if (press && event.pointerId === press.pointerId && event.target === press.overlay) {
+          // Touch capture can retarget pointerup to the overlay. Check the
+          // actual release point before accepting the ensuing click.
+          press.released = !press.overlay.hasPointerCapture?.(event.pointerId)
+            || root.elementFromPoint?.(event.clientX, event.clientY) === press.overlay;
+        }
         if (!this._onCropPointerUp(event)) this._onPointerUp(event);
       });
       root.addEventListener("keydown", (event) => this._onCropKey(event));
       root.addEventListener("keydown", (event) => this._onSavedKey(event));
-      root.addEventListener("pointercancel", () => this._onPointerCancel());
+      root.addEventListener("keydown", (event) => this._onManagerTabKey(event));
+      root.addEventListener("pointercancel", () => {
+        this._backdropPress = null;
+        this._onPointerCancel();
+      });
       // One delegated guard for every overlay (they are re-rendered often).
       root.addEventListener("wheel", (event) => this._onOverlayWheel(event), { passive: false });
       root.addEventListener("touchstart", (event) => this._onOverlayTouchStart(event), { passive: true });
@@ -3356,6 +3900,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applyTagFilter();
     this._restoreTagFilterFocus(filterFocus);
     this._afterWindow();
+    if (focusWindow || windowFocus) this._focusWindow(windowFocus);
     this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
     if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
     this._restoreSavedFocus(savedFocus);
@@ -3376,14 +3921,125 @@ class FrameCuratorCard extends HTMLElement {
     return "viewer";
   }
 
+  _windowLabel() {
+    if (this._builder) return "Manage rotation";
+    return this._lightbox ? this._lightbox.name : this._viewTitle();
+  }
+
   _windowInner() {
-    if (this._builder) return this._builderHtml();
-    if (this._lightbox) return this._lightboxHtml();
-    return this._gridHtml();
+    const body = this._builder ? this._builderHtml()
+      : this._lightbox ? this._lightboxHtml() : this._gridHtml();
+    return body + this._statusHtml(this._status);
   }
 
   _windowNode() {
     return this.shadowRoot ? this.shadowRoot.querySelector(".panel.window") : null;
+  }
+
+  _controlKey(el) {
+    if (!el?.tagName) return null;
+    if (el.id) return el.id;
+    if (Object.keys(el.dataset || {}).length) return JSON.stringify([el.tagName, { ...el.dataset }]);
+    return `${el.tagName}:${el.className || ""}`;
+  }
+
+  _focusIn(container) {
+    const el = this.shadowRoot.activeElement;
+    if (!el || !container?.contains?.(el)) return null;
+    if (el === container) return {};
+    const key = this._controlKey(el);
+    let occurrence = 0;
+    // IDs and data actions identify named controls. Distinguish unnamed
+    // controls with the same tag and class by their order in this region.
+    if (!el.id && !Object.keys(el.dataset || {}).length) {
+      for (const candidate of container.querySelectorAll(FOCUSABLE)) {
+        if (candidate === el) break;
+        if (this._controlKey(candidate) === key) occurrence += 1;
+      }
+    }
+    return { key, occurrence, start: el.selectionStart, end: el.selectionEnd };
+  }
+
+  _tabStop(el) {
+    return el.tabIndex >= 0 && !el.matches?.(":disabled") && !el.disabled && el.getClientRects().length
+      && window.getComputedStyle?.(el).visibility !== "hidden";
+  }
+
+  _restoreControl(container, focus) {
+    if (!container || !focus?.key) return false;
+    let occurrence = focus.occurrence || 0;
+    for (const el of container.querySelectorAll(FOCUSABLE)) {
+      if (this._controlKey(el) !== focus.key || occurrence-- > 0) continue;
+      if (!this._tabStop(el)) return false;
+      el.focus({ preventScroll: true });
+      if (typeof focus.start === "number") el.setSelectionRange?.(focus.start, focus.end);
+      return true;
+    }
+    return false;
+  }
+
+  _focusWindow(focus) {
+    const node = this._windowNode();
+    if (node && !this._restoreControl(node, focus)) node.focus?.({ preventScroll: true });
+  }
+
+  _rememberWindowOpener(el) {
+    const dashboardControl = !!el;
+    if (!el) {
+      el = document.activeElement;
+      while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    }
+    if (el && !this._windowNode()?.contains?.(el)) {
+      const local = dashboardControl || el.getRootNode?.() === this.shadowRoot;
+      this._windowOpener = { el, key: local ? this._controlKey(el) : null };
+    }
+  }
+
+  _restoreWindowOpener() {
+    const opener = this._windowOpener;
+    this._windowOpener = null;
+    if (opener?.el.isConnected) opener.el.focus?.({ preventScroll: true });
+    else this._restoreControl(this.shadowRoot, opener);
+  }
+
+  _replaceWindowMarkup(container, html) {
+    const image = this._lightbox && this._shownPhotoId === this._lightbox.id
+      ? container.querySelector("img.big") : null;
+    const status = (container === this.shadowRoot && this._windowNode()?.querySelector(".status"))
+      || container.querySelector(".status");
+    if (image || status) {
+      // Parse off the document so a second full-size image never loads.
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const replacement = image && template.content.querySelector("img.big");
+      if (replacement) {
+        for (const attr of ["src", "alt"]) {
+          const value = replacement.getAttribute(attr);
+          if (image.getAttribute(attr) === value) continue;
+          if (value === null) image.removeAttribute(attr);
+          else image.setAttribute(attr, value);
+        }
+        replacement.replaceWith(image);
+      }
+      const statusSlot = status && template.content.querySelector?.(".status");
+      if (statusSlot && status.parentNode === container && statusSlot.parentNode === template.content) {
+        // The status row is last in a window. Leave it connected so the
+        // screen reader keeps its live region through the repaint.
+        statusSlot.remove();
+        while (container.firstChild !== status) container.firstChild.remove();
+        container.insertBefore(template.content, status);
+        if (status.textContent !== this._status) status.textContent = this._status;
+        return;
+      }
+      if (statusSlot) statusSlot.replaceWith(status);
+      if (replacement || statusSlot) {
+        container.textContent = "";
+        container.appendChild(template.content);
+        if (statusSlot && status.textContent !== this._status) status.textContent = this._status;
+        return;
+      }
+    }
+    container.innerHTML = html;
   }
 
   // The one header: Back and Forward at the left, the view's own controls,
@@ -3409,7 +4065,9 @@ class FrameCuratorCard extends HTMLElement {
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
     const preview = this._builder ? root.querySelector(".builder .draft-preview") : null;
-    if (preview) this._nav.cur.previewScrollTop = preview.scrollTop;
+    if (preview && !preview.hidden) this._nav.cur.previewScrollTop = preview.scrollTop;
+    const groupStrip = this._builder ? root.querySelector(".group-strip") : null;
+    if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
     if (light) this._scroll.light = light.scrollTop;
     const gallery = this._view ? root.querySelector(".gallery-edit") : null;
     if (gallery && !gallery.hidden) this._nav.cur.galleryScrollTop = gallery.scrollTop;
@@ -3436,12 +4094,15 @@ class FrameCuratorCard extends HTMLElement {
       if (el) el.scrollTop = this._scroll.builder;
       const preview = root.querySelector(".builder .draft-preview");
       if (preview) preview.scrollTop = this._nav.cur.previewScrollTop ?? 0;
+      const groupStrip = root.querySelector(".group-strip");
+      if (groupStrip) groupStrip.scrollLeft = this._nav.cur.groupScrollLeft ?? 0;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
     }
     this._shownEntry = this._nav.cur;
+    this._shownPhotoId = this._lightbox?.id;
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -3449,16 +4110,19 @@ class FrameCuratorCard extends HTMLElement {
   _paintWindow(keep) {
     const node = this._windowNode();
     if (!node || !this._windowOpen() || this._configError) {
-      this._render();
+      this._render(!keep);
       return;
     }
     if (this._holdRender()) return;
+    const focus = this._focusIn(node);
     if (keep) this._captureScrolls();
     this._syncScrollLock();
     this._syncWindowKeys();
     node.className = `panel window ${this._windowKind()}`;
-    node.innerHTML = this._windowInner();
+    node.setAttribute("aria-label", this._windowLabel());
+    this._replaceWindowMarkup(node, this._windowInner());
     this._afterWindow();
+    if (!keep || focus) this._focusWindow(focus);
   }
 
   // Edit the draft panel without replacing the photo tiles or the header.
@@ -3507,7 +4171,7 @@ class FrameCuratorCard extends HTMLElement {
     const discard = draft.querySelector('[data-act="discard-draft"]');
     const feedback = draft.querySelector(".draft-feedback");
     const pending = !!this._applying;
-    apply.disabled = discard.disabled = pending;
+    apply.disabled = discard.disabled = pending || !this._rotationComparison().changed;
     for (const button of this.shadowRoot.querySelectorAll('#manager-saved [data-act="saved-switch"]')) {
       button.disabled = pending || this._savedBusy;
     }
@@ -3521,9 +4185,51 @@ class FrameCuratorCard extends HTMLElement {
   _restoreManagerButton(focused) {
     const buttons = this.shadowRoot.querySelectorAll(".builder button[data-act]:not(:disabled)");
     const same = [...buttons].find(({ dataset }) =>
-      Object.keys(focused).every((key) => dataset[key] === focused[key]) && dataset.term === focused.term);
-    const group = focused.term ? this.shadowRoot.querySelector('.builder [data-act="g-select"][aria-pressed="true"]') : null;
+      Object.keys(focused).every((key) => dataset[key] === focused[key])
+      && dataset.term === focused.term && dataset.compact === focused.compact);
+    const inMenu = same?.closest?.(".manager-overflow");
+    if (inMenu) {
+      inMenu.querySelector("summary")?.focus({ preventScroll: true });
+      return;
+    }
+    const group = focused.term || focused.act === "g-del" || focused.act === "g-confirm" || focused.act === "g-cancel"
+      ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
     (same || group)?.focus({ preventScroll: true });
+  }
+
+  _onManagerTabKey(event) {
+    const tab = event.target?.closest?.('.group-tabs [role="tab"]');
+    if (!tab) return;
+    const count = this._groups.length;
+    const current = Number(tab.dataset.i);
+    const next = {
+      ArrowLeft: (current + count - 1) % count,
+      ArrowRight: (current + 1) % count,
+      Home: 0,
+      End: count - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    this._group = next;
+    this._nav.cur.removeGroup = null;
+    this._renderDraftControls();
+    this._revealManagerTab(true);
+  }
+
+  _revealManagerTab(focus = false) {
+    const tab = this.shadowRoot.querySelector('.group-tab[aria-selected="true"]');
+    const strip = tab?.closest(".group-strip");
+    if (!strip) return;
+    if (focus) tab?.focus({ preventScroll: true });
+    const bounds = strip.getBoundingClientRect();
+    const selected = tab.getBoundingClientRect();
+    if (selected.left < bounds.left) strip.scrollLeft += selected.left - bounds.left;
+    else if (selected.right > bounds.right) strip.scrollLeft += selected.right - bounds.right;
+  }
+
+  _managerRemovalPending() {
+    const pending = this._nav.cur?.removeGroup;
+    return !!pending && pending.items === this._items && pending.group === this._group;
   }
 
   // ---- view history (3.4.0) ----
@@ -3559,6 +4265,7 @@ class FrameCuratorCard extends HTMLElement {
     const nav = this._nav;
     if (nav.cur) {
       this._saveCur();
+      if (nav.back.length >= HISTORY_LIMIT) nav.back.shift();
       nav.back.push(nav.cur);
     }
     nav.fwd = [];
@@ -3602,6 +4309,7 @@ class FrameCuratorCard extends HTMLElement {
     if (reopening) return;
     this._syncHistory();
     this._render();
+    this._restoreWindowOpener();
   }
 
   // The open grid's loaded count and scroll position into its entry.
@@ -3622,6 +4330,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _show() {
     this._lastOpenAction = null;
+    if (!this._windowOpen() && !this._windowOpener) this._rememberWindowOpener();
     this._applyCur();
     this._syncHistory();
     this._paintWindow(false);
@@ -3630,6 +4339,7 @@ class FrameCuratorCard extends HTMLElement {
   // The card's view state from the current entry.
   _applyCur() {
     const cur = this._nav.cur;
+    this._photoTags = null;
     const kind = cur ? cur.kind : null;
     this._builder = kind === "builder";
     if (this._builder) this._scroll.builder = cur.scrollTop || 0;
@@ -3644,14 +4354,14 @@ class FrameCuratorCard extends HTMLElement {
       const kept = this._lightbox && this._lightbox.id === cur.id ? this._lightbox : null;
       // A picture gone from the library since: shown as missing.
       const item = found || kept || { id: cur.id, name: cur.id, tags: [], missing: true };
-      if (!this._cropEdit || this._cropEdit.id !== item.id) this._cropEdit = null;
+      if (this._cropEdit?.id !== item.id) this._clearCropEdit();
       this._lightbox = item;
       this._lbList = cur.list;
       this._scroll.light = 0;
       this._preloadNeighbours();
     } else {
       this._lightbox = null;
-      this._cropEdit = null;
+      this._clearCropEdit();
     }
     this._cropDrag = null;
     this._applyOk = "";
@@ -3759,16 +4469,31 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="draft-feedback ${tone}" role="status">${this._esc(message)}</div>`;
   }
 
-  _rotationDraftHtml({ feedback = true } = {}) {
-    const label = this._draftText() === this._appliedRule() ? "Current rotation:" : "Draft:";
-    const disabled = this._applying ? " disabled" : "";
+  _rotationDraftHtml({ manager = false, changed = this._rotationComparison().changed } = {}) {
+    const label = changed ? "Edited — not applied" : "Current rotation:";
+    const disabled = this._applying || !changed ? " disabled" : "";
+    let summary;
+    if (manager) {
+      const expanded = !!this._nav.cur?.summary;
+      const rule = this._esc(this._ruleText());
+      const count = this._previewCount();
+      summary = `<button class="manager-summary" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}">
+          <span class="rl-label">${label}</span><b>${rule}</b><span class="summary-count">${count} photos</span>
+          <span class="summary-arrow" aria-hidden="true">${expanded ? "⌃" : "⌄"}</span>
+        </button>
+        <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
+          <b>${rule}</b>${this._exceptionRowsHtml()}
+        </div>`;
+    } else {
+      summary = `<div class="draft-preview">${this._ruleLine(label)}</div>`;
+    }
     return `<div class="rotation-draft">
-      <div class="draft-preview">${this._ruleLine(label)}</div>
+      ${summary}
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
         <button class="pill primary" data-act="apply"${disabled}>${this._applying ? "Applying…" : "Apply to rotation"}</button>
       </div>
-      ${feedback ? this._draftFeedbackHtml() : ""}
+      ${manager ? this._draftFeedbackHtml() : ""}
     </div>`;
   }
 
@@ -3790,27 +4515,54 @@ class FrameCuratorCard extends HTMLElement {
         </span>
         <button class="pill" data-act="clear">Clear group</button>
       </div>
-      ${this._rotationDraftHtml({ feedback: false })}`;
+      ${this._rotationDraftHtml()}`;
   }
 
-  _managerPanelsHtml() {
+  _managerStatusHtml(rotation) {
+    // Prefer the frame's linked name among matching rules, but a link is not
+    // necessary for a match. An old link cannot override the applied rule.
+    const key = rotation.changed ? rotation.edited : rotation.applied;
+    const matches = (this._saved || []).filter((item) => this._rotationKey(item.rule) === key);
+    const linked = this._frameSaved()?.id;
+    const match = (linked && matches.find((item) => item.id === linked)) || matches[0];
+    if (rotation.changed) return match ? `Edits match ${this._esc(match.name)}` : "";
+    if (match) return `Current rotation · Saved as ${this._esc(match.name)}`;
+    if (this._saved === null) return "";
+    return `Current rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
+  }
+
+  _managerToolbarHtml(rotation) {
+    const selected = this._nav.cur?.pane;
+    const frame = this._frame?.title || this._frame?.media_player || "Frame";
+    const panels = FrameCuratorCard.MANAGER_PANELS;
+    const sections = [["groups", "", "Groups"], ...panels];
+    return `<div class="manager-tools">
+      <div class="manager-context">
+        <strong>${this._esc(frame)}</strong>
+        <div class="manager-status" aria-live="polite">${this._managerStatusHtml(rotation)}</div>
+      </div>
+      <div class="manager-disclosures">
+        ${panels.map(([key, label]) => `<button class="pill" data-act="manager-panel" data-pane="${key}"
+          aria-controls="manager-${key}" aria-expanded="${selected === key}">${label} <span aria-hidden="true">${selected === key ? "▴" : "▾"}</span></button>`).join("")}
+      </div>
+      <div class="manager-sections" role="group" aria-label="Rotation sections">
+        ${sections.map(([key, , label]) => `<button data-act="manager-section" data-pane="${key}" aria-controls="manager-${key}"
+          aria-pressed="${(selected || "groups") === key}">${label}</button>`).join("")}
+      </div>
+    </div>`;
+  }
+
+  _managerPanelsHtml(rotation) {
     const selected = this._nav.cur?.pane;
     const contents = {
-      saved: this._savedHtml(),
+      saved: this._savedHtml(rotation),
       playback: this._playbackHtml(),
       settings: this._settingsHtml(),
     };
-    const frame = this._frame?.title || this._frame?.media_player || "Frame";
-    const rotation = this._frameSaved()?.name || "Current rotation";
-    const panels = FrameCuratorCard.MANAGER_PANELS;
-    return `<div class="manager-tools">
-      <strong class="manager-context">${this._esc(frame)} · ${this._esc(rotation)}</strong>
-      ${panels.map(([key, label]) => `<button id="manager-toggle-${key}" class="pill" data-act="manager-panel" data-pane="${key}"
-        aria-controls="manager-${key}" aria-expanded="${selected === key}">${label} <span aria-hidden="true">${selected === key ? "▴" : "▾"}</span></button>`).join("")}
-      </div>
-      ${panels.map(([key]) => `<section id="manager-${key}" class="manager-pane" aria-labelledby="manager-toggle-${key}"${selected === key ? "" : " hidden"}>
+    return FrameCuratorCard.MANAGER_PANELS.map(([key, label]) =>
+      `<section id="manager-${key}" class="manager-pane" aria-label="${label}"${selected === key ? "" : " hidden"}>
         ${contents[key]}
-      </section>`).join("")}`;
+      </section>`).join("");
   }
 
   _managerQuery() {
@@ -3829,12 +4581,36 @@ class FrameCuratorCard extends HTMLElement {
       return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${name.toLowerCase().includes(query) ? "" : " hidden"}>
         <button class="bt" data-act="${browse}"${dataTag}><span class="tag-name">${tag}</span>
           <span class="c">${this._esc(count)}</span></button>
-        <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">+</button>
-        <button class="b ${exc ? "exc" : ""}" data-act="${edit}-exc"${dataTag} aria-label="Exclude ${tag}" aria-pressed="${exc}">−</button>
+        <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">
+          <span aria-hidden="true">+</span><span class="wide-only">Require</span></button>
+        <button class="b ${exc ? "exc" : ""}" data-act="${edit}-exc"${dataTag} aria-label="Exclude ${tag}" aria-pressed="${exc}">
+          <span aria-hidden="true">−</span><span class="wide-only">Exclude</span></button>
       </div>`;
     };
     return row("favorites", favCount, group.fav, group.favExc, true) +
       tags.map(({ tag, count }) => row(tag, count, group.inc.has(tag), group.exc.has(tag))).join("");
+  }
+
+  _managerOverflow(label, actions) {
+    return `<details class="manager-overflow" name="rotation-actions">
+      <summary aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="4" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="20" r="1.7"/>
+      </svg></summary>
+      <div class="manager-menu">${actions}</div>
+    </details>`;
+  }
+
+  _managerGroupTabHtml(group, index) {
+    const selected = index === this._group;
+    const required = group.inc.size + Number(group.fav);
+    const excluded = group.exc.size + Number(group.favExc);
+    const label = `Group ${index + 1}`;
+    const counts = `${required} required · ${excluded} excluded`;
+    return `<button class="group-tab" role="tab" id="manager-tab-${index}" data-act="g-select" data-i="${index}"
+      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}">
+      <strong>${label}</strong><span class="wide-only">${counts}</span>
+      <span class="compact-counts" aria-hidden="true"><span>+${required}</span><span>−${excluded}</span></span>
+    </button>`;
   }
 
   _managerGroupHtml(group) {
@@ -3844,41 +4620,66 @@ class FrameCuratorCard extends HTMLElement {
       const kind = inc ? "required" : "excluded";
       const action = favorite ? `fav-${sign}` : `b-${sign}`;
       const dataTag = favorite ? "" : ` data-tag="${tag}"`;
-      return `<button class="pill small ${sign}" data-act="${action}"${dataTag} data-term="true"
-        aria-label="Remove ${kind} ${favorite ? "" : "tag "}${tag}">${inc ? "+" : "−"} ${tag} ×</button>`;
+      return `<button class="term-chip" data-act="${action}"${dataTag} data-term="true"
+        aria-label="Remove ${kind} ${favorite ? "" : "tag "}${tag}">${tag} <span aria-hidden="true">×</span></button>`;
     };
-    const terms = [
-      ...[...group.inc].map((tag) => chip(tag, "inc")),
-      ...[...group.exc].map((tag) => chip(tag, "exc")),
-      ...(group.fav ? [chip("favorites", "inc", true)] : []),
-      ...(group.favExc ? [chip("favorites", "exc", true)] : []),
-    ];
+    const terms = (tags, sign, favorite) =>
+      [...tags].map((tag) => chip(tag, sign)).join("") + (favorite ? chip("favorites", sign, true) : "");
+    const actions = (compact = "") => `<button class="pill quiet" data-act="clear"${compact}>Clear tags</button>
+      ${this._groups.length > 1 ? `<button class="pill quiet danger" data-act="g-del"${compact}>${ICON_TRASH} Remove group</button>` : ""}`;
+    const number = this._group + 1;
+    const confirm = this._managerRemovalPending();
     return `<div class="manager-group">
-      <strong>Match any group</strong>
-      <span class="muted">+ Require a tag · − Exclude a tag</span>
-      ${this._groupControlsHtml()}
-      <div class="active-terms">
-        <strong>Group ${this._group + 1}</strong>
-        ${terms.join("") || `<span class="muted">Select a tag below</span>`}
-        <button class="pill small" data-act="clear">Clear group</button>
+      <div class="manager-group-head">
+        <div><h2>Rotation groups</h2><p class="manager-hint">A photo qualifies if it matches any group.</p></div>
+        <button class="pill wide-only" data-act="g-add"><span aria-hidden="true">+</span> Add group</button>
       </div>
+      <div class="group-strip">
+        <div class="group-tabs" role="tablist" aria-label="Rotation groups">
+          ${this._groups.map((g, index) => this._managerGroupTabHtml(g, index)).join("")}
+        </div>
+        <button class="pill group-add" data-act="g-add" data-compact aria-label="Add group">+</button>
+      </div>
+      <section class="group-conditions" id="manager-conditions" role="tabpanel" aria-labelledby="manager-tab-${this._group}">
+        <div class="conditions-head">
+          <h3>Group ${number} conditions</h3>
+          <div class="manager-actions">${actions()}</div>
+          ${this._managerOverflow("Group actions", actions(" data-compact"))}
+        </div>
+        ${confirm ? `<div class="remove-group" role="group" aria-label="Confirm group removal">
+          <strong>Remove group ${number}?</strong>
+          <button class="pill" data-act="g-cancel">Cancel</button>
+          <button class="pill danger" data-act="g-confirm">Remove group</button>
+        </div>` : ""}
+        <div class="condition-columns">
+          <div><h4>Require all</h4><div class="active-terms">${terms(group.inc, "inc", group.fav) || '<span class="muted">No required tags</span>'}</div></div>
+          <div><h4>Exclude any</h4><div class="active-terms">${terms(group.exc, "exc", group.favExc) || '<span class="muted">No excluded tags</span>'}</div></div>
+        </div>
+      </section>
     </div>`;
   }
 
   _builderHtml() {
     const group = this._cur();
-    return `${this._windowHead("<strong>Manage rotation</strong>", "manager-head")}
-      <div class="bgrid scroll">
-        ${this._managerPanelsHtml()}
-        ${this._managerGroupHtml(group)}
-        <div class="manager-find">
-          <strong>Library tags</strong>
-          <input type="search" class="manager-search" placeholder="Find a tag…" aria-label="Find a tag"
-            value="${this._esc(this._nav.cur?.search || "")}">
+    const rotation = this._rotationComparison();
+    return `${this._windowHead('<strong><span class="wide-only">Manage rotation</span><span class="compact-only">Rotation</span></strong>', "manager-head")}
+      ${this._managerToolbarHtml(rotation)}
+      <div class="bgrid scroll manager-body" data-pane="${this._nav.cur?.pane || "groups"}">
+        ${this._managerPanelsHtml(rotation)}
+        <div class="manager-groups" id="manager-groups">
+          ${this._managerGroupHtml(group)}
+          <div class="manager-find">
+            <h2>Library tags</h2><span class="manager-hint">Edits go to group ${this._group + 1}</span>
+            <label class="manager-search-box">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input type="search" class="manager-search" placeholder="Find a tag…" aria-label="Find a tag"
+                value="${this._esc(this._nav.cur?.search || "")}">
+            </label>
+          </div>
+          <div class="taglist">${this._managerTagRowsHtml(group)}</div>
         </div>
-        <div class="taglist">${this._managerTagRowsHtml(group)}</div>
       </div>
-      ${this._rotationDraftHtml()}`;
+      ${this._rotationDraftHtml({ manager: true, changed: rotation.changed })}`;
   }
 
   // The picture view's contents. 3.4.0: a tag pill's text opens that tag's
@@ -3905,10 +4706,12 @@ class FrameCuratorCard extends HTMLElement {
         <div class="row">
           <button class="pill" data-act="fav" data-id="${this._esc(item.id)}">${item.fav ? "♥ Unfavorite" : "♡ Favorite"}</button>
           ${exceptionButtons}
-          <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Send to Frame</button>
+          ${this._canEditPhotoTags() ? `<button class="pill" data-act="photo-tag-edit" aria-expanded="${!!this._photoTags}"${this._photoTags ? ' aria-controls="photo-tag-editor"' : ""}>Edit tags</button>` : ""}
+          <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Show now</button>
           ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
           <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
         </div>
+        ${this._photoTagEditorHtml()}
         ${this._groupControlsHtml({ light: true })}
         <div class="tags">
           <span class="tchip ${cur.fav ? "inc" : ""} ${cur.favExc ? "exc" : ""}">favorites<button class="tb" data-act="fav-inc" title="Only favorites in this group">+</button><button class="tb" data-act="fav-exc" title="Exclude favorites from this group">−</button></span>
@@ -3925,6 +4728,107 @@ class FrameCuratorCard extends HTMLElement {
         ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
         <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>
       </div>`;
+  }
+
+  _canEditPhotoTags() {
+    return !!(this._index?.frame?.tag_edit && this._lightbox && !this._lightbox.missing);
+  }
+
+  _photoTagEditorHtml() {
+    const edit = this._photoTags;
+    if (!edit || !this._canEditPhotoTags()) return "";
+    const suggestions = this._index.tags.filter(({ tag }) => !edit.tags?.has(tag));
+    const disabled = edit.busy ? " disabled" : "";
+    return `<form class="photo-tag-editor" id="photo-tag-editor" aria-label="Edit photo tags">
+      ${edit.error ? `<p role="alert">${this._esc(edit.error)}</p>` : ""}
+      ${edit.busy ? `<p role="status">${edit.tags ? "Saving tags…" : "Loading tags…"}</p>` : ""}
+      ${edit.tags ? `
+        <div class="row" aria-label="Photo tags">
+          ${[...edit.tags].map((tag) => `<button type="button" class="pill" data-act="photo-tag-remove"
+            data-tag="${this._esc(tag)}" aria-label="Remove ${this._esc(tag)}"${disabled}>${this._esc(tag)} ×</button>`).join("")}
+        </div>
+        <label for="photo-tag-input">New tag</label>
+        <input id="photo-tag-input" list="photo-tag-suggestions" value="${this._esc(edit.input)}"${disabled}>
+        <datalist id="photo-tag-suggestions">${suggestions.map(({ tag }) => `<option value="${this._esc(tag)}">`).join("")}</datalist>
+        <div class="row">
+          <button type="submit" class="pill"${disabled}>Add tag</button>
+          <button type="button" class="pill" data-act="photo-tag-save"${disabled}>Save tags</button>
+        </div>` : ""}
+      <button type="button" class="pill" data-act="photo-tag-cancel">Cancel</button>
+    </form>`;
+  }
+
+  _photoTagInput(value) {
+    if (this._photoTags) this._photoTags.input = value;
+  }
+
+  _focusPhotoTagField(selector) {
+    this._paintWindow(true);
+    this.shadowRoot.querySelector(selector)?.focus({ preventScroll: true });
+  }
+
+  async _requestPhotoTags(edit, changes) {
+    const scope = this._frameScope;
+    edit.busy = true;
+    edit.error = "";
+    this._paintWindow(true);
+    try {
+      const reply = await this._hass.callService(DOMAIN, "update_tags", { name: edit.name, ...changes }, undefined, false, true);
+      if (!Array.isArray(reply?.response?.tags)) throw new Error("The Library did not return photo tags");
+      if (scope !== this._frameScope) return;
+      if (changes) this._scheduleRefresh();
+      if (this._photoTags !== edit) return;
+      const tags = reply.response.tags.map(ruleTag);
+      if (changes) {
+        this._lightbox.tags = tags;
+        this._photoTags = null;
+        this._focusPhotoTagField('[data-act="photo-tag-edit"]');
+      } else {
+        edit.original = new Set(tags);
+        edit.tags = new Set(tags);
+        edit.busy = false;
+        this._focusPhotoTagField("#photo-tag-input");
+      }
+    } catch (err) {
+      if (scope !== this._frameScope || this._photoTags !== edit) return;
+      edit.busy = false;
+      edit.error = this._errorText(err);
+      this._focusPhotoTagField(edit.tags ? "#photo-tag-input" : '[data-act="photo-tag-cancel"]');
+    }
+  }
+
+  _photoTagAction(action, tag) {
+    if (!this._canEditPhotoTags()) return;
+    const edit = this._photoTags;
+    if (action === "photo-tag-cancel" || (action === "photo-tag-edit" && edit)) {
+      this._photoTags = null;
+      this._focusPhotoTagField('[data-act="photo-tag-edit"]');
+      return;
+    }
+    if (action === "photo-tag-edit") {
+      this._photoTags = { name: this._lightbox.id, input: "", tags: null };
+      this._requestPhotoTags(this._photoTags);
+      return;
+    }
+    if (!edit?.tags || edit.busy) return;
+    if (action === "photo-tag-remove") edit.tags.delete(tag);
+    else {
+      const typed = ruleTag(edit.input);
+      if (typed.includes(",") || [...typed].length > 80) {
+        edit.error = "Use tags of 1 to 80 characters without commas.";
+        this._focusPhotoTagField("#photo-tag-input");
+        return;
+      }
+      if (typed) edit.tags.add(typed);
+      edit.input = "";
+    }
+    edit.error = "";
+    if (action === "photo-tag-save") {
+      const add = [...edit.tags].filter((value) => !edit.original.has(value));
+      const remove = [...edit.original].filter((value) => !edit.tags.has(value));
+      if (add.length || remove.length) this._requestPhotoTags(edit, { add, remove });
+      else this._photoTagAction("photo-tag-cancel");
+    } else this._focusPhotoTagField("#photo-tag-input");
   }
 
   // ---- smart crop (2.0.4) ----
@@ -3949,7 +4853,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _cropWindowFor(item) {
-    if (this._cropEdit && this._cropEdit.id === item.id) return this._cropEdit.window;
+    const edit = this._cropEdit;
+    if (edit?.id === item.id && (!edit.savedAction || edit.savedAction === "crop")) return edit.window;
     return item.crop && item.crop.kind === "crop" && Array.isArray(item.crop.window) ? item.crop.window : null;
   }
 
@@ -3975,10 +4880,26 @@ class FrameCuratorCard extends HTMLElement {
     return { left: pct(w[0]), top: pct(w[1]), width: pct(w[2] - w[0]), height: pct(w[3] - w[1]) };
   }
 
+  _cropSlider(w) {
+    const horizontal = w[2] - w[0] < 1 - 1e-6;
+    const start = horizontal ? w[0] : w[1];
+    const travel = 1 - ((horizontal ? w[2] : w[3]) - start);
+    return {
+      "aria-orientation": horizontal ? "horizontal" : "vertical",
+      "aria-valuemin": 0,
+      "aria-valuemax": 100,
+      "aria-valuenow": travel > 0 ? Math.min(100, Math.max(0, Math.round(start / travel * 100))) : 0,
+    };
+  }
+
   // The image (with its crop overlay) in a stage; `nav` puts the ‹ › buttons
   // at the stage's edges, vertically centred on the image (2.1.0).
   _cropHtml(item, nav = { prev: "", next: "" }) {
-    const img = `<img class="big" src="${this._esc(item.full || item.thumb)}" alt="${this._esc(item.name)}">`;
+    const url = item.full || item.thumb;
+    const img = url ? `<img class="big" src="${this._esc(url)}" alt="${this._esc(item.name)}">`
+      : this._error
+        ? `<div class="muted pad">Could not load the photo. <button class="pill" data-act="retry">Retry</button></div>`
+        : `<div class="muted pad" role="status">Loading photo…</div>`;
     const stage = (inner) => `<div class="lbstage">${nav.prev}${inner}${nav.next}</div>`;
     const width = Number(item.width);
     const height = Number(item.height);
@@ -3988,7 +4909,8 @@ class FrameCuratorCard extends HTMLElement {
     let overlay = "";
     if (win) {
       const s = this._cropStyle(win);
-      const attrs = editable ? ' tabindex="0" role="slider" aria-label="Crop: drag, or use the arrow keys"' : "";
+      const attrs = editable ? ' tabindex="0" role="slider" aria-label="Crop: drag, or use the arrow keys"'
+        + Object.entries(this._cropSlider(win)).map(([name, value]) => ` ${name}="${value}"`).join("") : "";
       overlay = `<div class="cropwin${editable ? "" : " ro"}"${attrs} style="left:${s.left};top:${s.top};width:${s.width};height:${s.height}"></div>`;
     }
     const kind = item.crop.kind;
@@ -4021,6 +4943,7 @@ class FrameCuratorCard extends HTMLElement {
   _applyCropStyle(el, w) {
     if (!el || !el.style) return;
     Object.assign(el.style, this._cropStyle(w));
+    for (const [name, value] of Object.entries(this._cropSlider(w))) el.setAttribute?.(name, value);
   }
 
   // Returns true when the event belonged to the crop editor.
@@ -4101,18 +5024,58 @@ class FrameCuratorCard extends HTMLElement {
     }
     const done = { crop: "Crop saved", whole: "Shown whole", reset: "Back to the AI crop" }[action];
     const scope = this._frameScope;
+    const epoch = this._detachEpoch;
+    const edit = this._cropEdit;
+    const entry = this._nav.cur;
+    const current = () => !this._detached && epoch === this._detachEpoch && scope === this._frameScope;
     Promise.resolve()
-      .then(() => this._hass.callService(DOMAIN, "set_crop", data))
+      .then(() => this._hass.callService(DOMAIN, "set_crop", data, undefined, false))
       .then(
         () => {
-          if (scope !== this._frameScope) return;
-          this._cropEdit = null;
-          this._update();
+          if (!current()) return;
+          if (this._nav.cur === entry && this._lightbox?.id === id && this._cropEdit === edit
+              && (edit || data.crop)) {
+            this._clearCropEdit();
+            const saved = { id, window: data.crop, savedAction: action };
+            this._cropEdit = saved;
+            this._cropConfirmTimer = setTimeout(() => this._expireCrop(saved), CROP_CONFIRM_MS);
+            this._confirmCrop(this._lightbox);
+            this._update();
+          }
           this._flasher(`${done}; the Frame updates the next time it shows this image`, 4000);
-          this._scheduleRefresh();
+          this._scheduleRefresh("crop");
         },
-        (err) => { if (scope === this._frameScope) this._flasher(`Crop failed: ${this._errorText(err)}`, 4000); },
+        (err) => { if (current()) this._flasher(`Crop failed: ${this._errorText(err)}`, 4000); },
       );
+  }
+
+  _confirmCrop(photo) {
+    const edit = this._cropEdit;
+    if (!edit?.savedAction) return;
+    const window = photo?.crop?.window;
+    // crop.py rebuilds the aspect-ratio window around the saved center, then
+    // rounds its coordinates to four decimals. Allow two units of rounding.
+    const matches = edit.window && window?.length === 4
+      && window.every((value, i) => Math.abs(value - edit.window[i]) <= 0.0002);
+    if (!photo || !this._cropEditable(photo)
+        || (edit.savedAction === "crop" && photo.focus_source === "manual" && matches)
+        || (edit.savedAction === "whole" && photo.focus_source === "manual" && photo.crop?.kind === "blur")
+        || (edit.savedAction === "reset" && photo.focus_source !== "manual")) {
+      this._clearCropEdit();
+    }
+  }
+
+  _clearCropEdit() {
+    clearTimeout(this._cropConfirmTimer);
+    this._cropConfirmTimer = null;
+    this._cropEdit = null;
+  }
+
+  _expireCrop(edit) {
+    if (this._detached || !edit?.savedAction || edit !== this._cropEdit) return;
+    this._clearCropEdit();
+    this._update();
+    this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
   }
 
   // ---- open a picture or tag grid from another card ----
@@ -4258,8 +5221,11 @@ class FrameCuratorCard extends HTMLElement {
   // from the index skipped), the rendered order for All, Favorites and tags.
 
   _lbOrder() {
-    if (!this._index) return [];
-    return this._viewItems().map((item) => item.id);
+    const items = this._viewItems();
+    if (this._photoOrder?.items !== items) {
+      this._photoOrder = { items, order: items.map((item) => item.id) };
+    }
+    return this._photoOrder.order;
   }
 
   _lbIndex() {
@@ -4295,7 +5261,8 @@ class FrameCuratorCard extends HTMLElement {
     const item = this._index && this._index.items.find((i) => i.id === id);
     if (!item) return false;
     this._lastOpenAction = null;
-    this._cropEdit = null; // unsaved crop changes are dropped
+    this._clearCropEdit();
+    this._photoTags = null;
     this._ensureLoaded(id); // the grid it came from follows past the loaded pages
     // 3.4.0: within the list, no history entry; the picture entry moves.
     const cur = this._nav.cur;
@@ -4333,14 +5300,55 @@ class FrameCuratorCard extends HTMLElement {
   // window nudges with the arrows, so they do not step there either.
   _onWindowKey(event) {
     if (!this._windowOpen() || event.defaultPrevented) return;
-    if (event.key !== "Escape" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (!["Tab", "Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const panel = this._windowNode();
+    const path = event.composedPath?.() || (event.target ? [event.target] : []);
+    // When Home Assistant opens a dialog over the card, its keys belong to it.
+    if (!path.includes(panel) && path.some((node) => node.tagName === "HA-DIALOG"
+        || node.matches?.('dialog[open], [role="dialog"], [role="alertdialog"]'))) return;
+    if (event.key === "Tab") {
+      if (!panel) return;
+      const active = this.shadowRoot.activeElement;
+      const controls = panel.querySelectorAll(FOCUSABLE);
+      let firstIndex = 0;
+      while (firstIndex < controls.length && !this._tabStop(controls[firstIndex])) firstIndex += 1;
+      let lastIndex = controls.length - 1;
+      while (lastIndex > firstIndex && !this._tabStop(controls[lastIndex])) lastIndex -= 1;
+      const first = controls[firstIndex];
+      const last = first && controls[lastIndex];
+      const edge = event.shiftKey ? first : last;
+      if (edge && panel.contains(active) && active !== panel && active !== edge) return;
+      const target = event.shiftKey ? last : first;
+      event.preventDefault();
+      (target || panel).focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === "Escape" && this._photoTags) {
+      event.preventDefault();
+      this._photoTagAction("photo-tag-cancel");
+      return;
+    }
     // An open saved-rotations dialog takes Escape first: it cancels.
     if (event.key === "Escape" && this._savedDialogVisible()) {
       event.preventDefault();
       this._cancelSavedDialog();
       return;
     }
-    const path = event.composedPath ? event.composedPath() : [event.target];
+    if (event.key === "Escape" && this._builder) {
+      if (this._managerRemovalPending()) {
+        event.preventDefault();
+        this._nav.cur.removeGroup = null;
+        this._render();
+        return;
+      }
+      const menu = this.shadowRoot.querySelector(".manager-overflow[open]");
+      if (menu) {
+        event.preventDefault();
+        menu.open = false;
+        menu.querySelector("summary")?.focus({ preventScroll: true });
+        return;
+      }
+    }
     const inField = path.some((el) => el && (
       /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable === true));
     if (inField) return;
@@ -4357,14 +5365,21 @@ class FrameCuratorCard extends HTMLElement {
   // Document keys and the window's popstate, while the window is open.
   _syncWindowKeys() {
     const want = this._windowOpen() && !this._detached && !this._configError;
-    if (!this._onKeyBound) this._onKeyBound = (event) => this._onWindowKey(event);
+    const windows = FrameCuratorCard._keyWindows;
+    if (!this._onKeyBound) this._onKeyBound = (event) => {
+      let active;
+      for (const card of windows) active = card;
+      if (active === this) this._onWindowKey(event);
+    };
     if (!this._onPopBound) this._onPopBound = (event) => this._onPopState(event);
     const win = typeof window !== "undefined" && window && typeof window.addEventListener === "function" ? window : null;
     if (want && !this._keysBound) {
+      windows.add(this);
       document.addEventListener("keydown", this._onKeyBound);
       if (win) win.addEventListener("popstate", this._onPopBound);
       this._keysBound = true;
     } else if (!want && this._keysBound) {
+      windows.delete(this);
       document.removeEventListener("keydown", this._onKeyBound);
       if (win) win.removeEventListener("popstate", this._onPopBound);
       this._keysBound = false;
@@ -4384,7 +5399,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest(".panel.light") || target.closest(".cropwin")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".photo-tag-editor")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
@@ -4508,6 +5523,7 @@ class FrameCuratorCard extends HTMLElement {
   _onOverlayTouchStart(event) {
     const touch = event.touches && event.touches[0];
     this._touchY = touch ? touch.clientY : null;
+    this._touchX = touch ? touch.clientX : null;
   }
 
   _onOverlayTouchMove(event) {
@@ -4520,14 +5536,23 @@ class FrameCuratorCard extends HTMLElement {
     if (!touch || this._touchY === null || this._touchY === undefined) return;
     // A finger moving up scrolls the content down.
     const dy = this._touchY - touch.clientY;
+    const dx = this._touchX - touch.clientX;
     this._touchY = touch.clientY;
+    this._touchX = touch.clientX;
+    // The group strip has its own horizontal scroll in a compact sheet.
+    if (Math.abs(dx) > Math.abs(dy) && event.target?.closest?.(".group-strip")) return;
     this._guardOverlayScroll(event, dy);
   }
 
   _onClick(event) {
+    const press = this._backdropPress;
+    const backdropClick = press?.released && press.overlay === event.target;
+    this._backdropPress = null;
     const button = event.target.closest("button[data-act]");
     if (button) {
+      if (button.disabled) return;
       const act = button.dataset.act;
+      if (act.startsWith("photo-tag-")) { this._photoTagAction(act, button.dataset.tag); return; }
       if (act.startsWith("b-") || act === "fav-inc" || act === "fav-exc" || act === "clear"
           || act === "g-select" || act === "g-add" || act === "g-del"
           || act === "pic-include" || act === "pic-exclude") {
@@ -4542,6 +5567,7 @@ class FrameCuratorCard extends HTMLElement {
         tag: button.dataset.tag,
       }[act];
       if (chipView !== undefined) {
+        this._rememberWindowOpener(button);
         this._close({ reopening: true });
         this._go({ kind: "grid", view: chipView });
         return;
@@ -4564,18 +5590,16 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if ((act === "pl-previous" || act === "pl-next") && this._asleepFlash()) return;
-      if (act === "pl-previous") { this._playlistAction("playlist_previous", {}, "Previous"); this._flasher("Previous"); return; }
-      if (act === "pl-next") { this._playlistAction("playlist_next", {}, "Next"); this._flasher("Next"); return; }
-      if (act === "pl-shuffle") { this._playlistAction("playlist_shuffle", {}, "Shuffle"); this._flasher("Shuffled"); return; }
+      if (act === "pl-previous") { this._playlistAction("playlist_previous", {}, "Previous", "Previous"); return; }
+      if (act === "pl-next") { this._playlistAction("playlist_next", {}, "Next", "Next"); return; }
+      if (act === "pl-shuffle") { this._playlistAction("playlist_shuffle", {}, "Shuffle", "Shuffled"); return; }
       if (act === "pl-play-next" || act === "pl-to-end") {
         const name = button.dataset.id;
         if (!this._inPlaylist(name)) return;
         if (act === "pl-play-next") {
-          this._playlistAction("playlist_play_next", { name }, "Play next");
-          this._flasher("Plays next");
+          this._playlistAction("playlist_play_next", { name }, "Play next", "Plays next");
         } else {
-          this._playlistAction("playlist_move_to_end", { name }, "Move to end");
-          this._flasher("Moved to the end");
+          this._playlistAction("playlist_move_to_end", { name }, "Move to end", "Moved to the end");
         }
         return;
       }
@@ -4591,15 +5615,31 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "crop-save") { this._saveCrop("crop", button.dataset.id); return; }
       if (act === "crop-whole") { this._saveCrop("whole", button.dataset.id); return; }
       if (act === "crop-reset") { this._saveCrop("reset", button.dataset.id); return; }
-      if (act === "refresh") { this._load(); return; }
+      if (act === "refresh") { this._refreshEntities = true; this._load(); return; }
       if (act === "retry") { this._load(); return; }
+      if (act === "process-inbox") { this._processInbox(); return; }
       if (act === "more") { this._loadNextPage(); return; }
-      if (act === "builder") { this._openBuilder(); return; }
-      if (act === "manager-panel" && this._builder) {
+      if (act === "builder") {
+        if (!this._windowOpen()) this._rememberWindowOpener(button);
+        this._openBuilder();
+        return;
+      }
+      if ((act === "manager-panel" || act === "manager-section") && this._builder) {
         const pane = button.dataset.pane;
         const entry = this._nav.cur;
-        entry.pane = entry.pane === pane ? null : pane;
+        const previous = entry.pane;
+        entry.pane = pane === "groups" || (act === "manager-panel" && previous === pane) ? null : pane;
+        entry.removeGroup = null;
         if (entry.pane === "saved" && this._savedDialog) this._savedFocus = true;
+        this._render();
+        if (previous !== entry.pane && (act === "manager-section" || entry.pane)) {
+          const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
+          if (scroll) scroll.scrollTop = 0;
+        }
+        return;
+      }
+      if (act === "manager-summary" && this._builder) {
+        this._nav.cur.summary = !this._nav.cur.summary;
         this._render();
         return;
       }
@@ -4644,12 +5684,25 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "g-select") {
         this._ensureSelection();
         this._group = Number(button.dataset.i) || 0;
+        if (this._builder) this._nav.cur.removeGroup = null;
         this._renderDraftControls();
         return;
       }
       if (act === "g-add") {
         this._addGroup();
         this._renderDraftControls();
+        if (this._builder) this._revealManagerTab(true);
+        return;
+      }
+      if (this._builder && ["g-del", "g-confirm", "g-cancel"].includes(act)) {
+        const entry = this._nav.cur;
+        if (act === "g-confirm" && this._managerRemovalPending()) this._delGroup();
+        entry.removeGroup = act === "g-del" && this._groups.length > 1
+          ? { items: this._items, group: this._group } : null;
+        this._renderDraftControls();
+        if (this._managerRemovalPending()) {
+          this.shadowRoot.querySelector('[data-act="g-cancel"]')?.focus({ preventScroll: true });
+        }
         return;
       }
       if (act === "g-del") {
@@ -4675,6 +5728,7 @@ class FrameCuratorCard extends HTMLElement {
         this._renderDraftControls();
         return;
       }
+      if (act === "open-photo") { this._openTile(button.dataset.id); return; }
       if (act === "fav" || act === "tv") {
         const item = this._index && this._index.items.find((i) => i.id === button.dataset.id);
         if (!item) return;
@@ -4686,24 +5740,21 @@ class FrameCuratorCard extends HTMLElement {
 
     if (event.target.closest(".handle")) return;
     const tile = event.target.closest(".tile");
-    if (tile && this._index) {
-      const item = this._index.items.find((i) => i.id === tile.dataset.id);
-      if (item) {
-        this._ensureSelection();
-        const tags = item.tags.map((t) => t.toLowerCase());
-        const hit = this._groups.findIndex((group) => (group.inc.size || group.fav) && this._groupMatches(group, tags, !!item.fav));
-        if (hit !== -1) this._group = hit;
-        // Step through the view the photo was opened from.
-        this._openLightbox(item, this._lbOrder());
-      }
-      return;
-    }
+    if (tile) { this._openTile(tile.dataset.id); return; }
 
     // The backdrop acts as Back (as it did: a picture over a grid went back
     // to the grid; a first view closed).
-    if (event.target.classList && event.target.classList.contains("overlay")) {
-      this._backOrClose();
-    }
+    if (backdropClick) this._backOrClose();
+  }
+
+  _openTile(id) {
+    const item = this._index?.items.find((photo) => photo.id === id);
+    if (!item) return;
+    this._ensureSelection();
+    const tags = item.tags.map((t) => t.toLowerCase());
+    const hit = this._groups.findIndex((group) => (group.inc.size || group.fav) && this._groupMatches(group, tags, !!item.fav));
+    if (hit !== -1) this._group = hit;
+    this._openLightbox(item, this._lbOrder());
   }
 
   getCardSize() {
@@ -4814,9 +5865,11 @@ if (!customElements.get("frame-curator-interval-row")) {
 }
 
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "frame-curator-card",
-  name: "Frame Curator",
-  description: "Browse the art library by tag, keep one Frame's favourites, show art now and build its rotation rule.",
-  preview: false,
-});
+if (!window.customCards.some((card) => card.type === "frame-curator-card")) {
+  window.customCards.push({
+    type: "frame-curator-card",
+    name: "Frame Curator",
+    description: "Browse the art library by tag, keep one Frame's favorites, show art now and build its rotation rule.",
+    preview: false,
+  });
+}

@@ -63,6 +63,7 @@ from .database import sqlite_connection
 from .discovery import async_offer_tvs
 from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage
 from .export import ExportScheduler
+from .file_access import library_folders_overlap
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
 from .inbox_coordination import InboxCoordination
 from .library_db import prepare_library_database
@@ -84,9 +85,11 @@ _LOGGER = logging.getLogger(__name__)
 
 _GIB = 1024**3
 _MIB = 1024**2
+_CACHE_ISSUE = "cache_not_writable"
 
 # The library entry's own entities (the sync status sensor).
 LIBRARY_PLATFORMS = ["sensor"]
+ISSUE_OVERLAPPING_FOLDERS = "overlapping_folders"
 
 
 @dataclass
@@ -198,6 +201,49 @@ def _make_dirs(paths: list[str]) -> None:
             _LOGGER.warning("Library: cannot create %s: %s", path, err)
 
 
+async def _async_check_media_folders(
+    hass: HomeAssistant, entry: ConfigEntry, library_dir: str, inbox_dir: str,
+) -> None:
+    """Report an old overlapping layout and clear the repair after a fix."""
+    try:
+        overlaps = await hass.async_add_executor_job(library_folders_overlap, library_dir, inbox_dir)
+    except (OSError, RuntimeError, ValueError) as err:
+        _LOGGER.warning("Could not check the Inbox and Library folders: %s", err)
+        # An unavailable check does not confirm that the folders still overlap.
+        overlaps = False
+    if overlaps:
+        ir.async_create_issue(
+            hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS,
+            config_entry_id=entry.entry_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_OVERLAPPING_FOLDERS,
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
+
+
+async def _async_prepare_cache(hass: HomeAssistant, cache: FrameCache) -> bool:
+    try:
+        await async_settle(hass.async_add_executor_job(cache.prepare))
+    except OSError as err:
+        _LOGGER.warning("Library: cannot prepare the artwork cache: %s", err)
+        ir.async_create_issue(
+            hass, DOMAIN, _CACHE_ISSUE,
+            is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key=_CACHE_ISSUE, translation_placeholders={"path": str(cache.root)},
+        )
+        return False
+    async_delete_cache_issue(hass)
+    return True
+
+
+@callback
+def async_delete_cache_issue(hass: HomeAssistant) -> None:
+    """Remove the Repair for the single library's frame cache."""
+    ir.async_delete_issue(hass, DOMAIN, _CACHE_ISSUE)
+
+
 def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareContext:
     return ShareContext(
         db_path=primary.db_path,
@@ -243,6 +289,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     role = entry.data.get(CONF_ROLE)
     if role not in (ROLE_PRIMARY, ROLE_CLIENT):
         raise ConfigEntryError(f"Unknown library role: {role!r}")
+    if role == ROLE_CLIENT:
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
     options = entry.options
     enrolled = ENROLLMENT_OPTION in options
     if enrolled and role != ROLE_PRIMARY:
@@ -292,15 +340,16 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if storage is None:
         async_delete_legacy_issues(hass)
         await hass.async_add_executor_job(_prepare_replica, replica_path)
-        await hass.async_add_executor_job(cache.sweep_parts)
+        await _async_prepare_cache(hass, cache)
     elif frame_storage is not None:
         def prepare_outputs():
             frame_storage.validate_replica()
             _prepare_replica(replica_path)
-            cache.sweep_parts()
 
         try:
             await async_settle(asyncio.get_running_loop().run_in_executor(None, prepare_outputs))
+            if not await _async_prepare_cache(hass, cache):
+                raise ConfigEntryNotReady("Frame cache is not writable")
         except (OSError, sqlite3.Error, ServiceValidationError) as err:
             raise ConfigEntryNotReady(f"Frame output initialization failed: {err}") from err
 
@@ -318,6 +367,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         db_path = hass.config.path(DB_DIR, DB_FILE)
         if storage is None:
             await hass.async_add_executor_job(_make_dirs, [library_dir, inbox_dir])
+        await _async_check_media_folders(hass, entry, library_dir, inbox_dir)
+        if storage is None:
             try:
                 await hass.async_add_executor_job(prepare_library_database, db_path)
             except sqlite3.Error as err:
@@ -382,6 +433,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if storage is not None:
             primary.writer = PrimaryWriter(hass, entry, runtime, storage)
         runtime.focus = _focus_backfill(hass, entry, primary, frames)
+        runtime.unsubs.append(lambda: _stop_focus(runtime))
         runtime.verified_artwork = VerifiedArtwork(hass, entry, runtime, primary)
         if primary.writer is not None:
             async def _stop_owned(_event=None):
@@ -394,6 +446,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             runtime.unsubs.append(hass.bus.async_listen_once(
                 EVENT_HOMEASSISTANT_STOP, primary.inbox_coordination.async_shutdown,
             ))
+        if primary.writer is None and primary.exporter is not None:
+            runtime.unsubs.append(hass.async_add_shutdown_job(HassJob(primary.exporter.async_stop)))
     entry.runtime_data = runtime
     data = hass.data.setdefault(DOMAIN, {})
     def _publish() -> None:
@@ -412,7 +466,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.backfill_task = backfill
         runtime.unsubs.append(backfill.cancel)
         _restart_focus(hass, entry, runtime)
-        runtime.unsubs.append(lambda: _stop_focus(runtime))
 
     async def _start(_hass: HomeAssistant) -> None:
         # Once Home Assistant runs: during boot the loopback port is not open
@@ -482,6 +535,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # left alone.
     if storage is None or frame_storage is not None:
         _reload_detached_frames(hass, runtime, include_retry=True)
+    # HA also calls unload callbacks on setup failure. Keep both repairs on retry.
+    if primary is not None:
+        entry.async_on_unload(lambda: ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS))
+    entry.async_on_unload(lambda: async_delete_cache_issue(hass))
     return True
 
 
@@ -532,11 +589,11 @@ def _stop_focus(runtime: LibraryRuntime) -> None:
 @callback
 def _restart_focus(hass: HomeAssistant, entry: ConfigEntry, runtime: LibraryRuntime) -> None:
     """(Re)start the back-fill with the current options, or report it off."""
+    focus = runtime.focus
+    if focus is None or runtime.backfill_task is None or runtime.retiring:
+        return
     _stop_focus(runtime)
     runtime.focus_settings = _focus_settings(entry)
-    focus = runtime.focus
-    if focus is None:
-        return
     if not entry.options.get(CONF_FOCUS_BACKFILL, DEFAULT_FOCUS_BACKFILL):
         focus._publish(state="disabled", last_error=None)
         return
@@ -579,8 +636,11 @@ async def _async_teardown(hass: HomeAssistant, entry: ConfigEntry, runtime: Libr
     try:
         if enrolled:
             await _async_stop_enrolled(hass, runtime)
-        elif runtime.primary is not None and runtime.primary.inbox_coordination is not None:
-            await runtime.primary.inbox_coordination.async_shutdown()
+        elif runtime.primary is not None:
+            if runtime.primary.exporter is not None:
+                await runtime.primary.exporter.async_stop()
+            if runtime.primary.inbox_coordination is not None:
+                await runtime.primary.inbox_coordination.async_shutdown()
         if runtime.verified_artwork is not None:
             # Let an admitted lease settle before dropping the runtime.
             async with curator_lock(hass):
@@ -646,7 +706,10 @@ async def _async_stop_enrolled(hass, runtime):
             await settle(*(_async_quiesce_frame(frame) for frame in attached))
 
     async def stop():
-        await settle(drain_writer_then_metadata(), drain_frames())
+        jobs = [drain_writer_then_metadata(), drain_frames()]
+        if runtime.primary.exporter is not None:
+            jobs.append(runtime.primary.exporter.async_stop())
+        await settle(*jobs)
         await settle(runtime.cache.async_stop(), runtime.primary.digest_cache.async_close())
         if errors:
             primary, *secondary = errors

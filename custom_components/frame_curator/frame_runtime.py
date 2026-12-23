@@ -1349,7 +1349,9 @@ class FrameRuntime:
 
     # -- membership and order -------------------------------------------------
 
-    async def _members(self, rule: str, *, toggle: str | None = None) -> tuple[list[str], str | None]:
+    async def _members(
+        self, rule: str, *, favorite_update: tuple[str, bool | None] | None = None
+    ) -> tuple[list[str], str | None]:
         """Names matching ``rule`` in processed order, or an error text."""
 
         def _read():
@@ -1360,8 +1362,14 @@ class FrameRuntime:
 
         rows, order = await self.hass.async_add_executor_job(_read)
         favourites = await self._db(frame_store.favorites)
-        if toggle is not None:
-            favourites.symmetric_difference_update({toggle})
+        if favorite_update is not None:
+            name, favorite = favorite_update
+            if favorite is None:
+                favourites.symmetric_difference_update({name})
+            elif favorite:
+                favourites.add(name)
+            else:
+                favourites.discard(name)
         parsed = parse_rule(rule, known_tags(item["tags"] for item in rows))
         error = validate_rule(parsed)
         if error:
@@ -1541,19 +1549,19 @@ class FrameRuntime:
         """
         return await self._apply_rule(rule, store=True, link=link)
 
-    async def toggle_favorite(self, name: str) -> bool:
-        """Flip a favourite; a rule using ``favorites`` follows at once."""
+    async def toggle_favorite(self, name: str, favorite: bool | None = None) -> bool:
+        """Set or toggle a favourite; a rule using ``favorites`` follows at once."""
         async def apply():
             playlist = None
             if self._rule.strip():
-                members, error = await self._members(self._rule, toggle=name)
+                members, error = await self._members(self._rule, favorite_update=(name, favorite))
                 if not error:
                     playlist = pl.recompute(self._playlist, members)
             if self._closed:
                 raise frame_store.StaleGeneration(ERROR_CLOSED)
 
             def save(conn):
-                state = frame_store.toggle_favorite(conn, name)
+                state = frame_store.toggle_favorite(conn, name, favorite)
                 if playlist is not None:
                     frame_store.save_playlist(conn, playlist)
                 return state

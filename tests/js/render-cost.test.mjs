@@ -21,7 +21,7 @@ function library() {
 // A fake DOM for the open viewer: tiles parsed from the last full render.
 function fakeDom(c) {
   const dom = {
-    status: { textContent: "", hidden: true },
+    status: { textContent: "" },
     scroll: { scrollTop: 4321 },
     grid: { added: "", insertAdjacentHTML(_w, html) { this.added += html; } },
     end: { innerHTML: "" },
@@ -29,12 +29,13 @@ function fakeDom(c) {
     tiles: [],
   };
   const parse = () => {
-    dom.tiles = [...c.shadowRoot.innerHTML.matchAll(/<div class="(tile[^"]*)" data-id="([^"]+)"/g)].map(([, cls, id]) => {
-      const head = { innerHTML: "" };
-      const foot = { innerHTML: "" };
+    const markup = /<div class="(tile[^"]*)" data-id="([^"]+)"[^>]*data-foot="([^"]+)"[^>]*>[\s\S]*?<div class="thead">([\s\S]*?)<\/div>\s*<div class="tfoot">([\s\S]*?)<\/div>/g;
+    dom.tiles = [...c.shadowRoot.innerHTML.matchAll(markup)].map(([, cls, id, footState, headHtml, footHtml]) => {
+      const head = { innerHTML: headHtml };
+      const foot = { innerHTML: footHtml };
       const classes = new Set(cls.split(" "));
       return {
-        dataset: { id },
+        dataset: { id, foot: footState },
         classes,
         classList: { toggle: (k, on) => (on ? classes.add(k) : classes.delete(k)), contains: (k) => classes.has(k) },
         querySelector: (s) => (s === ".thead" ? head : s === ".tfoot" ? foot : null),
@@ -82,16 +83,29 @@ async function setup({ playlist = ["img0003.jpg"], cursor = 0 } = {}) {
 
 const tile = (dom, id) => dom.tiles.find((t) => t.dataset.id === id);
 
+test("C4: an unchanged tile head and foot are left in place", async () => {
+  const { c, dom } = await setup();
+  const writes = [];
+  const unchanged = tile(dom, "img1500.jpg");
+  for (const part of [unchanged.head, unchanged.foot]) {
+    const markup = part.innerHTML;
+    Object.defineProperty(part, "innerHTML", {
+      get: () => markup,
+      set: (value) => writes.push(value),
+    });
+  }
+  c._update();
+  assert.deepEqual(writes, []);
+});
+
 test("a status flash writes the .status node in place, set and cleared, without a render", async () => {
   const { c, dom, spies } = await setup();
   c._flasher("Next", 20);
   assert.equal(dom.status.textContent, "Next");
-  assert.equal(dom.status.hidden, false);
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(dom.status.textContent, "");
-  assert.equal(dom.status.hidden, true);
   assert.deepEqual(spies, { grid: 0, render: 0 });
-  assert.match(c.shadowRoot.innerHTML, /<div class="status" hidden><\/div>/, "the node is always there");
+  assert.match(c.shadowRoot.innerHTML, /<div class="status" role="status"><\/div>/, "the live region is always there");
 });
 
 test("a favourite toggle patches the tile's foot, no grid rebuild", async () => {
@@ -100,6 +114,7 @@ test("a favourite toggle patches the tile's foot, no grid rebuild", async () => 
   assert.equal(spies.grid, 0);
   assert.equal(spies.render, 0);
   assert.match(tile(dom, "img1500.jpg").foot.innerHTML, /class="ov fav on"/);
+  await flush();
   assert.equal(dom.status.textContent, "Added to favorites");
   assert.equal(dom.scroll.scrollTop, 4321, "scroll kept");
 });

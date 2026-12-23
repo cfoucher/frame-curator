@@ -210,7 +210,7 @@ test("play next and move to end call services", async () => {
   const memberHtml = card._lightboxHtml();
   assert.match(memberHtml, /data-act="pl-play-next" data-id="c\.jpg"/);
   assert.match(memberHtml, /data-act="pl-to-end" data-id="c\.jpg"/);
-  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg">▣ Send to Frame</);
+  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg">▣ Show now</);
   card._lightbox = outsider;
   const outsiderHtml = card._lightboxHtml();
   assert.doesNotMatch(outsiderHtml, /pl-play-next/);
@@ -245,7 +245,7 @@ test("settings panel binds to resolved entities", async () => {
 
   click(card, "builder");
   let html = card.shadowRoot.innerHTML;
-  assert.match(html, /<input type="checkbox" data-set="slideshow_enabled" checked/);
+  assert.match(html, /<input type="checkbox" role="switch" data-set="slideshow_enabled" checked/);
   assert.match(html, /<input type="number" data-set="slideshow_interval"[^>]*value="45"/);
   assert.match(html, /data-set="matte_style"[^>]*>.*<option value="none" selected>none<\/option>/s);
   assert.match(html, /<option value="modern &lt;x&gt;">modern &lt;x&gt;<\/option>/);
@@ -282,7 +282,7 @@ test("settings panel binds to resolved entities", async () => {
   hass.states = { ...hass.states, [a.ids.slideshow_enabled]: { state: "off", attributes: {} } };
   card.hass = hass;
   html = card.shadowRoot.innerHTML;
-  assert.match(html, /<input type="checkbox" data-set="slideshow_enabled" >/);
+  assert.match(html, /<input type="checkbox" role="switch" data-set="slideshow_enabled" >/);
 });
 
 test("settings do not re-render while editing", async () => {
@@ -359,7 +359,7 @@ test("config error retries with backoff", async () => {
   };
   const frameCalls = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/frames`).length;
   const { card } = await mountCard(hass);
-  assert.match(card.shadowRoot.innerHTML, /No Frame Curator frame is loaded\./);
+  assert.match(card.shadowRoot.innerHTML, /No Frame Curator frame is loaded\..*Settings → Devices &amp; services/);
   const first = frameCalls();
   const delay = () => card._retryAt - Date.now();
   assert.ok(delay() > 1000 && delay() <= 2000, `first delay ${delay()}`);

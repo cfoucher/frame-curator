@@ -108,21 +108,21 @@ test("Switch to sends saved_link with the saved id; Apply sends keep", async () 
   assert.equal(calls[calls.length - 1].data.saved_link, "keep");
 });
 
-test("the builder's Saved list marks the linked row current, or current (edited)", async () => {
-  for (const [edited, text] of [[false, "current"], [true, "current (edited)"]]) {
+test("the Saved list marks a rule that matches the frame, regardless of its link", async () => {
+  for (const saved of [XMAS, { ...XMAS, edited: true }, null]) {
     const { card: c } = await card({
-      saved: { ...XMAS, edited },
+      saved,
       list: [{ id: "id-xmas", name: "Xmas", rule: "winter" }, { id: "id-b", name: "Beach", rule: "sea" }],
     });
     act(c, "builder");
     await flush();
     const s = (html(c).match(/<div class="saved">[\s\S]*?<!-- \/saved -->/) || [""])[0];
-    const rows = s.match(/<div class="srow[\s\S]*?<\/div>/g);
+    const rows = s.match(/<div class="srow">[\s\S]*?<\/div>/g);
     assert.equal(rows.length, 2);
     const xmas = rows.find((r) => /Xmas/.test(r));
     const beach = rows.find((r) => /Beach/.test(r));
-    assert.match(xmas, new RegExp(`<span class="badge">${text.replace(/[()]/g, "\\$&")}</span>`));
-    assert.doesNotMatch(beach, /badge/);
+    assert.match(xmas, /Applied to this frame/);
+    assert.doesNotMatch(beach, /Applied to this frame/);
   }
 });
 
@@ -291,6 +291,7 @@ test("Update refused because the frame left the rotation says so and refreshes t
 function patchableDom(c) {
   const ids = c._visibleIds();
   const tile = () => ({
+    dataset: {},
     querySelector: (s) => (s === ".thead" || s === ".tfoot" ? { innerHTML: "" } : null),
     classList: { toggle() {} },
   });
