@@ -37,7 +37,7 @@ _REASONS = {
     "unavailable": "check the configured directory, filesystem, permissions, and state",
     "busy": "another participant owns the gate",
     "producer-hold": "publication requires explicit recovery",
-    CONSUMER_HOLD: "earlier consumer work requires explicit reconciliation",
+    CONSUMER_HOLD: 'photo imports are paused until the files and the library agree; see the repair "Photo imports are paused"',
     "shutting-down": "the library does not accept new work",
     "unfenced": "stop all participants and reconcile the gate, files, and rows before re-enrollment",
 }
@@ -64,7 +64,10 @@ class ReconciliationRequired(CoordinationWorkError):
     """The consumer must preserve its hold until explicit reconciliation."""
 
     def __init__(self, result=None):
-        super().__init__(result, "Inbox coordination could not confirm safe completion. Reconcile the files and rows before retrying.")
+        super().__init__(result, (
+            "Inbox coordination could not confirm safe completion. Reconcile the files and rows before retrying. Frame Curator "
+            'checks again about every 15 minutes. If the repair "Photo imports are paused" appears, it names the files.'
+        ))
 
 
 class FinalizationError(CoordinationWorkError):

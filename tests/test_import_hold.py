@@ -1,4 +1,5 @@
 """A found consumer hold: check, automatic removals, the repair issue, startup and timer."""
+import asyncio
 import errno
 import logging
 import os
@@ -6,20 +7,29 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
+from datetime import timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
 
-from custom_components.frame_curator import curator, inbox_coordination, tag_files
+from custom_components.frame_curator import curator, inbox_coordination, library_runtime, tag_files
 from custom_components.frame_curator.api import _store_local_art
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.library_guard import curator_lock
+from tests.ha_helpers import async_fire_time_changed
 from tests.test_inbox_coordination import (
     _KILL_CONSUMER,
     CONSUMER_HOLD,
+    PRODUCER_HOLD,
     READY,
     call,
+    external_lock,
     image,
     provision_gate,
     rows,
@@ -903,3 +913,141 @@ async def test_killed_removal_is_finished_by_the_next_check(hass, tmp_path, gate
     assert not [path for path in left if ".frame-curator-" in str(path)]
     # The waiting photo keeps its own tag file. Beside the removed Library copy, a stray one is harmless.
     assert len([path for path in left if path.suffix == ".json"]) == (1 if stage == "private-tag-removed" else 2)
+
+
+async def settle(hass):
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def next_turn(hass):
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    await settle(hass)
+
+
+@pytest.fixture
+def start_checks(hass):
+    """Start the startup check and the timer of a primary, and stop them at the end."""
+    stops = []
+
+    def start(primary):
+        stops.append(library_runtime._start_hold_checks(hass, primary, primary.runtime_data.primary))
+    yield start
+    for stop in stops:
+        stop()
+
+
+async def test_startup_check_clears_a_found_hold(hass, tmp_path, gate, monkeypatch, start_checks):
+    primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    image(library / "art.png")
+    await register(api, library / "art.png")
+    hold(gate)
+    start_checks(primary)
+    await settle(hass)
+    assert state(gate) == READY and issue(hass) is None
+
+
+async def test_timer_checks_only_while_held(hass, tmp_path, gate, monkeypatch, caplog, start_checks):
+    primary, *_ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    before = (gate / "gate.state").stat().st_ino
+    async with external_lock(gate) as (_, outcome):
+        assert outcome == b"locked"
+        start_checks(primary)
+        await settle(hass)
+        await next_turn(hass)
+    assert "busy" not in caplog.text and (gate / "gate.state").stat().st_ino == before
+    hold(gate)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=32))
+    await settle(hass)
+    assert state(gate) == READY
+
+
+async def test_next_action_removes_a_stale_issue(hass, tmp_path, gate, monkeypatch):
+    _, _, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    data = image(library / "extra.png")
+    hold(gate)
+    await act(hass, gate)
+    assert issue(hass) is not None
+    write_state(gate, READY)
+    await call(hass, "process_inbox")
+    assert issue(hass) is None and state(gate) == READY
+    assert files(library) == {library / "extra.png": data}
+
+
+async def test_timer_skips_its_turn_while_an_import_runs(hass, tmp_path, gate, monkeypatch, start_checks):
+    primary, *_ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    start_checks(primary)
+    await settle(hass)
+    hold(gate)
+    async with curator_lock(hass):
+        await next_turn(hass)
+        assert state(gate) == CONSUMER_HOLD
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=32))
+    await settle(hass)
+    assert state(gate) == READY
+
+
+async def test_stop_during_the_check_leaves_the_hold(hass, tmp_path, gate, monkeypatch, start_checks):
+    primary, *_ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    entered, release, reports, judge = threading.Event(), threading.Event(), [], curator._check_hold
+
+    def wait_then_judge(*args):
+        entered.set()
+        release.wait(5)
+        reports.append(judge(*args))
+        return reports[-1]
+
+    monkeypatch.setattr(curator, "_check_hold", wait_then_judge)
+    hold(gate)
+    before = (gate / "gate.state").stat()
+    start_checks(primary)
+    assert await hass.async_add_executor_job(entered.wait, 5)
+    shutdown = asyncio.create_task(primary.runtime_data.primary.inbox_coordination.async_shutdown())
+    await asyncio.sleep(0)
+    release.set()
+    await settle(hass)
+    await shutdown
+    assert [report.clean for report in reports] == [True]
+    assert state(gate) == CONSUMER_HOLD
+    assert os.path.samestat(before, (gate / "gate.state").stat())
+
+
+async def test_no_coordination_folder_means_no_check(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch, enabled=False)
+    write_state(gate, PRODUCER_HOLD)
+    image(inbox / "art.png")
+    assert primary.runtime_data.primary.inbox_coordination is None
+    await call(hass, "process_inbox")
+    assert set(rows(api)) == {str(library / "art.png")}
+    assert state(gate) == PRODUCER_HOLD and issue(hass) is None
+
+
+def test_notification_points_to_the_repair():
+    needed = str(inbox_coordination.ReconciliationRequired())
+    assert all(text in needed for text in ("Reconcile", "about every 15 minutes", "Photo imports are paused"))
+    refused = str(inbox_coordination.CoordinationBlocked("consumer-hold"))
+    for text in ("consumer-hold", "until the files and the library agree", "Photo imports are paused", "No work ran"):
+        assert text in refused
+
+
+async def test_library_start_checks_a_hold_and_unload_ends_the_timer(hass, tmp_path, gate, monkeypatch):
+    primary, *_ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    assert await library_runtime.async_unload_library(hass, primary)
+    started = []
+    monkeypatch.setattr(library_runtime, "async_at_started", lambda _hass, start: started.append(start) or (lambda: None))
+    monkeypatch.setattr(library_runtime, "async_offer_tvs", AsyncMock())
+    monkeypatch.setattr(library_runtime.LibrarySync, "async_start", lambda *_: lambda: None)
+    assert await library_runtime.async_setup_library(hass, primary)
+    primary.mock_state(hass, ConfigEntryState.LOADED)
+    hold(gate)
+    [start] = started
+    await start(hass)
+    await settle(hass)
+    assert state(gate) == READY
+    looks = []
+    monkeypatch.setattr(inbox_coordination.InboxCoordination, "state_hint", lambda self: looks.append(self))
+    await next_turn(hass)
+    assert len(looks) == 1
+    assert await library_runtime.async_unload_library(hass, primary)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=32))
+    await settle(hass)
+    assert len(looks) == 1
