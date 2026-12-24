@@ -15,6 +15,11 @@ smoke checks and historical release notes.
 
 - **Manage rotation** opens faster and reacts much faster in a library with
   thousands of tags. Each click there rebuilt the whole card.
+- Art mode brightness, color temperature, auto brightness, motion sensitivity
+  and motion timer show a change made on the TV once Art Mode comes back on, or
+  the TV comes back in Art Mode, instead of after a restart of Home Assistant.
+  They are read at most every 2 minutes, and a failed read keeps the last value.
+  No action is needed.
 
 ## 4.3.0 (2026-12-24)
 

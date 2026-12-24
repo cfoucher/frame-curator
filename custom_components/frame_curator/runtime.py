@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import CONF_DUID, DOMAIN
+from .tv_entity import TvSettingsReread
 
 if TYPE_CHECKING:
     from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -36,6 +37,8 @@ class SamsungFrameRuntimeData:
     # the Art Mode switch and set_artmode so only one runs per frame.
     art_on_task: asyncio.Task | None = None
     stop_task: asyncio.Task | None = None
+    # Reads the TV's settings again when the TV or Art Mode comes back.
+    tv_settings: TvSettingsReread = field(default_factory=TvSettingsReread)
 
 
 type SamsungFrameConfigEntry = ConfigEntry[SamsungFrameRuntimeData]

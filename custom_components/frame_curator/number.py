@@ -22,7 +22,7 @@ from .const import (
 )
 from .frame_runtime import windows_from_options
 from .runtime import SamsungFrameConfigEntry, frame_device_info
-from .tv_entity import TvBackedEntity
+from .tv_entity import TvSettingEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -132,12 +132,12 @@ class FrameWindowNumber(NumberEntity):
         self.async_write_ha_state()
 
 
-class _SamsungFrameArtSetting(TvBackedEntity, NumberEntity):
+class _SamsungFrameArtSetting(TvSettingEntity, NumberEntity):
     """Base for Art-Mode display settings read from / written to the TV.
 
-    These don't poll (to avoid extra TV connections); the value is read once
-    when the TV first answers and updated optimistically on change. Changes
-    made with the TV remote won't be reflected until HA restarts.
+    These don't poll (to avoid extra TV connections); the value is read when
+    the TV first answers and when it or Art Mode comes back (tv_entity), and
+    updated optimistically on change.
     """
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -149,13 +149,12 @@ class _SamsungFrameArtSetting(TvBackedEntity, NumberEntity):
     def __init__(self, entry: ConfigEntry, client, suffix: str) -> None:
         self._entry = entry
         self._client = client
-        self._value: float | None = None
         self._attr_unique_id = f"{entry.entry_id}_{suffix}"
         self._attr_device_info = frame_device_info(entry)
 
     @property
     def native_value(self) -> float | None:
-        return self._value
+        return self._tv_value
 
 
 class SamsungFrameBrightness(_SamsungFrameArtSetting):
@@ -169,13 +168,13 @@ class SamsungFrameBrightness(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_brightness")
 
-    async def async_read_tv(self) -> None:
-        self._value = await self._client.async_get_brightness()
+    async def async_read_setting(self) -> int | None:
+        return await self._client.async_get_brightness()
 
     async def async_set_native_value(self, value: float) -> None:
         if not await self._client.async_set_brightness(int(value)):
             raise HomeAssistantError("The TV did not confirm the brightness change")
-        self._value = int(value)
+        self._tv_value = int(value)
         self.async_write_ha_state()
 
 
@@ -190,13 +189,13 @@ class SamsungFrameColorTemperature(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "art_color_temp")
 
-    async def async_read_tv(self) -> None:
-        self._value = await self._client.async_get_color_temperature()
+    async def async_read_setting(self) -> int | None:
+        return await self._client.async_get_color_temperature()
 
     async def async_set_native_value(self, value: float) -> None:
         if not await self._client.async_set_color_temperature(int(value)):
             raise HomeAssistantError("The TV did not confirm the color temperature change")
-        self._value = int(value)
+        self._tv_value = int(value)
         self.async_write_ha_state()
 
 
@@ -212,15 +211,15 @@ class SamsungFrameMotionSensitivity(_SamsungFrameArtSetting):
     def __init__(self, entry: ConfigEntry, client) -> None:
         super().__init__(entry, client, "motion_sensitivity")
 
-    async def async_read_tv(self) -> None:
+    async def async_read_setting(self) -> int | None:
         val = await self._client.async_get_artmode_setting("motion_sensitivity")
         try:
-            self._value = int(val) if val is not None else None
+            return int(val) if val is not None else None
         except (ValueError, TypeError):
-            self._value = None
+            return None
 
     async def async_set_native_value(self, value: float) -> None:
         if not await self._client.async_set_motion_sensitivity(int(value)):
             raise HomeAssistantError("The TV did not confirm the motion sensitivity change")
-        self._value = int(value)
+        self._tv_value = int(value)
         self.async_write_ha_state()

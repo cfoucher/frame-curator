@@ -71,13 +71,17 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             # The TV drops one short-lived socket now and then; one failed poll
             # keeps the previous data so the entity does not flap unavailable.
             failures += 1
-            if failures > 1 or coordinator.data is None:
+            lost = failures > 1 or coordinator.data is None
+            runtime.tv_settings.observe(hass, entry, False if lost else None)
+            if lost:
                 raise UpdateFailed(str(err)) from err
             _LOGGER.debug(
                 "Tolerated poll failure host=%s: %r", client.host, err
             )
             return {**coordinator.data, "fresh": False}
         failures = 0
+        status = (data or {}).get("status")
+        runtime.tv_settings.observe(hass, entry, None if status is None else status in ("on", "true", "1"))
         return {**(data or {}), "fresh": True}
 
     coordinator = create_entry_coordinator(

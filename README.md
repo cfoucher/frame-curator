@@ -1142,7 +1142,7 @@ target:
 
 ## 📊 Entities
 
-Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the cache sizes and Rotation auto shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art mode brightness, color temperature, motion and auto brightness entities exist only while **Show Art-Mode setting entities** is on (the default).
+Each frame creates the following entities (where `samsung_frame` is the frame's device name). Entities that read the TV are unavailable while the TV sleeps; the playlist sensor, the rule, the cache sizes and Rotation auto shuffle keep working, and TV actions answer "The TV is asleep or off the network". The Art mode brightness, color temperature, motion and auto brightness entities exist only while **Show Art-Mode setting entities** is on (the default). They are read from the TV at startup, when Art Mode comes back on, and when the TV comes back in Art Mode, at most every 2 minutes. A change made on the TV shows up then. A visit to television of under 30 seconds, or an outage of up to about a minute, can go unnoticed.
 
 On the device page the entities are grouped: **Controls** (Art mode, Rotation, Next, Previous, Shuffle), **Configuration** (the settings, including Art mode brightness and color temperature) and **Diagnostic** (Trim TV now, Reset TV connection). Entity names follow the Home Assistant language (English and German). The IDs below are the defaults for a new frame.
 
