@@ -18,6 +18,7 @@ from custom_components.frame_curator.cache import (
     THUMB_DIR,
     FrameCache,
 )
+from custom_components.frame_curator.const import DEFAULT_THUMB_CAP_MB
 from custom_components.frame_curator.share_client import (
     ShareClient,
     SourceError,
@@ -42,6 +43,11 @@ def _leftovers(root: Path) -> list[str]:
 def test_default_paths():
     assert CACHE_DIR == Path("/media/frameart_cache")
     assert THUMB_DIR == CACHE_DIR / "thumbs"
+
+
+def test_default_thumb_cap(tmp_path):
+    assert DEFAULT_THUMB_CAP_MB == 400
+    assert FrameCache(tmp_path).thumb_cap_bytes == 400 * 1024**2
 
 
 async def test_fetch_success_verifies_and_places_file(hass, aioclient_mock, tmp_path):
@@ -179,17 +185,18 @@ async def test_thumb_lru_evicts_oldest(hass, aioclient_mock, tmp_path):
 
     assert path == cache.thumb_path("fresh.jpg")
     assert path.read_bytes() == b"t" * 40
-    assert sorted(p.name for p in thumbs.iterdir()) == ["fresh.jpg", "mid.jpg", "new.jpg"]
+    left = sorted(str(p.relative_to(thumbs)) for p in thumbs.rglob("*") if p.is_file())
+    assert left == ["420/fresh.jpg.avif", "mid.jpg", "new.jpg"]
 
 
 async def test_thumb_hit_touches_without_download(hass, aioclient_mock, tmp_path):
     thumbs = tmp_path / "thumbs"
-    _make(thumbs / "a.jpg", 5, mtime=1_000)
+    _make(thumbs / "420" / "a.jpg.avif", 5, mtime=1_000)
     cache = FrameCache(tmp_path)
 
     path = await cache.thumb(_client(hass), "a.jpg")
 
-    assert path == thumbs / "a.jpg"
+    assert path == thumbs / "420" / "a.jpg.avif"
     assert path.stat().st_mtime > 1_000
     assert aioclient_mock.call_count == 0
 
@@ -201,9 +208,34 @@ async def test_concurrent_thumb_requests_download_once(hass, aioclient_mock, tmp
 
     paths = await asyncio.gather(*(cache.thumb(client, "a.jpg") for _ in range(3)))
 
-    assert set(paths) == {tmp_path / "thumbs" / "a.jpg"}
+    assert set(paths) == {tmp_path / "thumbs" / "420" / "a.jpg.avif"}
     assert aioclient_mock.call_count == 1
     assert cache._locks == {}
+
+
+async def test_large_thumb_has_its_own_folder_and_url(hass, aioclient_mock, tmp_path):
+    aioclient_mock.get(f"{PREFIX}/thumb/a.jpg?width=960", content=b"large")
+    cache = FrameCache(tmp_path)
+
+    path = await cache.thumb(_client(hass), "a.jpg", 960)
+
+    assert path == tmp_path / "thumbs" / "960" / "a.jpg.avif"
+    assert path.read_bytes() == b"large"
+
+
+def test_changed_name_drops_its_preview_copies(tmp_path):
+    """A name imported again must not keep showing the previous photo."""
+    thumbs = tmp_path / "thumbs"
+    for edge in ("420", "960"):
+        for name in ("a.jpg", "b.jpg"):
+            _make(thumbs / edge / f"{name}.avif", 5)
+
+    FrameCache(tmp_path, validate_storage=lambda *_: None).invalidate_changed({"a.jpg": (1, None)})
+    assert len(_leftovers(thumbs)) == 4
+
+    # No full image is cached: the previews still go.
+    assert FrameCache(tmp_path).invalidate_changed({"a.jpg": (1, None)}) == set()
+    assert _leftovers(thumbs) == ["b.jpg.avif", "b.jpg.avif"]
 
 
 async def test_thumb_miss_failure_cleans_part(hass, aioclient_mock, tmp_path):
@@ -238,6 +270,7 @@ def test_sweep_parts(tmp_path):
     _make(tmp_path / "a.jpg.99.part", 1)
     _make(tmp_path / "thumbs" / "b.jpg.98.part", 1)
     _make(tmp_path / "thumbs" / "b.jpg", 1)
+    _make(tmp_path / "thumbs" / "420" / "c.jpg.avif.97.part", 1)
 
     cache.sweep_parts()
 

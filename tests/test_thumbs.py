@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -28,7 +29,10 @@ from custom_components.frame_curator.thumbs import (
     async_backfill,
     ensure_thumb,
     file_sha256,
-    render_thumb,
+    index_file,
+    preview_as_jpeg,
+    preview_path,
+    render_previews,
 )
 
 
@@ -74,32 +78,59 @@ def _hashes(primary) -> dict[str, str | None]:
         return dict(conn.execute("SELECT name, sha256 FROM local_art"))
 
 
-def test_render_is_420_edge(tmp_path):
+def _size(path):
+    with Image.open(path) as image:
+        assert image.format == "AVIF"
+        return image.size
+
+
+def _files(root) -> list[str]:
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+
+
+def test_render_makes_both_avif_sizes(tmp_path):
     src = _jpeg(tmp_path / "wide.jpg", (1000, 600))
-    dest = tmp_path / "out" / "wide.jpg"
-    assert render_thumb(src, dest) is True
-    with Image.open(dest) as image:
-        assert image.format == "JPEG"
-        assert image.size == (420, 252)
-    assert not list((tmp_path / "out").glob("*.part"))
+    out = tmp_path / "out"
+    assert render_previews(src, out, "wide.jpg") is True
+    assert _size(out / "420" / "wide.jpg.avif") == (420, 252)
+    assert _size(out / "960" / "wide.jpg.avif") == (960, 576)
+    assert _files(out) == ["420/wide.jpg.avif", "960/wide.jpg.avif"]
 
 
 def test_render_applies_exif_orientation(tmp_path):
     exif = Image.Exif()
     exif[0x0112] = 6  # rotate 90 degrees on display
     src = _jpeg(tmp_path / "rot.jpg", (1000, 600), exif=exif)
-    dest = tmp_path / "rot_thumb.jpg"
-    assert render_thumb(src, dest)
-    with Image.open(dest) as image:
-        assert image.size == (252, 420)
+    assert render_previews(src, tmp_path / "out", "rot.jpg")
+    assert _size(preview_path(tmp_path / "out", "rot.jpg", 420)) == (252, 420)
+    assert _size(preview_path(tmp_path / "out", "rot.jpg", 960)) == (576, 960)
 
 
 def test_render_bad_source_returns_false(tmp_path):
     src = tmp_path / "bad.jpg"
     src.write_bytes(b"not an image")
-    assert render_thumb(src, tmp_path / "t.jpg") is False
-    assert render_thumb(tmp_path / "missing.jpg", tmp_path / "t.jpg") is False
-    assert not (tmp_path / "t.jpg").exists()
+    out = tmp_path / "out"
+    assert render_previews(src, out, "bad.jpg") is False
+    assert render_previews(tmp_path / "missing.jpg", out, "missing.jpg") is False
+    assert _files(out) == []
+
+
+def test_previews_carry_no_color_profile(tmp_path):
+    """Pillow copies the source's profile into AVIF; a large one would dwarf the preview."""
+    src = tmp_path / "a.jpg"
+    Image.new("RGB", (1000, 600), (200, 30, 30)).save(src, "JPEG", icc_profile=b"p" * 500_000)
+    assert render_previews(src, tmp_path / "out", "a.jpg")
+    for edge in (420, 960):
+        path = preview_path(tmp_path / "out", "a.jpg", edge)
+        assert path.stat().st_size < 100_000
+        with Image.open(path) as image:
+            assert not image.info.get("icc_profile")
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (960, 576), (200, 30, 30)).save(buffer, "AVIF", icc_profile=b"p" * 5000)
+    with Image.open(io.BytesIO(preview_as_jpeg(buffer.getvalue()))) as image:
+        assert (image.format, image.size) == ("JPEG", (960, 576))
+        assert not image.info.get("icc_profile")
 
 
 def test_ensure_thumb_idempotent(tmp_path):
@@ -107,22 +138,91 @@ def test_ensure_thumb_idempotent(tmp_path):
     library.mkdir()
     _jpeg(library / "a.jpg")
     thumbs_dir = tmp_path / ".thumbs"
-    first = ensure_thumb(library, thumbs_dir, "a.jpg")
-    assert first == thumbs_dir / "a.jpg"
-    assert first.is_file()
-    with patch.object(thumbs, "render_thumb") as render:
-        assert ensure_thumb(library, thumbs_dir, "a.jpg") == first
+    assert ensure_thumb(library, thumbs_dir, "a.jpg") is True
+    with patch.object(thumbs, "render_previews") as render:
+        assert ensure_thumb(library, thumbs_dir, "a.jpg") is True
         render.assert_not_called()
+    # Either size missing makes both again.
+    preview_path(thumbs_dir, "a.jpg", 960).unlink()
+    assert ensure_thumb(library, thumbs_dir, "a.jpg") is True
+    assert preview_path(thumbs_dir, "a.jpg", 960).is_file()
 
 
-def test_ensure_thumb_missing_or_bad_source_is_none(tmp_path):
+def test_ensure_thumb_missing_or_bad_source_is_false(tmp_path):
     library = tmp_path / "library"
     library.mkdir()
     (library / "bad.jpg").write_bytes(b"junk")
     thumbs_dir = tmp_path / ".thumbs"
-    assert ensure_thumb(library, thumbs_dir, "missing.jpg") is None
-    assert ensure_thumb(library, thumbs_dir, "bad.jpg") is None
-    assert ensure_thumb(library, thumbs_dir, "../x.jpg") is None
+    assert ensure_thumb(library, thumbs_dir, "missing.jpg") is False
+    assert ensure_thumb(library, thumbs_dir, "bad.jpg") is False
+    assert ensure_thumb(library, thumbs_dir, "../x.jpg") is False
+
+
+def _import(primary, name="a.jpg", inbox_dir=None):
+    """Index ``name`` as a finished import does."""
+    return index_file(
+        primary.db_path, primary.library_dir, primary.thumbs_dir, name, None,
+        os.path.join(primary.library_dir, name), inbox_dir,
+    )
+
+
+def test_import_replaces_previews_of_a_reused_name(tmp_path):
+    primary = _primary(tmp_path, ("a.jpg",))
+    _import(primary)
+    assert _size(preview_path(primary.thumbs_dir, "a.jpg", 420)) == (420, 252)
+
+    _jpeg(tmp_path / "library" / "a.jpg", (300, 300))
+    order = []
+    render, store = thumbs.render_previews, thumbs.store_sha256
+    with (
+        patch.object(thumbs, "render_previews", side_effect=lambda *a: order.append("render") or render(*a)),
+        patch.object(thumbs, "store_sha256", side_effect=lambda *a: order.append("store") or store(*a)),
+    ):
+        _import(primary)
+    assert _size(preview_path(primary.thumbs_dir, "a.jpg", 420)) == (300, 300)
+    # The hash raises the row's revision: clients refetch only after the new previews exist.
+    assert order == ["render", "store"]
+
+
+def test_failed_import_render_leaves_no_old_preview(tmp_path):
+    primary = _primary(tmp_path, ("a.jpg",))
+    _import(primary)
+    source = _jpeg(tmp_path / "library" / "a.jpg", (300, 300))
+    with patch.object(thumbs, "render_previews", return_value=False):
+        _import(primary)
+    assert _files(tmp_path / ".thumbs") == []
+    assert _hashes(primary) == {"a.jpg": _digest(source)}
+    # The first view makes them from the new photo.
+    assert ensure_thumb(tmp_path / "library", tmp_path / ".thumbs", "a.jpg")
+    assert _size(preview_path(primary.thumbs_dir, "a.jpg", 420)) == (300, 300)
+
+
+@pytest.mark.parametrize("case", ["420-is-library", "960-is-library", "library-is-420", "420-is-inbox"])
+def test_linked_size_folder_never_touches_an_original(tmp_path, case):
+    """``a.jpg``'s preview would have the path of another original, ``a.jpg.avif``."""
+    previews = tmp_path / ".thumbs"
+    library, inbox = tmp_path / "library", tmp_path / "inbox"
+    if case == "library-is-420":
+        library = previews / "420"
+    library.mkdir(parents=True)
+    inbox.mkdir()
+    previews.mkdir(exist_ok=True)
+    originals = inbox if case == "420-is-inbox" else library
+    if case != "library-is-420":
+        (previews / case[:3]).symlink_to(originals, target_is_directory=True)
+    source = _jpeg(library / "a.jpg")
+    other = originals / "a.jpg.avif"
+    Image.new("RGB", (50, 40), (1, 2, 3)).save(other, "AVIF")
+    before = {path: path.read_bytes() for path in (source, other)}
+    db_path = tmp_path / "art_library.db"
+    prepare_library_database(str(db_path))
+
+    index_file(str(db_path), str(library), str(previews), "a.jpg", None, str(source), str(inbox))
+    assert ensure_thumb(library, previews, "a.jpg", inbox) is False
+
+    assert {path: path.read_bytes() for path in (source, other)} == before
+    assert {path.name for path in tmp_path.rglob("*.avif")} == {"a.jpg.avif"}
+    assert not list(tmp_path.rglob("*.part"))
 
 
 def test_file_sha256_streams(tmp_path):
@@ -135,6 +235,10 @@ def test_thumb_version_constant():
     assert THUMB_VERSION == 1
 
 
+def _has_previews(thumbs_dir, name) -> bool:
+    return all(preview_path(thumbs_dir, name, edge).is_file() for edge in (420, 960))
+
+
 async def test_backfill_fills_hash_and_thumb(hass, tmp_path):
     primary = _primary(tmp_path)
     assert set(_hashes(primary).values()) == {None}
@@ -144,7 +248,7 @@ async def test_backfill_fills_hash_and_thumb(hass, tmp_path):
         name: _digest(library / name) for name in ("a.jpg", "b.jpg", "c.jpg")
     }
     for name in ("a.jpg", "b.jpg", "c.jpg"):
-        assert (tmp_path / ".thumbs" / name).is_file()
+        assert _has_previews(primary.thumbs_dir, name)
 
 
 async def test_backfill_resumes_after_failure(hass, tmp_path):
@@ -174,13 +278,23 @@ async def test_backfill_resumes_after_failure(hass, tmp_path):
     assert calls == ["b.jpg"]
     assert _hashes(primary)["b.jpg"] == _digest(tmp_path / "library" / "b.jpg")
 
-    # A deleted thumbnail is rendered again without rehashing.
-    (tmp_path / ".thumbs" / "c.jpg").unlink()
+    # A missing preview is left to the first view: this pass only fills hashes.
+    preview_path(primary.thumbs_dir, "c.jpg", 420).unlink()
     calls.clear()
     with patch.object(thumbs, "file_sha256", side_effect=counting):
         await async_backfill(hass, primary)
     assert calls == []
-    assert (tmp_path / ".thumbs" / "c.jpg").is_file()
+    assert not preview_path(primary.thumbs_dir, "c.jpg", 420).exists()
+
+
+async def test_backfill_leaves_hashed_rows_alone(hass, tmp_path):
+    primary = _primary(tmp_path)
+    await async_backfill(hass, primary)
+    shutil.rmtree(primary.thumbs_dir)
+    with patch.object(thumbs, "index_file") as index:
+        await async_backfill(hass, primary)
+    index.assert_not_called()
+    assert not os.path.exists(primary.thumbs_dir)
 
 
 async def test_backfill_runs_at_most_two_jobs(hass, tmp_path):
@@ -294,33 +408,11 @@ async def test_backfill_success_resets_oserror_streak(hass, tmp_path):
     assert len(calls) == 24
 
 
-async def test_thumbs_listdir_permission_error_stops_backfill(
-    hass, tmp_path, caplog
-):
-    primary = _primary(tmp_path)
-    real_listdir = os.listdir
-
-    def guarded(path="."):
-        if os.fspath(path) == primary.thumbs_dir:
-            raise PermissionError(13, "Permission denied")
-        return real_listdir(path)
-
-    with (
-        patch.object(thumbs.os, "listdir", side_effect=guarded),
-        patch.object(thumbs, "index_file") as index,
-    ):
-        await async_backfill(hass, primary)
-    index.assert_not_called()
-    warnings = _backfill_warnings(caplog)
-    assert len(warnings) == 1
-    assert "Permission denied" in warnings[0]
-
-
 async def test_backfill_missing_thumbs_dir_is_first_run(hass, tmp_path):
     primary = _primary(tmp_path)
     assert not os.path.exists(primary.thumbs_dir)
     await async_backfill(hass, primary)
-    assert len(os.listdir(primary.thumbs_dir)) == 3
+    assert all(_has_previews(primary.thumbs_dir, name) for name in ("a.jpg", "b.jpg", "c.jpg"))
 
 
 def test_render_uses_draft_for_jpeg(tmp_path):
@@ -331,12 +423,12 @@ def test_render_uses_draft_for_jpeg(tmp_path):
     with patch.object(
         JpegImagePlugin.JpegImageFile, "draft", autospec=True, side_effect=original
     ) as draft:
-        assert render_thumb(src, tmp_path / "t.jpg")
+        assert render_previews(src, tmp_path, "t.jpg")
+    # One decode serves both sizes.
     draft.assert_called_once()
     _self, mode, size = draft.call_args.args
-    assert (mode, size) == ("RGB", (420, 420))
-    with Image.open(tmp_path / "t.jpg") as image:
-        assert image.size == (420, 280)
+    assert (mode, size) == ("RGB", (960, 960))
+    assert _size(preview_path(tmp_path, "t.jpg", 420)) == (420, 280)
 
 
 def test_render_concurrency_capped(tmp_path):
@@ -365,7 +457,7 @@ def test_render_concurrency_capped(tmp_path):
         threads = [
             threading.Thread(
                 target=lambda i=i: results.append(
-                    render_thumb(src, tmp_path / f"t{i}.jpg")
+                    render_previews(src, tmp_path / f"t{i}", "a.jpg")
                 )
             )
             for i in range(3)
@@ -385,11 +477,11 @@ def test_render_concurrency_capped(tmp_path):
     assert inside["peak"] == 2
 
 
-async def test_curator_import_stores_hash_and_thumb(hass, tmp_path):
+async def _curator(hass, tmp_path, thumbs_dir):
+    """A curator whose primary keeps its previews in ``thumbs_dir``."""
     from custom_components.frame_curator.api import SamsungFrameClient
     from custom_components.frame_curator.curator import ContentCurator
 
-    hass.config.config_dir = str(tmp_path)
     inbox = tmp_path / "inbox"
     library = tmp_path / "library"
     inbox.mkdir()
@@ -398,28 +490,58 @@ async def test_curator_import_stores_hash_and_thumb(hass, tmp_path):
     api.set_db_path(str(tmp_path / "tv.db"))
     api.set_local_db_path(str(tmp_path / "local.db"))
     await api.async_initialize_database()
-    thumbs_dir = tmp_path / ".thumbs"
     hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(
         primary=SimpleNamespace(
             db_path=str(tmp_path / "local.db"),
             library_dir=str(library),
+            inbox_dir=str(inbox),
             thumbs_dir=str(thumbs_dir),
         )
     )
     entry = SimpleNamespace(
         options={"ai_provider": "none", "inbox_dir": str(inbox), "library_dir": str(library)}
     )
-    curator = ContentCurator(hass, entry, api)
+    return ContentCurator(hass, entry, api), inbox, library
+
+
+def _local_hashes(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "local.db")) as conn:
+        return dict(conn.execute("SELECT name, sha256 FROM local_art"))
+
+
+async def test_curator_import_stores_hash_and_thumb(hass, tmp_path):
+    thumbs_dir = tmp_path / ".thumbs"
+    curator, inbox, library = await _curator(hass, tmp_path, thumbs_dir)
     _jpeg(inbox / "new.jpg")
     assert (await curator.async_process_inbox())["count"] == 1
     _jpeg(library / "synced.jpg", color=(1, 2, 3))
     assert (await curator.async_sync_library())["added"] == 1
 
-    with closing(sqlite3.connect(tmp_path / "local.db")) as conn:
-        hashes = dict(conn.execute("SELECT name, sha256 FROM local_art"))
-    assert hashes == {
+    assert _local_hashes(tmp_path) == {
         "new.jpg": _digest(library / "new.jpg"),
         "synced.jpg": _digest(library / "synced.jpg"),
     }
-    assert (thumbs_dir / "new.jpg").is_file()
-    assert (thumbs_dir / "synced.jpg").is_file()
+    assert _has_previews(thumbs_dir, "new.jpg")
+    assert _has_previews(thumbs_dir, "synced.jpg")
+
+
+async def test_import_passes_the_inbox_to_the_folder_check(hass, tmp_path):
+    thumbs_dir = tmp_path / ".thumbs"
+    curator, inbox, library = await _curator(hass, tmp_path, thumbs_dir)
+    thumbs_dir.mkdir()
+    (thumbs_dir / "420").symlink_to(inbox, target_is_directory=True)
+    _jpeg(library / "synced.jpg")
+    assert (await curator.async_sync_library())["added"] == 1
+    assert _files(inbox) == []
+    assert _local_hashes(tmp_path) == {"synced.jpg": _digest(library / "synced.jpg")}
+
+
+async def test_previews_inside_the_library_folder_harm_nothing(hass, tmp_path):
+    curator, inbox, library = await _curator(hass, tmp_path, tmp_path / "library")
+    _jpeg(inbox / "new.jpg")
+    assert (await curator.async_process_inbox())["count"] == 1
+    assert _has_previews(library, "new.jpg")
+    before = _digest(library / "new.jpg")
+    assert (await curator.async_sync_library())["added"] == 0
+    assert _local_hashes(tmp_path) == {"new.jpg": before}
+    assert _digest(library / "new.jpg") == before

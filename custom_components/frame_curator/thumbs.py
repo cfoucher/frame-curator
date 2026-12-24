@@ -1,11 +1,13 @@
-"""Thumbnails and content hashes kept by the library primary.
+"""Previews and content hashes kept by the library primary.
 
-Each library image gets a 420 px JPEG thumbnail under the thumbs directory,
-named like the image itself, and its sha256 in ``local_art.sha256`` so clients
-can verify their downloads. New imports are indexed as they arrive; a one-time
-background pass (``async_backfill``) catches up existing rows. That pass keeps
-no progress file: the database and the thumbnail files are its state, so a
-restart simply resumes with what is still missing.
+Each library image gets two AVIF previews, ``420/<name>.avif`` and
+``960/<name>.avif`` under the thumbs directory (the long edge in pixels), and
+its sha256 in ``local_art.sha256`` so clients can verify their downloads. New
+imports are indexed as they arrive, and the share view makes a missing preview
+on request. A background pass (``async_backfill``) fills missing hashes. It
+keeps no progress file: the database is its state, so a restart simply resumes
+with what is still missing. An enrolled primary keeps one 420 px JPEG instead
+(``thumbnail_storage``), and its pass makes the missing ones.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import logging
 import os
 import sqlite3
 import threading
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +44,16 @@ from .thumbnail_storage import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Preview sizes, largest first: the small one is scaled from the large one.
+PREVIEW_EDGES = (960, 420)
+PREVIEW_QUALITY = 66
+PREVIEW_SPEED = 8
+PREVIEW_CONTENT_TYPE = "image/avif"
+
 THUMB_EDGE = 420
 THUMB_QUALITY = 80
-# Part of the thumbnail ETag. Bump it whenever the edge or quality change so
-# clients drop thumbnails rendered with the old settings.
+# Part of the enrolled thumbnail's ETag. Bump it whenever the edge or quality
+# change so clients drop thumbnails rendered with the old settings.
 THUMB_VERSION = 1
 
 BACKFILL_CONCURRENCY = 2
@@ -59,7 +67,7 @@ _CHUNK = 1024 * 1024
 
 
 def thumb_etag(sha256: str) -> str:
-    """The thumbnail's ETag value (unquoted); distinct from the image's."""
+    """The enrolled thumbnail's ETag value (unquoted); distinct from the image's."""
     return f"{sha256}-t{THUMB_VERSION}"
 
 
@@ -87,52 +95,97 @@ def _render_jpeg(src, dest, edge, quality):
         image.save(dest, "JPEG", quality=quality, optimize=True)
 
 
-def render_thumb(
-    src: Path, dest: Path, edge: int = THUMB_EDGE, quality: int = THUMB_QUALITY
-) -> bool:
-    """Blocking: write a JPEG thumbnail of ``src`` to ``dest``; False on failure.
+def preview_edge(width: str | None) -> int:
+    """The preview size that answers a request's ``width`` parameter."""
+    return 960 if width == "960" else 420
 
-    The file appears under its final name only when complete.
+
+def preview_path(thumbs_dir: str | Path, name: str, edge: int) -> Path:
+    return Path(thumbs_dir) / str(edge) / f"{name}.avif"
+
+
+def previews_allowed(thumbs_dir: str | Path, library_dir: str | Path, inbox_dir: str | Path | None) -> bool:
+    """Blocking: False when a size folder is the library or the Inbox itself.
+
+    There ``a.jpg``'s preview would have the path of another original named
+    ``a.jpg.avif``.
     """
-    # Per thread: the view and the backfill may render the same name at once.
-    tmp = Path(dest).with_name(
-        f"{Path(dest).name}.{os.getpid()}.{threading.get_ident()}.part"
-    )
+    for edge in PREVIEW_EDGES:
+        for originals in filter(None, (library_dir, inbox_dir)):
+            try:
+                if (Path(thumbs_dir) / str(edge)).samefile(originals):
+                    return False
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return False
+    return True
+
+
+def render_previews(src: Path, thumbs_dir: Path, name: str) -> bool:
+    """Blocking: write both previews of ``src`` from one decode; False on failure.
+
+    A file appears under its final name only when complete. The caller checks
+    the folders (``previews_allowed``).
+    """
+    from PIL import Image, ImageOps
+
+    # Per thread: two views may render at once. Without the photo's name, which
+    # can already be as long as the filesystem allows.
+    part = f".{os.getpid()}.{threading.get_ident()}.part"
+    tmp = None
     try:
         # Decodes are memory- and CPU-heavy and run in HA's shared executor:
-        # the share view and the backfill together hold at most two slots.
-        _render_jpeg(src, tmp, edge, quality)
-        os.replace(tmp, dest)
+        # the share view and the imports together hold at most two slots.
+        with _RENDER_SLOTS, open_image(src, render_size=(PREVIEW_EDGES[0], PREVIEW_EDGES[0])) as opened:
+            image = ImageOps.exif_transpose(opened).convert("RGB")
+            for edge in PREVIEW_EDGES:
+                image.thumbnail((edge, edge), Image.LANCZOS)
+                dest = preview_path(thumbs_dir, name, edge)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(part)
+                # Pillow copies the source's color profile into AVIF unless told
+                # not to; some are far larger than the preview.
+                image.save(
+                    tmp, "AVIF", quality=PREVIEW_QUALITY, speed=PREVIEW_SPEED, max_threads=1, icc_profile=None,
+                )
+                os.replace(tmp, dest)
         return True
     except Exception as err:  # noqa: BLE001 - a bad image must never raise
         level = logging.WARNING if isinstance(err, UnsafeImageError) else logging.DEBUG
-        _LOGGER.log(level, "Thumbnail: cannot render %s: %s", Path(src).name, err)
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _LOGGER.log(level, "Preview: cannot render %s: %s", Path(src).name, err)
+        if tmp is not None:
+            with suppress(OSError):
+                tmp.unlink()
         return False
 
 
-def ensure_thumb(library_dir: Path, thumbs_dir: Path, name: str) -> Path | None:
-    """Blocking: the thumbnail for ``name``, rendered if missing.
+def preview_as_jpeg(data: bytes) -> bytes:
+    """Blocking: a preview for a browser that does not accept AVIF."""
+    from PIL import Image
 
-    Returns None when the name is not a plain file name or the source image
-    is missing or unreadable.
+    with Image.open(io.BytesIO(data)) as image, io.BytesIO() as out:
+        image.convert("RGB").save(out, "JPEG", quality=THUMB_QUALITY, optimize=True)
+        return out.getvalue()
+
+
+def ensure_thumb(library_dir: Path, thumbs_dir: Path, name: str, inbox_dir: str | Path | None = None) -> bool:
+    """Blocking: True when both previews of ``name`` exist, rendered if missing.
+
+    False when the name is not a plain file name, the source image is missing
+    or unreadable, or a size folder holds originals.
     """
     if not name or name != os.path.basename(name) or name in (".", ".."):
-        return None
-    dest = Path(thumbs_dir) / name
-    if dest.is_file():
-        return dest
+        return False
+    if not previews_allowed(thumbs_dir, library_dir, inbox_dir):
+        return False
+    if all(preview_path(thumbs_dir, name, edge).is_file() for edge in PREVIEW_EDGES):
+        return True
     src = Path(library_dir) / name
     if not src.is_file():
-        _LOGGER.debug("Thumbnail: source missing for %s", name)
-        return None
-    if not render_thumb(src, dest):
-        # Another thread may have finished the same thumbnail meanwhile.
-        return dest if dest.is_file() else None
-    return dest
+        _LOGGER.debug("Preview: source missing for %s", name)
+        return False
+    return render_previews(src, thumbs_dir, name)
 
 
 def store_sha256(
@@ -156,19 +209,28 @@ def store_sha256(
 
 
 def index_file(db_path: str, library_dir: str, thumbs_dir: str, name: str,
-               known_sha256: str | None = None, file_path: str | None = None) -> str:
-    """Blocking: hash (unless known) and thumbnail one library image.
+               known_sha256: str | None = None, file_path: str | None = None,
+               inbox_dir: str | None = None) -> str:
+    """Blocking: hash (unless known) one library image and make its previews.
 
+    With ``file_path`` the image was just imported: previews left by an earlier
+    photo of that name are replaced, before the new hash tells clients about it.
     Raises OSError/sqlite3.Error when the image cannot be read or the hash
-    cannot be stored; a thumbnail that cannot be rendered is only logged.
+    cannot be stored; a preview that cannot be rendered is only logged.
     """
     if not name or name != os.path.basename(name) or name in (".", ".."):
         raise ValueError(f"not a plain file name: {name!r}")
+    if file_path is not None and previews_allowed(thumbs_dir, library_dir, inbox_dir):
+        for edge in PREVIEW_EDGES:
+            with suppress(OSError):
+                preview_path(thumbs_dir, name, edge).unlink()
+        render_previews(Path(library_dir) / name, Path(thumbs_dir), name)
     sha256 = known_sha256
     if sha256 is None:
         sha256 = file_sha256(Path(library_dir) / name)
         store_sha256(db_path, name, sha256, file_path)
-    ensure_thumb(Path(library_dir), Path(thumbs_dir), name)
+    if file_path is None:
+        ensure_thumb(Path(library_dir), Path(thumbs_dir), name, inbox_dir)
     return sha256
 
 
@@ -355,27 +417,20 @@ async def async_index_new_file(hass: HomeAssistant, file_path: str) -> None:
             path.name,
             None,
             file_path,
+            getattr(primary, "inbox_dir", None),
         )
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Thumbnail: cannot index %s: %s", path.name, err)
 
 
-def _pending_rows(db_path: str, thumbs_dir: str) -> list[tuple[str, str | None]]:
-    """Blocking: (name, sha256) of rows lacking a hash or a thumbnail."""
+def _pending_rows(db_path: str) -> list[tuple[str, None]]:
+    """Blocking: (name, None) of rows lacking a hash."""
     with closing(sqlite3.connect(db_path)) as conn:
         schema = '"' + library_schema(conn).replace('"', '""') + '"'
-        rows = conn.execute(
+        return conn.execute(
             f"SELECT name, sha256 FROM {schema}.local_art "
-            "WHERE name IS NOT NULL ORDER BY name"
+            "WHERE name IS NOT NULL AND sha256 IS NULL ORDER BY name"
         ).fetchall()
-    try:
-        # One listing instead of a stat per row over the network mount.
-        have = set(os.listdir(thumbs_dir))
-    except FileNotFoundError:
-        # First run: nothing rendered yet. Any other OSError means the mount
-        # is unreadable and propagates to the caller.
-        have = set()
-    return [(name, sha) for name, sha in rows if sha is None or name not in have]
 
 
 def _enrolled_names(db_path):
@@ -386,10 +441,10 @@ def _enrolled_names(db_path):
 
 
 async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
-    """One pass over rows without a hash or thumbnail.
+    """One pass over rows without a hash (enrolled: also without a thumbnail).
 
-    Nothing is attempted when the library folder (or the thumbnails folder)
-    cannot be read, so a mount outage at startup costs one warning. At most
+    Nothing is attempted when the library folder cannot be read, so a mount
+    outage at startup costs one warning. At most
     ``BACKFILL_CONCURRENCY`` executor jobs run at once. A failing row is
     logged and skipped, but ``MAX_CONSECUTIVE_OS_ERRORS`` OSErrors in a row
     end the pass. Cancelling stops the pass at once (jobs already in the
@@ -413,14 +468,14 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
         if enrolled:
             pending = await async_run_library_job(hass, _enrolled_names, primary.db_path)
         else:
-            pending = await hass.async_add_executor_job(_pending_rows, primary.db_path, primary.thumbs_dir)
+            pending = await hass.async_add_executor_job(_pending_rows, primary.db_path)
     except (OSError, sqlite3.Error) as err:
         _LOGGER.warning("Thumbnail backfill: skipped; cannot read the library: %s", err)
         return
     total = len(pending)
     if not total:
         return
-    _LOGGER.info("Thumbnail backfill: %d images need a hash or thumbnail", total)
+    _LOGGER.info("Thumbnail backfill: %d images need a hash", total)
 
     semaphore = asyncio.Semaphore(BACKFILL_CONCURRENCY)
     done = 0
@@ -436,6 +491,7 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
             else:
                 await hass.async_add_executor_job(
                     index_file, primary.db_path, primary.library_dir, primary.thumbs_dir, name, sha256,
+                    None, getattr(primary, "inbox_dir", None),
                 )
         except (CoordinationBlocked, WriterBlocked):
             # Optional writes resume on a later request or backfill.

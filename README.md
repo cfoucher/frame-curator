@@ -82,7 +82,7 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 | Stores | the library, thumbnails and the export | only what its frames will show soon |
 | Library options | AI tagging, folders, client keys, cache cap, sync interval | primary URL and key, cache cap, sync interval |
 
-Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client.
+Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client. Update Frame Curator together on every Home Assistant that shares the library: an older version cannot show the previews of a newer one.
 
 The sync runs on the library's timer (default every 15 minutes) and, on the primary, within about a minute of any import or tag change, including tag changes written to the database by tools outside Home Assistant. The **Library sync** sensor on the *Frame Curator library* device reports the last result, and its **Images** sensor the number of images.
 
@@ -232,7 +232,7 @@ The table shows the default paths on the primary. Set the library and inbox path
 |---|---|
 | `/media/frame/inbox` | Drop new images and optional tag files here. **Process inbox** validates and imports them. |
 | `/media/frame/library` | Permanent storage for processed images. Served to every box through the share API. |
-| `/media/frame/.thumbs` | 420 px thumbnails, rendered by the integration. |
+| `/media/frame/.thumbs` | Previews of each image, made by the integration: AVIF files with a long edge of 420 px (in `420/`) and 960 px (in `960/`). |
 | `/media/frame/.export` | The flat JSON export of the library, see [Backup and restore of tags](#backup-and-restore-of-tags). |
 
 Every box, primary and client, also has `/media/frameart_cache` (the frame cache, with `thumbs/` inside) and `<config>/frame_curator/` (the replica, each frame's database and, on the primary, `art_library.db`).
@@ -450,7 +450,7 @@ The inbox, the library, the share API and `upload_art` accept the same set of fi
 | BMP | `.bmp` | |
 | AVIF | `.avif` | Only when Home Assistant's Pillow has its AVIF codec (Pillow 11.3 and later). |
 
-Everything is sent to the TV as a 3840×2160 JPEG. The AI provider receives a smaller JPEG copy of every format. The share API serves every format with its own content type, and thumbnails are always JPEG. TIFF and HEIC are not supported.
+Everything is sent to the TV as a 3840×2160 JPEG. The AI provider receives a smaller JPEG copy of every format. The share API serves every format with its own content type, and previews are AVIF. The card shows them as JPEG in a browser without AVIF support. TIFF and HEIC are not supported.
 
 ---
 
@@ -465,7 +465,7 @@ A client reads the primary's library with a **client key**. Keys are managed in 
 
 The share API accepts only these keys, as `Authorization: Bearer <key>`. Home Assistant login tokens are not accepted there, and a client key is valid for nothing else in Home Assistant. Image names are checked against the library before any file is opened.
 
-The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (a JPEG thumbnail). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
+The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (an AVIF preview with a long edge of 420 px, or 960 px with `?width=960`). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
 
 ---
 

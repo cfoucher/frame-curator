@@ -54,6 +54,7 @@ from .rules import normalize_tag, picture_id
 from .share_client import CHUNK_SIZE, SourceError
 from .sync import SIGNAL_SYNC_STATUS
 from .targets import loaded_frame_target, loaded_frame_targets
+from .thumbs import PREVIEW_CONTENT_TYPE, preview_as_jpeg, preview_edge
 
 if TYPE_CHECKING:
     from .frame_runtime import FrameRuntime
@@ -506,7 +507,10 @@ def _valid(name: str) -> bool:
 
 
 class LocalThumbView(HomeAssistantView):
-    """A library thumbnail from the frame cache, fetched on a miss."""
+    """A library preview from the frame cache, fetched on a miss.
+
+    AVIF, or JPEG for a browser that does not accept AVIF.
+    """
 
     url = LOCAL_PATH + "/thumb/{name}"
     name = "api:frame_curator:local_thumb"
@@ -536,11 +540,12 @@ class LocalThumbView(HomeAssistantView):
                 return await LocalImageView._from_source(
                     request, name, library.client, kind="thumb", published_only=True,
                 )
+            edge = preview_edge(request.query.get("width"))
             for _attempt in range(2):
                 if enrolled_writes_required(self.hass):
                     return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
                 try:
-                    path = await library.cache.thumb(library.client, name)
+                    path = await library.cache.thumb(library.client, name, edge)
                 except SourceError as err:
                     return _source_failure(err)
                 try:
@@ -548,10 +553,14 @@ class LocalThumbView(HomeAssistantView):
                 except FileNotFoundError:
                     # Evicted between the lookup and the read: fetch again.
                     continue
+                content_type = PREVIEW_CONTENT_TYPE
+                if content_type not in request.headers.get(hdrs.ACCEPT, ""):
+                    body = await self.hass.async_add_executor_job(preview_as_jpeg, body)
+                    content_type = _THUMB_CONTENT_TYPE
                 return web.Response(
                     body=body,
-                    content_type=_THUMB_CONTENT_TYPE,
-                    headers={hdrs.CACHE_CONTROL: _CACHE_CONTROL},
+                    content_type=content_type,
+                    headers={hdrs.CACHE_CONTROL: _CACHE_CONTROL, hdrs.VARY: hdrs.ACCEPT},
                 )
         return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
 

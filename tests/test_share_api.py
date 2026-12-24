@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -46,7 +48,8 @@ _LOCAL_ART_DDL = """
 A_SHA = "a" * 64
 A_BYTES = b"\xff\xd8\xff\xe0 image a"
 B_BYTES = b"\xff\xd8\xff\xe0 image b"
-THUMB_BYTES = b"\xff\xd8\xff\xe0 thumb a"
+THUMB_BYTES = b"small preview of a"
+LARGE_BYTES = b"large preview of a"
 
 
 def _build_library(tmp_path):
@@ -58,7 +61,9 @@ def _build_library(tmp_path):
     (library_dir / "b.JPEG").write_bytes(B_BYTES)
     (library_dir / "a.png").write_bytes(b"png")
     (library_dir / "gone.jpg").write_bytes(b"not in db")
-    (thumbs_dir / "a.jpg").write_bytes(THUMB_BYTES)
+    for edge, data in (("420", THUMB_BYTES), ("960", LARGE_BYTES)):
+        (thumbs_dir / edge).mkdir()
+        (thumbs_dir / edge / "a.jpg.avif").write_bytes(data)
     (tmp_path / "secrets.yaml").write_text("secret: 1")
     db_path = tmp_path / "art_library.db"
     with closing(sqlite3.connect(db_path)) as conn:
@@ -229,7 +234,10 @@ async def test_thumb_served_and_missing_thumb_404(primary_setup, hass_client_no_
     client = await hass_client_no_auth()
     resp = await get(client, "thumb/a.jpg", KEY)
     assert resp.status == 200
+    assert resp.headers["Content-Type"] == "image/avif"
     assert await resp.read() == THUMB_BYTES
+    assert await (await get(client, "thumb/a.jpg?width=960", KEY)).read() == LARGE_BYTES
+    assert await (await get(client, "thumb/a.jpg?width=640", KEY)).read() == THUMB_BYTES
     assert (await get(client, "thumb/b.JPEG", KEY)).status == 404
 
 
@@ -253,20 +261,21 @@ async def test_thumb_etag_is_versioned_not_image_etag(
     client = await hass_client_no_auth()
     resp = await get(client, "thumb/a.jpg", KEY)
     assert resp.status == 200
-    etag = f'"{A_SHA}-t1"'
+    etag = f'"{A_SHA}-420-avif-1"'
     assert resp.headers["ETag"] == etag
     assert resp.headers["ETag"] != f'"{A_SHA}"'
     again = await get(client, "thumb/a.jpg", KEY, {"If-None-Match": etag})
     assert again.status == 304
     stale = await get(client, "thumb/a.jpg", KEY, {"If-None-Match": f'"{A_SHA}"'})
     assert stale.status == 200
+    large = await get(client, "thumb/a.jpg?width=960", KEY, {"If-None-Match": etag})
+    assert large.status == 200
+    assert large.headers["ETag"] == f'"{A_SHA}-960-avif-1"'
 
 
 async def test_missing_thumb_rendered_on_request(
     primary_setup, hass_client_no_auth, tmp_path
 ):
-    import io
-
     from PIL import Image
 
     image_bytes = _real_jpeg(tmp_path / "library" / "b.JPEG")
@@ -275,11 +284,62 @@ async def test_missing_thumb_rendered_on_request(
     assert resp.status == 200
     body = await resp.read()
     with Image.open(io.BytesIO(body)) as thumb:
-        assert thumb.size == (420, 280)
-    assert (tmp_path / "thumbs" / "b.JPEG").read_bytes() == body
+        assert (thumb.format, thumb.size) == ("AVIF", (420, 280))
+    assert (tmp_path / "thumbs" / "420" / "b.JPEG.avif").read_bytes() == body
+    assert (tmp_path / "thumbs" / "960" / "b.JPEG.avif").is_file()
+    large = await (await get(client, "thumb/b.JPEG?width=960", KEY)).read()
+    with Image.open(io.BytesIO(large)) as thumb:
+        assert thumb.size == (900, 600)
     # sha256 is still unknown for b.JPEG: no ETag rather than a guessed one.
     assert "ETag" not in resp.headers
     assert image_bytes
+
+
+async def test_both_sizes_requested_together_decode_once(primary_setup, hass_client_no_auth, tmp_path):
+    from custom_components.frame_curator import thumbs
+
+    _real_jpeg(tmp_path / "library" / "b.JPEG")
+    client = await hass_client_no_auth()
+    with patch.object(thumbs, "render_previews", side_effect=thumbs.render_previews) as render:
+        small, large = await asyncio.gather(
+            get(client, "thumb/b.JPEG", KEY), get(client, "thumb/b.JPEG?width=960", KEY)
+        )
+    assert (small.status, large.status) == (200, 200)
+    assert render.call_count == 1
+
+
+async def test_unrenderable_preview_is_an_error_not_the_original(primary_setup, hass_client_no_auth):
+    client = await hass_client_no_auth()
+    for query in ("", "?width=960"):
+        resp = await get(client, f"thumb/a.png{query}", KEY)
+        assert resp.status == 404
+        assert await resp.read() != b"png"
+
+
+@pytest.mark.parametrize("case", ["420-is-library", "960-is-library", "library-is-420", "420-is-inbox"])
+async def test_linked_size_folder_is_not_served(primary_setup, hass, hass_client_no_auth, tmp_path, case):
+    """``a.jpg``'s preview would have the path of another original, ``a.jpg.avif``."""
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    previews = tmp_path / "previews"
+    previews.mkdir()
+    library = tmp_path / "library"
+    if case == "library-is-420":
+        library = library.rename(previews / "420")
+    originals = inbox if case == "420-is-inbox" else library
+    if case != "library-is-420":
+        (previews / case[:3]).symlink_to(originals, target_is_directory=True)
+    _real_jpeg(library / "a.jpg")
+    (originals / "a.jpg.avif").write_bytes(b"another original")
+    hass.data[DOMAIN][SHARE_CONTEXT_KEY] = replace(
+        primary_setup, library_dir=str(library), thumbs_dir=str(previews), inbox_dir=str(inbox)
+    )
+    client = await hass_client_no_auth()
+    for query in ("", "?width=960"):
+        resp = await get(client, f"thumb/a.jpg{query}", KEY)
+        assert resp.status == 404
+        assert b"another original" not in await resp.read()
+    assert (originals / "a.jpg.avif").read_bytes() == b"another original"
 
 
 async def test_image_without_sha_computes_and_stores_it(
@@ -399,7 +459,7 @@ async def test_share_thumb_waits_on_loop_and_503s(
         assert busy.status == 503
         assert busy.headers["Retry-After"] == "5"
         assert "ensure_thumb" not in executor_jobs
-        assert not (tmp_path / "thumbs" / "b.JPEG").exists()
+        assert not (tmp_path / "thumbs" / "420" / "b.JPEG.avif").exists()
         # A thumbnail already on disk needs no slot.
         assert (await get(client, "thumb/a.jpg", KEY)).status == 200
     finally:
@@ -408,7 +468,7 @@ async def test_share_thumb_waits_on_loop_and_503s(
     ok = await get(client, "thumb/b.JPEG", KEY)
     assert ok.status == 200
     assert "ensure_thumb" in executor_jobs
-    assert (tmp_path / "thumbs" / "b.JPEG").is_file()
+    assert (tmp_path / "thumbs" / "420" / "b.JPEG.avif").is_file()
 
 
 @pytest.mark.parametrize("kind", ["image", "thumb"])
@@ -416,9 +476,9 @@ async def test_precompressed_sibling_not_served(
     primary_setup, hass_client_no_auth, tmp_path, kind
 ):
     """``<name>.gz``/``.br`` beside a file is never served, whatever Accept-Encoding says."""
-    base = tmp_path / ("library" if kind == "image" else "thumbs")
-    (base / "a.jpg.gz").write_bytes(b"precompressed sibling")
-    (base / "a.jpg.br").write_bytes(b"precompressed sibling")
+    served = tmp_path / ("library/a.jpg" if kind == "image" else "thumbs/420/a.jpg.avif")
+    for suffix in (".gz", ".br"):
+        served.with_name(served.name + suffix).write_bytes(b"precompressed sibling")
     expected = A_BYTES if kind == "image" else THUMB_BYTES
     client = await hass_client_no_auth()
     resp = await get(client, f"{kind}/a.jpg", KEY, {"Accept-Encoding": "gzip, br"})

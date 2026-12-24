@@ -253,6 +253,7 @@ def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareCo
         last_seen=last_seen,
         enrolled=primary.writer is not None,
         primary=primary if primary.writer is not None else None,
+        inbox_dir=primary.inbox_dir,
     )
 
 
