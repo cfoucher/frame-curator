@@ -247,10 +247,11 @@ def _verify_import_transition(hass, path: Path, data: bytes | _ImportDigest) -> 
                 raise _ImportFileChangedError(f"File changed: {path.name}")
             if digest is not None:
                 digest.update(block)
-        current = os.fstat(fd)
+        current, named = os.fstat(fd), path.lstat()
         if (
             current.st_size != size
-            or not os.path.samestat(current, path.lstat())
+            or named.st_size != size
+            or not os.path.samestat(current, named)
             or (path.name.endswith(".tags.json") and not has_exact_entry_name(path))
         ):
             raise _ImportFileChangedError(f"File changed: {path.name}")
@@ -458,7 +459,7 @@ def _copy_import_metadata(fd: int, source: os.stat_result) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _ImportOutput:
-    version: os.stat_result
+    version: os.stat_result | None  # None if a new file could not be identified.
     data: bytes
 
 
@@ -473,8 +474,9 @@ def _write_exclusive(
         if effects is not None:
             effects.record()
         fd = handle.fileno()
-        created[path] = _ImportOutput(os.fstat(fd), b"")
+        created[path] = _ImportOutput(None, b"")
         try:
+            created[path] = _ImportOutput(os.fstat(fd), b"")
             count = handle.write(data) or 0
             if count != len(data):
                 raise OSError(f"Incomplete write: {path.name}")
@@ -510,6 +512,8 @@ def _rollback_import_files(hass, created: dict[Path, _ImportOutput], directory: 
 def _discard_incomplete_copy(created: dict[Path, _ImportOutput], error: OSError) -> None:
     """Remove our new files while the Inbox still holds the original pair, then skip this photo."""
     for path, output in reversed(created.items()):
+        if output.version is None:
+            raise OSError(f"Could not identify the new file {path.name}") from error
         try:
             if not os.path.samestat(output.version, path.lstat()):
                 return  # This can be another file. The caller keeps it and reports the failure.
@@ -681,6 +685,11 @@ def _move_import_pair(
                 effects=effects,
             )
         except (OSError, UnsafeLocalPathError) as err:
+            if not claiming:
+                try:
+                    _verify_import_transition(hass, source, image.original)
+                except (OSError, UnsafeLocalPathError):
+                    claiming = True  # The original is lost. Save its bytes before removing the Library copy.
             if claiming:
                 _preserve_after_failed_claim(hass, source, image, tag_file, source_claims)
             else:

@@ -305,6 +305,10 @@ can save a copy in a `.frame-curator-recovery-*` directory in the Inbox and
 log its path. Preserve that copy too. Use the logs and the corresponding
 library rows to reconcile the files manually before you retry. File names and
 timestamps alone do not establish which files belong to the failed import.
+After a lost connection, the same photo can be in both the Inbox and the
+Library. Compare the two files. If they match and the Library copy has no
+library row, remove that Library copy and its tag file before you release
+imports. Otherwise the photo is imported twice.
 If you use [shared Inbox coordination](#shared-inbox-coordination), follow its
 recovery rules before you repeat an action.
 
@@ -371,12 +375,13 @@ files from the Library, logs a warning, leaves the original pair in the Inbox
 and continues with the next image. If it cannot remove those files, for
 example because the share is offline, it retains the hold. Without a gate, it
 logs the error instead: check the Library for an incomplete copy before you
-run **Sync library**. File times do not decide whether an import succeeded,
-and a later change to a Library image does not set a hold. The offline writer
-enrollment below still compares file times and stops at the first failed
-copy. The file sync and the database commit do not form one transaction.
-Test power-loss recovery across the actual Inbox, Library, database, and gate
-mounts before rollout.
+run **Sync library**. If the original itself is missing or changed, it keeps a
+verified copy for reconciliation and retains the hold. File times do not
+decide whether an import succeeded, and a later change to a Library image does
+not set a hold. The offline writer enrollment below still compares file times
+and stops at the first failed copy. The file sync and the database commit do
+not form one transaction. Test power-loss recovery across the actual Inbox,
+Library, database, and gate mounts before rollout.
 
 ### Offline writer enrollment
 

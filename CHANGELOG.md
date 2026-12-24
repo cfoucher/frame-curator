@@ -17,7 +17,10 @@ smoke checks and historical release notes.
 - **Process inbox** now syncs each Library copy to storage before it moves the
   original, with or without a coordination folder. If the copy fails or is
   incomplete, it removes the copy, logs a warning and continues. The original
-  and its tag file stay in the Inbox.
+  and its tag file stay in the Inbox. Two exceptions: if it cannot remove the
+  copy, for example because the share is offline, the consumer hold stays (without
+  a coordination folder, it logs an error). Offline writer enrollment stops at
+  the first failed copy.
 - **Rename** targets the selected saved rotation even if another dashboard
   renames it or reuses its old name before you confirm. The WebSocket command
   `frame_curator/saved_rotations/rename` now accepts `saved_id` (as the card

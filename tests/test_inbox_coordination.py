@@ -2084,3 +2084,77 @@ async def test_library_photo_is_synced_and_then_read_once_before_the_original_mo
     if not duplicate:
         assert events.count("open") == 1
     assert not list(inbox.iterdir()) and dest.read_bytes() == data
+
+
+def test_final_check_compares_the_size_at_the_public_name(hass, tmp_path, monkeypatch):
+    """The file can be cut between the last look at the open file and the look at its name."""
+    monkeypatch.setattr(curator, "ensure_allowed_local_path", lambda _hass, target: target)
+    path = tmp_path / "art.png"
+    data, lstat = image(path), Path.lstat
+
+    def cut_then_lstat(target):
+        if target == path:
+            os.truncate(path, 20)
+        return lstat(target)
+
+    monkeypatch.setattr(Path, "lstat", cut_then_lstat)
+    with pytest.raises(curator._ImportFileChangedError):
+        curator._verify_import_transition(hass, path, data)
+
+
+@pytest.mark.parametrize("change", ["missing", "edited"])
+@pytest.mark.parametrize("recovery_fails", [False, True])
+async def test_lost_inbox_original_keeps_a_good_copy_and_holds(
+    hass, tmp_path, gate, monkeypatch, change, recovery_fails,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original, sync, open_file = image(source), curator._sync_import_directory, Path.open
+
+    def sync_then_lose_original(path):
+        sync(path)
+        if path == library:
+            source.unlink()
+            if change == "edited":
+                source.write_bytes(b"another file")
+
+    def fail_recovery(path, mode="r", *args, **kwargs):
+        if recovery_fails and path.parent.name.startswith(".frame-curator-recovery-") and mode == "xb":
+            raise OSError(errno.ENOSPC, "fixture recovery failed")
+        return open_file(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(curator, "_sync_import_directory", sync_then_lose_original)
+    monkeypatch.setattr(Path, "open", fail_recovery)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    copies = [dest] if recovery_fails else list(inbox.glob(".frame-curator-recovery-*/art.png"))
+    assert [path.read_bytes() for path in copies] == [original]
+    assert source.exists() is (change == "edited")
+    assert not rows(api) and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
+@pytest.mark.parametrize("failures", [1, 9])
+async def test_failed_first_look_at_a_new_library_file_leaves_nothing_to_sync(
+    hass, tmp_path, gate, monkeypatch, failures,
+):
+    """Remove the empty file if it can be identified. Otherwise hold."""
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original, fstat, failed = image(source), os.fstat, []
+
+    def fail_first_looks(fd):
+        if len(failed) < failures and os.readlink(f"/proc/self/fd/{fd}") == str(dest):
+            failed.append(fd)
+            raise OSError(errno.EIO, "Input/output error")
+        return fstat(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", fail_first_looks)
+        if failures == 1:
+            await call(hass, "process_inbox")
+        else:
+            with pytest.raises(HomeAssistantError, match="Reconcile"):
+                await call(hass, "process_inbox")
+    assert source.read_bytes() == original and not rows(api)
+    assert dest.exists() is (failures > 1)
+    assert (gate / "gate.state").read_bytes() == (READY if failures == 1 else CONSUMER_HOLD)
