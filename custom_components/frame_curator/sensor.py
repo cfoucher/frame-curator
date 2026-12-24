@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
@@ -12,6 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import frame_runtime, roles
 from . import playlist as pl
@@ -27,6 +29,14 @@ LIBRARY_DEVICE_NAME = "Frame Curator library"
 
 # 3.3.1: an Art Mode poll writes the Playlist sensor's state at most this often.
 POLL_WRITE_SECONDS = 60.0
+
+# next_rotation_at keeps its published value until the new one differs this much.
+NEXT_ROTATION_HOLD_SECONDS = 2.0
+
+
+def _utcnow() -> datetime:
+    """The wall clock (tests replace it)."""
+    return dt_util.utcnow()
 
 
 async def async_setup_entry(
@@ -66,7 +76,9 @@ class FramePlaylistSensor(SensorEntity):
     _attr_native_unit_of_measurement = "items"
     _attr_should_poll = False
     # 3.3.0: these change at every 30 s poll; keep them out of the recorder.
-    _unrecorded_attributes = frozenset({"seen_minutes", "rotates_in_minutes"})
+    _unrecorded_attributes = frozenset(
+        {"seen_minutes", "rotates_in_minutes", "next_rotation_at"}
+    )
 
     def __init__(self, entry: SamsungFrameConfigEntry, frame: FrameRuntime) -> None:
         self._frame = frame
@@ -76,6 +88,7 @@ class FramePlaylistSensor(SensorEntity):
         self._cached = 0
         self._written_key: tuple | None = None
         self._written_at: float | None = None
+        self._next_rotation: datetime | None = None
 
     @property
     def native_value(self) -> int:
@@ -89,6 +102,7 @@ class FramePlaylistSensor(SensorEntity):
         # remains of the 5-minute Art Mode session minimum, whichever is longer.
         seen_minutes, rotates_in = self._frame.seen_status()
         saved = self._frame.saved_link()
+        next_rotation = self._next_rotation_at()
         return {
             "cursor": playlist.cursor,
             "current": pl.current(playlist),
@@ -100,7 +114,25 @@ class FramePlaylistSensor(SensorEntity):
             "cached_count": self._cached,
             "seen_minutes": seen_minutes,
             "rotates_in_minutes": rotates_in,
+            "next_rotation_at": next_rotation.isoformat() if next_rotation else None,
         }
+
+    def _next_rotation_at(self) -> datetime | None:
+        """When the picture on screen is due (UTC, whole seconds).
+
+        The due time is monotonic, so the same time reads a little different on
+        the wall clock at each poll. The published value is held until it is
+        off by NEXT_ROTATION_HOLD_SECONDS: rounding alone can flip.
+        """
+        due = self._frame.rotation_due_at()
+        if due is None:
+            self._next_rotation = None
+            return None
+        at = _utcnow() + timedelta(seconds=due - frame_runtime._monotonic())
+        held = self._next_rotation
+        if held is None or abs((at - held).total_seconds()) >= NEXT_ROTATION_HOLD_SECONDS:
+            self._next_rotation = (at + timedelta(seconds=0.5)).replace(microsecond=0)
+        return self._next_rotation
 
     async def async_update(self) -> None:
         try:
@@ -141,6 +173,7 @@ class FramePlaylistSensor(SensorEntity):
             self._cached,
             self._frame.account.content_id,  # the picture on screen
             rotates_in is None,  # Rotation on or off
+            self._next_rotation_at(),
         )
 
     def _mark_written(self) -> None:

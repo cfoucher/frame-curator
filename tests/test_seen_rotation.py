@@ -11,7 +11,7 @@ import inspect
 import logging
 import sqlite3
 from contextlib import ExitStack, closing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -26,6 +26,8 @@ from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 PKG = "custom_components.frame_curator"
 POLL = 30.0
+# The wall clock follows the fake monotonic clock from here (see the rig).
+WALL0 = datetime(2026, 1, 1, tzinfo=dt_util.UTC)
 UPLOADS = {"a.jpg": "MY_A", "b.jpg": "MY_B", "c.jpg": "MY_C", "d.jpg": "MY_D"}
 
 
@@ -34,6 +36,7 @@ class Clock:
 
     def __init__(self) -> None:
         self.now = 10_000.0
+        self.jitter = 0.0  # wall clock only
 
     def __call__(self) -> float:
         return self.now
@@ -152,6 +155,9 @@ async def rig(hass, tmp_path):
     )
     stack.enter_context(patch(f"{PKG}.api.SamsungFrameClient", return_value=client))
     stack.enter_context(patch(f"{PKG}.frame_runtime._monotonic", clock))
+    stack.enter_context(
+        patch(f"{PKG}.sensor._utcnow", lambda: WALL0 + timedelta(seconds=clock.now + clock.jitter))
+    )
     rigs: list[Rig] = []
 
     async def _make(
@@ -488,10 +494,9 @@ async def test_playlist_sensor_shows_seen_and_rotates_in(hass, rig):
     assert attrs["seen_minutes"] == 10.0
     assert attrs["rotates_in_minutes"] == 20.0
 
-    await r.set_options(slideshow_enabled=False)
-    await r.poll()
+    await r.set_options(slideshow_enabled=False)  # shown at once, without a poll
     attrs = hass.states.get(entity_id).attributes
-    assert attrs["seen_minutes"] == 10.5
+    assert attrs["seen_minutes"] == 10.0
     assert attrs["rotates_in_minutes"] is None
 
 
@@ -565,13 +570,159 @@ async def test_playlist_sensor_writes_at_once_when_rotation_turns_off(hass, rig)
     await r.polls(20)
     attrs = hass.states.get(entity_id).attributes
     assert attrs["seen_minutes"] == 10.0
-    await r.set_options(slideshow_enabled=False)
     before = len(writes)
-    await r.poll()
+    await r.set_options(slideshow_enabled=False)
     assert len(writes) == before + 1, "Rotation turning off is written at once"
     assert writes[-1].attributes["rotates_in_minutes"] is None
-    assert writes[-1].attributes["seen_minutes"] == 10.5
+    assert writes[-1].attributes["seen_minutes"] == 10.0
     assert hass.states.get(entity_id).attributes["rotates_in_minutes"] is None
+    await r.poll()
+    assert len(writes) == before + 1, "the next poll is inside the minute"
+
+
+# -- next_rotation_at: when the picture on screen is due --------------------------
+#
+# The setup poll is at 10_000 with nothing seen and an interval of 30 minutes,
+# so the first picture is due at 11_800.
+
+
+def _iso(seconds) -> str:
+    return (WALL0 + timedelta(seconds=seconds)).isoformat()
+
+
+def _playlist_attrs(hass, r) -> dict:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{r.entry.entry_id}_playlist"
+    )
+    return hass.states.get(entity_id).attributes
+
+
+def _next_at(hass, r) -> str | None:
+    return _playlist_attrs(hass, r)["next_rotation_at"]
+
+
+async def _settled(hass, rig, **kwargs) -> Rig:
+    """A rig whose setup work is done: its refresh write lands in no count."""
+    r = await rig(**kwargs)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return r
+
+
+async def test_next_rotation_at_stays_identical_over_many_polls(hass, rig):
+    r = await _settled(hass, rig)
+    first = _next_at(hass, r)
+    assert first == _iso(11_800)
+    assert "." not in first, "whole seconds"
+    for dt in (*[POLL] * 10, 20, 45, 31, 75):
+        await r.poll(dt=dt)
+        assert _next_at(hass, r) == first
+    for jitter in (0.4, -0.4, 0.9, -0.9, 0.0):
+        r.clock.jitter = jitter
+        await r.poll()
+        assert _next_at(hass, r) == first
+
+
+async def test_next_rotation_at_moves_once_for_a_clock_correction(hass, rig):
+    r = await _settled(hass, rig)
+    r.clock.jitter = 5.0
+    for _ in range(5):
+        await r.poll()
+        assert _next_at(hass, r) == _iso(11_805)
+
+
+async def test_next_rotation_at_moves_once_for_a_gap_over_90_s(hass, rig):
+    r = await _settled(hass, rig)
+    await r.polls(2)
+    await r.poll(dt=120)  # only 90 s are credited
+    assert _next_at(hass, r) == _iso(11_830)
+    for _ in range(5):
+        await r.poll()
+        assert _next_at(hass, r) == _iso(11_830)
+
+
+async def test_next_rotation_at_keeps_the_write_count(hass, rig):
+    r = await _settled(hass, rig)
+    await r.polls(3)
+    _, writes = _playlist_writes(hass, r)
+    for jitter in (0.4, -0.4, 0.9, -0.9) * 2:
+        r.clock.jitter = jitter
+        await r.poll()
+    assert 4 <= len(writes) <= 5
+    assert {w.attributes["next_rotation_at"] for w in writes} == {_iso(11_800)}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"options": {"slideshow_enabled": False}},
+        {"options": {"slideshow_interval": 0}},
+        {"names": ("a.jpg",)},
+        {"names": ()},
+    ],
+    ids=["rotation off", "interval 0", "one picture", "no picture"],
+)
+async def test_next_rotation_at_is_null_when_it_never_rotates(hass, rig, kwargs):
+    r = await _settled(hass, rig, **kwargs)
+    await r.polls(2)
+    assert _next_at(hass, r) is None
+
+
+async def test_next_rotation_at_is_null_while_the_photo_is_not_confirmed(hass, rig):
+    r = await _settled(hass, rig)
+    await r.polls(2)
+    assert _next_at(hass, r) == _iso(11_800)
+    await r.poll(status="off")
+    assert _next_at(hass, r) is None
+    await r.poll()
+    assert _next_at(hass, r) == _iso(11_860)
+    await r.poll(fail=True)  # one failed poll is tolerated, but counts nothing
+    assert _next_at(hass, r) is None
+    await r.poll()
+    assert _next_at(hass, r) == _iso(11_920)
+    await r.poll(fail=True)
+    await r.poll(fail=True)  # the TV is unreachable
+    assert _next_at(hass, r) is None
+
+
+async def test_next_rotation_at_waits_for_the_poll_that_confirms_next(hass, rig):
+    r = await _settled(hass, rig)
+    await r.polls(2)
+    await r.frame.next()
+    await hass.async_block_till_done()
+    assert _next_at(hass, r) is None
+    await r.poll("MY_A")  # the TV still reports the old picture
+    assert _next_at(hass, r) is None
+    await r.poll("MY_B")
+    assert _next_at(hass, r) == _iso(11_920)
+
+
+async def test_next_rotation_at_follows_the_options_at_once(hass, rig):
+    r = await _settled(hass, rig)
+    await r.polls(12)  # 6 minutes seen
+    _, writes = _playlist_writes(hass, r)
+    for changes, expected in (
+        ({"slideshow_interval": 60}, _iso(13_600)),
+        ({"slideshow_interval": 5}, _iso(10_300)),  # already past
+        ({"slideshow_enabled": False}, None),
+    ):
+        before = len(writes)
+        await r.set_options(**changes)  # and no poll
+        assert _next_at(hass, r) == expected
+        assert len(writes) > before
+
+
+@pytest.mark.parametrize(("seen", "due"), [(600.0, 11_200), (1790.0, 10_300)])
+async def test_next_rotation_at_after_a_restart(hass, rig, seen, due):
+    """The saved seen time counts, and Art Mode gets its 5 minutes."""
+    r = await _settled(hass, rig, seen=("MY_A", seen))
+    assert _next_at(hass, r) == _iso(due)
+
+
+async def test_next_rotation_at_is_null_after_a_restart_until_a_good_poll(hass, rig):
+    r = await _settled(hass, rig, seen=("MY_A", 600.0), first_status="off")
+    assert _next_at(hass, r) is None
+    await r.poll()
+    assert _next_at(hass, r) is not None
 
 
 def _our_warnings(caplog) -> list[str]:
@@ -730,7 +881,9 @@ async def test_art_mode_off_ends_the_session_and_the_minimum_reapplies(hass, rig
 def test_playlist_sensor_seen_attributes_are_not_recorded():
     from custom_components.frame_curator.sensor import FramePlaylistSensor
 
-    assert {"seen_minutes", "rotates_in_minutes"} <= FramePlaylistSensor._unrecorded_attributes
+    assert {
+        "seen_minutes", "rotates_in_minutes", "next_rotation_at"
+    } <= FramePlaylistSensor._unrecorded_attributes
 
 
 async def test_empty_playlist_never_spawns_an_advance(hass, rig):
