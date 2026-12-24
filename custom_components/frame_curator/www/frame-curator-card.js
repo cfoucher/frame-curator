@@ -3539,7 +3539,7 @@ class FrameCuratorCard extends HTMLElement {
         .chip.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
         .chip .c { opacity: .65; font-size: 11px; margin-left: 3px; }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
-        .tile { position: relative; border-radius: 8px; overflow: hidden; background: var(--secondary-background-color); cursor: zoom-in; }
+        .tile { position: relative; border-radius: 8px; overflow: hidden; background: var(--secondary-background-color); cursor: pointer; }
         .tile img { display: block; width: 100%; aspect-ratio: 1 / 1; object-fit: cover; }
         .tile-open { position: absolute; inset: 0; background: none; border: 0; padding: 0; pointer-events: none; }
         .tile-open:focus { outline: 3px solid var(--primary-color); outline-offset: -3px; }
@@ -3833,7 +3833,7 @@ class FrameCuratorCard extends HTMLElement {
         .now-playing { flex-wrap: wrap; margin-top: 8px; }
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
-        .ptile { cursor: grab; }
+        .ptile .missing { cursor: grab; }
         .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ptile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }

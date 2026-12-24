@@ -7,6 +7,10 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Changed
+
+- Photo tiles show the hand pointer.
+
 ### Fixed
 
 - **Manage rotation** opens and reacts much faster in a library with thousands of
