@@ -5,6 +5,32 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Added
+
+- With [shared Inbox coordination](README.md#shared-inbox-coordination), an
+  import hold now clears itself. Frame Curator checks a `consumer-hold` after
+  Home Assistant starts, about every 15 minutes, and when **Process inbox** or
+  **Sync library** is called. It clears the hold when every library entry has
+  its file, every Library photo has its entry, and no private import folder is
+  left. No action is needed. A hold that 4.2.0 set because of file times clears
+  at the first start if the files and entries agree.
+- The check removes a leftover copy only if the same photo with its tags is
+  safe in the library or still waits in the Inbox. It never removes a file that
+  a library entry points to, and it changes no entry.
+- The repair **Photo imports are paused** names the files that keep a hold and
+  says what to do with them.
+
+### Changed
+
+- Empty `.frame-curator-*` folders no longer block **Process inbox** and **Sync
+  library** with coordination. The next action removes them.
+- With coordination, an import stops at the first step that it cannot confirm.
+  The remaining photos stay in the Inbox for the next run.
+- If you go back to an older version, a hold that exists at that moment does not
+  clear itself.
+
 ## 4.3.0 (2026-12-24)
 
 ### Added
