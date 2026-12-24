@@ -1365,6 +1365,15 @@ async def test_rename_by_id_refuses_a_deleted_rotation(hass, client, ws):
     assert await ws.raw("list") == [{"id": replacement, "name": "Xmas", "rule": "b"}]
 
 
+async def test_rename_by_id_refuses_an_existing_name(hass, client, ws):
+    original = (await ws.full("save", name="Xmas", rule="a"))["id"]
+    await ws.ok("save", name="Beach", rule="b")
+    before = await ws.raw("list")
+
+    assert await ws.error("rename", saved_id=original, new_name="beach") == "name_exists"
+    assert await ws.raw("list") == before
+
+
 @pytest.fixture
 async def players_ws(hass, client, hass_ws_client):
     """``ws``, opened only after media_player can be set up: opening a

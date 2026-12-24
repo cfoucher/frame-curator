@@ -10,7 +10,9 @@ smoke checks and historical release notes.
 ### Fixed
 
 - **Rename** targets the selected saved rotation even if another dashboard
-  renames it or reuses its old name before you confirm.
+  renames it or reuses its old name before you confirm. The WebSocket command
+  `frame_curator/saved_rotations/rename` now accepts `saved_id` (as the card
+  sends) or `name`.
 
 ## 4.2.0 (2026-12-21)
 
