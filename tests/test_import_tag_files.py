@@ -9,6 +9,7 @@ import sys
 import threading
 from contextlib import contextmanager
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -302,6 +303,21 @@ async def test_failed_save_leaves_pair_for_sync(import_image):
     assert not _sidecar(dest).exists()
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert dest.read_bytes() == original
+
+
+async def test_sync_without_ai_does_not_add_a_cut_off_photo(import_image):
+    curator, api, _source, dest, _perform = import_image
+    whole = BytesIO()
+    Image.effect_noise((900, 600), 60).convert("RGB").save(whole, "JPEG")
+    dest.write_bytes(whole.getvalue()[:-4096])
+    curator._build_analyzer = lambda: (None, None, None)
+
+    result = await curator.async_sync_library()
+
+    assert (result["added"], result["skipped"]) == (0, 1)
+    assert await api.async_get_local_art_paths() == []
+    dest.write_bytes(whole.getvalue())
+    assert (await curator.async_sync_library())["added"] == 1
 
 
 @pytest.mark.parametrize("coordinated", [False, True])

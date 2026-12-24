@@ -146,7 +146,8 @@ async def test_large_mpo_import_and_upload_use_the_first_frame(hass, tmp_path, m
     thumbnail = tmp_path / "thumb.jpg"
     assert render_thumb(library / photo.name, thumbnail)
     upload = await api.async_preprocess_image(original)
-    assert len(sizes) == 3
+    # The import check, the AI copy, the thumbnail and the TV upload.
+    assert len(sizes) == 4
     assert all(width * height <= 40_000_000 for width, height in sizes)
     for data, expected in ((payload, (2048, 1229)), (thumbnail.read_bytes(), (420, 252)), (upload, (3840, 2160))):
         with Image.open(BytesIO(data)) as image:
