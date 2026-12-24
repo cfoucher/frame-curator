@@ -2262,6 +2262,13 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
     }
+    // A name may belong to another rotation by now. Never fall back to it.
+    if ((dialog.kind === "rename" || dialog.kind === "delete") && !dialog.savedId) {
+      this._savedDialog = null;
+      this._render();
+      this._loadSaved();
+      return;
+    }
     let request;
     if (dialog.kind === "save" || dialog.kind === "rename") {
       const name = String(dialog.value || "").trim();
@@ -2272,21 +2279,12 @@ class FrameCuratorCard extends HTMLElement {
       }
       request = dialog.kind === "save"
         ? ["save", { name, rule: dialog.rule, overwrite: false, ...entry }]
-        : ["rename", { name: dialog.name, new_name: name }];
+        : ["rename", { saved_id: dialog.savedId, new_name: name }];
       dialog.name = dialog.kind === "save" ? name : dialog.name;
     } else if (dialog.kind === "overwrite") {
       request = ["save", { name: dialog.name, rule: dialog.rule, overwrite: true, ...entry }];
       if (dialog.fromDraft) request[1].follow_origin = false;
     } else {
-      // 3.5.0: by the id the confirmation was opened for, never by name (the
-      // name may belong to another rotation by now). Without an id, nothing
-      // is deleted: the list is read again instead.
-      if (!dialog.savedId) {
-        this._savedDialog = null;
-        this._render();
-        this._loadSaved();
-        return;
-      }
       request = ["delete", { saved_id: dialog.savedId }];
     }
     dialog.busy = true;
@@ -2443,9 +2441,9 @@ class FrameCuratorCard extends HTMLElement {
     this._openSavedDialog({ kind: "delete", name: saved.name, savedId: saved.id });
   }
 
-  // Delete in the builder's list: the id that row has now. A row the card
-  // has no id for is not confirmed; the list is read again instead.
-  _startDeleteListed(name) {
+  // Capture the row's id before showing Rename or Delete. If it has no id,
+  // read the list again instead.
+  _startSavedRowDialog(kind, name) {
     const item = (this._saved || []).find((x) => x.name === name);
     if (!item || !item.id) {
       if (this._savedDialog) {
@@ -2455,7 +2453,7 @@ class FrameCuratorCard extends HTMLElement {
       this._loadSaved();
       return;
     }
-    this._openSavedDialog({ kind: "delete", name, savedId: item.id });
+    this._openSavedDialog({ kind, name, savedId: item.id, value: kind === "rename" ? name : "" });
   }
 
   // Switch to: the frame's rule becomes the saved rule, byte for byte.
@@ -5718,11 +5716,8 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "rot-update") { this._updateSaved(); return; }
       if (act === "rot-save" || act === "rot-save-new") { this._startSaveFrameRule(); return; }
       if (act === "rot-delete") { this._startDeleteLinked(); return; }
-      if (act === "saved-rename") {
-        this._openSavedDialog({ kind: "rename", name: button.dataset.name, value: button.dataset.name });
-        return;
-      }
-      if (act === "saved-delete") { this._startDeleteListed(button.dataset.name); return; }
+      if (act === "saved-rename") { this._startSavedRowDialog("rename", button.dataset.name); return; }
+      if (act === "saved-delete") { this._startSavedRowDialog("delete", button.dataset.name); return; }
       if (act === "clear") {
         this._clearGroup();
         this._renderDraftControls();

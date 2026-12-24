@@ -1343,6 +1343,37 @@ async def test_delete_by_id_deletes_only_that_rotation(hass, client, ws):
     assert await ws.raw("delete", name="xmas") == []
 
 
+async def test_rename_by_id_follows_the_rotation_not_its_old_name(hass, client, ws):
+    original = (await ws.full("save", name="Xmas", rule="a"))["id"]
+    await ws.ok("rename", name="xmas", new_name="Old Xmas")
+    replacement = (await ws.full("save", name="Xmas", rule="b"))["id"]
+
+    assert await ws.raw("rename", saved_id=original, new_name="Festive") == [
+        {"id": original, "name": "Festive", "rule": "a"},
+        {"id": replacement, "name": "Xmas", "rule": "b"},
+    ]
+
+
+async def test_rename_by_id_refuses_a_deleted_rotation(hass, client, ws):
+    original = (await ws.full("save", name="Xmas", rule="a"))["id"]
+    await ws.raw("delete", saved_id=original)
+    replacement = (await ws.full("save", name="Xmas", rule="b"))["id"]
+
+    assert await ws.error("rename", saved_id=original, new_name="Festive") == "not_found"
+    assert await ws.error("rename", saved_id=original, name="Xmas", new_name="Festive") == "invalid_format"
+    assert await ws.error("rename", new_name="Festive") == "invalid_format"
+    assert await ws.raw("list") == [{"id": replacement, "name": "Xmas", "rule": "b"}]
+
+
+async def test_rename_by_id_refuses_an_existing_name(hass, client, ws):
+    original = (await ws.full("save", name="Xmas", rule="a"))["id"]
+    await ws.ok("save", name="Beach", rule="b")
+    before = await ws.raw("list")
+
+    assert await ws.error("rename", saved_id=original, new_name="beach") == "name_exists"
+    assert await ws.raw("list") == before
+
+
 @pytest.fixture
 async def players_ws(hass, client, hass_ws_client):
     """``ws``, opened only after media_player can be set up: opening a

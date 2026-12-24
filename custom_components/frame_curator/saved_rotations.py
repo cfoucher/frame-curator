@@ -363,16 +363,25 @@ class SavedRotations:
             old_key = _key(name.strip())
             if old_key not in self._items:
                 raise SavedRotationError(ERR_NOT_FOUND, f"No saved rotation is called {name!r}")
-            new_name = clean_name(new_name)
-            new_key = _key(new_name)
-            if new_key != old_key and new_key in self._items:
-                raise SavedRotationError(
-                    ERR_NAME_EXISTS, f"A saved rotation is already called {new_name!r}"
-                )
-            items = dict(self._items)
-            item = items.pop(old_key)
-            items[new_key] = {**item, "name": new_name}
-            return await self._async_commit(items)
+            return await self._async_rename_key(old_key, new_name)
+
+    async def async_rename_id(self, saved_id: str, new_name: str) -> list[dict[str, str]]:
+        """Rename the rotation with this id, whatever it is called now."""
+        async with self._lock:
+            return await self._async_rename_key(self._key_of(saved_id), new_name)
+
+    async def _async_rename_key(self, old_key: str, new_name: str) -> list[dict[str, str]]:
+        """Rename a resolved rotation while holding the store lock."""
+        new_name = clean_name(new_name)
+        new_key = _key(new_name)
+        if new_key != old_key and new_key in self._items:
+            raise SavedRotationError(
+                ERR_NAME_EXISTS, f"A saved rotation is already called {new_name!r}"
+            )
+        items = dict(self._items)
+        item = items.pop(old_key)
+        items[new_key] = {**item, "name": new_name}
+        return await self._async_commit(items)
 
     async def async_set_rule(self, saved_id: str, rule: str) -> tuple[list[dict[str, str]], str]:
         """Replace one rotation's rule; returns the list and the old rule."""
@@ -720,14 +729,22 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/saved_rotations/rename",
-        vol.Required("name"): str,
+        vol.Exclusive("saved_id", "rotation"): str,
+        vol.Exclusive("name", "rotation"): str,
         vol.Required("new_name"): str,
     }
 )
 @websocket_api.async_response
 async def websocket_rename(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict) -> None:
-    """Rename a saved rotation."""
-    await _run(hass, connection, msg, lambda saved: saved.async_rename(msg["name"], msg["new_name"]))
+    """Rename a saved rotation by ``saved_id`` or by ``name``."""
+    if "saved_id" in msg:
+        await _run(hass, connection, msg, lambda saved: saved.async_rename_id(msg["saved_id"], msg["new_name"]))
+    elif "name" in msg:
+        await _run(hass, connection, msg, lambda saved: saved.async_rename(msg["name"], msg["new_name"]))
+    else:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_INVALID_FORMAT, "Give the saved rotation's saved_id or name"
+        )
 
 
 @websocket_api.websocket_command(
