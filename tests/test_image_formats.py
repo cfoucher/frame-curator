@@ -41,7 +41,7 @@ from custom_components.frame_curator.share_api import (
 )
 from custom_components.frame_curator.share_auth import new_key
 from custom_components.frame_curator.share_client import ShareClient
-from custom_components.frame_curator.thumbs import render_thumb
+from custom_components.frame_curator.thumbs import render_previews
 
 
 def _pillow_writes(fmt: str) -> bool:
@@ -96,10 +96,10 @@ async def test_renderers_reject_unsafe_input(hass, tmp_path, over_limit_png, cap
     if renderer == "thumbnail":
         original = tmp_path / "camera.jpg"
         original.write_bytes(data)
-        destination = tmp_path / "camera-thumb.jpg"
+        previews = tmp_path / "previews"
         caplog.set_level("DEBUG", logger="custom_components.frame_curator.thumbs")
-        assert not render_thumb(original, destination)
-        assert not destination.exists()
+        assert not render_previews(original, previews, "camera.jpg")
+        assert not [path for path in previews.rglob("*") if path.is_file()]
         assert "camera.jpg" in caplog.text
     elif renderer == "preview":
         assert image_platform._shrink_jpeg(data) == data
@@ -206,17 +206,17 @@ async def test_the_share_api_serves_the_original_with_its_content_type(
 
 
 @pytest.mark.parametrize(("suffix", "fmt", "mime"), FORMATS)
-async def test_the_share_thumb_is_a_jpeg_rendered_from_the_format(
+async def test_the_share_thumb_is_an_avif_rendered_from_the_format(
     shared, hass_client_no_auth, suffix, fmt, mime
 ):
     client = await hass_client_no_auth()
-    resp = await client.get(f"{share_api.URL_PREFIX}/thumb/cottage-gardens{suffix}", headers=_auth())
-    assert resp.status == 200
-    assert resp.headers["Content-Type"] == "image/jpeg", "a JPEG thumbnail, whatever the name"
-    body = await resp.read()
-    assert _is_jpeg(body)
-    with Image.open(io.BytesIO(body)) as thumb:
-        assert thumb.size == (160, 90)
+    for query in ("", "?width=960"):
+        resp = await client.get(f"{share_api.URL_PREFIX}/thumb/cottage-gardens{suffix}{query}", headers=_auth())
+        assert resp.status == 200
+        assert resp.headers["Content-Type"] == "image/avif", "an AVIF preview, whatever the name"
+        with Image.open(io.BytesIO(await resp.read())) as thumb:
+            # A small photo is never enlarged.
+            assert (thumb.format, thumb.size) == ("AVIF", (160, 90))
 
 
 @pytest.mark.parametrize(("suffix", "fmt", "mime"), FORMATS)
@@ -233,7 +233,8 @@ async def test_a_client_fetches_and_caches_the_format_under_its_name(
     assert cached.name == name, "the extension is kept"
     assert cached.read_bytes() == data
     thumb = await cache.thumb(share, name)
-    assert _is_jpeg(thumb.read_bytes())
+    with Image.open(thumb) as image:
+        assert image.format == "AVIF"
 
 
 # -- preview, AI payload and the TV upload ------------------------------------------

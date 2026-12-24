@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import random
 import sqlite3
 from contextlib import closing
@@ -14,6 +15,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.setup import async_setup_component
+from PIL import Image
 
 from custom_components.frame_curator import frame_store
 from custom_components.frame_curator import index as index_module
@@ -24,6 +26,7 @@ from custom_components.frame_curator.index import (
     LocalThumbView,
     signed_local_url,
 )
+from custom_components.frame_curator.media_source import ArtLibraryMediaSource
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
@@ -365,32 +368,78 @@ async def http(hass, library):
     return library
 
 
+def _avif(size) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (10, 120, 200)).save(buffer, "AVIF")
+    return buffer.getvalue()
+
+
+def _opened(body: bytes):
+    with Image.open(io.BytesIO(body)) as image:
+        return image.format, image.size
+
+
 async def test_local_thumb_fetches_on_miss(
     hass, http, aioclient_mock, hass_client_no_auth
 ):
-    aioclient_mock.get(f"{PREFIX}/thumb/b%20c.jpg", content=b"THUMB")
+    preview = _avif((420, 280))
+    aioclient_mock.get(f"{PREFIX}/thumb/b%20c.jpg", content=preview)
     client = await hass_client_no_auth()
     url = signed_local_url(hass, "thumb", "b c.jpg")
 
-    response = await client.get(url)
+    response = await client.get(url, headers={"Accept": "image/avif,image/webp,*/*"})
     assert response.status == 200
-    assert response.content_type == "image/jpeg"
-    assert await response.read() == b"THUMB"
-    assert (http.cache.thumb_dir / "b c.jpg").read_bytes() == b"THUMB"
+    assert response.content_type == "image/avif"
+    assert response.headers["Cache-Control"] == "private, max-age=3600"
+    assert response.headers["Vary"] == "Accept"
+    assert await response.read() == preview
+    assert (http.cache.thumb_dir / "420" / "b c.jpg.avif").read_bytes() == preview
 
-    # A hit is served from the cache without asking the source again.
+    # A browser without AVIF gets a JPEG of the same cached file; the source is not asked again.
     response = await client.get(url)
-    assert await response.read() == b"THUMB"
+    assert response.content_type == "image/jpeg"
+    assert response.headers["Vary"] == "Accept"
+    assert _opened(await response.read()) == ("JPEG", (420, 280))
     assert aioclient_mock.call_count == 1
 
 
-async def test_local_thumb_source_errors(hass, http, aioclient_mock, hass_client_no_auth):
-    aioclient_mock.get(f"{PREFIX}/thumb/gone.jpg", status=404)
-    aioclient_mock.get(f"{PREFIX}/thumb/down.jpg", exc=aiohttp.ClientConnectionError())
+async def test_local_thumb_width_960(hass, http, aioclient_mock, hass_client_no_auth):
+    preview = _avif((960, 640))
+    aioclient_mock.get(f"{PREFIX}/thumb/b%20c.jpg?width=960", content=preview)
+    client = await hass_client_no_auth()
+    # Added after signing: Home Assistant leaves ``width`` out of the signature.
+    url = signed_local_url(hass, "thumb", "b c.jpg") + "&width=960"
+
+    response = await client.get(url, headers={"Accept": "image/avif"})
+    assert response.status == 200
+    assert await response.read() == preview
+    assert (http.cache.thumb_dir / "960" / "b c.jpg.avif").read_bytes() == preview
+
+    response = await client.get(url)
+    assert _opened(await response.read()) == ("JPEG", (960, 640))
+
+
+async def test_resolved_media_url_answers_jpeg_without_avif(hass, http, aioclient_mock, hass_client_no_auth):
+    """The media source promises JPEG to players that do not ask for AVIF."""
+    aioclient_mock.get(f"{PREFIX}/thumb/a.jpg", content=_avif((420, 280)))
+    with patch("custom_components.frame_curator.media_source.signed_local_url", side_effect=(
+        lambda hass, kind, name, *_args, **_kwargs: signed_local_url(hass, kind, name)
+    )):
+        media = await ArtLibraryMediaSource(hass).async_resolve_media(MagicMock(identifier="a.jpg"))
+    client = await hass_client_no_auth()
+    response = await client.get(media.url, headers={"Accept": "*/*"})
+    assert media.mime_type == response.content_type == "image/jpeg"
+
+
+@pytest.mark.parametrize("query", ["", "&width=960"])
+async def test_local_thumb_source_errors(hass, http, aioclient_mock, hass_client_no_auth, query):
+    source_query = query.replace("&", "?")
+    aioclient_mock.get(f"{PREFIX}/thumb/gone.jpg{source_query}", status=404)
+    aioclient_mock.get(f"{PREFIX}/thumb/down.jpg{source_query}", exc=aiohttp.ClientConnectionError())
     client = await hass_client_no_auth()
 
-    assert (await client.get(signed_local_url(hass, "thumb", "gone.jpg"))).status == 404
-    assert (await client.get(signed_local_url(hass, "thumb", "down.jpg"))).status == 502
+    assert (await client.get(signed_local_url(hass, "thumb", "gone.jpg") + query)).status == 404
+    assert (await client.get(signed_local_url(hass, "thumb", "down.jpg") + query)).status == 502
 
 
 async def test_local_image_streams_uncached_without_caching(

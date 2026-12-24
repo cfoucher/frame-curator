@@ -7,6 +7,24 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Added
+
+- All art, Favorites and tag views have a Small / Medium / Large control for the
+  preview size. Large shows photos uncropped. The device keeps the choice until
+  you sign out.
+
+### Changed
+
+- Previews are AVIF files in two sizes, with a long edge of 420 and 960 px. New
+  imports get both. For a photo already in the library they are made when it is
+  first shown. No action is needed. A browser without AVIF support still gets
+  JPEG. The earlier JPEG thumbnails stay in the `.thumbs` folder and are no
+  longer used, except with offline writer enrollment.
+- An import that reuses the name of an earlier photo gets new previews.
+- The limit for previews in the frame cache is 400 MB instead of 200 MB.
+- Update Frame Curator on every Home Assistant that shares the library, the primary
+  first.
+
 ### Fixed
 
 - **Sync library** treats a file as deleted only if it is not found during the

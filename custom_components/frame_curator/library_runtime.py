@@ -77,7 +77,7 @@ from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_client import ShareClient
 from .share_digest_cache import LibraryDigestCache
 from .sync import FrameSyncView, LibrarySync, RevisionWatcher
-from .thumbs import async_backfill
+from .thumbs import PREVIEW_EDGES, async_backfill, previews_allowed
 from .verified_artwork import SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, VerifiedArtwork
 from .windows import needed_set
 
@@ -253,6 +253,7 @@ def _share_context(primary: PrimaryState, last_seen: LastSeen | None) -> ShareCo
         last_seen=last_seen,
         enrolled=primary.writer is not None,
         primary=primary if primary.writer is not None else None,
+        inbox_dir=primary.inbox_dir,
     )
 
 
@@ -340,6 +341,15 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if storage is None:
         async_delete_legacy_issues(hass)
         await hass.async_add_executor_job(_prepare_replica, replica_path)
+        if role == ROLE_PRIMARY:
+            originals = primary_paths(options)[:2]
+            await hass.async_add_executor_job(_make_dirs, list(originals))
+            # Eviction also lists the folder above the sizes ("").
+            cache.previews = await hass.async_add_executor_job(
+                previews_allowed, cache.thumb_dir, *originals, ("", *PREVIEW_EDGES),
+            )
+            if not cache.previews:
+                _LOGGER.warning("Library: no previews, because %s holds the Library or the Inbox", cache.thumb_dir)
         await _async_prepare_cache(hass, cache)
     elif frame_storage is not None:
         def prepare_outputs():
@@ -365,8 +375,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if role == ROLE_PRIMARY:
         library_dir, inbox_dir, thumbs_dir, export_dir = primary_paths(options)
         db_path = hass.config.path(DB_DIR, DB_FILE)
-        if storage is None:
-            await hass.async_add_executor_job(_make_dirs, [library_dir, inbox_dir])
         await _async_check_media_folders(hass, entry, library_dir, inbox_dir)
         if storage is None:
             try:

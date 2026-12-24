@@ -162,8 +162,12 @@ class ShareClient:
         name: str,
         dest: Path,
         max_bytes: int | None = None,
+        *,
+        width: int | None = None,
     ) -> int:
         """Stream ``kind/name`` into ``dest`` and return the bytes written.
+
+        ``width`` asks for that preview size instead of the default one.
 
         ``dest`` is written directly (callers pass a ``.part`` path and own
         its cleanup). Nothing is created on a non-200 response. When
@@ -175,6 +179,8 @@ class ShareClient:
         if timeout is None:
             raise ValueError(f"unknown download kind: {kind!r}")
         url = f"{self._base}/{kind}/{quote(name, safe='')}"
+        if width is not None:
+            url += f"?width={width}"
         loop = asyncio.get_running_loop()
         deadline_seconds = None
         if kind == "image":

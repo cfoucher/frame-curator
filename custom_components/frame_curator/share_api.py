@@ -18,7 +18,7 @@ import logging
 import os
 import sqlite3
 import weakref
-from contextlib import closing
+from contextlib import AsyncExitStack, closing
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -41,12 +41,17 @@ from .primary_writer import WriterBlocked, enrolled_writes_required
 from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_digest_cache import LibraryDigestCache, close_proofs, known_digests, prepare_library_digests
 from .thumbs import (
+    PREVIEW_CONTENT_TYPE,
     RENDER_CONCURRENCY,
     async_enrolled_digest,
     async_enrolled_thumbnail,
     ensure_thumb,
     file_sha256,
+    preview_edge,
+    preview_path,
+    previews_allowed,
     read_enrolled_thumbnail,
+    render_lock,
     store_sha256,
     thumb_etag,
     verified_media_digest,
@@ -63,7 +68,7 @@ _REFUSED_KEY_LOG = "share_refused_key_log"
 _REFUSED_KEY_LOG_INTERVAL = 60
 _REFUSED_KEY_LOG_CAP = 256
 URL_PREFIX = "/api/frame_curator/share"
-# Thumbnails are JPEG whatever the source's name and format.
+# Enrolled thumbnails are JPEG whatever the source's name and format.
 _THUMB_CONTENT_TYPE = "image/jpeg"
 # The thumb view waits this long for a render slot, then answers 503.
 RENDER_WAIT_SECONDS = 10.0
@@ -95,6 +100,7 @@ class ShareContext:
     last_seen: LastSeen | None = None
     enrolled: bool = False
     primary: PrimaryState | None = None
+    inbox_dir: str | None = None
 
     @property
     def digest_cache(self) -> LibraryDigestCache:
@@ -472,8 +478,8 @@ def _file_under(base_dir: str, name: str) -> Path | None:
 class _ShareFileView(_ShareView):
     """Serve a library file by its validated name."""
 
-    def _file(self, context: ShareContext, name: str) -> Path | None:
-        """Blocking: the file to serve, or None."""
+    def _file(self, context: ShareContext, name: str, edge: int) -> Path | None:
+        """Blocking: the file to serve, or None. ``edge`` is the preview size asked for."""
         raise NotImplementedError
 
     def _hash(
@@ -489,7 +495,7 @@ class _ShareFileView(_ShareView):
         """
         return None
 
-    def _etag(self, sha256: str | None) -> str | None:
+    def _etag(self, sha256: str, edge: int) -> str:
         """The unquoted ETag for a file whose image hash is ``sha256``."""
         return sha256
 
@@ -519,6 +525,8 @@ class _ShareFileView(_ShareView):
                 _LOGGER.warning("Share API: cannot read the enrolled library database: %s", err)
                 return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
 
+        edge = preview_edge(request.query.get("width"))
+
         def _locate() -> tuple[Path, str | None] | object | None:
             with closing(_connect_ro(context.db_path)) as conn:
                 schema = '"' + library_schema(conn).replace('"', '""') + '"'
@@ -528,7 +536,7 @@ class _ShareFileView(_ShareView):
                 ).fetchone()
             if row is None:
                 return None
-            path = self._file(context, name)
+            path = self._file(context, name, edge)
             if path is None or path is _NEEDS_RENDER:
                 return path
             return path, self._hash(context, name, path, row[0])
@@ -548,7 +556,7 @@ class _ShareFileView(_ShareView):
 
         path, sha256 = found
         content_type = self._content_type(name)
-        etag_value = self._etag(sha256) if sha256 else None
+        etag_value = self._etag(sha256, edge) if sha256 else None
         if etag_value is None:
             return _FixedETagFileResponse(path, None, content_type)
         etag = f'"{etag_value}"'
@@ -560,7 +568,7 @@ class _ShareFileView(_ShareView):
 
     def _content_type(self, name: str) -> str:
         """The Content-Type served for ``name`` (aiohttp would guess it from
-        the file name, which is wrong for a JPEG thumbnail of a PNG)."""
+        the file name, which is wrong for an AVIF preview of a PNG)."""
         return image_content_type(name)
 
 
@@ -570,7 +578,7 @@ class ShareImageView(_ShareFileView):
     url = f"{URL_PREFIX}/image/{{name}}"
     name = "api:frame_curator:share:image"
 
-    def _file(self, context: ShareContext, name: str) -> Path | None:
+    def _file(self, context: ShareContext, name: str, edge: int) -> Path | None:
         return _file_under(context.library_dir, name)
 
     async def _enrolled_response(self, request, context, name):
@@ -643,17 +651,20 @@ class ShareImageView(_ShareFileView):
 
 
 class ShareThumbView(_ShareFileView):
-    """The thumbnail, rendered on first request when missing.
+    """A preview, rendered on first request when missing (``?width=960``: the large one).
 
-    Its ETag is the image's sha256 plus the render version, so it never
-    equals the image's ETag and changes when the render settings do.
+    Its ETag is the image's sha256 plus the size, format and render version, so
+    it never equals the image's ETag and changes when the render settings do.
     """
 
     url = f"{URL_PREFIX}/thumb/{{name}}"
     name = "api:frame_curator:share:thumb"
 
-    def _file(self, context: ShareContext, name: str) -> Path | object | None:
-        path = _file_under(context.thumbs_dir, name)
+    def _file(self, context: ShareContext, name: str, edge: int) -> Path | object | None:
+        if not previews_allowed(context.thumbs_dir, context.library_dir, context.inbox_dir):
+            return None
+        preview = preview_path(context.thumbs_dir, name, edge)
+        path = _file_under(str(preview.parent), preview.name)
         if path is not None:
             return path
         # Render only from a source that is really inside the library.
@@ -713,24 +724,28 @@ class ShareThumbView(_ShareFileView):
         # Wait for a render slot on the event loop, not in an executor thread:
         # a thread blocked on the render semaphore would idle a shared worker.
         slots = _loop_render_slots()
-        try:
-            async with asyncio.timeout(RENDER_WAIT_SECONDS):
-                await slots.acquire()
-        except TimeoutError:
-            return _render_busy()
-        try:
-            await self.hass.async_add_executor_job(
-                ensure_thumb, Path(context.library_dir), Path(context.thumbs_dir), name
+        async with AsyncExitStack() as held:
+            try:
+                async with asyncio.timeout(RENDER_WAIT_SECONDS):
+                    # The slot first: an import waits for this lock, but not for a slot.
+                    await slots.acquire()
+                    held.callback(slots.release)
+                    # A second request for this photo finds both files made.
+                    await held.enter_async_context(render_lock(context.thumbs_dir, name))
+            except TimeoutError:
+                return _render_busy()
+            # Holds the lock until the worker ends, also when the request is cancelled.
+            await async_run_library_job(
+                self.hass, ensure_thumb,
+                Path(context.library_dir), Path(context.thumbs_dir), name, context.inbox_dir,
             )
-        finally:
-            slots.release()
         return None
 
-    def _etag(self, sha256: str | None) -> str | None:
-        return thumb_etag(sha256) if sha256 else None
+    def _etag(self, sha256: str, edge: int) -> str:
+        return f"{sha256}-{edge}-avif-1"
 
     def _content_type(self, name: str) -> str:
-        return _THUMB_CONTENT_TYPE
+        return PREVIEW_CONTENT_TYPE
 
 
 def _render_busy():

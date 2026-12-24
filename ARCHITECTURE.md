@@ -118,7 +118,7 @@ custom_components/frame_curator/
 ├── sync.py            # LibrarySync (replica + cache) and RevisionWatcher (primary)
 ├── cache.py           # FrameCache: /media/frameart_cache, verified downloads, eviction
 ├── export.py          # library.json export, shrink protection, restore
-├── thumbs.py          # Primary: 420 px thumbnails and sha256 backfill
+├── thumbs.py          # Primary: 420 and 960 px previews, sha256 backfill
 ├── frame_store.py     # Per-frame DB tables: playlist, frame_state, frame_favorite, shown
 ├── playlist.py        # Pure playlist operations (recompute, shuffle, move, advance)
 ├── windows.py         # Pure TV / cache window planning around the cursor
@@ -213,14 +213,20 @@ ARCHITECTURE.md         # (this file)
   once a minute on the primary and triggers the sync and the export.
 - **`cache.py`** — `/media/frameart_cache`: downloads go to
   `<name>.<pid>.part`, are checked for size and sha256 and moved into place
-  with `os.replace`. Thumbnails live in `thumbs/` with an LRU cap. The GB cap
-  is a safety limit.
+  with `os.replace`. Previews live in `thumbs/420/` and `thumbs/960/` with one
+  LRU cap; a change to an image drops its previews here. The GB cap is a
+  safety limit.
 - **`export.py`** — `library.json` plus 30 dated copies in the export folder,
   debounced after changes and nightly; an export that shrank sharply goes to a
   `library-suspect-*` file and raises a repair. `restore_export` rebuilds a
   check DB and can replace the live table.
-- **`thumbs.py`** — 420 px thumbnails beside the library and `sha256` in
-  `local_art`, for new imports and as a one-time resumable backfill.
+- **`thumbs.py`** — two AVIF previews per image beside the library
+  (`420/<name>.avif` and `960/<name>.avif`, from one decode), made at import or
+  when first requested, and `sha256` in `local_art`, with a resumable backfill
+  for missing hashes. No preview is made or served when a size folder is the
+  library or the Inbox itself. The card's local view converts a preview to JPEG
+  for a browser that does not accept AVIF. An enrolled primary keeps one 420 px
+  JPEG per image instead.
 
 ### Primary writer, Inbox coordination, and supporting modules
 

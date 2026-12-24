@@ -1,6 +1,7 @@
 """The frame cache: library files this box needs, downloaded and verified.
 
-Layout: full images directly under the root, thumbnails under ``thumbs/``.
+Layout: full images directly under the root, previews under ``thumbs/420/``
+and ``thumbs/960/`` as ``<name>.avif``.
 A file appears under its final name only after its size (and sha256, when
 known) check out: downloads go to ``<name>.<pid>.part`` in the same
 directory and are moved into place with ``os.replace``.
@@ -29,9 +30,10 @@ _LOGGER = logging.getLogger(__name__)
 CACHE_DIR = Path("/media/frameart_cache")
 THUMB_DIR = CACHE_DIR / "thumbs"
 _THUMBS = "thumbs"
+_THUMB_EDGES = (420, 960)
 _PART_SUFFIX = ".part"
 _HASH_BLOCK = 1024 * 1024
-# A thumbnail is a ~420 px JPEG; anything near this is not a thumbnail.
+# A preview is at most 960 px; anything near this is not a preview.
 THUMB_MAX_BYTES = 2 * 1024 * 1024
 
 
@@ -90,7 +92,7 @@ class FrameCache:
         self,
         root: Path,
         cap_bytes: int = 4 * 1024**3,
-        thumb_cap_bytes: int = 200 * 1024**2,
+        thumb_cap_bytes: int = 400 * 1024**2,
         *,
         validate_storage=None,
     ) -> None:
@@ -98,6 +100,8 @@ class FrameCache:
         self.thumb_dir = self.root / _THUMBS
         self.cap_bytes = cap_bytes
         self.thumb_cap_bytes = thumb_cap_bytes
+        # Setup turns previews off when a size folder is the Library or the Inbox.
+        self.previews = True
         # One download per (kind, name) at a time: concurrent requests for the
         # same thumbnail would otherwise share one ``.part`` path.
         self._locks: dict[tuple[str, str], list] = {}
@@ -110,8 +114,12 @@ class FrameCache:
     def path(self, name: str) -> Path:
         return self.root / _check_name(name)
 
-    def thumb_path(self, name: str) -> Path:
-        return self.thumb_dir / _check_name(name)
+    def thumb_path(self, name: str, edge: int = 420) -> Path:
+        return self.thumb_dir / str(edge) / f"{_check_name(name)}.avif"
+
+    def _thumb_dirs(self) -> tuple[Path, ...]:
+        """The size folders, and the folder above them for files from earlier versions."""
+        return (self.thumb_dir, *(self.thumb_dir / str(edge) for edge in _THUMB_EDGES))
 
     def has(self, name: str) -> bool:
         """Blocking: True when the full image is cached."""
@@ -143,14 +151,20 @@ class FrameCache:
         return sizes
 
     def invalidate_changed(self, files: dict[str, tuple[int | None, str | None]]) -> set[str]:
-        """Blocking: remove stale images and return names that could not be checked or removed."""
+        """Blocking: remove stale images and return names that could not be checked or removed.
+
+        The changed names' previews go too: another photo may have the name now.
+        """
         failed: set[str] = set()
         for name, (size, sha256) in files.items():
-            if size is None and sha256 is None:
-                continue
             try:
                 path = self.path(name)
             except ValueError:
+                continue
+            if self._validate_storage is None and self.previews:
+                for edge in _THUMB_EDGES:
+                    _unlink(self.thumb_path(name, edge))
+            if size is None and sha256 is None:
                 continue
             try:
                 if self._validate_storage is not None:
@@ -211,16 +225,20 @@ class FrameCache:
         if self._downloads:
             await asyncio.gather(*self._downloads, return_exceptions=True)
 
-    async def thumb(self, client: ShareClient, name: str) -> Path:
-        """Return the cached thumbnail, fetching it on a miss."""
+    async def thumb(self, client: ShareClient, name: str, edge: int = 420) -> Path:
+        """Return the cached preview of that size, fetching it on a miss."""
         if self._validate_storage is not None:
             raise SourceError("Enrolled Frames serve thumbnails from the source")
-        final = self.thumb_path(name)
-        async with self._lock("thumb", name):
+        if not self.previews:
+            raise SourceError("The preview folder of the frame cache holds originals")
+        final = self.thumb_path(name, edge)
+        # The small one is the source's default size.
+        size = {} if edge == 420 else {"width": edge}
+        async with self._lock("thumb", f"{edge}/{name}"):
             if await asyncio.to_thread(_touch_if_present, final):
                 return final
-            await self._verified_download(client, "thumb", name, final, None, None, THUMB_MAX_BYTES)
-        await asyncio.to_thread(self._evict_thumbs, final.name)
+            await self._verified_download(client, "thumb", name, final, None, None, THUMB_MAX_BYTES, **size)
+        await asyncio.to_thread(self._evict_thumbs, final)
         return final
 
     def _lock(self, kind: str, name: str) -> _NamedLock:
@@ -235,6 +253,7 @@ class FrameCache:
         size: int | None,
         sha256: str | None,
         max_bytes: int | None,
+        **options: int,
     ) -> int:
         part = final.with_name(f"{final.name}.{os.getpid()}{_PART_SUFFIX}")
         if self._validate_storage is not None:
@@ -242,7 +261,7 @@ class FrameCache:
             await asyncio.to_thread(self._validate_storage, final.name, part.name)
         try:
             await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
-            written = await client.download(kind, name, part, max_bytes=max_bytes)
+            written = await client.download(kind, name, part, max_bytes=max_bytes, **options)
             await asyncio.to_thread(_verify_and_place, part, final, written, size, sha256)
             return written
         except BaseException:
@@ -293,18 +312,21 @@ class FrameCache:
         )
         return removed
 
-    def _evict_thumbs(self, protect: str) -> list[str]:
-        """Blocking: drop least-recently-used thumbnails while over the cap."""
-        entries = [
-            (entry.stat(follow_symlinks=False), entry)
-            for entry in _cache_files(self.thumb_dir)
-        ]
+    def _evict_thumbs(self, protect: Path) -> list[str]:
+        """Blocking: drop least-recently-used previews while over the cap."""
+        entries = []
+        for directory in self._thumb_dirs():
+            for entry in _cache_files(directory):
+                try:
+                    entries.append((entry.stat(follow_symlinks=False), entry))
+                except FileNotFoundError:
+                    continue
         total = sum(stat.st_size for stat, _ in entries)
         removed: list[str] = []
         for stat, entry in sorted(entries, key=lambda item: item[0].st_mtime):
             if total <= self.thumb_cap_bytes:
                 break
-            if entry.name == protect:
+            if Path(entry.path) == protect:
                 continue
             _unlink(Path(entry.path))
             total -= stat.st_size
@@ -313,7 +335,7 @@ class FrameCache:
 
     def sweep_parts(self) -> None:
         """Blocking: remove stale ``.part`` files left by an earlier run."""
-        directories = (self.root, self.thumb_dir)
+        directories = (self.root, *(self._thumb_dirs() if self.previews else ()))
         if self._validate_storage is not None:
             self._validate_storage()
             directories = (self.root,)

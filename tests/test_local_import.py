@@ -12,7 +12,7 @@ from custom_components.frame_curator import async_setup
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.crop import place
 from custom_components.frame_curator.curator import ContentCurator
-from custom_components.frame_curator.thumbs import render_thumb
+from custom_components.frame_curator.thumbs import preview_path, render_previews
 
 
 async def test_tagging_action_uses_selected_entry_and_reports_result(hass):
@@ -77,8 +77,8 @@ async def test_camera_photo_import_keeps_original_and_sends_only_a_small_jpeg(ha
             assert sent.size == (2048, 1229)
     else:
         analyzer.analyze_image.assert_not_awaited()
-    thumbnail = tmp_path / "thumbnail.jpg"
-    assert render_thumb(library / photo.name, thumbnail)
+    assert render_previews(library / photo.name, tmp_path / "previews", photo.name)
+    thumbnail = preview_path(tmp_path / "previews", photo.name, 420)
     with Image.open(thumbnail) as rendered:
         assert rendered.size == (420, 252)
     out = await api.async_preprocess_image(original)
@@ -143,8 +143,8 @@ async def test_large_mpo_import_and_upload_use_the_first_frame(hass, tmp_path, m
         assert tuple(conn.execute("SELECT width, height FROM local_art").fetchone()) == (10000, 6000)
 
     (payload,) = analyzer.analyze_image.await_args.args
-    thumbnail = tmp_path / "thumb.jpg"
-    assert render_thumb(library / photo.name, thumbnail)
+    assert render_previews(library / photo.name, tmp_path / "previews", photo.name)
+    thumbnail = preview_path(tmp_path / "previews", photo.name, 420)
     upload = await api.async_preprocess_image(original)
     # The import check, the AI copy, the thumbnail and the TV upload.
     assert len(sizes) == 4
@@ -171,8 +171,8 @@ async def test_orientation_six_aligns_ai_thumbnail_and_upload(hass, tmp_path):
     with api._get_db() as conn:
         assert tuple(conn.execute("SELECT width, height FROM local_art").fetchone()) == (200, 600)
     (payload,) = analyzer.analyze_image.await_args.args
-    thumbnail = tmp_path / "thumbnail.jpg"
-    assert render_thumb(library / source.name, thumbnail)
+    assert render_previews(library / source.name, tmp_path / "previews", source.name)
+    thumbnail = preview_path(tmp_path / "previews", source.name, 420)
     api.set_resize_mode("fit")
     upload = await api.async_preprocess_image((library / source.name).read_bytes())
     for data, size in ((payload, (200, 600)), (thumbnail.read_bytes(), (140, 420)), (upload, (3840, 2160))):
