@@ -22,6 +22,11 @@ smoke checks and historical release notes.
   a library entry points to, and it changes no entry.
 - The repair **Photo imports are paused** names the files that keep a hold and
   says what to do with them.
+- The Playlist sensor has the attributes `next_rotation_at` (when the next photo
+  is due) and `next_photo_text` (the same as a text, for example `Next photo in
+  1 h 12 min`).
+- The example dashboard shows this text as a label on the Now Showing photo, with
+  standard cards only. The README explains how to add it to your own dashboard.
 
 ### Changed
 
@@ -33,6 +38,11 @@ smoke checks and historical release notes.
   clears once there is space.
 - If you go back to an older version, a hold that exists at that moment does not
   clear itself.
+- The **Art preview** image follows the TV within about 30 seconds. Before, a
+  dashboard could show the earlier photo for up to 5 minutes. Each new photo
+  writes one image state.
+- The Playlist sensor shows a new interval and Rotation off at once, not at the
+  next check.
 
 ## 4.3.1 (2026-12-24)
 

@@ -591,6 +591,8 @@ With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the n
 
 The **Playlist** sensor (`sensor.<frame>_playlist`) shows why a picture is still up: `seen_minutes` is the current picture's seen time, and `rotates_in_minutes` estimates how long until the next rotation (the seen time still missing or the rest of the 5-minute minimum, whichever is longer; empty while Rotation is off, the interval is 0 or the playlist is empty). Both change at every check, so they are kept out of the recorder history. Since 3.3.1 the sensor writes them at most once a minute, and at once when the picture, the playlist, the counts or the rule change, so the history does not gain a row every 30 seconds; they can lag the live seen time by up to a minute.
 
+The same sensor tells when the next photo comes. `next_rotation_at` is the UTC time when the photo on screen is due. It is empty while Rotation is off, the interval is 0, the playlist has fewer than 2 items, Art Mode is off, or the TV has not confirmed the photo. `next_photo_text` is the same as a ready text for a [dashboard label](#now-showing-with-the-time-until-the-next-photo). It is refreshed only when the sensor writes anyway, so it can be about a minute late. Both stay out of the recorder history.
+
 ---
 
 ## Rotation rules
@@ -749,9 +751,73 @@ entities:
 - While the number has no value the row shows **—**; while it is unavailable, or missing, the dropdown is disabled too.
 - Unlike a normal entity row, clicking the row does not open the more-info dialog. Use the number entity itself (Settings → Entities) for its history.
 
+### Now Showing with the time until the next photo
+
+This card shows the art on the TV, with a small label in the corner: `Next photo in 1 h 12 min`. It uses only Home Assistant's standard cards. [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml) has it together with a status line and the Art Mode switch.
+
+```yaml
+type: picture-elements
+image_entity: image.samsung_frame_art_preview
+elements:
+  - type: image
+    image_entity: image.samsung_frame_art_preview
+    tap_action:
+      action: fire-dom-event
+      frame_curator:
+        open: current
+        frame: media_player.samsung_frame
+    style:
+      top: 50%
+      left: 50%
+      width: 100%
+    hold_action:
+      action: more-info
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: sensor.samsung_frame_playlist
+        attribute: next_photo_text
+        state_not: unknown
+    elements:
+      - type: state-label
+        entity: sensor.samsung_frame_playlist
+        attribute: next_photo_text
+        tap_action:
+          action: none
+        hold_action:
+          action: none
+        style:
+          top: auto
+          left: auto
+          right: 8px
+          bottom: 8px
+          transform: none
+          background: rgba(0,0,0,.6)
+          color: '#fff'
+          border-radius: 999px
+          font-size: 12px
+          line-height: 8px
+          pointer-events: none
+```
+
+- The label shows the `next_photo_text` attribute of the Playlist sensor: `Next photo in 1 h 12 min`, `Next photo in 2 h`, `Next photo in 5 min`, or `Changing soon` (less than a minute left, or the change is running).
+- Nothing shows while Rotation is off, the interval is 0, the playlist has fewer than 2 photos, Art Mode is off or the TV does not answer. After Next, or a photo picked on the TV, the time returns when the TV confirms the photo. Nothing shows either when the change is more than 5 minutes late, for example after you set a much shorter interval, until the next check changes the photo.
+- The label can be about a minute late, so `Changing soon` does not always show before a change.
+- Keep the condition as `state_not: unknown`. It hides the label when there is no text, and also when the sensor is unavailable. An empty value there leaves an empty pill on the photo.
+
+Optional: with the community card [Vertical Stack In Card](https://github.com/ofekashery/vertical-stack-in-card) from the Home Assistant Marketplace, the photo, the status line and the switch share one frame:
+
+```yaml
+type: custom:vertical-stack-in-card
+cards:
+  # the picture-elements card from above
+  # the markdown card (status line) from the example dashboard
+  # the entities card (Art Mode switch) from the example dashboard
+```
+
 ### Open the photo popup from another card
 
-Another card can open this card's photo popup with Home Assistant's `fire-dom-event` action. This example opens the art on the TV when someone taps a picture of it:
+Another card can open this card's photo popup with Home Assistant's `fire-dom-event` action. This example opens the art on the TV when someone taps a picture of it. The [Now Showing](#now-showing-with-the-time-until-the-next-photo) card has the same `tap_action` on its image element.
 
 ```yaml
 type: picture-entity
@@ -784,7 +850,7 @@ tap_action:
 
 Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and edits intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
 
-The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` that opens the popup when tapped, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses Home Assistant's built-in cards and the bundled card and interval row. You do not need a separate frontend add-on.
+The complete example is [`examples/frame-art-dashboard.yaml`](examples/frame-art-dashboard.yaml): a **Now Showing** picture of `image.<frame>_art_preview` with the [time until the next photo](#now-showing-with-the-time-until-the-next-photo), which opens the popup when tapped, a status line, the **Art Mode** switch, a **Rotation** card (`switch.<frame>_rotation`, Previous, Next, `switch.<frame>_rotation_auto_shuffle`, the rotation rule and the [interval row](#rotation-interval-row) for `number.<frame>_rotation_interval`), display settings (including `switch.<frame>_art_mode_auto_brightness`), and an **Art Library** heading above the card with `title: ""`. It uses Home Assistant's built-in cards and the bundled card and interval row. You do not need a separate frontend add-on.
 
 To create a frame's dashboard:
 
@@ -1203,7 +1269,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Image
 | Entity | Description |
 |---|---|
-| `image.samsung_frame_art_preview` | **Art preview.** The artwork on the TV now, read from the frame cache (no wait on a TV thumbnail). Use it for a Now Showing picture card. |
+| `image.samsung_frame_art_preview` | **Art preview.** The artwork on the TV now, read from the frame cache (no wait on a TV thumbnail). It follows the TV within about 30 seconds. Use it for a Now Showing picture card. |
 
 ### Buttons
 | Entity | Description |
@@ -1247,7 +1313,7 @@ On the device page the entities are grouped: **Controls** (Art mode, Rotation, N
 ### Sensors
 | Entity | Description |
 |---|---|
-| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `seen_minutes` (the current picture's seen time), `rotates_in_minutes` (estimated minutes until the next rotation; empty while Rotation is off or the interval is 0), `saved_rotation` (the name of the saved rotation the frame is on, or null), `saved_rotation_edited` (true when the rule no longer equals it). |
+| `sensor.samsung_frame_playlist` | **Playlist.** Playlist length. Attributes: `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `seen_minutes` (the current picture's seen time), `rotates_in_minutes` (estimated minutes until the next rotation; empty while Rotation is off or the interval is 0), `next_rotation_at` (UTC time when the next photo is due, or null), `next_photo_text` (the same as a text, for example `Next photo in 1 h 12 min`, or null), `saved_rotation` (the name of the saved rotation the frame is on, or null), `saved_rotation_edited` (true when the rule no longer equals it). |
 
 The library entry has one device, *Frame Curator library*:
 
@@ -1484,6 +1550,7 @@ trigger:
 | The card cannot load or refresh the art library | Select **Retry**. If the error persists, check the **Library sync** sensor and the `frame_curator` logs. |
 | The card says a saved crop has not appeared | Press **Refresh** on the card. If the crop still does not appear, check the **Library sync** sensor. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
+| The Now Showing picture shows no time | Rotation and Art Mode must be on, the playlist needs at least 2 items, `sensor.<frame>_playlist` must be enabled, and the label's condition must be `state_not: unknown`. After Next, or a photo picked on the TV, the time returns within about a minute. |
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
 | The card shows no images | On the primary, put new images in the Inbox and run **Process inbox**. If the files already sit in the Library folder, run **Sync library**. Then check the **Library sync** sensor on the affected Home Assistant. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |

@@ -283,3 +283,69 @@ def test_unknown_account_adopts_first_content_as_manual_pick():
     obs = acct.observe(_on(0, "X"))
     assert obs.manual_pick == "X"
     assert acct.content_id == "X"
+
+
+# -- due_at: when the timed picture is due ---------------------------------------
+
+
+def _due_after(acct: SeenTimeAccount, *polls: Poll, interval: float = 1800) -> list[float | None]:
+    """``due_at`` after each poll."""
+    due = []
+    for poll in polls:
+        acct.observe(poll)
+        due.append(acct.due_at(interval))
+    return due
+
+
+def test_due_at_none_before_any_poll():
+    assert SeenTimeAccount("X", 600).due_at(1800) is None
+
+
+def test_due_at_is_constant_while_polls_follow():
+    polls = [_on(at) for at in (0, 30, 60, 80, 125, 200)]  # the last one is late
+    assert _due_after(SeenTimeAccount("X"), *polls) == [1800] * 6
+
+
+def test_due_at_moves_once_for_a_gap_over_90():
+    """Only 90 s of a longer gap are credited, so the picture is due later."""
+    due = _due_after(SeenTimeAccount("X"), _on(0), _on(120), _on(150))
+    assert due == [1800, 1830, 1830]
+
+
+def test_due_at_respects_the_five_minute_minimum():
+    assert _due_after(SeenTimeAccount("X", 1790), _on(1000)) == [1300]
+
+
+def test_due_at_none_when_art_mode_off():
+    assert _due_after(SeenTimeAccount("X"), _on(0), _off(30)) == [1800, None]
+
+
+def test_due_at_none_on_a_stale_poll_then_a_minute_later():
+    due = _due_after(SeenTimeAccount("X"), _on(0), _on(30), _on(60, fresh=False), _on(90))
+    assert due == [1800, 1800, None, 1860]
+
+
+def test_due_at_none_when_unreachable():
+    gone = Poll(at=30, fresh=False, art_on=None, content_id=None, unreachable=True)
+    assert _due_after(SeenTimeAccount("X"), _on(0), gone) == [1800, None]
+
+
+def test_due_at_none_until_the_photo_is_confirmed():
+    acct = SeenTimeAccount("X")
+    acct.observe(_on(0))
+    acct.expect("Y", 10)
+    assert acct.due_at(1800) is None
+    # The TV still reports the old picture, then the new one.
+    assert _due_after(acct, _on(30, "X"), _on(60, "Y")) == [None, 1860]
+
+
+def test_due_at_full_interval_for_a_photo_picked_on_the_tv():
+    assert _due_after(SeenTimeAccount("X"), _on(0), _on(30, "Z")) == [1800, 1830]
+
+
+def test_due_at_in_the_past_when_the_interval_is_lower_than_seen():
+    acct = SeenTimeAccount("X")
+    for at in range(0, 601, 30):
+        acct.observe(_on(at))
+    assert acct.due_at(300) == 300
+    assert acct.due(600, 300, True) is True

@@ -1622,7 +1622,7 @@ async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEnt
         runtime.frame.apply_windows(windows_from_options(entry.options))
 
     # 3.3.0: rotation reads the interval and Rotation on/off at every poll;
-    # only switching Rotation on needs telling (it starts a session).
+    # telling it starts a session when Rotation goes on, and updates the sensor.
     if runtime.frame is not None:
         runtime.frame.rotation_options_changed()
 

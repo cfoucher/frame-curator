@@ -11,6 +11,7 @@ the three guarantees of the preview patch:
 
 import asyncio
 import io
+from time import monotonic
 
 import pytest
 from PIL import Image
@@ -295,6 +296,50 @@ async def test_preview_does_not_wait_behind_fill_uploads(hass, tmp_path, monkeyp
     finally:
         client._art_lock.release()
     assert result == {"content_id": "MY_F0001", "image": b"cached-sunset"}
+
+
+async def test_a_late_request_cannot_bring_the_old_picture_back(hass, tmp_path, monkeypatch):
+    """A request that began before the picture changed ends after the poll
+    dropped the cache, and writes the old picture back. The next request must
+    not get it: the media player already reports the new one."""
+    cache_dir = tmp_path / "frameart_cache"
+    cache_dir.mkdir()
+    (cache_dir / "new.jpg").write_bytes(b"new-file")
+    db = tmp_path / "art_library_x.db"
+    _frame_db(db, "MY_NEW", "new.jpg", str(cache_dir / "new.jpg"))
+    client = SamsungFrameClient(hass, "1.2.3.4")
+    client.set_db_path(str(db))
+    client.set_cache_dir(cache_dir)
+    monkeypatch.setattr(client, "_known_art_content_id", lambda: "MY_NEW")
+
+    def _old_request_ends():
+        client._art_preview_cache = {"content_id": "MY_OLD", "image": b"old"}
+        client._art_preview_cache_time = monotonic()
+
+    _old_request_ends()
+    assert await client.async_get_current_art() == {"content_id": "MY_NEW", "image": b"new-file"}
+
+    # Without a local file the request waits for the lock. The old one ends then.
+    (cache_dir / "new.jpg").unlink()
+    client._drop_art_preview_cache()
+    monkeypatch.setattr(client, "_make_tv", lambda *a, **k: _ThumbTV(_ThumbArt("MY_NEW")))
+    await client._art_lock.acquire()
+    request = hass.async_create_task(client.async_get_current_art())
+    await asyncio.sleep(0.1)
+    _old_request_ends()
+    client._art_lock.release()
+    assert await request == {"content_id": "MY_NEW", "image": b"tv-thumb"}
+
+
+@pytest.mark.parametrize(
+    ("known", "cached"), [("MY_A", "MY_A"), (None, "MY_A"), ("MY_A", None)]
+)
+async def test_a_fresh_preview_still_answers_at_once(client, monkeypatch, known, cached):
+    """Also a failed fetch (no id): it must not flood the TV."""
+    client._art_preview_cache = {"content_id": cached, "image": None}
+    client._art_preview_cache_time = monotonic()
+    monkeypatch.setattr(client, "_known_art_content_id", lambda: known)
+    assert await client.async_get_current_art() is client._art_preview_cache
 
 
 async def test_preview_keeps_legacy_local_art_join(hass, tmp_path, monkeypatch):
