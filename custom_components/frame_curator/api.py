@@ -2730,9 +2730,15 @@ class SamsungFrameClient:
 
         return await async_executor_job(self.hass, _read)
 
-    async def async_remove_local_art_by_path(self, path: str) -> bool:
-        """Remove a local_art entry by file path (stale entry cleanup)."""
+    async def async_remove_local_art_by_path(self, path: str, confirm: Callable[[], bool] | None = None) -> bool | None:
+        """Remove a local_art entry by file path (stale entry cleanup).
+
+        ``confirm`` runs in the worker before the database opens. None means
+        that it kept the entry and nothing was written.
+        """
         def _remove():
+            if confirm is not None and not confirm():
+                return None
             with self._get_db(write=True) as conn:
                 conn.execute("DELETE FROM local_art WHERE file_path = ?", (path,))
                 conn.commit()

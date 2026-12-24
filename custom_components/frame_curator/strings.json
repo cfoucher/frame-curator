@@ -304,8 +304,8 @@
       "description": "Home Assistant cannot write to the frame cache at {path}. Check that the media folder is mounted with write access and that Home Assistant can write to the cache. Then reload the Frame Curator library entry."
     },
     "library_unreadable": {
-      "title": "Library sync skipped: library folder unusable",
-      "description": "Sync library did nothing because the library folder {path} is unusable: {reason}. A missing mount must not look like deleted art, so no entries were removed. Check that the folder is mounted and holds the images, then run Sync library again."
+      "title": "Library sync stopped: library folder unusable",
+      "description": "Sync library stopped because the library folder {path} is unusable: {reason}. A missing mount must not look like deleted art, so it removes no entries while the folder is in this state. Check that the folder is mounted and holds the images, then run Sync library again."
     },
     "bulk_delete_blocked": {
       "title": "Library sync kept entries without files",
