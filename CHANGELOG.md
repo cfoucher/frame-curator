@@ -13,8 +13,8 @@ smoke checks and historical release notes.
 
 ### Fixed
 
-- **Manage rotation** opens and reacts much faster in a library with thousands of
-  tags. Each click there rebuilt the whole card.
+- **Manage rotation** opens faster and reacts much faster in a library with
+  thousands of tags. Each click there rebuilt the whole card.
 
 ## 4.3.0 (2026-12-24)
 
