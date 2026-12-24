@@ -22,8 +22,8 @@ smoke checks and historical release notes.
   longer used, except with offline writer enrollment.
 - An import that reuses the name of an earlier photo gets new previews.
 - The limit for previews in the frame cache is 400 MB instead of 200 MB.
-- Update Frame Curator together on every Home Assistant that shares the library,
-  the primary first.
+- Update Frame Curator on every Home Assistant that shares the library: the primary
+  first, and the others right after it.
 
 ### Fixed
 
