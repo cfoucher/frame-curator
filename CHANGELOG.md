@@ -5,6 +5,13 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- **Manage rotation** opens and reacts much faster in a library with thousands of
+  tags. Each click there rebuilt the whole card.
+
 ## 4.3.0 (2026-12-24)
 
 ### Added

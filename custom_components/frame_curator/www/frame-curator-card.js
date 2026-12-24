@@ -3434,6 +3434,20 @@ class FrameCuratorCard extends HTMLElement {
       this._scroll.view = 0;
       this._scrollView = this._view;
     }
+    const patched = !focusWindow && this._patchManager();
+    if (!patched) this._renderCard();
+    this._afterWindow();
+    // The tag list stayed, so a control focused in it still has the focus.
+    if (patched && !this._savedFocus && this._windowNode().contains(this.shadowRoot.activeElement)) return;
+    this._restoreTagFilterFocus(filterFocus);
+    if (focusWindow || windowFocus) this._focusWindow(windowFocus);
+    this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
+    if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
+    this._restoreSavedFocus(savedFocus);
+  }
+
+  // The whole card and its window.
+  _renderCard() {
     const total = this._index ? this._index.items.length : 0;
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
     const rotationCount = this._playlist().length;
@@ -3653,7 +3667,7 @@ class FrameCuratorCard extends HTMLElement {
         .gallery-split { display: inline-flex; }
         .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
         .gallery-split button { min-height: 40px; border: 0; border-radius: 999px 0 0 999px; padding: 0 12px; font: inherit; cursor: pointer; }
-        .gallery-split button + button { min-width: 44px; border-radius: 0 999px 999px 0; border-inline-start: 1px solid var(--text-primary-color); }
+        .gallery-split button:last-child { min-width: 44px; border-radius: 0 999px 999px 0; border-inline-start: 1px solid var(--text-primary-color); }
         .gallery-split button:disabled { opacity: .55; cursor: default; }
         .tile img.hi { position: absolute; inset: 0; height: 100%; opacity: 0; transition: opacity .15s; }
         .tile img.hi.in { opacity: 1; }
@@ -3760,9 +3774,10 @@ class FrameCuratorCard extends HTMLElement {
         .conditions-head { justify-content: space-between; padding: 6px 14px; }
         .condition-columns { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid var(--divider-color); }
         .condition-columns > div { min-width: 0; padding: 9px 14px 11px; }
-        .condition-columns > div + div { border-inline-start: 1px solid var(--divider-color); }
+        /* Not "div + div": that restyles every tag row when a part of the window is replaced. */
+        .condition-columns > div:last-child { border-inline-start: 1px solid var(--divider-color); }
         .condition-columns h4 { color: var(--rotation-blue); margin-bottom: 4px; }
-        .condition-columns > div + div h4 { color: var(--rotation-red); }
+        .condition-columns > div:last-child h4 { color: var(--rotation-red); }
         .active-terms { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
         .term-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px;
           border: 0; border-radius: 999px; color: inherit; background: var(--rotation-muted); overflow-wrap: anywhere;
@@ -3782,7 +3797,8 @@ class FrameCuratorCard extends HTMLElement {
           min-height: 32px; color: inherit; background: transparent; font: inherit; }
         .builder .manager-search:focus-visible { outline: 0; }
         .taglist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
-        .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px;
+        /* A row outside the view is not laid out: there is one for every tag. */
+        .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px; content-visibility: auto; contain-intrinsic-size: auto 44px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
         .taglist .brow[hidden] { display: none; }
         .taglist .bt { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 10px;
@@ -3919,7 +3935,7 @@ class FrameCuratorCard extends HTMLElement {
           .condition-columns { grid-template-columns: minmax(0, 1fr); }
           .condition-columns > div { padding: 5px 10px 6px; }
           .term-chip { min-height: 28px; }
-          .condition-columns > div + div { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
+          .condition-columns > div:last-child { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
           .manager-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
           .manager-find h2 { font-size: 19px; }
           .manager-search-box { grid-column: 1 / -1; width: 100%; gap: 16px; }
@@ -4051,12 +4067,6 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("touchend", (event) => this._onSwipeEnd(event), { passive: true });
     }
     this._applyTagFilter();
-    this._restoreTagFilterFocus(filterFocus);
-    this._afterWindow();
-    if (focusWindow || windowFocus) this._focusWindow(windowFocus);
-    this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
-    if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
-    this._restoreSavedFocus(savedFocus);
   }
 
   // ---- the one window (3.4.0) ----
@@ -4307,6 +4317,44 @@ class FrameCuratorCard extends HTMLElement {
       (same || toggle).focus({ preventScroll: true });
     }
     return true;
+  }
+
+  // Repaint the open manager around its tag list. The list has a row for every
+  // library tag, thousands in a large library: it is built again only when the
+  // tags or the favorites count changed. The card behind stays as it was until
+  // the window closes.
+  _patchManager() {
+    const node = this._builder && this._shownEntry === this._nav.cur ? this._windowNode() : null;
+    const list = node?.querySelector(".taglist");
+    if (!list) return false;
+    const template = document.createElement("template");
+    template.innerHTML = this._builderHtml("");
+    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .manager-find > .manager-hint, .rotation-draft";
+    const next = [...template.content.querySelectorAll(parts)];
+    [...node.querySelectorAll(parts)].forEach((el, i) => el.replaceWith(next[i]));
+    node.querySelector(".manager-body").dataset.pane = this._nav.cur.pane || "groups";
+    const group = this._cur();
+    if (this._tagRowsKey !== this._managerTagsKey()) {
+      list.innerHTML = this._managerTagRowsHtml(group);
+    } else {
+      for (const button of list.querySelectorAll(".b")) {
+        const { act, tag } = button.dataset;
+        const sign = act.endsWith("-inc") ? "inc" : "exc";
+        const on = tag === undefined ? (sign === "inc" ? group.fav : group.favExc) : group[sign].has(tag);
+        if ((button.getAttribute("aria-pressed") === "true") === on) continue;
+        button.classList.toggle(sign, on);
+        button.setAttribute("aria-pressed", String(on));
+      }
+    }
+    const status = node.querySelector(".status");
+    if (status && status.textContent !== this._status) status.textContent = this._status;
+    return true;
+  }
+
+  // What the tag rows show besides the group's own terms.
+  _managerTagsKey() {
+    if (!this._index) return "";
+    return JSON.stringify([this._index.items.filter((i) => i.fav).length, this._index.tags]);
   }
 
   _renderDraftControls(applyOnly = false) {
@@ -4723,6 +4771,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _managerTagRowsHtml(group) {
+    this._tagRowsKey = this._managerTagsKey();
     const tags = this._index ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag)) : [];
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
     const query = this._managerQuery();
@@ -4812,7 +4861,7 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _builderHtml() {
+  _builderHtml(tagRows) {
     const group = this._cur();
     const rotation = this._rotationComparison();
     return `${this._windowHead('<strong><span class="wide-only">Manage rotation</span><span class="compact-only">Rotation</span></strong>', "manager-head")}
@@ -4829,7 +4878,7 @@ class FrameCuratorCard extends HTMLElement {
                 value="${this._esc(this._nav.cur?.search || "")}">
             </label>
           </div>
-          <div class="taglist">${this._managerTagRowsHtml(group)}</div>
+          <div class="taglist">${tagRows ?? this._managerTagRowsHtml(group)}</div>
         </div>
       </div>
       ${this._rotationDraftHtml({ manager: true, changed: rotation.changed })}`;
