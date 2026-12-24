@@ -17,6 +17,7 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from io import BytesIO
@@ -59,6 +60,7 @@ from .const import (
 )
 from .file_access import (
     LIBRARY_IMAGE_SUFFIXES,
+    NO_IMAGES_REASON,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     has_exact_entry_name,
@@ -70,7 +72,7 @@ from .file_access import (
     same_file_version,
 )
 from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
-from .inbox_coordination import ConsumerEffects, CoordinationBlocked, require_local_fence
+from .inbox_coordination import ConsumerEffects, CoordinationBlocked, FinalizationError, require_local_fence
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
 from .primary_metadata import async_commit_row, metadata_connection, read_media_row
@@ -84,6 +86,11 @@ _LOGGER = logging.getLogger(__name__)
 
 ISSUE_LIBRARY_UNREADABLE = "library_unreadable"
 ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
+ISSUE_IMPORT_HOLD = "import_hold"
+_READY_WRITE_FAILED = (
+    "Frame Curator could not write the ready state to the coordination folder. Check that the folder can be written. "
+    "The Home Assistant log and the Frame Curator notification have the details."
+)
 
 MAX_LIBRARY_IMAGE_BYTES = 200 * 1024 * 1024
 AI_TAGGING_EDGE = 2048
@@ -1158,6 +1165,152 @@ class _CoordinationEvidence:
         self.check_roots(hass, configured_roots, sync=True)
 
 
+@contextmanager
+def _naming(path: Path):
+    """Put the path into a read error that lacks one."""
+    try:
+        yield
+    except OSError as err:
+        if err.filename:
+            raise
+        raise OSError(err.errno, err.strerror or str(err), str(path)) from err
+
+
+@dataclass(slots=True)
+class _HoldReport:
+    """What keeps a found consumer hold. ``reason`` means: no verdict."""
+
+    reason: str | None = None
+    extra: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    folders: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def clean(self) -> bool:
+        return self.reason is None and not (self.extra or self.missing or self.folders)
+
+
+def _hold_details(report: _HoldReport, limit: int | None = 10) -> str:
+    """Tell the user what to do by hand, for at most ``limit`` names per group."""
+    def cut(names):
+        shown = sorted(names)[:limit]
+        return ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")
+
+    parts = []
+    if report.reason is not None:
+        expected = f" Expected: {cut(report.missing)}." if report.missing else ""
+        parts.append(f"Frame Curator cannot check this yet: {report.reason}.{expected}")
+    elif report.extra:
+        parts.append(
+            f"In the Library folder but not in the library: {cut(report.extra)}. The file can be incomplete, even if it opens. "
+            "If the Inbox has a file with this name, compare the two and delete the one you do not want. "
+            "If not, check the photo and move it to the Inbox together with its .tags.json file."
+        )
+    parts.extend(folder + text for folder, text in report.folders[:limit])
+    if limit is not None and len(report.folders) > limit:
+        parts.append(f"There are {limit} folders above and {len(report.folders) - limit} more.")
+    if report.reason is None and report.missing:
+        parts.append(
+            f"In the library but missing from the Library folder: {cut(report.missing)}. "
+            "Put the files back, or delete these photos in Frame Curator."
+        )
+    parts.append(
+        "Folders that start with a dot are hidden. Frame Curator checks again about every 15 minutes and continues by itself."
+    )
+    return "\n\n".join(parts)
+
+
+def _hold_pass(hass, inbox_dir, library_dir, db_path) -> _HoldReport:
+    """Compare every library entry with its file, and every Library photo with its entry."""
+    library, inbox = ensure_allowed_local_path(hass, library_dir), ensure_allowed_local_path(hass, inbox_dir)
+    if library_folders_overlap(library_dir, inbox_dir):
+        return _HoldReport("the Inbox and Library folders overlap")
+    if (reason := library_unreadable_reason(hass, library)) not in (None, NO_IMAGES_REASON):
+        return _HoldReport(reason)
+    with metadata_connection(db_path) as conn:
+        entries = conn.execute("SELECT name, file_path FROM local_art WHERE file_path IS NOT NULL").fetchall()
+    listed = library_image_files(library)
+
+    report = _HoldReport()
+    registered: dict[str, set[Path]] = {}
+    expected, found_any, found_direct = [], False, False
+    for name, raw_path in entries:
+        name = name or Path(raw_path).name
+        try:
+            path = ensure_allowed_local_path(hass, raw_path)
+        except UnsafeLocalPathError:
+            report.missing.append(name)
+            continue
+        registered.setdefault(str(path).casefold(), set()).add(path)
+        # Path.is_file() hides read errors. An offline share must not look like deleted photos.
+        with _naming(path):
+            try:
+                found = stat.S_ISREG(path.stat().st_mode)
+            except FileNotFoundError:
+                found = False
+        if not found:
+            report.missing.append(name)
+        if path.is_relative_to(library):
+            expected.append(name)
+            found_any |= found
+            found_direct |= found and path.parent == library
+    not_mounted = _HoldReport(
+        f"none of the library's photos is in the Library folder {library}. The folder looks empty or is not mounted",
+        missing=expected,
+    )
+    if expected and not found_any:
+        return not_mounted
+
+    def is_registered(path):
+        """An entry points to this file, also under another spelling on a share that ignores case."""
+        spellings = registered.get(str(path).casefold(), ())
+        return path in spellings or any(_is_registered_image_alias(path, other, path.lstat()) for other in spellings)
+
+    for root in (inbox, library):
+        with os.scandir(root) as found:
+            private = sorted(entry.path for entry in found if entry.name.startswith(".frame-curator-"))
+        for folder in map(Path, private):
+            names = sorted(os.listdir(folder)) if stat.S_ISDIR(folder.lstat().st_mode) else []
+            photos = [folder / name for name in names if is_library_image(name) and stat.S_ISREG((folder / name).lstat().st_mode)]
+            files = ", ".join(names) or "none"
+            if len(photos) == 1 and not {*names} - {photos[0].name, tag_file_path(photos[0]).name} and not is_registered(photos[0]):
+                text = (
+                    f" holds {files} from an interrupted import. If the photo is in your library with all these tags, "
+                    "delete the folder. Otherwise move the photo and its .tags.json file to the Inbox."
+                )
+            else:
+                text = (
+                    f" is left from an interrupted import and needs a look by hand. Files in it: {files}. "
+                    "Keep what you still need: move a photo and its .tags.json file to the Inbox, or add missing tags "
+                    "to the photo in Frame Curator. Imports continue when this name is gone."
+                )
+            report.folders.append((
+                str(folder),
+                f"{text} Do not replace a file in the Inbox without comparing. A photo from such a folder can be incomplete.",
+            ))
+
+    for path in listed:
+        if path not in registered.get(str(path).casefold(), ()) and stat.S_ISREG(path.lstat().st_mode) and not is_registered(path):
+            report.extra.append(path.name)
+
+    # The share can go away during the check.
+    if (reason := library_unreadable_reason(hass, library)) not in (None, NO_IMAGES_REASON):
+        return _HoldReport(reason)
+    return not_mounted if reason is not None and found_direct else report
+
+
+def _check_hold(hass, inbox_dir, library_dir, db_path) -> _HoldReport:
+    """Blocking: judge a found hold. A failed read gives no verdict, so the hold stays."""
+    try:
+        return _hold_pass(hass, inbox_dir, library_dir, db_path)
+    except sqlite3.Error as err:
+        return _HoldReport(f"the library database cannot be read: {err}")
+    except UnsafeLocalPathError as err:
+        return _HoldReport(str(err))
+    except OSError as err:
+        return _HoldReport(f"{err.strerror or err}" + (f": {err.filename}" if err.filename else ""))
+
+
 def _shutdown_warning(remaining, where):
     images = "image" if remaining == 1 else "images"
     return f"Stopped early: Home Assistant is shutting down; {remaining} {images} left {where}."
@@ -1335,7 +1488,7 @@ class ContentCurator:
             raise CoordinationBlocked("shutting-down")
         if (gate is None or CONF_INBOX_COORDINATION_DIR not in options
                 or gate.path != options[CONF_INBOX_COORDINATION_DIR]
-                or self.api.local_db_path != primary.db_path
+                or getattr(self.api, "local_db_path", primary.db_path) != primary.db_path
                 or (self._inbox_dir, self._library_dir) != (primary.inbox_dir, primary.library_dir)):
             raise CoordinationBlocked("unavailable")
 
@@ -1349,6 +1502,7 @@ class ContentCurator:
                 raise CoordinationBlocked("unavailable", detail=str(err)) from err
             except (OSError, UnsafeLocalPathError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
+            self._issue(ISSUE_IMPORT_HOLD, None)
             evidence.effects = effects
             return await work(*args)
 
@@ -1368,9 +1522,40 @@ class ContentCurator:
 
         self._evidence = evidence
         try:
-            return await gate.async_run(roots, guarded_work, verify, action)
+            return await gate.async_run(roots, guarded_work, verify, action, recover=self._async_check_hold)
+        except FinalizationError:
+            self._issue(ISSUE_IMPORT_HOLD, {"details": _READY_WRITE_FAILED})
+            raise
         finally:
             self._evidence = None
+
+    async def _async_check_hold(self) -> bool:
+        """Whether a found hold can be cleared. If not, a repair issue says why."""
+        gate = self._primary.inbox_coordination
+        try:
+            report = await async_run_library_job(
+                self.hass, _check_hold, self.hass, self._inbox_dir, self._library_dir, self._primary.db_path,
+            )
+        except Exception:  # A stuck hold must always be visible.
+            _LOGGER.exception("Import check: unexpected error")
+            report = _HoldReport("an unexpected error; the Home Assistant log has the details")
+        if report.clean:
+            _LOGGER.warning("Import check: the Library folder and the library agree")
+            gate.reported = None
+            return True
+        full = _hold_details(report, None)
+        if full != gate.reported:
+            _LOGGER.warning("Import check: photo imports stay paused.\n%s", full)
+            gate.reported = full
+        self._issue(ISSUE_IMPORT_HOLD, {"details": _hold_details(report)})
+        return False
+
+    async def async_check_import_hold(self) -> None:
+        """Run only the hold check, under the locks of an import."""
+        async def no_work():
+            return None
+
+        await self._async_with_inbox_coordination("Import check", None, no_work)
 
     @property
     def _effects(self):

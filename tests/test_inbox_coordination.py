@@ -1757,8 +1757,15 @@ async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, g
         assert not (gate / "gate.state").exists()
     else:
         assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    with pytest.raises(HomeAssistantError, match="No work ran"):
-        await call(hass, "sync_library")
+    if fault == "invalidate":
+        with pytest.raises(HomeAssistantError, match="No work ran"):
+            await call(hass, "sync_library")
+    else:
+        # The check is clean, but ready still cannot be written: fenced again.
+        with pytest.raises(HomeAssistantError, match="finalize"):
+            await call(hass, "sync_library")
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert rows(api) == {str(library / "art.png"): ("", "")}
 
 
 async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass, tmp_path, gate, monkeypatch):

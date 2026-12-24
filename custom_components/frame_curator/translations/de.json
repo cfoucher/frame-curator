@@ -310,6 +310,10 @@
       "title": "Bibliotheks-Sync gestoppt: Bibliotheksordner unbrauchbar",
       "description": "„Sync library“ wurde gestoppt, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher werden in diesem Zustand keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe „Sync library“ erneut aus."
     },
+    "import_hold": {
+      "title": "Foto-Importe sind pausiert",
+      "description": "{details}"
+    },
     "bulk_delete_blocked": {
       "title": "Bibliotheks-Sync hat Einträge ohne Datei behalten",
       "description": "„Sync library“ hat {count} von {total} Bibliothekseinträgen ohne Datei gefunden und keinen davon gelöscht, weil das mehr als 20 Einträge oder 5 % der Bibliothek sind. Löschungen erreichen jedes Gerät. Wenn die Dateien wirklich fehlen, führe „Sync library“ mit aktiviertem confirm_bulk_delete aus."

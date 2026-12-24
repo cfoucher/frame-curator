@@ -307,6 +307,10 @@
       "title": "Library sync stopped: library folder unusable",
       "description": "Sync library stopped because the library folder {path} is unusable: {reason}. A missing mount must not look like deleted art, so it removes no entries while the folder is in this state. Check that the folder is mounted and holds the images, then run Sync library again."
     },
+    "import_hold": {
+      "title": "Photo imports are paused",
+      "description": "{details}"
+    },
     "bulk_delete_blocked": {
       "title": "Library sync kept entries without files",
       "description": "Sync library found {count} of {total} library entries without a file and deleted none of them, because that is more than 20 entries or 5% of the library. Deletions reach every box. If the files really are gone, run Sync library with confirm_bulk_delete enabled."

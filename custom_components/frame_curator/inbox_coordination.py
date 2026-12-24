@@ -336,6 +336,7 @@ class InboxCoordination:
         self.path = path
         self._owner = None
         self._closing = False
+        self.reported: str | None = None  # The result of the hold check that was logged last.
 
     def state_hint(self):
         """Blocking: the current state word, without the lock. Only a hint for the timer."""
