@@ -20,6 +20,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from PIL import Image
 
 from custom_components.frame_curator import async_setup, curator, inbox_coordination, library_runtime
@@ -297,8 +298,9 @@ async def test_disabled_import_does_not_touch_guard(hass, tmp_path, gate, monkey
     assert (gate / "gate.state").read_bytes() == PRODUCER_HOLD
 
 
+@pytest.mark.parametrize("left", ["empty", "note"])
 @pytest.mark.parametrize("action", ACTIONS)
-async def test_existing_claim_refuses_admission_without_replacing_ready(hass, tmp_path, gate, monkeypatch, action):
+async def test_empty_claim_folders_are_removed_and_the_action_runs(hass, tmp_path, gate, monkeypatch, action, left):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     claims = [inbox / ".frame-curator-inbox-claim", library / ".frame-curator-library-claim"]
     for claim in claims:
@@ -306,10 +308,24 @@ async def test_existing_claim_refuses_admission_without_replacing_ready(hass, tm
     image(inbox / "pending.png")
     ready = (gate / "gate.state").stat()
 
+    def issue():
+        return ir.async_get(hass).async_get_issue(DOMAIN, "import_hold")
+
+    if left == "empty":
+        image(library / "extra.png", "blue")
+        await call(hass, action)
+        assert not any(claim.exists() for claim in claims)
+        assert (gate / "gate.state").read_bytes() == READY
+        assert (str(library / "pending.png") in rows(api)) is (action == "process_inbox")
+        assert issue() is None
+        return
+    (claims[0] / "note.txt").write_text("note")
     with pytest.raises(HomeAssistantError, match="No work ran") as refused:
         await call(hass, action)
 
-    assert all(claim.name in str(refused.value) for claim in claims)
+    assert claims[0].name in str(refused.value) and not claims[1].exists()
+    details = issue().translation_placeholders["details"]
+    assert all(text in details for text in (str(claims[0]), "needs a look by hand", "Files in it: note.txt"))
     assert "delete empty claim folders when no import is running" in str(refused.value)
     assert (gate / "gate.state").read_bytes() == READY
     assert os.path.samestat(ready, (gate / "gate.state").stat())
@@ -848,8 +864,10 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     [claim] = inbox.glob(".frame-curator-*/art.png")
     assert claim.read_bytes() == content
     assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    with pytest.raises(HomeAssistantError, match="consumer-hold"):
-        await call(hass, "sync_library")
+    await call(hass, "sync_library")
+    assert not list(inbox.glob(".frame-curator-*"))
+    assert (gate / "gate.state").read_bytes() == READY
+    assert rows(api) == {str(library / "art.png"): ("fixture", "")}
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["timestamp-only", "same-size-rewrite"])
