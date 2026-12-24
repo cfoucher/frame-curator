@@ -1108,6 +1108,7 @@ class _CoordinationEvidence:
     """Verify the changes that a coordinated operation attempted."""
 
     certain: bool = True
+    stop: bool = False  # Import no more photos. Unlike ``certain``, this does not decide about the hold.
     effects: ConsumerEffects | None = None
     roots: dict[Path, os.stat_result] = field(default_factory=dict)
     committed: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -1662,6 +1663,17 @@ class ContentCurator:
         if self._effect_count > before:
             self._evidence.certain = False
 
+    async def _async_note_cleanup(self, *paths: Path) -> None:
+        """Stop the batch after this photo if its cleanup left something behind."""
+        def left():
+            try:
+                self._evidence.check_roots(self.hass, (self._inbox_dir, self._library_dir), False)
+                return any(_duplicate_sidecar_version(path) is not None for path in paths)
+            except (OSError, UnsafeLocalPathError, RuntimeError):
+                return True
+
+        self._evidence.stop = await async_executor_job(self.hass, left)
+
     async def _async_sync_db_write(self, write, *args, **kwargs):
         """Own a SQLite write and check whether a failed call could have committed."""
         effects = self._effects
@@ -1756,11 +1768,14 @@ class ContentCurator:
         skipped_count = 0
         failures = AnalysisFailures("Process Inbox")
         limits = _analyzer_limits(analyzer)
-        remaining = 0
+        remaining = unreached = 0
 
         for index, source_path in enumerate(files):
             if self._evidence is not None and self.hass.is_stopping:
                 remaining = len(files) - index
+                break
+            if self._evidence is not None and (self._evidence.stop or not self._evidence.certain):
+                unreached = len(files) - index
                 break
             filename = source_path.name
 
@@ -1816,6 +1831,11 @@ class ContentCurator:
             summary["merged_duplicates"] = merged_duplicates
         if remaining:
             summary["warning"] = _shutdown_warning(remaining, "in the Inbox")
+        if unreached:
+            summary["warning"] = (
+                f"Stopped after a step that could not be confirmed. Photos left in the Inbox for the next run: {unreached}."
+            )
+            _LOGGER.warning("Process Inbox: %s", summary["warning"])
         failures.add_to_summary(summary)
         return summary
 
@@ -1837,6 +1857,7 @@ class ContentCurator:
             raise
         if self._evidence is not None:
             self._evidence.record_duplicate(merged)
+            await self._async_note_cleanup(*merged.absent)
         self._request_duplicate_export(merged)
         return True
 
@@ -1913,6 +1934,9 @@ class ContentCurator:
         if self._evidence is not None:
             self._evidence.record_commit(pending.dest, tag_file)
             self._evidence.absent.update((source, tag_file_path(source)))
+            await self._async_note_cleanup(
+                source, *((tag_file_path(source), tag_file_path(pending.dest)) if tag_file else ()),
+            )
         await async_index_new_file(self.hass, str(pending.dest))
         return pending.dest, pending.created[pending.dest].version
 

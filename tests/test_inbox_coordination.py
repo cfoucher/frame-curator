@@ -850,6 +850,7 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     path = inbox / "art.png"
     content = image(path)
     tags(path).write_text('{"tags":["fixture"]}')
+    later = image(inbox / "later.png", "blue")
     discard = curator._discard_private_file
 
     def keep_claim(claim):
@@ -859,8 +860,11 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     monkeypatch.setattr(curator, "_discard_private_file", keep_claim)
     with pytest.raises(HomeAssistantError, match="Reconcile") as caught:
         await call(hass, "process_inbox")
-    assert caught.value.result == {"count": 1, "skipped": 0}
+    result = caught.value.result
+    assert (result["count"], result["skipped"]) == (1, 0)
+    assert "Photos left in the Inbox for the next run: 1" in result["warning"]
     assert rows(api) == {str(library / "art.png"): ("fixture", "")}
+    assert (inbox / "later.png").read_bytes() == later
     [claim] = inbox.glob(".frame-curator-*/art.png")
     assert claim.read_bytes() == content
     assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
@@ -868,6 +872,7 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     assert not list(inbox.glob(".frame-curator-*"))
     assert (gate / "gate.state").read_bytes() == READY
     assert rows(api) == {str(library / "art.png"): ("fixture", "")}
+    assert (inbox / "later.png").read_bytes() == later
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["timestamp-only", "same-size-rewrite"])
@@ -2411,3 +2416,62 @@ def test_state_hint_reads_exact_words_only(hass, gate):
     assert coordination.state_hint() is None
     (gate / "gate.state").unlink()
     assert coordination.state_hint() is None
+
+
+@pytest.mark.parametrize("first", ["unconfirmed-save", "merge-leftover", "clean-skip", "kept-tag-file"])
+async def test_unconfirmed_step_stops_the_batch(hass, tmp_path, gate, monkeypatch, caplog, first):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals = _inbox_batch(inbox, 3)
+    save, write, discard, saves = api.async_add_local_art, curator._write_exclusive, curator._discard_private_file, []
+    twin = library / "first.png"
+
+    async def fail_first_save(**kwargs):
+        saves.append(kwargs["file_path"])
+        if len(saves) == 1:
+            raise OSError(errno.EIO, "fixture database write failed")
+        await save(**kwargs)
+
+    def cut_first_copy(path, data, *args, **kwargs):
+        write(path, data, *args, **kwargs)
+        if path == library / "art-00.png":
+            path.write_bytes(data[:20])     # the copy fails its check: a clean skip
+
+    def keep_recovery(path):
+        if not path.parent.name.startswith(".frame-curator-recovery-"):
+            discard(path)
+
+    if first in ("unconfirmed-save", "merge-leftover"):
+        if first == "unconfirmed-save":
+            monkeypatch.setattr(api, "async_add_local_art", fail_first_save)
+        else:   # art-00.png is a duplicate of a registered photo, and its merge leaves the recovery folder
+            twin.write_bytes(originals["art-00.png"])
+            await save(str(twin), "", "", 4, 3, twin.stat().st_size)
+            monkeypatch.setattr(curator, "_discard_private_file", keep_recovery)
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        if first == "unconfirmed-save":
+            assert len(saves) == 1
+            assert len(list(library.glob("*.png"))) <= 1 and not rows(api)
+        else:
+            assert rows(api) == {str(twin): ("winter", "")}
+            assert list(inbox.glob(".frame-curator-recovery-*/art-00.png"))
+        for name in ("art-01.png", "art-02.png"):
+            assert (inbox / name).read_bytes() == originals[name]
+            assert tags(inbox / name).read_text() == '{"tags":["winter"]}'
+        assert "Photos left in the Inbox for the next run: 2" in caplog.text
+        assert "shutting down" not in caplog.text
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    elif first == "clean-skip":
+        monkeypatch.setattr(curator, "_write_exclusive", cut_first_copy)
+        await call(hass, "process_inbox")
+        assert set(rows(api)) == {str(library / name) for name in ("art-01.png", "art-02.png")}
+        assert (inbox / "art-00.png").read_bytes() == originals["art-00.png"]
+        assert (gate / "gate.state").read_bytes() == READY
+    else:   # an empty tag file is kept on purpose: no failed cleanup, the batch goes on
+        tags(inbox / "art-00.png").write_bytes(b"")
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert set(rows(api)) == {str(library / name) for name in originals}
+        assert tags(inbox / "art-00.png").read_bytes() == b""
+        assert "Photos left in the Inbox" not in caplog.text
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
