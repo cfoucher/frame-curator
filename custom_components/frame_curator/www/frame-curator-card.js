@@ -159,6 +159,9 @@ class FrameCuratorCard extends HTMLElement {
     ["least", "Least recently shown"],
     ["favs", "Favorites first"],
   ];
+  static PREVIEW_SIZES = [["s", "Small", "S"], ["m", "Medium", "M"], ["l", "Large", "L"]];
+  // The size chosen on this page, by storage key (one per user), shared by its cards.
+  static _previewSizes = new Map();
   // Page scroll lock shared by every card on the page (see _syncScrollLock).
   static _scroll = { count: 0, saved: null };
   // 2.1.0 open-from-another-card: the connected cards, and the ll-custom
@@ -643,6 +646,7 @@ class FrameCuratorCard extends HTMLElement {
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
     if (this._galleryExpanded()) this._patchGalleryDraft();
     this._applyTagFilter(); // 2.1.3
+    this._syncLarge();
     return true;
   }
 
@@ -674,6 +678,14 @@ class FrameCuratorCard extends HTMLElement {
   // only when it changed, so an unchanged tile does not reload its image.
   _patchThumb(el, item) {
     if (!item || !item.thumb || !el || typeof el.querySelector !== "function") return;
+    const large = el.querySelector("img.hi");
+    if (large?.dataset) {
+      const url = this._largeUrl(item);
+      large.dataset.src = url;
+      // One not fetched yet waits for _syncLarge.
+      const src = large.getAttribute("src");
+      if (src && src !== url) large.setAttribute("src", url);
+    }
     // The tile's thumbnail only (both tile kinds render it as img.thumb).
     const img = el.querySelector("img.thumb");
     if (!img || typeof img.getAttribute !== "function") return;
@@ -1278,6 +1290,100 @@ class FrameCuratorCard extends HTMLElement {
     return `<select class="sort" aria-label="Sort" title="Sort">${options}</select>`;
   }
 
+  // ---- preview size ----
+  // Small, Medium or Large tiles in the library views; Current rotation has
+  // no choice. One choice per user on this device, for every frame and view.
+  // Until one is made, the grid keeps its default tile size.
+
+  _previewKey() {
+    return `frame_curator.preview.v1:${this._hass?.user?.id || ""}`;
+  }
+
+  _previewRead() {
+    const known = FrameCuratorCard._previewSizes;
+    const key = this._previewKey();
+    if (known.has(key)) return known.get(key);
+    let saved = null;
+    try { saved = localStorage.getItem(key); } catch (err) { /* storage disabled */ }
+    if (!FrameCuratorCard.PREVIEW_SIZES.some(([value]) => value === saved)) return null;
+    known.set(key, saved);
+    return saved;
+  }
+
+  _previewWrite(value) {
+    FrameCuratorCard._previewSizes.set(this._previewKey(), value);
+    try {
+      localStorage.setItem(this._previewKey(), value);
+    } catch (err) {
+      /* storage full or disabled: the choice lasts until reload */
+    }
+  }
+
+  _previewChoice(view = this._view) {
+    return this._viewKind(view) ? this._previewRead() : null;
+  }
+
+  // The chosen size, or the one that looks like the default grid.
+  _previewSize(view = this._view) {
+    if (!this._viewKind(view)) return null;
+    return this._previewRead() || (window.matchMedia?.("(max-width: 401px)")?.matches ? "m" : "s");
+  }
+
+  _previewSizeHtml() {
+    const current = this._previewSize();
+    if (!current) return "";
+    const buttons = FrameCuratorCard.PREVIEW_SIZES
+      .map(([value, label, text]) => `<button data-act="preview-size" data-size="${value}" aria-label="${label}" title="${label}" aria-pressed="${value === current}">${text}</button>`)
+      .join("");
+    return `<span class="psize" role="group" aria-label="Preview size">${buttons}</span>`;
+  }
+
+  // Redraw at the new size with the same tile at the top of the scroll box.
+  _setPreviewSize(value) {
+    if (!FrameCuratorCard.PREVIEW_SIZES.some(([size]) => size === value)) return;
+    const box = () => this.shadowRoot.querySelector(".panel.viewer .scroll");
+    const tiles = () => [...(box()?.querySelectorAll?.(".grid .tile") || [])];
+    const top = box()?.getBoundingClientRect?.().top;
+    const id = tiles().find((el) => el.getBoundingClientRect().bottom > top)?.dataset.id;
+    this._previewWrite(value);
+    this._render();
+    const tile = id && tiles().find((el) => el.dataset.id === id);
+    if (!tile) return;
+    const scroll = box();
+    scroll.scrollTop += tile.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    this._scroll.view = scroll.scrollTop;
+  }
+
+  // The 960 px preview is worth fetching only where the tile needs more
+  // pixels than the 420 px one has. A square tile crops a 16:9 photo, so
+  // there the short edge (236 px) counts.
+  _needsLarge(size, tileWidth) {
+    return size !== "s" && tileWidth * (window.devicePixelRatio || 1) > (size === "l" ? 420 : 236);
+  }
+
+  // Fetch the 960 px previews of the tiles near the screen.
+  _syncLarge() {
+    this._largeObserver?.disconnect();
+    this._largeObserver = null;
+    const size = this._previewSize();
+    if ((size !== "m" && size !== "l") || this._detached || !this._canObserve()) return;
+    const root = this.shadowRoot.querySelector(".panel.viewer .scroll");
+    const tile = root?.querySelector(".grid .tile");
+    if (!tile || !this._needsLarge(size, tile.getBoundingClientRect().width)) return;
+    // A local const: this._largeObserver may be null or replaced when the callback runs.
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const img = entry.target;
+        observer.unobserve(img);
+        img.onload = () => img.classList.add("in");
+        img.src = img.dataset.src;
+      }
+    }, { root, rootMargin: "50% 0px" });
+    this._largeObserver = observer;
+    root.querySelectorAll("img.hi[data-src]:not([src])").forEach((img) => observer.observe(img));
+  }
+
   _viewTitle() {
     if (this._view === FrameCuratorCard.ALL_VIEW) return "All art";
     if (this._view === FrameCuratorCard.FAV_VIEW) return "Favorites";
@@ -1317,6 +1423,8 @@ class FrameCuratorCard extends HTMLElement {
 
   _onImageError(event) {
     if (event.target?.tagName !== "IMG" || this._detached || !this._index) return;
+    // Without its 960 px preview a tile keeps the 420 px one below it.
+    if (event.target.classList?.contains("hi")) { event.target.remove(); return; }
     // Signed URLs can expire while a view stays open. Back off in case
     // the image still fails after the refresh, and share an existing read.
     const now = Date.now();
@@ -2927,8 +3035,9 @@ class FrameCuratorCard extends HTMLElement {
         </span>` : "";
       return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
           ${split}
+          ${this._previewSizeHtml()}
           ${this._sortHtml()}
-          <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head" : "")}
+          <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head sized" : "gallery-head sized plain")}
         ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
           <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(items.length) : ""}</div>
           ${this._draftFeedbackHtml(open)}
@@ -3059,12 +3168,19 @@ class FrameCuratorCard extends HTMLElement {
     if (this._drag && this._drag.pointer) this._endDrag();
   }
 
-  _tile(item, onTv = this._onTvSet()) {
+  _largeUrl(item) {
+    return `${item.thumb}&width=960`;
+  }
+
+  _tile(item, onTv = this._onTvSet(), size = this._previewSize()) {
     const id = this._esc(item.id);
     const current = this._currentName() === item.id;
     const tv = onTv.has(item.id);
+    const large = size === "m" || size === "l"
+      ? `<img class="hi" alt="" decoding="async"${item.thumb ? ` data-src="${this._esc(this._largeUrl(item))}"` : ""}>` : "";
     return `<div class="tile" data-id="${id}" data-foot="${this._tileFootState(item, tv)}">
       <img class="thumb" loading="lazy"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      ${large}
       ${this._openPhotoButton(item)}
       <div class="thead">${this._libHeadInner(current)}</div>
       ${this._tileFoot(item, id, tv)}
@@ -3076,8 +3192,10 @@ class FrameCuratorCard extends HTMLElement {
     if (!items.length) return `<div class="muted pad">Nothing here yet.</div>`;
     const shown = cap ? items.slice(0, cap) : items;
     const onTv = this._onTvSet();
+    const choice = this._previewChoice();
+    const size = this._previewSize();
     return `
-      <div class="grid">${shown.map((i) => this._tile(i, onTv)).join("")}</div>
+      <div class="grid${choice ? ` ps-${choice}` : ""}">${shown.map((i) => this._tile(i, onTv, size)).join("")}</div>
       ${this._pageEndHtml(shown.length, items.length)}`;
   }
 
@@ -3134,7 +3252,8 @@ class FrameCuratorCard extends HTMLElement {
         .map((name, i) => this._playlistTile(name, from + i, byId.get(name), from + i === cursor, onTv.has(name)))
         .join("");
     }
-    return this._viewItems().slice(from, to).map((item) => this._tile(item, onTv)).join("");
+    const size = this._previewSize();
+    return this._viewItems().slice(from, to).map((item) => this._tile(item, onTv, size)).join("");
   }
 
   _loadNextPage() {
@@ -3150,6 +3269,7 @@ class FrameCuratorCard extends HTMLElement {
       grid.insertAdjacentHTML("beforeend", this._pageTilesHtml(from, this._visible));
       end.innerHTML = this._pageEndInner(this._visible, total);
       this._shownIds = this._visibleIds();
+      this._syncLarge();
       this._reobserve(total);
     } else {
       this._render();
@@ -3186,6 +3306,7 @@ class FrameCuratorCard extends HTMLElement {
   // After every full render: a new observer on the new sentinel, rooted at
   // the viewer's scroll box, starting the next page one screen early.
   _syncObserver() {
+    this._syncLarge();
     if (this._observer) {
       this._observer.disconnect();
       this._observer = null;
@@ -3528,6 +3649,34 @@ class FrameCuratorCard extends HTMLElement {
         .gallery-split button { min-height: 40px; border: 0; border-radius: 999px 0 0 999px; padding: 0 12px; font: inherit; cursor: pointer; }
         .gallery-split button + button { min-width: 44px; border-radius: 0 999px 999px 0; border-inline-start: 1px solid var(--text-primary-color); }
         .gallery-split button:disabled { opacity: .55; cursor: default; }
+        .tile img.hi { position: absolute; inset: 0; height: 100%; opacity: 0; transition: opacity .15s; }
+        .tile img.hi.in { opacity: 1; }
+        .psize { flex: 0 0 auto; display: inline-flex; box-sizing: border-box; height: var(--fab-header-h); padding: 3px; border: 1px solid var(--divider-color); border-radius: 999px; }
+        .psize button { min-width: 36px; border: 0; border-radius: 999px; background: transparent; color: var(--primary-text-color); font: inherit; font-weight: 500; cursor: pointer; }
+        .psize button[aria-pressed="true"] { background: var(--primary-color); color: var(--text-primary-color); }
+        .psize button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .grid.ps-m { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+        .grid.ps-l { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+        .grid.ps-l .tile, .grid.ps-l .tile img.hi { background: #111; }
+        .grid.ps-l .tile img { aspect-ratio: 16 / 9; object-fit: contain; }
+        @media (max-width: 401px) {
+          .grid.ps-s { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @media (max-width: 600px) {
+          .grid.ps-m { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .grid.ps-l { grid-template-columns: minmax(0, 1fr); }
+          .panel-head.sized { gap: 8px; }
+          .sized .close { order: 1; }
+          .sized .gallery-split { order: 2; }
+          .sized .count { order: 3; flex: 1 0 auto; }
+          .sized .psize { order: 4; height: 44px; }
+          .sized .psize button { min-width: 44px; position: relative; }
+          .sized .psize button::after { content: ""; position: absolute; inset: -4px 0; }
+          .sized .sort { order: 5; flex: 1 1 120px; min-width: 0; max-width: none; }
+          .sized.plain .count { order: 0; flex: 0 0 auto; }
+          .sized.plain .close { order: 0; }
+          .sized.plain strong { flex: 1 1 0; }
+        }
         .gallery-edit { flex: 0 1 auto; max-height: 42%; overflow: auto; margin-bottom: 10px; padding: 10px 12px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--secondary-background-color); }
         .gallery-edit .groups { margin-block: 6px; }
@@ -5617,6 +5766,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "retry") { this._load(); return; }
       if (act === "process-inbox") { this._processInbox(); return; }
       if (act === "more") { this._loadNextPage(); return; }
+      if (act === "preview-size") { this._setPreviewSize(button.dataset.size); return; }
       if (act === "builder") {
         if (!this._windowOpen()) this._rememberWindowOpener(button);
         this._openBuilder();

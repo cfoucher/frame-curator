@@ -610,6 +610,7 @@ The card finds the frame's rule, cache and favorite entities through the frame's
 **Views.** The header holds the **All**, **Favorites** and **Current rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
 - **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
+- **S**, **M** and **L** beside the sort menu set the preview size in those views: Small, Medium or Large. Small and Medium show square previews. Large shows uncropped photos in 16:9 tiles. One choice applies to every library view and frame. The device keeps it until you sign out.
 - **Current rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
 - Every view loads more photos as you scroll.
 - On a cached first load, the card can show tags and photo names while it fetches images and photo editing controls.

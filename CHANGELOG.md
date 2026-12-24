@@ -7,6 +7,12 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Added
+
+- All art, Favorites and tag views have a Small / Medium / Large control for the
+  preview size. Large shows photos uncropped. The device keeps the choice until
+  you sign out.
+
 ### Changed
 
 - Previews are AVIF files in two sizes, with a long edge of 420 and 960 px. New
