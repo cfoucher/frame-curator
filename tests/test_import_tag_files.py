@@ -467,7 +467,7 @@ async def test_inbox_refuses_changed_source_during_claim(hass, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("replace_entry", [False, True], ids=["same-size-rewrite", "same-bytes-replacement"])
-async def test_inbox_preserves_changed_output_at_writer_close(hass, tmp_path, monkeypatch, replace_entry):
+async def test_inbox_removes_only_its_own_failed_copy_at_writer_close(hass, tmp_path, monkeypatch, replace_entry):
     curator, api, inbox, library = await prepare(hass, tmp_path)
     source, dest = inbox / "art.png", library / "art.png"
     original = _image(source)
@@ -490,8 +490,8 @@ async def test_inbox_preserves_changed_output_at_writer_close(hass, tmp_path, mo
     assert (await curator.async_process_inbox())["skipped"] == 1
     assert source.read_bytes() == original
     assert _sidecar(source).read_bytes() == TAG_BYTES
-    assert dest.read_bytes() == changed
-    assert set(library.iterdir()) == {dest}
+    # Remove our own failed copy, but never a file that replaced it.
+    assert {path: path.read_bytes() for path in library.iterdir()} == ({dest: changed} if replace_entry else {})
     assert await api.async_get_local_art_paths() == []
 
 
@@ -581,7 +581,7 @@ async def test_image_replacement_while_reading_tags_is_left_for_retry(import_ima
 
 
 @pytest.mark.parametrize("replacement", ["image", "tag file"])
-async def test_cleanup_leaves_sidecar_if_either_file_was_replaced(import_image, replacement):
+async def test_cleanup_keeps_only_a_replaced_sidecar_after_commit(import_image, replacement):
     _curator, api, source, dest, perform = import_image
     original = _image(source)
     _sidecar(source).write_bytes(TAG_BYTES)
@@ -600,14 +600,11 @@ async def test_cleanup_leaves_sidecar_if_either_file_was_replaced(import_image, 
 
     with patch.object(api, "async_add_local_art", side_effect=save_then_replace):
         assert (await perform())["skipped"] == 0
-    assert _sidecar(dest).read_bytes() == TAG_BYTES
+    assert _sidecar(dest).exists() is (replacement == "tag file")
     assert _row(api)["specified_tags"] == "land scape,winter"
     assert (dest.read_bytes() == original) is (replacement == "tag file")
     if source != dest:
-        assert not _sidecar(source).exists()
-        [recovered] = source.parent.glob(".frame-curator-*/art.png")
-        assert recovered.read_bytes() == original
-        assert _sidecar(recovered).read_bytes() == TAG_BYTES
+        assert not list(source.parent.iterdir())
 
 
 async def test_inbox_renames_pair_without_overwriting_any_existing_name(hass, tmp_path):

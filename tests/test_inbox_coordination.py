@@ -922,7 +922,7 @@ def _change_ctime_with_same_mtime(path, data=None):
 
 
 @pytest.mark.parametrize("stage", ["copy", "registration", "private-tag", "sidecar-claim", "final", "final-rewrite", "source"])
-async def test_inbox_accepts_delayed_ctime_only_for_its_library_output(hass, tmp_path, gate, monkeypatch, stage):
+async def test_inbox_accepts_delayed_ctime(hass, tmp_path, gate, monkeypatch, stage):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     source, dest = inbox / "art.png", library / "art.png"
     original = image(source)
@@ -991,67 +991,13 @@ async def test_inbox_accepts_delayed_ctime_only_for_its_library_output(hass, tmp
     monkeypatch.setattr(curator, "open_regular_local_file", open_private_tag)
     monkeypatch.setattr(Path, "rename", rename_then_settle)
     monkeypatch.setattr(curator._CoordinationEvidence, "check_files", settle_at_final)
-    if stage == "source":
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
-        assert source.read_bytes() == original and tags(source).exists()
-        assert not list(library.iterdir()) and not rows(api)
-        assert stage_seen == [source]
-    elif stage == "final-rewrite":
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
-        assert stage_seen == [dest]
-        assert dest.read_bytes() != original
-        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    else:
-        await call(hass, "process_inbox")
-        assert stage_seen == [dest]
-        assert set(library.iterdir()) == {dest}
-        assert dest.read_bytes() == original
-        assert rows(api) == {str(dest): ("winter", "")}
-        assert not list(inbox.iterdir())
-        assert (gate / "gate.state").read_bytes() == READY
-
-
-@pytest.mark.parametrize("change", ["missing", "replaced"])
-async def test_finish_keeps_private_pair_if_library_changes_during_private_tag_read(hass, tmp_path, gate, monkeypatch, change):
-    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
-    source, dest = inbox / "art.png", library / "art.png"
-    original = image(source)
-    original_tags = b'{"tags":["winter"]}'
-    tags(source).write_bytes(original_tags)
-    open_file, save = curator.open_regular_local_file, api.async_add_local_art
-    changed = False
-    registered = False
-
-    async def save_then_mark_registered(**kwargs):
-        nonlocal registered
-        result = await save(**kwargs)
-        registered = True
-        return result
-
-    def change_dest(path, **kwargs):
-        nonlocal changed
-        if registered and not changed and path.parent.parent == inbox and path.name == tags(source).name:
-            changed = True
-            if change == "missing":
-                dest.unlink()
-            else:
-                new = library / "alternate"
-                new.write_bytes(original)
-                new.replace(dest)
-        return open_file(path, **kwargs)
-
-    monkeypatch.setattr(curator, "open_regular_local_file", change_dest)
-    monkeypatch.setattr(api, "async_add_local_art", save_then_mark_registered)
-    with pytest.raises(HomeAssistantError, match="Reconcile"):
-        await call(hass, "process_inbox")
-    assert changed and (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    [private_image] = inbox.glob(".frame-curator-*/art.png")
-    assert private_image.read_bytes() == original
-    assert tags(private_image).read_bytes() == original_tags
-    assert tags(dest).read_bytes() == original_tags
+    await call(hass, "process_inbox")
+    assert stage_seen == [source if stage == "source" else dest]
+    assert set(library.iterdir()) == {dest}
+    assert (dest.read_bytes() == original) is (stage != "final-rewrite")
     assert rows(api) == {str(dest): ("winter", "")}
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
 
 
 @pytest.mark.parametrize("recovery_fails", [False, True])
@@ -1350,7 +1296,7 @@ async def test_recovery_rechecks_pair_when_sidecar_changes_after_readback(hass, 
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["ctime-only", "same-size-rewrite"])
-async def test_inbox_rechecks_library_copy_when_ctime_settles_after_commit(hass, tmp_path, gate, monkeypatch, rewrite):
+async def test_library_change_after_commit_does_not_hold_the_gate(hass, tmp_path, gate, monkeypatch, rewrite):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     source, dest = inbox / "art.png", library / "art.png"
     original = image(source)
@@ -1363,20 +1309,11 @@ async def test_inbox_rechecks_library_copy_when_ctime_settles_after_commit(hass,
         _change_ctime_with_same_mtime(dest, changed if rewrite else None)
 
     monkeypatch.setattr(api, "async_add_local_art", save_then_change_ctime)
-    if rewrite:
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
-        assert dest.read_bytes() == changed
-        assert tags(dest).read_bytes() == b'{"tags":["winter"]}'
-        [private_image] = inbox.glob(".frame-curator-*/art.png")
-        assert private_image.read_bytes() == original
-        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    else:
-        await call(hass, "process_inbox")
-        assert dest.read_bytes() == original
-        assert not tags(dest).exists()
-        assert not list(inbox.iterdir())
-        assert (gate / "gate.state").read_bytes() == READY
+    await call(hass, "process_inbox")
+    assert dest.read_bytes() == (changed if rewrite else original)
+    assert not tags(dest).exists()
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
 
 
 @pytest.mark.parametrize("timing", ["before-rollback", "at-claim"])
@@ -1846,3 +1783,95 @@ async def test_primary_folders_config_persists_opt_in_and_removes_only_on_blank(
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert primary.options.get(OPTION) == (value or None)
     assert (gate / "gate.state").read_bytes() == READY
+
+
+def _inbox_batch(inbox, count):
+    originals = {}
+    for index in range(count):
+        path = inbox / f"art-{index:02}.png"
+        originals[path.name] = image(path, (index * 9, 40, 90))
+        tags(path).write_text('{"tags":["winter"]}')
+    return originals
+
+
+@pytest.mark.parametrize("count", [1, 3, 25])
+async def test_changed_file_times_do_not_stop_an_inbox_batch(hass, tmp_path, gate, monkeypatch, count):
+    """A network share can replace the times of a new file about a second later."""
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals = _inbox_batch(inbox, count)
+    save = api.async_add_local_art
+
+    async def save_then_change_times(**kwargs):
+        await save(**kwargs)
+        for path in [*library.rglob("*.*"), *inbox.rglob("*.*")]:
+            if path.is_file():
+                info = path.stat()
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 60_000_000_000))
+
+    monkeypatch.setattr(api, "async_add_local_art", save_then_change_times)
+    await call(hass, "process_inbox")
+
+    assert {path.name: path.read_bytes() for path in library.iterdir()} == originals
+    assert rows(api) == {str(library / name): ("winter", "") for name in originals}
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("change", ["edited", "truncated", "missing"])
+async def test_library_photo_changed_after_commit_does_not_stop_imports(hass, tmp_path, gate, monkeypatch, change):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals = _inbox_batch(inbox, 3)
+    save = api.async_add_local_art
+
+    async def save_then_change_photo(**kwargs):
+        await save(**kwargs)
+        path = library / "art-00.png"
+        if Path(kwargs["file_path"]) != path:
+            return
+        if change == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(b"edited" if change == "edited" else originals[path.name][:20])
+
+    monkeypatch.setattr(api, "async_add_local_art", save_then_change_photo)
+    await call(hass, "process_inbox")
+    assert set(rows(api)) == {str(library / name) for name in originals}
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
+
+    later = image(inbox / "later.png", "green")
+    await call(hass, "process_inbox")
+    assert (library / "later.png").read_bytes() == later
+
+
+@pytest.mark.parametrize("damage", ["truncated", "same-size", "missing", "disk-full"])
+async def test_incomplete_library_copy_keeps_inbox_original_and_continues(
+    hass, tmp_path, gate, monkeypatch, caplog, damage,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals = _inbox_batch(inbox, 3)
+    write, damaged = curator._write_exclusive, library / "art-01.png"
+
+    def write_then_damage(hass, path, data, *args, **kwargs):
+        write(hass, path, data, *args, **kwargs)
+        if path == damaged:
+            if damage == "disk-full":
+                path.write_bytes(data[:20])
+                raise OSError(errno.ENOSPC, "No space left on device")
+            if damage == "missing":
+                path.unlink()
+            else:
+                path.write_bytes(data[:20] if damage == "truncated" else data[:-1] + bytes([data[-1] ^ 1]))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(curator, "_write_exclusive", write_then_damage)
+        await call(hass, "process_inbox")
+    assert (inbox / "art-01.png").read_bytes() == originals["art-01.png"]
+    assert {path.name for path in inbox.iterdir()} == {"art-01.png", "art-01.png.tags.json"}
+    assert {path.name for path in library.iterdir()} == {"art-00.png", "art-02.png"}
+    assert "art-01.png" in caplog.text and "original stays in the Inbox" in caplog.text
+    assert (gate / "gate.state").read_bytes() == READY
+
+    await call(hass, "process_inbox")
+    assert {path.name: path.read_bytes() for path in library.iterdir()} == originals
+    assert not list(inbox.iterdir())

@@ -366,8 +366,12 @@ publication and restoration operations, and crash recovery on the target.
 
 With coordination enabled, **Process inbox** syncs the destination image,
 its tag file if present, and the Library directory before it claims the
-source image. A sync error before the claim leaves the original Inbox pair
-in place and retains the hold. The file sync and the database commit do not
+source image. It also confirms the size and bytes of the Library copy. If
+the copy is incomplete, it logs a warning, leaves the original pair in the
+Inbox and continues with the next image. A sync error before the claim leaves
+the original Inbox pair in place and retains the hold. File times do not
+decide whether an import succeeded. A change to a Library image after its
+import does not set a hold. The file sync and the database commit do not
 form one transaction. Test power-loss recovery across the actual Inbox,
 Library, database, and gate mounts before rollout.
 

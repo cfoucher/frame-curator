@@ -5,14 +5,24 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## Unreleased
+## 4.2.1 (2026-12-24)
 
 ### Fixed
 
+- **Process inbox** no longer stops on a consumer hold when a network share
+  changes the times of a file it just imported. It confirms the size and bytes
+  of each Library copy once, before it removes the Inbox original. File times
+  do not decide whether an import succeeded, and a later change to an imported
+  photo does not stop the batch or later imports.
+- If a Library copy is incomplete, **Process inbox** logs a warning, skips that
+  photo and continues. The original and its tag file stay in the Inbox.
 - **Rename** targets the selected saved rotation even if another dashboard
   renames it or reuses its old name before you confirm. The WebSocket command
   `frame_curator/saved_rotations/rename` now accepts `saved_id` (as the card
   sends) or `name`.
+
+This update does not clear an existing consumer hold. Reconcile the files and
+rows, then clear the hold under the gate lock as described in the README.
 
 ## 4.2.0 (2026-12-21)
 
