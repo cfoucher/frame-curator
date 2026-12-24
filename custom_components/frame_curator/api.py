@@ -1961,7 +1961,8 @@ class SamsungFrameClient:
         """The cached preview while it is new, or None.
 
         A request that began before the picture changed can write the old
-        picture back, so a known picture must match.
+        picture back, so a known picture must match. The cost: until the next
+        poll sees a picture picked on the TV, requests do not share its fetch.
         """
         cached = getattr(self, "_art_preview_cache", None)
         if cached is None or monotonic() - self._art_preview_cache_time >= ART_PREVIEW_CACHE_SECONDS:

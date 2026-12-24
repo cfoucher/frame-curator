@@ -933,6 +933,8 @@ async def test_a_fetch_after_the_image_write_finds_the_new_id_on_the_media_playe
     @callback
     def _changed(event):
         if event.data["entity_id"] == image_id:
+            # A browser asks after the state write, so in a later loop step. An
+            # eager task would run before the media player writes its state.
             hass.async_create_task(_fetch(), eager_start=False)
 
     stop = hass.bus.async_listen(EVENT_STATE_CHANGED, _changed)

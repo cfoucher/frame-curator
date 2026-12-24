@@ -75,14 +75,9 @@ class SamsungFrameArtImage(TvBackedEntity, ImageEntity):
         Only this changes ``image_last_updated``. Browsers load the picture
         again when it changes, so a fetch must not change it a second time.
         """
-        data = self._coordinator.data or {}  # None before the first poll
-        content_id = str(data.get("content_id") or "")
-        if (
-            not self._coordinator.last_update_success
-            or not data.get("fresh")
-            or not content_id
-            or content_id == self._last_content_id
-        ):
+        # No data before the first poll. A failed poll keeps the earlier picture.
+        content_id = str((self._coordinator.data or {}).get("content_id") or "")
+        if not content_id or content_id == self._last_content_id:
             return False
         self._last_content_id = content_id
         self._attr_image_last_updated = dt_util.utcnow()

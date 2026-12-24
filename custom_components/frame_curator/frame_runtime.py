@@ -1071,12 +1071,13 @@ class FrameRuntime:
 
     @callback
     def rotation_options_changed(self) -> None:
-        """Rotation switched on counts as an Art Mode session start."""
+        """Rotation switched on counts as an Art Mode session start. The
+        listeners show a changed interval or Rotation at once."""
         enabled = self._rotation()[0]
         if enabled and not self._rotation_on:
             self._account.start_session(_monotonic())
         self._rotation_on = enabled
-        self._notify_poll()  # the interval or Rotation changed: show it now
+        self._notify_poll()
 
     async def _advance_seen(self) -> None:
         """The picture used its turn: show the next one (a tick).
