@@ -727,14 +727,17 @@ class ShareThumbView(_ShareFileView):
         async with AsyncExitStack() as held:
             try:
                 async with asyncio.timeout(RENDER_WAIT_SECONDS):
-                    # A second request for this photo finds both files made.
-                    await held.enter_async_context(render_lock(context.thumbs_dir, name))
+                    # The slot first: an import waits for this lock, but not for a slot.
                     await slots.acquire()
                     held.callback(slots.release)
+                    # A second request for this photo finds both files made.
+                    await held.enter_async_context(render_lock(context.thumbs_dir, name))
             except TimeoutError:
                 return _render_busy()
-            await self.hass.async_add_executor_job(
-                ensure_thumb, Path(context.library_dir), Path(context.thumbs_dir), name, context.inbox_dir
+            # Holds the lock until the worker ends, also when the request is cancelled.
+            await async_run_library_job(
+                self.hass, ensure_thumb,
+                Path(context.library_dir), Path(context.thumbs_dir), name, context.inbox_dir,
             )
         return None
 

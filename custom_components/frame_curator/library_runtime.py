@@ -77,7 +77,7 @@ from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_client import ShareClient
 from .share_digest_cache import LibraryDigestCache
 from .sync import FrameSyncView, LibrarySync, RevisionWatcher
-from .thumbs import async_backfill, previews_allowed
+from .thumbs import PREVIEW_EDGES, async_backfill, previews_allowed
 from .verified_artwork import SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, VerifiedArtwork
 from .windows import needed_set
 
@@ -344,7 +344,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if role == ROLE_PRIMARY:
             originals = primary_paths(options)[:2]
             await hass.async_add_executor_job(_make_dirs, list(originals))
-            cache.previews = await hass.async_add_executor_job(previews_allowed, cache.thumb_dir, *originals)
+            # Eviction also lists the folder above the sizes ("").
+            cache.previews = await hass.async_add_executor_job(
+                previews_allowed, cache.thumb_dir, *originals, ("", *PREVIEW_EDGES),
+            )
             if not cache.previews:
                 _LOGGER.warning("Library: no previews, because %s holds the Library or the Inbox", cache.thumb_dir)
         await _async_prepare_cache(hass, cache)

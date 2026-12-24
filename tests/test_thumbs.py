@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 from PIL import Image
 
-from custom_components.frame_curator import thumbs
+from custom_components.frame_curator import share_api, thumbs
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.library_db import (
     prepare_library_database,
@@ -185,13 +185,14 @@ def test_import_replaces_previews_of_a_reused_name(tmp_path):
     assert order == ["render", "store"]
 
 
+@pytest.mark.parametrize("cancelled", [False, True])
 @pytest.mark.parametrize("running", ["view", "backfill"])
-async def test_import_waits_for_a_running_render_of_the_same_name(hass, tmp_path, running):
+async def test_import_waits_for_a_running_render_of_the_same_name(hass, tmp_path, running, cancelled):
     """A render that began with the previous photo must not finish last."""
     primary = _primary(tmp_path, ("a.jpg",))
     hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(primary=primary)
-    reading, finish = threading.Event(), threading.Event()
-    real = thumbs.open_image
+    reading, finish, ended = threading.Event(), threading.Event(), threading.Event()
+    real, render = thumbs.open_image, thumbs.render_previews
 
     @contextmanager
     def first_one_is_slow(*args, **kwargs):
@@ -202,22 +203,55 @@ async def test_import_waits_for_a_running_render_of_the_same_name(hass, tmp_path
                 finish.wait(10)
             yield image
 
-    with patch.object(thumbs, "open_image", first_one_is_slow):
+    def note_the_end_of_the_first(*args):
+        first = not reading.is_set()
+        try:
+            return render(*args)
+        finally:
+            if first:
+                ended.set()
+
+    with (
+        patch.object(thumbs, "open_image", first_one_is_slow),
+        patch.object(thumbs, "render_previews", note_the_end_of_the_first),
+    ):
         if running == "view":
             context = ShareContext(primary.db_path, primary.library_dir, primary.thumbs_dir, keys=[])
             older = asyncio.create_task(ShareThumbView(hass)._render(context, "a.jpg"))
         else:
             older = asyncio.create_task(async_backfill(hass, primary))
         assert await hass.async_add_executor_job(reading.wait, 10)
+        if cancelled:
+            older.cancel()
         photo = tmp_path / "library" / "a.jpg"
         photo.unlink()
         _jpeg(photo, (300, 300))
         importing = asyncio.create_task(thumbs.async_index_new_file(hass, str(photo)))
         await asyncio.sleep(0.3)
         finish.set()
-        await asyncio.gather(older, importing)
+        await asyncio.gather(older, importing, return_exceptions=cancelled)
+        # A cancelled caller may be gone before its worker.
+        assert await hass.async_add_executor_job(ended.wait, 10)
     for edge in (420, 960):
         assert _size(preview_path(primary.thumbs_dir, "a.jpg", edge)) == (300, 300)
+
+
+async def test_import_does_not_wait_for_a_view_without_a_render_slot(hass, tmp_path):
+    primary = _primary(tmp_path, ("a.jpg",))
+    hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(primary=primary)
+    slots = share_api._loop_render_slots()
+    for _ in range(thumbs.RENDER_CONCURRENCY):
+        await slots.acquire()
+    context = ShareContext(primary.db_path, primary.library_dir, primary.thumbs_dir, keys=[])
+    view = asyncio.create_task(ShareThumbView(hass)._render(context, "a.jpg"))
+    await asyncio.sleep(0.05)
+    async with asyncio.timeout(5):
+        await thumbs.async_index_new_file(hass, os.path.join(primary.library_dir, "a.jpg"))
+    assert _hashes(primary)["a.jpg"] is not None
+    for _ in range(thumbs.RENDER_CONCURRENCY):
+        slots.release()
+    assert await view is None
+    assert not slots.locked()
 
 
 def test_import_makes_no_preview_when_the_old_one_stays(tmp_path):

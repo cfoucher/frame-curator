@@ -126,7 +126,7 @@ async def test_roles_helpers(hass):
 
 
 @pytest.mark.parametrize("option", ["library_dir", "inbox_dir"])
-@pytest.mark.parametrize("folder", ["420", "960"])
+@pytest.mark.parametrize("folder", ["420", "960", ""])
 async def test_no_preview_cache_in_a_folder_with_originals(
     http, hass, tmp_path, cache_root, aioclient_mock, option, folder,
 ):
@@ -143,7 +143,7 @@ async def test_no_preview_cache_in_a_folder_with_originals(
     assert await hass.config_entries.async_setup(entry.entry_id)
     cache = entry.runtime_data.cache
     with pytest.raises(SourceError):
-        await cache.thumb(entry.runtime_data.client, "a.jpg", int(folder))
+        await cache.thumb(entry.runtime_data.client, "a.jpg", int(folder or 420))
     cache.invalidate_changed({"a.jpg": (1, None)})
     cache.sweep_parts()
     assert [path.read_bytes() for path in kept] == [b"original", b"original"]

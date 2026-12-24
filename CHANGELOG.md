@@ -20,7 +20,7 @@ smoke checks and historical release notes.
   first shown. No action is needed. A browser without AVIF support still gets
   JPEG. The earlier JPEG thumbnails stay in the `.thumbs` folder and are no
   longer used, except with offline writer enrollment.
-- An import that reuses the name of an earlier photo always gets new previews.
+- An import that reuses the name of an earlier photo gets new previews.
 - The limit for previews in the frame cache is 400 MB instead of 200 MB.
 - Update Frame Curator on every Home Assistant that shares the library, the primary
   first.

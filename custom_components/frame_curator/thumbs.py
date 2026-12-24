@@ -112,16 +112,18 @@ def preview_path(thumbs_dir: str | Path, name: str, edge: int) -> Path:
     return Path(thumbs_dir) / str(edge) / f"{name}.avif"
 
 
-def previews_allowed(thumbs_dir: str | Path, library_dir: str | Path, inbox_dir: str | Path | None) -> bool:
+def previews_allowed(
+    thumbs_dir: str | Path, library_dir: str | Path, inbox_dir: str | Path | None, folders=PREVIEW_EDGES,
+) -> bool:
     """Blocking: False when a size folder is the library or the Inbox itself.
 
     There ``a.jpg``'s preview would have the path of another original named
     ``a.jpg.avif``.
     """
-    for edge in PREVIEW_EDGES:
+    for folder in folders:
         for originals in filter(None, (library_dir, inbox_dir)):
             try:
-                if (Path(thumbs_dir) / str(edge)).samefile(originals):
+                if (Path(thumbs_dir) / str(folder)).samefile(originals):
                     return False
             except FileNotFoundError:
                 continue
@@ -222,7 +224,8 @@ def index_file(db_path: str, library_dir: str, thumbs_dir: str, name: str,
     """Blocking: hash (unless known) one library image and make its previews.
 
     With ``file_path`` the image was just imported: previews left by an earlier
-    photo of that name are replaced, before the new hash tells clients about it.
+    photo of that name are removed and made again, before the new hash tells
+    clients about it. One that cannot be removed stays, with a warning.
     Raises OSError/sqlite3.Error when the image cannot be read or the hash
     cannot be stored; a preview that cannot be rendered is only logged.
     """
@@ -459,8 +462,7 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
     outage at startup costs one warning. At most
     ``BACKFILL_CONCURRENCY`` executor jobs run at once. A failing row is
     logged and skipped, but ``MAX_CONSECUTIVE_OS_ERRORS`` OSErrors in a row
-    end the pass. Cancelling stops the pass at once (jobs already in the
-    executor finish on their own).
+    end the pass. Cancelling stops the pass when the running jobs end.
     """
     enrolled = enrolled_writes_required(hass)
     if enrolled and getattr(primary, "writer", None) is None:
@@ -502,8 +504,8 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
                 await _index_enrolled(hass, primary, name)
             else:
                 async with render_lock(primary.thumbs_dir, name):
-                    await hass.async_add_executor_job(
-                        index_file, primary.db_path, primary.library_dir, primary.thumbs_dir, name, sha256,
+                    await async_run_library_job(
+                        hass, index_file, primary.db_path, primary.library_dir, primary.thumbs_dir, name, sha256,
                         None, getattr(primary, "inbox_dir", None),
                     )
         except (CoordinationBlocked, WriterBlocked):
