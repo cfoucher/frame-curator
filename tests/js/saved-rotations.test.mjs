@@ -64,7 +64,7 @@ function fakeStore(initial = []) {
         return { rotations: sorted(), id: old.id, followed: this.followed, failed: this.failed };
       }
       if (op === "rename") {
-        const old = find(msg.name);
+        const old = msg.saved_id !== undefined ? items.find((x) => x.id === msg.saved_id) : find(msg.name);
         if (!old) throw { code: "not_found", message: "No saved rotation" };
         const name = clean(msg.new_name);
         const clash = find(name);
@@ -970,9 +970,46 @@ test("Rename asks for the new name, prefilled, and renames", async () => {
   type(c, "New");
   act(c, "saved-ok");
   await flush();
-  assert.deepEqual(savedWs(hass, "rename").map(({ name, new_name }) => ({ name, new_name })), [{ name: "Old", new_name: "New" }]);
+  assert.deepEqual(savedWs(hass, "rename"), [
+    { type: `${DOMAIN}/saved_rotations/rename`, saved_id: "id-Old", new_name: "New" },
+  ]);
   assert.deepEqual(store.items, [{ name: "New", rule: "sea" }]);
   assert.equal(c._savedDialog, null);
+});
+
+for (const removed of [false, true]) {
+  test(`Rename leaves a replacement alone after the original was ${removed ? "deleted" : "renamed"}`, async () => {
+    const { card: c, hass, store } = await openBuilder({ saved: [{ name: "Old", rule: "sea" }] });
+    act(c, "saved-rename", { name: "Old" });
+    type(c, "New");
+    if (removed) {
+      store.handle({ type: `${DOMAIN}/saved_rotations/delete`, saved_id: "id-Old" });
+    } else {
+      store.handle({ type: `${DOMAIN}/saved_rotations/rename`, saved_id: "id-Old", new_name: "Elsewhere" });
+    }
+    store.handle({ type: `${DOMAIN}/saved_rotations/save`, name: "Old", rule: "winter" });
+    act(c, "saved-ok");
+    await flush();
+
+    assert.deepEqual(store.full, [
+      ...(removed ? [] : [{ id: "id-Old", name: "New", rule: "sea" }]),
+      { id: "new-1", name: "Old", rule: "winter" },
+    ]);
+    if (removed) {
+      assert.match(section(c), /That saved rotation no longer exists/);
+      assert.equal(savedWs(hass, "list").length, 2, "reloads the stale list");
+    }
+    assert.equal(c._savedDialog, null);
+  });
+}
+
+test("Rename refreshes instead of opening a dialog for a row with no ID", async () => {
+  const { card: c, hass } = await openBuilder({ saved: [{ id: "", name: "Old", rule: "sea" }] });
+  act(c, "saved-rename", { name: "Old" });
+  await flush();
+  assert.equal(c._savedDialog, null);
+  assert.equal(savedWs(hass, "rename").length, 0);
+  assert.equal(savedWs(hass, "list").length, 2);
 });
 
 test("Rename onto another saved name says so in words and keeps the dialog", async () => {
