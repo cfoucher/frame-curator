@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from homeassistant.helpers.entity_platform import EntityPlatform
 
-from custom_components.frame_curator import number, select, switch, tv_entity
+from custom_components.frame_curator import api, number, select, switch, tv_entity
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import CONF_ENABLE_ART_SETTINGS, DOMAIN
 from custom_components.frame_curator.media_player import ensure_art_coordinator
@@ -308,6 +308,45 @@ async def test_a_setting_the_tv_never_answered_is_not_retried(hass, tv, clock):
     await setup.coordinator.async_shutdown()
 
 
+async def _return_to_art_mode(frame, tv) -> None:
+    tv.art = "off"
+    await frame.poll(after=tv_entity.SETTINGS_REREAD_SECONDS)
+    tv.art = "on"
+    await frame.poll()
+
+
+@pytest.mark.parametrize("answer", ["garbage", "", {"x": 1}, [1]])
+async def test_a_strange_answer_keeps_the_value(frame, tv, answer):
+    tv.settings.update(CHANGED)
+    await _return_to_art_mode(frame, tv)
+    assert frame.shown() == SHOWN_CHANGED
+    tv.settings.update(dict.fromkeys(START, answer))
+    await _return_to_art_mode(frame, tv)
+    assert frame.shown() == SHOWN_CHANGED
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [*((on, "on") for on in ("on", "ON", "1", 1, "true", True)), *((off, "off") for off in ("off", "OFF", "0", 0, "false", False))],
+)
+async def test_every_form_of_on_and_off_is_understood_at_startup(hass, tv, clock, answer, shown):
+    tv.settings.update(brightness_sensor_setting=answer, motion_timer="off")
+    setup = await _start(hass, tv, clock)
+    assert setup.shown() == {**SHOWN_START, "brightness_sensor": shown, "motion_timer": "off"}
+    await setup.coordinator.async_shutdown()
+
+
+async def test_a_setting_that_stops_answering_is_tried_three_times_per_return(frame, tv):
+    tv.broken = {"color_temperature"}
+    for _ in range(2):  # each return starts a new count
+        tv.reads.clear()
+        await _return_to_art_mode(frame, tv)
+        for _ in range(180):  # six hours
+            await frame.poll(after=tv_entity.SETTINGS_REREAD_SECONDS)
+        assert sorted(tv.reads) == sorted([*START, "color_temperature", "color_temperature"])
+    assert frame.shown() == SHOWN_START
+
+
 async def test_a_flapping_tv_is_not_flooded(frame, tv):
     """Art Mode changes at every poll, a few seconds apart."""
     for _ in range(20):
@@ -355,6 +394,89 @@ async def test_the_round_stops_when_the_tv_goes_away(frame, tv):
     tv.reachable = True
     await frame.poll(after=tv_entity.SETTINGS_REREAD_SECONDS)
     assert {**frame.shown(), "art_brightness": 7} == SHOWN_CHANGED
+
+
+class BlockedRead:
+    """The first settings read hangs in its thread until ``release``."""
+
+    def __init__(self, tv) -> None:
+        self._started, self._release = threading.Event(), threading.Event()
+        tv.on_read = self._block
+
+    def _block(self, _name) -> None:
+        self._started.set()
+        self._release.wait(5)
+
+    async def started(self) -> None:
+        assert await asyncio.to_thread(self._started.wait, 5)
+
+    def release(self) -> None:
+        self._release.set()
+
+
+async def _poll_behind_a_blocked_read(frame, tv, *, art: str) -> None:
+    """Start a round, and let a poll with ``art`` answer before its second read."""
+    tv.art = "off"
+    await frame.poll()
+    tv.art = "on"
+    blocked = BlockedRead(tv)
+    frame.clock.now += 30
+    await frame.coordinator.async_refresh()
+    await blocked.started()
+    frame.clock.now += tv_entity.SETTINGS_REREAD_SECONDS
+    tv.art = art
+    poll = asyncio.create_task(frame.coordinator.async_refresh())
+    await asyncio.sleep(0.02)
+    blocked.release()
+    await poll
+    await frame.hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_a_slow_round_is_not_joined_by_a_second_one(frame, tv):
+    await _poll_behind_a_blocked_read(frame, tv, art="on")
+    assert sorted(tv.reads) == sorted(START)
+
+
+async def test_a_read_that_art_mode_off_overtook_is_repeated_at_the_return(frame, tv):
+    """The user may be in the TV's menu then, so that answer is not the last word."""
+    await _poll_behind_a_blocked_read(frame, tv, art="off")
+    assert tv.reads == ["brightness", "color_temperature"]
+    tv.settings.update(CHANGED)
+    await _return_to_art_mode(frame, tv)
+    assert frame.shown() == SHOWN_CHANGED
+
+
+async def test_unload_ends_a_round_with_a_blocked_read(frame, tv):
+    await frame.outage()
+    tv.reachable = True
+    blocked = BlockedRead(tv)
+    await frame.coordinator.async_refresh()
+    await blocked.started()
+    task = frame.entry.runtime_data.tv_settings._task
+    assert not task.done()
+    with patch.object(api, "ABORT_DRAIN_SECONDS", 0.05):
+        # What Home Assistant runs after the integration's own unload.
+        await asyncio.wait_for(frame.entry._async_process_on_unload(frame.hass), 3)
+    try:
+        assert task.cancelled()
+        assert tv.reads == ["brightness"]
+    finally:
+        blocked.release()
+
+
+async def test_a_poll_without_an_art_mode_status_decides_nothing(frame, tv):
+    tv.art = None
+    await frame.poll()
+    tv.art = "on"
+    await frame.poll()
+    assert tv.reads == [], "no status is not Art Mode off"
+    await frame.outage()
+    tv.reachable, tv.art = True, None
+    await frame.poll()
+    assert tv.reads == [], "no status is not Art Mode on"
+    tv.art = "on"
+    await frame.poll()
+    assert sorted(tv.reads) == sorted(START)
 
 
 async def test_a_value_set_in_home_assistant_during_the_read_wins(frame, tv):

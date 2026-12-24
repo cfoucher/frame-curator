@@ -128,7 +128,7 @@ class SamsungFrameMotionTimerSelect(TvSettingEntity, SelectEntity):
 
     async def async_read_setting(self) -> str | None:
         val = await self._client.async_get_artmode_setting("motion_timer")
-        return str(val) if val is not None else None
+        return str(val) if val == "off" or str(val).isdigit() else None
 
     async def async_select_option(self, option: str) -> None:
         if not await self._client.async_set_motion_timer(option):

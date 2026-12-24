@@ -18,6 +18,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # At most one round of settings reads per this time, however often the TV flaps.
 SETTINGS_REREAD_SECONDS = 120
+# A setting without an answer is dropped after this many reads per return.
+SETTINGS_REREAD_TRIES = 3
 
 
 def tv_ready(client) -> bool:
@@ -93,7 +95,7 @@ class TvSettingsReread:
 
     def __init__(self) -> None:
         self.entities: list[TvSettingEntity] = []
-        self._due: set[TvSettingEntity] = set()
+        self._due: dict[TvSettingEntity, int] = {}  # reads left
         self._next = 0.0
         self._task = None
 
@@ -102,15 +104,17 @@ class TvSettingsReread:
         """Take one poll: False is off or unreachable, None is no clear answer."""
         self._art_on = art_on is True
         if art_on is False:
-            self._due = set(self.entities)
+            self._due = dict.fromkeys(self.entities, SETTINGS_REREAD_TRIES)
         elif art_on and self._due and monotonic() >= self._next and (self._task is None or self._task.done()):
             self._next = monotonic() + SETTINGS_REREAD_SECONDS
             self._task = entry.async_create_background_task(hass, self._async_read(), "frame settings reread")
 
     async def _async_read(self) -> None:
-        for entity in [entity for entity in self.entities if entity in self._due]:
+        due = self._due  # replaced when Art Mode goes off: a read from before does not count then
+        for entity in [entity for entity in self.entities if entity in due]:
             if not self._art_on:
                 return
+            due[entity] -= 1
             await entity._async_tv_connected()
-            if self._art_on and not entity.read_missed:
-                self._due.discard(entity)
+            if not entity.read_missed or not due[entity]:
+                del due[entity]

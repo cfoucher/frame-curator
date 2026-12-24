@@ -220,7 +220,7 @@ class SamsungFrameBrightnessSensorSwitch(TvSettingEntity, SwitchEntity):
 
     async def async_read_setting(self) -> bool | None:
         val = await self._client.async_get_artmode_setting("brightness_sensor_setting")
-        return str(val).lower() in ("on", "1", "true") if val is not None else None
+        return {"on": True, "1": True, "true": True, "off": False, "0": False, "false": False}.get(str(val).lower())
 
     async def _async_set(self, enabled: bool) -> None:
         if not await self._client.async_set_brightness_sensor(enabled):
