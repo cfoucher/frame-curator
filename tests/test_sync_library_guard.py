@@ -199,6 +199,8 @@ async def test_sync_reports_a_share_that_fails_late(hass, tmp_path, monkeypatch,
     result = await curator.async_sync_library()
 
     assert "Host is down" in result["error"]
+    # The notification prints this text, but not the removed counts.
+    assert "stopped early (1 stale and 0 duplicate entries removed)" in result["error"]
     assert (result["added"], result["stale_removed"]) == (0, 1)
     assert _issue(hass, "library_unreadable") is not None
 

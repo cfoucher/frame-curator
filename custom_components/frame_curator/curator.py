@@ -1718,7 +1718,8 @@ class ContentCurator:
         """Stop Sync Library at a folder it cannot trust, and report what it already changed."""
         _LOGGER.error("Sync Library: Stopped; library folder %s is unusable: %s", self._library_dir, reason)
         self._issue(ISSUE_LIBRARY_UNREADABLE, {"path": str(self._library_dir), "reason": reason})
-        outcome = "the sync stopped early" if duplicates_removed or stale_removed else "nothing was changed"
+        removed = f"the sync stopped early ({stale_removed} stale and {duplicates_removed} duplicate entries removed)"
+        outcome = removed if duplicates_removed or stale_removed else "nothing was changed"
         return {
             "added": 0,
             "skipped": 0,
@@ -1804,11 +1805,11 @@ class ContentCurator:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
         def _confirm_stale(raw_path):
-            """Look again right before the removal. A share can come back or drop at any time."""
+            """Look at the file, the folder and the file again. A share can come back or drop at any time."""
             nonlocal unreadable
             stale = self._is_stale(raw_path)
             unreadable = self._library_readable()
-            return stale and unreadable is None
+            return stale and unreadable is None and self._is_stale(raw_path)
 
         remaining = 0
         for index, path in enumerate(stale_paths):

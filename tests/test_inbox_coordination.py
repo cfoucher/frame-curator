@@ -562,22 +562,31 @@ async def test_inbox_keeps_a_cut_off_photo_and_imports_the_others(hass, tmp_path
     assert (gate / "gate.state").read_bytes() == READY
 
 
-@pytest.mark.parametrize("moment", ["before-folder-check", "between-removals"])
+@pytest.mark.parametrize("moment", ["before-folder-check", "during-last-folder-check", "between-removals"])
 async def test_sync_keeps_an_entry_whose_file_is_back(hass, tmp_path, gate, monkeypatch, moment):
     primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     content = image(library / "here.png")
     for name in ("here.png", "first.png", "second.png"):
         await api.async_add_local_art(str(library / name), "", "", 4, 3, len(content), specified_tags="family")
     sync = curator.ContentCurator(hass, primary, api)
-    readable, remove = sync._library_readable, api.async_remove_local_art_by_path
+    readable, is_stale, remove = sync._library_readable, sync._is_stale, api.async_remove_local_art_by_path
     returned = library / "second.png"
-    looks = []
+    folder_looks, file_looks = [], []
 
-    def return_before_second_look():
-        looks.append(True)
-        if len(looks) == 2:
+    def note_file(path):
+        file_looks.append(path)
+        return is_stale(path)
+
+    def return_during_folder_look():
+        nonlocal returned
+        folder_looks.append(True)
+        reason = readable()
+        # The first look guards the sync, the second follows the scan, the third precedes a removal.
+        if len(folder_looks) == (2 if moment == "before-folder-check" else 3):
+            if moment == "during-last-folder-check":
+                returned = Path(file_looks[-1])
             returned.write_bytes(content)
-        return readable()
+        return reason
 
     async def return_after_first_removal(path, *args):
         nonlocal returned
@@ -587,8 +596,9 @@ async def test_sync_keeps_an_entry_whose_file_is_back(hass, tmp_path, gate, monk
             returned.write_bytes(content)
         return removed
 
-    if moment == "before-folder-check":
-        monkeypatch.setattr(sync, "_library_readable", return_before_second_look)
+    if moment != "between-removals":
+        monkeypatch.setattr(sync, "_is_stale", note_file)
+        monkeypatch.setattr(sync, "_library_readable", return_during_folder_look)
     else:
         monkeypatch.setattr(api, "async_remove_local_art_by_path", return_after_first_removal)
 

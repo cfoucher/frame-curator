@@ -9,13 +9,14 @@ smoke checks and historical release notes.
 
 ### Fixed
 
-- **Sync library** removes an entry only if its file is not found twice: during
-  the scan, and again right before the removal while the Library folder can be
-  read. A photo that it cannot read, or a folder with the photo's name, keeps
-  its entry.
+- **Sync library** treats a file as deleted only if it is not found during the
+  scan and again right before its entry is removed, while the Library folder can
+  be read. A photo that it cannot read, or a folder with the photo's name, keeps
+  its entry. As before, it also removes an entry whose path is outside the
+  folders that Frame Curator may read.
 - If the Library folder can no longer be read during a sync, **Sync library**
-  stops with the "library folder unusable" repair and still reports the entries
-  that it already removed.
+  stops with the "library folder unusable" repair, and the message says how many
+  entries it already removed.
 - Without an AI provider, **Process inbox** and **Sync library** now skip a photo
   that does not load, such as a JPEG that was cut off. It stays where it is, the
   log names it, and the other photos are imported.
