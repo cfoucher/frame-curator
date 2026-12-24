@@ -1,19 +1,23 @@
 """Entities whose state comes from the TV (2.1.0).
 
 The frame entry sets up while the TV is asleep. These entities are
-unavailable until the TV answers the startup handshake, read their TV
-settings then (not when added, so platform setup never waits on the TV), and
-stay quiet otherwise. Entities backed by the frame database or the options
-do not use this.
+unavailable until the TV answers the startup handshake and read their TV
+settings then (not when added, so platform setup never waits on the TV) and
+when the TV or Art Mode comes back (``TvSettingsReread``). Entities backed by
+the frame database or the options do not use this.
 """
 
 from __future__ import annotations
 
 import logging
+from time import monotonic
 
 from homeassistant.core import callback
 
 _LOGGER = logging.getLogger(__name__)
+
+# At most one round of settings reads per this time, however often the TV flaps.
+SETTINGS_REREAD_SECONDS = 120
 
 
 def tv_ready(client) -> bool:
@@ -59,3 +63,54 @@ class TvBackedEntity:
         await self._async_read_tv_safely()
         if self.entity_id:
             self.async_write_ha_state()
+
+
+class TvSettingEntity(TvBackedEntity):
+    """A setting stored on the TV. ``async_read_setting``: its value, None without an answer."""
+
+    _tv_value = None
+    read_missed = False  # no answer for a setting that the TV did answer before
+
+    async def async_added_to_hass(self) -> None:
+        settings = self._entry.runtime_data.tv_settings.entities
+        settings.append(self)
+        self.async_on_remove(lambda: settings.remove(self))
+        await super().async_added_to_hass()
+
+    async def async_read_tv(self) -> None:
+        before = self._tv_value
+        self.read_missed = before is not None
+        value = await self.async_read_setting()
+        if value is None:
+            return
+        self.read_missed = False
+        if self._tv_value == before:  # else set in Home Assistant during the read, so newer
+            self._tv_value = value
+
+
+class TvSettingsReread:
+    """Read the settings again, one by one, when a poll finds Art Mode back on."""
+
+    def __init__(self) -> None:
+        self.entities: list[TvSettingEntity] = []
+        self._due: set[TvSettingEntity] = set()
+        self._next = 0.0
+        self._task = None
+
+    @callback
+    def observe(self, hass, entry, art_on: bool | None) -> None:
+        """Take one poll: False is off or unreachable, None is no clear answer."""
+        self._art_on = art_on is True
+        if art_on is False:
+            self._due = set(self.entities)
+        elif art_on and self._due and monotonic() >= self._next and (self._task is None or self._task.done()):
+            self._next = monotonic() + SETTINGS_REREAD_SECONDS
+            self._task = entry.async_create_background_task(hass, self._async_read(), "frame settings reread")
+
+    async def _async_read(self) -> None:
+        for entity in [entity for entity in self.entities if entity in self._due]:
+            if not self._art_on:
+                return
+            await entity._async_tv_connected()
+            if self._art_on and not entity.read_missed:
+                self._due.discard(entity)

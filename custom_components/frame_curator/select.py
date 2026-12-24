@@ -22,7 +22,7 @@ from .const import (
     MATTE_STYLES,
 )
 from .runtime import SamsungFrameConfigEntry, frame_device_info
-from .tv_entity import TvBackedEntity
+from .tv_entity import TvSettingEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ class SamsungFrameMatteColorSelect(SelectEntity):
         self.async_write_ha_state()
 
 
-class SamsungFrameMotionTimerSelect(TvBackedEntity, SelectEntity):
+class SamsungFrameMotionTimerSelect(TvSettingEntity, SelectEntity):
     """Art Mode motion timer (auto-off after motion). Backed by the TV."""
 
     _attr_has_entity_name = True
@@ -119,21 +119,19 @@ class SamsungFrameMotionTimerSelect(TvBackedEntity, SelectEntity):
     def __init__(self, entry: ConfigEntry, client) -> None:
         self._entry = entry
         self._client = client
-        self._current: str | None = None
         self._attr_unique_id = f"{entry.entry_id}_motion_timer"
         self._attr_device_info = frame_device_info(entry)
 
     @property
     def current_option(self) -> str | None:
-        return self._current
+        return self._tv_value if self._tv_value in self._attr_options else None
 
-    async def async_read_tv(self) -> None:
+    async def async_read_setting(self) -> str | None:
         val = await self._client.async_get_artmode_setting("motion_timer")
-        val = str(val) if val is not None else None
-        self._current = val if val in self._attr_options else None
+        return str(val) if val is not None else None
 
     async def async_select_option(self, option: str) -> None:
         if not await self._client.async_set_motion_timer(option):
             raise HomeAssistantError("The TV did not confirm the motion timer change")
-        self._current = option
+        self._tv_value = option
         self.async_write_ha_state()
