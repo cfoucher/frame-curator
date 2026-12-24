@@ -1957,11 +1957,24 @@ class SamsungFrameClient:
                 _LOGGER.debug("Art Preview: cannot read %s: %r", path.name, err)
         return None
 
+    def _fresh_art_preview(self) -> dict | None:
+        """The cached preview while it is new, or None.
+
+        A request that began before the picture changed can write the old
+        picture back, so a known picture must match. The cost: until the next
+        poll sees a picture picked on the TV, requests do not share its fetch.
+        """
+        cached = getattr(self, "_art_preview_cache", None)
+        if cached is None or monotonic() - self._art_preview_cache_time >= ART_PREVIEW_CACHE_SECONDS:
+            return None
+        known, content_id = self._known_art_content_id(), cached.get("content_id")
+        return cached if not known or not content_id or content_id == known else None
+
     async def async_get_current_art(self) -> dict:
         """Fetch info and thumbnail of currently displayed artwork."""
         # Simple caching to avoid over-polling and connection timeouts
-        if hasattr(self, "_art_preview_cache") and (monotonic() - self._art_preview_cache_time < ART_PREVIEW_CACHE_SECONDS):
-            return self._art_preview_cache
+        if (fresh := self._fresh_art_preview()) is not None:
+            return fresh
 
         # frameart-preview-patch: reuse the cached bytes while the media
         # player reports the same artwork, so a page load opens no TV socket.
@@ -2067,8 +2080,8 @@ class SamsungFrameClient:
         async with self._art_lock:
             # Other dashboard requests may have completed this same fetch while
             # we waited. Cache failed downloads too, so they cannot flood the TV.
-            if hasattr(self, "_art_preview_cache") and (monotonic() - self._art_preview_cache_time < ART_PREVIEW_CACHE_SECONDS):
-                return self._art_preview_cache
+            if (fresh := self._fresh_art_preview()) is not None:
+                return fresh
             try:
                 await self._async_run_blocking_contained(
                     _fetch,

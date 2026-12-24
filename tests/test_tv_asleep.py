@@ -500,6 +500,31 @@ TV_BACKED = {
 }
 
 
+async def test_art_preview_announces_the_first_photo_after_the_tv_wakes(hass, sleepy):
+    entry, tv = sleepy.entry, sleepy.client
+    [entity] = await _entities(image, hass, entry)
+    entity.hass = hass
+    entity.platform = MockEntityPlatform(hass)
+    entity.entity_id = "image.test"
+    write = entity.async_write_ha_state = MagicMock()
+    await entity.async_added_to_hass()
+    coordinator = entry.runtime_data.coordinator
+    await coordinator.async_refresh()  # asleep: no picture is known
+    write.assert_not_called()
+    assert entity.image_last_updated is None
+
+    tv.async_get_state.return_value = {"status": "on", "content_id": "MY_A"}
+    tv.wake()
+    await hass.async_block_till_done()
+    write.reset_mock()
+    await coordinator.async_refresh()
+    write.assert_called_once()
+    assert entity.image_last_updated is not None
+    await coordinator.async_refresh()
+    write.assert_called_once()
+    await coordinator.async_shutdown()
+
+
 async def test_tv_entities_are_unavailable_until_the_tv_answers(hass, sleepy):
     entry = sleepy.entry
     tv = sleepy.client

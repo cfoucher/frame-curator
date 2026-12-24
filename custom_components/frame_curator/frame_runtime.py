@@ -983,6 +983,14 @@ class FrameRuntime:
         left = max(interval - seen, session_left, 0.0)
         return round(seen / 60, 1), round(left / 60, 1)
 
+    def rotation_due_at(self) -> float | None:
+        """Monotonic time when the picture on screen is due, or None when it
+        never rotates or no time is counted now."""
+        enabled, interval = self._rotation()
+        if not enabled or len(self._playlist.names) < 2:
+            return None
+        return self._account.due_at(interval)
+
     @callback
     def async_add_poll_listener(self, update: Callable[[], None]) -> CALLBACK_TYPE:
         """Call ``update`` after every Art Mode poll (the seen time changed)."""
@@ -1063,11 +1071,13 @@ class FrameRuntime:
 
     @callback
     def rotation_options_changed(self) -> None:
-        """Rotation switched on counts as an Art Mode session start."""
+        """Rotation switched on counts as an Art Mode session start. The
+        listeners show a changed interval or Rotation at once."""
         enabled = self._rotation()[0]
         if enabled and not self._rotation_on:
             self._account.start_session(_monotonic())
         self._rotation_on = enabled
+        self._notify_poll()
 
     async def _advance_seen(self) -> None:
         """The picture used its turn: show the next one (a tick).

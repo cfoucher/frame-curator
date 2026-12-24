@@ -96,6 +96,27 @@ class SeenTimeAccount:
             and now - self.session_start >= MIN_SESSION_SECONDS
         )
 
+    def due_at(self, interval_seconds: float) -> float | None:
+        """When the timed picture has used its turn if the polls keep coming.
+
+        None while no time is counted: the last poll was not live, or the TV
+        has not confirmed the timed picture. The value stays the same while
+        polls follow each other, because the seen time grows with them.
+        """
+        prev = self._prev
+        if (
+            prev is None
+            or not _is_live(prev)
+            or self.content_id is None
+            or prev.content_id != self.content_id
+            or self.session_start is None
+        ):
+            return None
+        return max(
+            prev.at + interval_seconds - self.seen_seconds,
+            self.session_start + MIN_SESSION_SECONDS,
+        )
+
     def observe(self, poll: Poll) -> Observation:
         """Account for one poll and report a manual pick or session start."""
         prev = self._prev
