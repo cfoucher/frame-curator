@@ -17,7 +17,7 @@ from .const import (
 )
 from .media_player import ensure_art_coordinator
 from .runtime import SamsungFrameConfigEntry, frame_device_info
-from .tv_entity import TvBackedEntity, tv_ready
+from .tv_entity import TvBackedEntity, TvSettingEntity, tv_ready
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -199,8 +199,8 @@ class FrameArtModeSwitch(TvBackedEntity, CoordinatorEntity, SwitchEntity):
         await self._async_set(False)
 
 
-class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
-    """Auto-brightness (Art Mode light sensor). Backed by the TV, read once."""
+class SamsungFrameBrightnessSensorSwitch(TvSettingEntity, SwitchEntity):
+    """Auto-brightness (Art Mode light sensor). Backed by the TV."""
 
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
@@ -211,22 +211,21 @@ class SamsungFrameBrightnessSensorSwitch(TvBackedEntity, SwitchEntity):
     def __init__(self, entry: ConfigEntry, client) -> None:
         self._entry = entry
         self._client = client
-        self._is_on: bool | None = None
         self._attr_unique_id = f"{entry.entry_id}_brightness_sensor"
         self._attr_device_info = frame_device_info(entry)
 
     @property
     def is_on(self) -> bool | None:
-        return self._is_on
+        return self._tv_value
 
-    async def async_read_tv(self) -> None:
+    async def async_read_setting(self) -> bool | None:
         val = await self._client.async_get_artmode_setting("brightness_sensor_setting")
-        self._is_on = str(val).lower() in ("on", "1", "true") if val is not None else None
+        return {"on": True, "1": True, "true": True, "off": False, "0": False, "false": False}.get(str(val).lower())
 
     async def _async_set(self, enabled: bool) -> None:
         if not await self._client.async_set_brightness_sensor(enabled):
             raise HomeAssistantError("The TV did not confirm the auto-brightness change")
-        self._is_on = enabled
+        self._tv_value = enabled
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs) -> None:

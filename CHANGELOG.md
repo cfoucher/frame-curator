@@ -5,6 +5,16 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- Art mode brightness, color temperature, auto brightness, motion sensitivity
+  and motion timer show a change made on the TV once Art Mode comes back on, or
+  the TV comes back in Art Mode, instead of after a restart of Home Assistant.
+  They are read at most every 2 minutes, and a failed read keeps the last value.
+  No action is needed.
+
 ## 4.3.0 (2026-12-24)
 
 ### Added
