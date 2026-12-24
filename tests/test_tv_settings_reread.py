@@ -349,7 +349,7 @@ async def test_the_round_stops_when_the_tv_goes_away(frame, tv):
     release.set()
     await poll
     await frame.hass.async_block_till_done(wait_background_tasks=True)
-    assert len(tv.reads) == 1
+    assert len(tv.reads) == 2, "the read that was already queued, and no more"
     tv.on_read = None
     tv.settings.update(CHANGED)
     tv.reachable = True
