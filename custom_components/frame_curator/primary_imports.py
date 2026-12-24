@@ -262,7 +262,7 @@ class EnrolledImports:
                         for value in row if isinstance(value, str) and value
                     }
                     pending = curator._move_import_pair(
-                        self.hass, pair.path, self.library, image, pair.tags, reserved, True,
+                        self.hass, pair.path, self.library, image, pair.tags, reserved,
                         recheck_source=pair.require_current,
                     )
                     path = pending.dest
@@ -308,7 +308,7 @@ class EnrolledImports:
             ):
                 raise OSError("The Inbox source was not cleared as planned")
         else:
-            curator._consume_tag_file(self.hass, path, pair.version, pair.tags, "Sync Library")
+            curator._consume_tag_file(self.hass, path, pair.tags, "Sync Library")
         retained = pair.tag_version if not inbox and pair.tags is None else None
         digest = None
         if pending is None:
@@ -365,7 +365,7 @@ class EnrolledImports:
         self._require_image(duplicate.path, duplicate.version)
         return curator._merge_inbox_duplicate(
             self.hass, lambda *, write: self._database(write=write, admitted=True),
-            duplicate, pair.path, image, pair.tags, coordinated=True, recheck=pair.require_current,
+            duplicate, pair.path, image, pair.tags, recheck=pair.require_current,
         )
 
     def _confirm_duplicate_cleanup(self, result):
@@ -553,7 +553,7 @@ class EnrolledImports:
                     or library_db.current_epoch(conn) != epoch or _row(conn, pair.path) != row
                     or not pair.current()):
                 return None
-        curator._consume_tag_file(self.hass, pair.path, pair.version, pair.tags, "Sync Library")
+        curator._consume_tag_file(self.hass, pair.path, pair.tags, "Sync Library")
         self._confirm_consumption(pair.path, pair.version, None)
         with self._database(admitted=True) as conn:
             if library_db.current_epoch(conn) != epoch or _row(conn, row["file_path"]) != row:
