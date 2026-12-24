@@ -56,7 +56,9 @@ def issue(hass):
 
 
 def details(hass):
-    return issue(hass).translation_placeholders["details"]
+    found = issue(hass)
+    assert found is not None, "No repair issue"
+    return found.translation_placeholders["details"]
 
 
 async def register(api, path, specified=""):
