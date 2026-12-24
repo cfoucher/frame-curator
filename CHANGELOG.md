@@ -11,6 +11,22 @@ smoke checks and historical release notes.
 
 - Photo tiles show the hand pointer.
 
+### Added
+
+- The Playlist sensor has the attributes `next_rotation_at` (when the next photo
+  is due) and `next_photo_text` (the same as a text, for example `Next photo in
+  1 h 12 min`).
+- The example dashboard shows this text as a label on the Now Showing photo, with
+  standard cards only. The README explains how to add it to your own dashboard.
+
+### Changed
+
+- The **Art preview** image follows the TV within about 30 seconds. Before, a
+  dashboard could show the earlier photo for up to 5 minutes. Each new photo
+  writes one image state.
+- The Playlist sensor shows a new interval and Rotation off at once, not at the
+  next check.
+
 ### Fixed
 
 - **Manage rotation** opens faster and reacts much faster in a library with

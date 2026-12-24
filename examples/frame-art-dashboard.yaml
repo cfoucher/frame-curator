@@ -21,7 +21,9 @@
 #   entity is gone.
 # - Now Showing: tapping the picture opens the Art Library card's photo popup
 #   on the art that is on the TV (fire-dom-event, see the README). The Art
-#   Library card must stay on this view for that to work.
+#   Library card must stay on this view for that to work. Holding it opens the
+#   entity's details. The label on the picture shows the time until the next
+#   photo while Rotation and Art Mode are on. The line below shows the TV status.
 # - Art Mode: on wakes a sleeping TV first when Wake-on-LAN or the power-key
 #   fallback is set in the frame's Configure -> Connection & Power.
 # - The Display card's brightness, color temperature, motion and
@@ -40,15 +42,55 @@ views:
         cards:
           - type: heading
             heading: Now Showing
-          - type: picture-entity
-            entity: image.YOUR_FRAME_art_preview
-            show_state: false
-            show_name: false
-            tap_action:
-              action: fire-dom-event
-              frame_curator:
-                open: current
-                frame: media_player.YOUR_FRAME
+          - type: picture-elements
+            image_entity: image.YOUR_FRAME_art_preview
+            elements:
+              - type: image
+                image_entity: image.YOUR_FRAME_art_preview
+                tap_action:
+                  action: fire-dom-event
+                  frame_curator:
+                    open: current
+                    frame: media_player.YOUR_FRAME
+                style:
+                  top: 50%
+                  left: 50%
+                  width: 100%
+                hold_action:
+                  action: more-info
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: sensor.YOUR_FRAME_playlist
+                    attribute: next_photo_text
+                    state_not: unknown
+                elements:
+                  - type: state-label
+                    entity: sensor.YOUR_FRAME_playlist
+                    attribute: next_photo_text
+                    tap_action:
+                      action: none
+                    hold_action:
+                      action: none
+                    style:
+                      top: auto
+                      left: auto
+                      right: 8px
+                      bottom: 8px
+                      transform: none
+                      background: rgba(0,0,0,.6)
+                      color: '#fff'
+                      border-radius: 999px
+                      font-size: 12px
+                      line-height: 8px
+                      pointer-events: none
+          - type: markdown
+            text_only: true
+            content: |
+              {% set tv = 'media_player.YOUR_FRAME' %}
+              {% if not is_state_attr(tv, 'connected', true) %}⚫ Offline — Home Assistant cannot reach the TV.
+              {% elif is_state_attr(tv, 'art_mode_status', 'on') %}🟢 Art Mode — art is on the wall.
+              {% else %}⚪ Connected — the TV is not in Art Mode.{% endif %}
           - type: entities
             entities:
               - entity: switch.YOUR_FRAME_art_mode
