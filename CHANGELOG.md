@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## Unreleased
+## 4.4.0 (2026-12-24)
 
 ### Added
 
@@ -43,6 +43,7 @@ smoke checks and historical release notes.
   writes one image state.
 - The Playlist sensor shows a new interval and Rotation off at once, not at the
   next check.
+- No action is needed for these changes.
 
 ## 4.3.1 (2026-12-24)
 
