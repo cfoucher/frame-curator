@@ -345,22 +345,69 @@ claims or moves files. For database-only work, it writes the hold before the
 database change. If the first attempt fails without an effect, it returns the
 gate to `ready`. A process kill can still leave the hold between its durable
 publication and the first file or database change. An earlier kill can leave
-empty claim folders with the gate on `ready`.
+empty claim folders with the gate on `ready`. The next action removes them. If
+other leftovers remain, the action reports them, does no work, and names them
+in the repair **Photo imports are paused**.
 
-If a later action reports leftover claim folders, delete only the empty ones
-when no import runs. Keep non-empty claims for reconciliation. The consumer
-reserves `.state-consumer-<32 lowercase hexadecimal characters>` for its
-temporary gate files. Producers must use different temporary names. The
+The consumer reserves `.state-consumer-<32 lowercase hexadecimal characters>`
+for its temporary gate files. Producers must use different temporary names. The
 consumer removes its temporary files older than one hour under the gate lock.
 During an orderly shutdown, both actions finish the current image, report
 what remains, and release the gate after verification.
 
+An import stops at the first step that it cannot confirm. The remaining
+photos stay in the Inbox for the next run.
+
 Both actions fail before work if the gate is busy, unavailable, or on
-`producer-hold` or `consumer-hold`. The publisher owns producer recovery.
-A consumer hold requires explicit reconciliation of the files, claims, and
-exact database rows under the same lock. Do not rerun an import, clear a hold,
-or disable coordination to bypass an unresolved error. If a state update
-cannot confirm a hold, stop all participants and reconcile before re-enrollment.
+`producer-hold`. The publisher owns producer recovery. On `consumer-hold`, the
+action first runs the check below. It continues if the check clears the hold,
+and does no work otherwise. Do not clear a hold by hand or disable
+coordination to bypass an unresolved error. If a state update cannot confirm a
+hold, stop all participants and reconcile before re-enrollment.
+
+#### How an import hold clears
+
+Frame Curator checks a `consumer-hold` after Home Assistant starts, about every
+15 minutes while the hold or its repair lasts, and when you call **Process
+inbox** or **Sync library**. It clears the hold only if all of these are true:
+
+- Every library entry has its file. The file is not empty and can be read.
+- Every photo in the Library folder has its entry.
+- Neither folder contains a `.frame-curator-*` item.
+
+The check reads one byte of each file and decodes no photo, so it does not
+notice a file that was cut off after the import. An import compares the Library
+copy with the original before it moves the original.
+
+The check runs under `gate.lock` and reads the state again under that lock. It
+then replaces `gate.state` like any other state change. It never changes
+`producer-hold`, or a missing or unreadable `gate.state`. A publisher needs no
+change, but a hold can end between two of its attempts.
+
+The check finishes what an interrupted import left behind. Apart from empty
+`.frame-curator-*` folders, it deletes a file in only two cases:
+
+- **A private copy** in a `.frame-curator-*` folder, with its tag file. The same
+  photo, byte for byte, must be in the library. Its entry must already have
+  every tag from the private tag file and from a waiting Inbox tag file with the
+  same name.
+- **A Library photo without an entry**, with its tag file. The same photo with
+  the same tags must still be in the Inbox. The next import then adds it.
+
+It never removes a file that a library entry points to, and it adds, changes
+and removes no entry. If anything else is in the way, the hold stays. The repair
+**Photo imports are paused** names up to ten items per group and says what to
+move, compare or delete. The log lists all of them. After you correct the
+files, the next check clears the hold.
+
+If the check cannot read a file or folder, the hold stays, and the repair says
+why. The same applies if every photo that the library expects in the Library
+folder is missing: the folder is probably not mounted, so do not delete the
+entries.
+
+If the share hangs without an answer, the check waits until the share answers.
+Tag edits and a reload of the library wait too, and Home Assistant takes longer
+to stop.
 
 The gate covers the two named actions and only coordinates participants that
 use the agreement. Do not run other writers that can claim a reserved name or

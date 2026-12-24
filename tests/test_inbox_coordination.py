@@ -20,6 +20,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from PIL import Image
 
 from custom_components.frame_curator import async_setup, curator, inbox_coordination, library_runtime
@@ -297,8 +298,9 @@ async def test_disabled_import_does_not_touch_guard(hass, tmp_path, gate, monkey
     assert (gate / "gate.state").read_bytes() == PRODUCER_HOLD
 
 
+@pytest.mark.parametrize("left", ["empty", "note"])
 @pytest.mark.parametrize("action", ACTIONS)
-async def test_existing_claim_refuses_admission_without_replacing_ready(hass, tmp_path, gate, monkeypatch, action):
+async def test_empty_claim_folders_are_removed_and_the_action_runs(hass, tmp_path, gate, monkeypatch, action, left):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     claims = [inbox / ".frame-curator-inbox-claim", library / ".frame-curator-library-claim"]
     for claim in claims:
@@ -306,10 +308,24 @@ async def test_existing_claim_refuses_admission_without_replacing_ready(hass, tm
     image(inbox / "pending.png")
     ready = (gate / "gate.state").stat()
 
+    def issue():
+        return ir.async_get(hass).async_get_issue(DOMAIN, "import_hold")
+
+    if left == "empty":
+        image(library / "extra.png", "blue")
+        await call(hass, action)
+        assert not any(claim.exists() for claim in claims)
+        assert (gate / "gate.state").read_bytes() == READY
+        assert (str(library / "pending.png") in rows(api)) is (action == "process_inbox")
+        assert issue() is None
+        return
+    (claims[0] / "note.txt").write_text("note")
     with pytest.raises(HomeAssistantError, match="No work ran") as refused:
         await call(hass, action)
 
-    assert all(claim.name in str(refused.value) for claim in claims)
+    assert claims[0].name in str(refused.value) and not claims[1].exists()
+    details = issue().translation_placeholders["details"]
+    assert all(text in details for text in (str(claims[0]), "needs a look by hand", "Files in it: note.txt"))
     assert "delete empty claim folders when no import is running" in str(refused.value)
     assert (gate / "gate.state").read_bytes() == READY
     assert os.path.samestat(ready, (gate / "gate.state").stat())
@@ -834,6 +850,7 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     path = inbox / "art.png"
     content = image(path)
     tags(path).write_text('{"tags":["fixture"]}')
+    later = image(inbox / "later.png", "blue")
     discard = curator._discard_private_file
 
     def keep_claim(claim):
@@ -843,13 +860,19 @@ async def test_count_does_not_certify_retained_claims(hass, tmp_path, gate, monk
     monkeypatch.setattr(curator, "_discard_private_file", keep_claim)
     with pytest.raises(HomeAssistantError, match="Reconcile") as caught:
         await call(hass, "process_inbox")
-    assert caught.value.result == {"count": 1, "skipped": 0}
+    result = caught.value.result
+    assert (result["count"], result["skipped"]) == (1, 0)
+    assert "Photos left in the Inbox for the next run: 1" in result["warning"]
     assert rows(api) == {str(library / "art.png"): ("fixture", "")}
+    assert (inbox / "later.png").read_bytes() == later
     [claim] = inbox.glob(".frame-curator-*/art.png")
     assert claim.read_bytes() == content
     assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    with pytest.raises(HomeAssistantError, match="consumer-hold"):
-        await call(hass, "sync_library")
+    await call(hass, "sync_library")
+    assert not list(inbox.glob(".frame-curator-*"))
+    assert (gate / "gate.state").read_bytes() == READY
+    assert rows(api) == {str(library / "art.png"): ("fixture", "")}
+    assert (inbox / "later.png").read_bytes() == later
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["timestamp-only", "same-size-rewrite"])
@@ -1757,8 +1780,15 @@ async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, g
         assert not (gate / "gate.state").exists()
     else:
         assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
-    with pytest.raises(HomeAssistantError, match="No work ran"):
-        await call(hass, "sync_library")
+    if fault == "invalidate":
+        with pytest.raises(HomeAssistantError, match="No work ran"):
+            await call(hass, "sync_library")
+    else:
+        # The check is clean, but ready still cannot be written: fenced again.
+        with pytest.raises(HomeAssistantError, match="finalize"):
+            await call(hass, "sync_library")
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert rows(api) == {str(library / "art.png"): ("", "")}
 
 
 async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass, tmp_path, gate, monkeypatch):
@@ -2254,3 +2284,194 @@ async def test_failed_first_look_at_a_new_library_file_leaves_nothing_to_sync(
     assert source.read_bytes() == original and not rows(api)
     assert dest.exists() is (failures > 1)
     assert (gate / "gate.state").read_bytes() == (READY if failures == 1 else CONSUMER_HOLD)
+
+
+def _coordination(hass, gate):
+    return inbox_coordination.InboxCoordination(hass, str(gate))
+
+
+async def _run(hass, gate, tmp_path, recover, ran, coordination=None):
+    async def work(effects):
+        ran.append(True)
+        return {"count": 0}
+
+    roots = (tmp_path / "inbox", tmp_path / "library")
+    return await (coordination or _coordination(hass, gate)).async_run(roots, work, None, "Fixture", recover=recover)
+
+
+async def test_found_hold_becomes_ready_only_after_a_clean_recover(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    ran = []
+    assert await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran) == {"count": 0}
+    assert ran and (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("outcome", ["not-clean", "none", "error", "check-cancelled"])
+async def test_found_hold_stays_without_a_clean_recover(hass, tmp_path, gate, outcome):
+    write_state(gate, CONSUMER_HOLD)
+    before, ran = (gate / "gate.state").stat(), []
+    # "check-cancelled": the check itself ends cancelled. A cancelled caller is another case, see Step 4.
+    effect = {"not-clean": False, "none": None, "error": RuntimeError("fixture"),
+              "check-cancelled": asyncio.CancelledError()}[outcome]
+    recover = AsyncMock(side_effect=[effect] if isinstance(effect, BaseException) else None, return_value=effect)
+    with pytest.raises((HomeAssistantError, RuntimeError, asyncio.CancelledError)):
+        await _run(hass, gate, tmp_path, recover, ran)
+    assert not ran
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert os.path.samestat(before, (gate / "gate.state").stat())   # no write at all
+
+
+async def test_stop_during_recover_leaves_the_hold(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    before, ran = (gate / "gate.state").stat(), []
+    coordination = _coordination(hass, gate)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def recover():
+        started.set()
+        await release.wait()
+        return True                         # the check itself was clean
+
+    request = asyncio.create_task(_run(hass, gate, tmp_path, recover, ran, coordination))
+    await asyncio.wait_for(started.wait(), 5)
+    shutdown = asyncio.create_task(coordination.async_shutdown())   # sets _closing, then waits for the owner
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(HomeAssistantError, match="shutting-down"):
+        await request
+    await shutdown
+    assert not ran
+    assert os.path.samestat(before, (gate / "gate.state").stat())
+
+
+@pytest.mark.parametrize("fault", ["before-rename", "after-rename", "invalidate", "unfenced"])
+async def test_failed_ready_write_after_a_clean_recover_is_fenced(hass, tmp_path, gate, monkeypatch, fault):
+    write_state(gate, CONSUMER_HOLD)
+    write, failed, ran = inbox_coordination._write_state, [], []
+
+    def fail_ready(directory, state, **kwargs):
+        if state == "ready":
+            if fault != "before-rename":
+                write(directory, state, **kwargs)
+            failed.append(True)
+            raise OSError(errno.EIO, "synthetic ready failure")
+        if failed and fault == "invalidate":
+            raise OSError(errno.EIO, "synthetic hold restoration failure")
+        write(directory, state, **kwargs)
+
+    monkeypatch.setattr(inbox_coordination, "_write_state", fail_ready)
+    if fault == "unfenced":
+        monkeypatch.setattr(inbox_coordination, "_fence", lambda *_args, **_kwargs: False)
+    expected = "Stop all participants" if fault == "unfenced" else "Reconcile before retrying"
+    with pytest.raises(inbox_coordination.FinalizationError, match=expected):
+        await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran)
+    assert not ran
+    if fault == "invalidate":
+        assert not (gate / "gate.state").exists()
+    elif fault != "unfenced":
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        with pytest.raises(HomeAssistantError, match="unfenced"):   # only finalize() records this
+            await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran)
+
+
+@pytest.mark.parametrize("state", ["producer-hold", "missing", "malformed", "wrong-mode", "ready"])
+async def test_recover_runs_for_a_consumer_hold_only(hass, tmp_path, gate, state):
+    if state == "missing":
+        (gate / "gate.state").unlink()
+    elif state != "ready":
+        write_state(gate, PRODUCER_HOLD if state == "producer-hold" else b"something else\n")
+        if state == "wrong-mode":
+            write_state(gate, CONSUMER_HOLD)
+            (gate / "gate.state").chmod(0o644)
+    recover, ran = AsyncMock(return_value=True), []
+    before = (gate / "gate.state").read_bytes() if state != "missing" else None
+    if state == "ready":
+        await _run(hass, gate, tmp_path, recover, ran)
+    else:
+        with pytest.raises(HomeAssistantError, match="producer-hold|unavailable"):
+            await _run(hass, gate, tmp_path, recover, ran)
+        assert not ran
+    recover.assert_not_awaited()
+    assert ((gate / "gate.state").read_bytes() if state != "missing" else None) == before
+    assert state != "missing" or not (gate / "gate.state").exists()
+
+
+async def test_busy_lock_refuses_before_recover(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    recover = AsyncMock(return_value=True)
+    async with external_lock(gate) as (_, outcome):
+        assert outcome == b"locked"
+        with pytest.raises(HomeAssistantError, match="busy"):
+            await _run(hass, gate, tmp_path, recover, [])
+        assert _coordination(hass, gate).state_hint() == "consumer-hold"   # no lock needed
+    recover.assert_not_awaited()
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
+def test_state_hint_reads_exact_words_only(hass, gate):
+    coordination = _coordination(hass, gate)
+    assert coordination.state_hint() == "ready"
+    write_state(gate, b"frame-curator-coordination-v1 consumer-hold")   # no newline
+    assert coordination.state_hint() is None
+    (gate / "gate.state").unlink()
+    assert coordination.state_hint() is None
+
+
+@pytest.mark.parametrize("first", ["unconfirmed-save", "merge-leftover", "clean-skip", "kept-tag-file"])
+async def test_unconfirmed_step_stops_the_batch(hass, tmp_path, gate, monkeypatch, caplog, first):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals = _inbox_batch(inbox, 3)
+    save, write, discard, saves = api.async_add_local_art, curator._write_exclusive, curator._discard_private_file, []
+    twin = library / "first.png"
+
+    async def fail_first_save(**kwargs):
+        saves.append(kwargs["file_path"])
+        if len(saves) == 1:
+            raise OSError(errno.EIO, "fixture database write failed")
+        await save(**kwargs)
+
+    def cut_first_copy(path, data, *args, **kwargs):
+        write(path, data, *args, **kwargs)
+        if path == library / "art-00.png":
+            path.write_bytes(data[:20])     # the copy fails its check: a clean skip
+
+    def keep_recovery(path):
+        if not path.parent.name.startswith(".frame-curator-recovery-"):
+            discard(path)
+
+    if first in ("unconfirmed-save", "merge-leftover"):
+        if first == "unconfirmed-save":
+            monkeypatch.setattr(api, "async_add_local_art", fail_first_save)
+        else:   # art-00.png is a duplicate of a registered photo, and its merge leaves the recovery folder
+            twin.write_bytes(originals["art-00.png"])
+            await save(str(twin), "", "", 4, 3, twin.stat().st_size)
+            monkeypatch.setattr(curator, "_discard_private_file", keep_recovery)
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        if first == "unconfirmed-save":
+            assert len(saves) == 1
+            assert len(list(library.glob("*.png"))) <= 1 and not rows(api)
+        else:
+            assert rows(api) == {str(twin): ("winter", "")}
+            assert list(inbox.glob(".frame-curator-recovery-*/art-00.png"))
+        for name in ("art-01.png", "art-02.png"):
+            assert (inbox / name).read_bytes() == originals[name]
+            assert tags(inbox / name).read_text() == '{"tags":["winter"]}'
+        assert "Photos left in the Inbox for the next run: 2" in caplog.text
+        assert "shutting down" not in caplog.text
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    elif first == "clean-skip":
+        monkeypatch.setattr(curator, "_write_exclusive", cut_first_copy)
+        await call(hass, "process_inbox")
+        assert set(rows(api)) == {str(library / name) for name in ("art-01.png", "art-02.png")}
+        assert (inbox / "art-00.png").read_bytes() == originals["art-00.png"]
+        assert (gate / "gate.state").read_bytes() == READY
+    else:   # an empty tag file is kept on purpose: no failed cleanup, the batch goes on
+        tags(inbox / "art-00.png").write_bytes(b"")
+        with pytest.raises(HomeAssistantError, match="Reconcile"):
+            await call(hass, "process_inbox")
+        assert set(rows(api)) == {str(library / name) for name in originals}
+        assert tags(inbox / "art-00.png").read_bytes() == b""
+        assert "Photos left in the Inbox" not in caplog.text
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD

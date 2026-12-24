@@ -9,6 +9,19 @@ smoke checks and historical release notes.
 
 ### Added
 
+- With [shared Inbox coordination](README.md#shared-inbox-coordination), an
+  import hold now clears itself. Frame Curator checks a `consumer-hold` after
+  Home Assistant starts, about every 15 minutes, and when **Process inbox** or
+  **Sync library** is called. It clears the hold when every library entry has
+  a readable file that is not empty, every Library photo has its entry, and no
+  private import folder is left. No action is needed. A hold that 4.2.0 set
+  because of file times clears at the first start if the files and entries
+  agree.
+- The check removes a leftover copy only if the same photo with its tags is
+  safe in the library or still waits in the Inbox. It never removes a file that
+  a library entry points to, and it changes no entry.
+- The repair **Photo imports are paused** names the files that keep a hold and
+  says what to do with them.
 - The Playlist sensor has the attributes `next_rotation_at` (when the next photo
   is due) and `next_photo_text` (the same as a text, for example `Next photo in
   1 h 12 min`).
@@ -17,6 +30,14 @@ smoke checks and historical release notes.
 
 ### Changed
 
+- Empty `.frame-curator-*` folders no longer block **Process inbox** and **Sync
+  library** with coordination. The next action removes them.
+- With coordination, an import stops at the first step that it cannot confirm.
+  The remaining photos stay in the Inbox for the next run.
+- A hold stays in place when the disk of the coordination folder is full, and
+  clears once there is space.
+- If you go back to an older version, a hold that exists at that moment does not
+  clear itself.
 - The **Art preview** image follows the TV within about 30 seconds. Before, a
   dashboard could show the earlier photo for up to 5 minutes. Each new photo
   writes one image state.

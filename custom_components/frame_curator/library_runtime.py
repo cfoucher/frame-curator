@@ -24,6 +24,7 @@ from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, Serv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 
 from .async_settlement import async_settle
@@ -65,7 +66,7 @@ from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage
 from .export import ExportScheduler
 from .file_access import library_folders_overlap
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
-from .inbox_coordination import InboxCoordination
+from .inbox_coordination import CONSUMER_HOLD, CoordinationBlocked, InboxCoordination
 from .library_db import prepare_library_database
 from .library_guard import curator_lock
 from .primary_writer import ENROLLMENT_OPTION, PrimaryWriter, WriterStorage, require_startup_mode
@@ -86,6 +87,7 @@ _LOGGER = logging.getLogger(__name__)
 _GIB = 1024**3
 _MIB = 1024**2
 _CACHE_ISSUE = "cache_not_writable"
+HOLD_CHECK_INTERVAL = timedelta(minutes=15)
 
 # The library entry's own entities (the sync status sensor).
 LIBRARY_PLATFORMS = ["sensor"]
@@ -283,6 +285,27 @@ def async_delete_legacy_issues(hass: HomeAssistant) -> None:
     for domain, issue_id in list(registry.issues):
         if domain == LEGACY_DOMAIN:
             ir.async_delete_issue(hass, LEGACY_DOMAIN, issue_id)
+
+
+def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: PrimaryState) -> Callable[[], None]:
+    """Check a paused import now and about every 15 minutes. Return the stop function."""
+    from .curator import ISSUE_IMPORT_HOLD, ContentCurator
+
+    async def check(_now=None) -> None:
+        # The issue can outlive the hold, or come from a private folder beside a ready gate.
+        if (await hass.async_add_executor_job(primary.inbox_coordination.state_hint) != CONSUMER_HOLD
+                and ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_IMPORT_HOLD) is None):
+            return
+        try:
+            await ContentCurator(hass, entry, None).async_check_import_hold()
+        except CoordinationBlocked:
+            pass  # Busy, or still held: the repair issue says why.
+        except Exception:
+            _LOGGER.exception("Import check failed")
+
+    first = hass.async_create_background_task(check(), f"{DOMAIN} import hold check")
+    cancel_timer = async_track_time_interval(hass, check, HOLD_CHECK_INTERVAL)
+    return lambda: (first.cancel(), cancel_timer())
 
 
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -498,6 +521,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if primary is not None and storage is None:
             if primary.exporter is not None:
                 runtime.unsubs.append(primary.exporter.async_start())
+            if primary.inbox_coordination is not None:
+                runtime.unsubs.append(_start_hold_checks(hass, entry, primary))
             _start_metadata()
 
     async def _start_enrolled(_hass: HomeAssistant) -> None:

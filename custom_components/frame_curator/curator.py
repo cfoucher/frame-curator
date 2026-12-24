@@ -17,8 +17,9 @@ import stat
 import sys
 from collections import Counter
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from functools import partial
+from functools import cache, partial
 from io import BytesIO
 from math import isqrt
 from pathlib import Path
@@ -59,6 +60,7 @@ from .const import (
 )
 from .file_access import (
     LIBRARY_IMAGE_SUFFIXES,
+    NO_IMAGES_REASON,
     UnsafeLocalPathError,
     ensure_allowed_local_path,
     has_exact_entry_name,
@@ -70,7 +72,7 @@ from .file_access import (
     same_file_version,
 )
 from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
-from .inbox_coordination import ConsumerEffects, CoordinationBlocked, require_local_fence
+from .inbox_coordination import ConsumerEffects, CoordinationBlocked, FinalizationError, require_local_fence
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
 from .primary_metadata import async_commit_row, metadata_connection, read_media_row
@@ -84,6 +86,20 @@ _LOGGER = logging.getLogger(__name__)
 
 ISSUE_LIBRARY_UNREADABLE = "library_unreadable"
 ISSUE_BULK_DELETE_BLOCKED = "bulk_delete_blocked"
+ISSUE_IMPORT_HOLD = "import_hold"
+_READY_WRITE_FAILED = (
+    "Frame Curator could not write the ready state to the coordination folder. Check that the folder can be written. "
+    "The Home Assistant log and the Frame Curator notification have the details."
+)
+_PRIVATE_COPY = (
+    "holds {} from an interrupted import. If the photo is in your library with all these tags, delete the folder. "
+    "Otherwise move the photo and its .tags.json file to the Inbox."
+)
+_PRIVATE_LEFTOVER = (
+    "is left from an interrupted import and needs a look by hand. Files in it: {}. Keep what you still need: move a photo "
+    "and its .tags.json file to the Inbox, or add missing tags to the photo in Frame Curator. Imports continue when this name is gone."
+)
+_PRIVATE_CAUTION = "Do not replace a file in the Inbox without comparing. A photo from such a folder can be incomplete."
 
 MAX_LIBRARY_IMAGE_BYTES = 200 * 1024 * 1024
 AI_TAGGING_EDGE = 2048
@@ -1092,6 +1108,7 @@ class _CoordinationEvidence:
     """Verify the changes that a coordinated operation attempted."""
 
     certain: bool = True
+    stop: bool = False  # Import no more photos. Unlike ``certain``, this does not decide about the hold.
     effects: ConsumerEffects | None = None
     roots: dict[Path, os.stat_result] = field(default_factory=dict)
     committed: dict[str, frozenset[str]] = field(default_factory=dict)
@@ -1156,6 +1173,236 @@ class _CoordinationEvidence:
                 continue
             raise OSError("A removed row still has a file")
         self.check_roots(hass, configured_roots, sync=True)
+
+
+@contextmanager
+def _naming(path: Path):
+    """Put the path into a read error that lacks one."""
+    try:
+        yield
+    except (OSError, UnsafeLocalPathError) as err:
+        if getattr(err, "filename", None):
+            raise
+        raise OSError(getattr(err, "errno", None), getattr(err, "strerror", None) or str(err), str(path)) from err
+
+
+@dataclass(slots=True)
+class _HoldReport:
+    """What keeps a found consumer hold. ``reason`` means: no verdict."""
+
+    reason: str | None = None
+    extra: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    folders: list[str] = field(default_factory=list)
+
+    @property
+    def clean(self) -> bool:
+        return self.reason is None and not (self.extra or self.missing or self.folders)
+
+
+def _hold_details(report: _HoldReport, limit: int | None = 10) -> str:
+    """Tell the user what to do by hand, for at most ``limit`` names per group."""
+    def cut(names):
+        shown = sorted(names)[:limit]
+        return ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")
+
+    parts = []
+    if report.reason is not None:
+        expected = f" Expected: {cut(report.missing)}." if report.missing else ""
+        parts.append(f"Frame Curator cannot check this yet: {report.reason}.{expected}")
+    elif report.extra:
+        parts.append(
+            f"In the Library folder but not in the library: {cut(report.extra)}. The file can be incomplete, even if it opens. "
+            "If the Inbox has a file with this name, compare the two and delete the one you do not want. "
+            "If not, check the photo and move it to the Inbox together with its .tags.json file."
+        )
+    parts.extend(report.folders[:limit])
+    if limit is not None and len(report.folders) > limit:
+        parts.append(f"There are {limit} folders above and {len(report.folders) - limit} more.")
+    if report.reason is None and report.missing:
+        parts.append(
+            f"In the library but missing from the Library folder, or its file is empty: {cut(report.missing)}. "
+            "Put the files back, or delete these photos in Frame Curator."
+        )
+    parts.append(
+        "Folders that start with a dot are hidden. Frame Curator checks again about every 15 minutes and continues by itself."
+    )
+    return "\n\n".join(parts)
+
+
+def _read_hold_file(hass, path: Path) -> ValidatedImage:
+    """Read a file without decoding it. A cut-off photo can still open."""
+    with _naming(path):
+        ensure_allowed_local_path(hass, path)
+        with open_regular_local_file(path) as file:
+            version, data = os.fstat(file.fileno()), file.read(MAX_LIBRARY_IMAGE_BYTES + 1)
+        if len(data) > MAX_LIBRARY_IMAGE_BYTES:
+            raise OSError(errno.EFBIG, "The file is too large to compare")
+    return ValidatedImage(0, 0, len(data), data, version)
+
+
+def _hold_tag_bytes(hass, image: Path, tags: set[str] | None = None) -> bytes | None:
+    """The tag file's bytes: None without a tag file, b"" for an empty one. Adds its tags to ``tags``."""
+    path = tag_file_path(image)
+    with _naming(path):
+        try:
+            tag_file = read_tag_file_snapshot(hass, image)
+        except InvalidTagFile:
+            if _read_hold_file(hass, path).original:
+                raise InvalidTagFile(f"tag file {path.parent.name}/{path.name} cannot be read") from None
+            return b""
+    if tag_file is not None and tags is not None:
+        tags.update(known_tags(tag_file.tags))
+    return tag_file and tag_file.data
+
+
+def _remove_hold_copy(hass, db_path, seen, photo, twin, data, tags, required=None) -> bool:
+    """Delete a copy whose twin stays, if nothing changed since the check. True means: judge again."""
+    order = [photo, tag_file_path(photo)] if tags[photo] is not None else [photo]
+    with metadata_connection(db_path, "rw") as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if {row[0] for row in conn.execute("SELECT file_path FROM local_art WHERE file_path IS NOT NULL")} != seen:
+            return True
+        if required is not None:
+            order.reverse()  # The private photo goes last: its folder names what a stop leaves behind.
+            row = _duplicate_row(conn, twin)
+            if row is None or not required <= set(known_tags([row["specified_tags"]])):
+                return False
+        try:
+            for path in (photo, twin):
+                _verify_import_transition(hass, path, data)
+            if any(_hold_tag_bytes(hass, path) != value for path, value in tags.items()):
+                return False
+        except (_ImportFileChangedError, InvalidTagFile):
+            return False
+        for path in order:
+            path.unlink()
+    return True
+
+
+def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_HoldReport, bool]:
+    """Compare entries and files. The second value means: something was removed or changed, so judge again."""
+    library, inbox = ensure_allowed_local_path(hass, library_dir), ensure_allowed_local_path(hass, inbox_dir)
+    if library_folders_overlap(library_dir, inbox_dir):
+        return _HoldReport("the Inbox and Library folders overlap"), False
+    if (reason := library_unreadable_reason(hass, library)) not in (None, NO_IMAGES_REASON):
+        return _HoldReport(reason), False
+    with metadata_connection(db_path) as conn:
+        entries = conn.execute("SELECT name, file_path FROM local_art WHERE file_path IS NOT NULL").fetchall()
+    listed = library_image_files(library)
+
+    report, changed = _HoldReport(), False
+    seen = {raw_path for _, raw_path in entries}
+    registered: dict[str, set[Path]] = {}
+    expected, found_any, found_direct = [], False, False
+    for name, raw_path in entries:
+        name = name or Path(raw_path).name
+        try:
+            path = ensure_allowed_local_path(hass, raw_path)
+        except UnsafeLocalPathError:
+            report.missing.append(name)
+            continue
+        registered.setdefault(str(path).casefold(), set()).add(path)
+        # Read one byte, decode nothing. An offline share must not look like deleted photos, so other errors stay errors.
+        with _naming(path):
+            try:
+                with open_regular_local_file(path) as file:
+                    found, empty = True, not os.read(file.fileno(), 1)
+            except (FileNotFoundError, UnsafeLocalPathError):
+                found = empty = False
+        report.missing += [name] if empty or not found else []
+        if path.is_relative_to(library):
+            expected.append(name)
+            found_any |= found
+            found_direct |= found and path.parent == library
+    not_mounted = _HoldReport(
+        f"none of the library's photos is in the Library folder {library}. The folder looks empty or is not mounted",
+        missing=expected,
+    )
+    if expected and not found_any:
+        return not_mounted, False
+
+    def is_registered(path):
+        """An entry points to this file, also under another spelling on a share that ignores case."""
+        spellings = registered.get(str(path).casefold(), ())
+        return path in spellings or any(_is_registered_image_alias(path, other, path.lstat()) for other in spellings)
+
+    candidates = cache(partial(_snapshot_inbox_candidates, hass, db_path, library))
+
+    def finish_cleanup(photo):
+        """Remove a private copy of a photo that is in the library with all its tags."""
+        data = _read_hold_file(hass, photo)
+        match = _find_inbox_duplicate(hass, candidates(), photo, data)
+        if match is None or str(tag_file_path(photo)).casefold() in registered:
+            return False
+        required = set()
+        tags = {path: _hold_tag_bytes(hass, path, required) for path in (photo, inbox / photo.name)}
+        return remove and _remove_hold_copy(hass, db_path, seen, photo, match.path, data.original, tags, required)
+
+    def undo_copy(photo):
+        """Remove a Library copy without an entry if the same photo with the same tags waits in the Inbox."""
+        source = inbox / photo.name
+        try:
+            if not stat.S_ISREG(source.lstat().st_mode) or str(tag_file_path(photo)).casefold() in registered:
+                return False
+        except FileNotFoundError:
+            return False
+        data = _read_hold_file(hass, photo).original
+        if data != _read_hold_file(hass, source).original:
+            return False
+        tags = {path: _hold_tag_bytes(hass, path) for path in (photo, source)}
+        same_tags = (tags[photo] or None) == (tags[source] or None)
+        return same_tags and remove and _remove_hold_copy(hass, db_path, seen, photo, source, data, tags)
+
+    for root in (inbox, library):
+        with os.scandir(root) as found:
+            private = sorted(entry.path for entry in found if entry.name.startswith(".frame-curator-"))
+        for folder in map(Path, private):
+            is_folder, note = stat.S_ISDIR(folder.lstat().st_mode), ""
+            names = sorted(os.listdir(folder)) if is_folder else []
+            photos = [folder / name for name in names if is_library_image(name) and stat.S_ISREG((folder / name).lstat().st_mode)]
+            single = len(photos) == 1 and {*names} <= {photos[0].name, tag_file_path(photos[0]).name} and not is_registered(photos[0])
+            try:
+                removed = finish_cleanup(photos[0]) if single else remove and is_folder and not names
+            except InvalidTagFile as err:
+                removed, note = False, f" ({err})"
+            if removed:
+                _discard_empty_claim_directory(folder)
+                changed |= single or not os.path.lexists(folder)
+                if not os.path.lexists(folder):
+                    continue
+            text = _PRIVATE_COPY if single else _PRIVATE_LEFTOVER
+            report.folders.append(f"{folder} {text.format((', '.join(names) or 'none') + note)} {_PRIVATE_CAUTION}")
+
+    for path in listed:
+        if path in registered.get(str(path).casefold(), ()) or not stat.S_ISREG(path.lstat().st_mode) or is_registered(path):
+            continue
+        try:
+            removed, note = undo_copy(path), ""
+        except InvalidTagFile as err:
+            removed, note = False, f" ({err})"
+        changed |= removed
+        report.extra += [] if removed else [path.name + note]
+
+    # The share can go away during the check.
+    if (reason := library_unreadable_reason(hass, library)) not in (None, NO_IMAGES_REASON):
+        return _HoldReport(reason), changed
+    return not_mounted if reason is not None and found_direct else report, changed
+
+
+def _check_hold(hass, inbox_dir, library_dir, db_path) -> _HoldReport:
+    """Blocking: judge a found hold. A failed read gives no verdict, so the hold stays."""
+    try:
+        report, changed = _hold_pass(hass, inbox_dir, library_dir, db_path, True)
+        if changed:  # Only a verdict on fresh data, with no removal in it, can be clean.
+            report, _ = _hold_pass(hass, inbox_dir, library_dir, db_path, False)
+        return report
+    except sqlite3.Error as err:
+        return _HoldReport(f"the library database cannot be read: {err}")
+    except UnsafeLocalPathError as err:
+        return _HoldReport(str(err))
+    except OSError as err:
+        return _HoldReport(f"{err.strerror or err}" + (f": {err.filename}" if err.filename else ""))
 
 
 def _shutdown_warning(remaining, where):
@@ -1335,7 +1582,7 @@ class ContentCurator:
             raise CoordinationBlocked("shutting-down")
         if (gate is None or CONF_INBOX_COORDINATION_DIR not in options
                 or gate.path != options[CONF_INBOX_COORDINATION_DIR]
-                or self.api.local_db_path != primary.db_path
+                or getattr(self.api, "local_db_path", primary.db_path) != primary.db_path
                 or (self._inbox_dir, self._library_dir) != (primary.inbox_dir, primary.library_dir)):
             raise CoordinationBlocked("unavailable")
 
@@ -1344,11 +1591,17 @@ class ContentCurator:
 
         async def guarded_work(effects):
             try:
-                await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+                try:
+                    await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
+                except _UnresolvedImportClaims:
+                    await self._async_check_hold(held=False)  # It removes leftovers that nobody needs.
+                    await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
             except _UnresolvedImportClaims as err:
                 raise CoordinationBlocked("unavailable", detail=str(err)) from err
             except (OSError, UnsafeLocalPathError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
+            self._issue(ISSUE_IMPORT_HOLD, None)
+            gate.reported = None
             evidence.effects = effects
             return await work(*args)
 
@@ -1368,9 +1621,39 @@ class ContentCurator:
 
         self._evidence = evidence
         try:
-            return await gate.async_run(roots, guarded_work, verify, action)
+            return await gate.async_run(roots, guarded_work, verify, action, recover=self._async_check_hold)
+        except FinalizationError:
+            self._issue(ISSUE_IMPORT_HOLD, {"details": _READY_WRITE_FAILED})
+            raise
         finally:
             self._evidence = None
+
+    async def _async_check_hold(self, *, held=True) -> bool:
+        """Whether a found hold can be cleared. If not, a repair issue says why."""
+        gate = self._primary.inbox_coordination
+        try:
+            report = await async_run_library_job(
+                self.hass, _check_hold, self.hass, self._inbox_dir, self._library_dir, self._primary.db_path,
+            )
+        except Exception:  # A stuck hold must always be visible.
+            _LOGGER.exception("Import check: unexpected error")
+            report = _HoldReport("an unexpected error; the Home Assistant log has the details")
+        if not held and report.reason is None:  # Only private folders stop an action beside a ready gate.
+            report = _HoldReport(folders=report.folders)
+        if report.clean:
+            if held:
+                _LOGGER.warning("Import check: the Library folder and the library agree")
+            return True
+        full = _hold_details(report, None)
+        if full != gate.reported:
+            _LOGGER.warning("Import check: photo imports stay paused.\n%s", full)
+            gate.reported = full
+        self._issue(ISSUE_IMPORT_HOLD, {"details": _hold_details(report)})
+        return False
+
+    async def async_check_import_hold(self) -> None:
+        """Run only the hold check, under the locks of an import."""
+        await self._async_with_inbox_coordination("Import check", None, asyncio.sleep, 0)
 
     @property
     def _effects(self):
@@ -1383,6 +1666,17 @@ class ContentCurator:
     def _mark_unconfirmed(self, before=0):
         if self._effect_count > before:
             self._evidence.certain = False
+
+    async def _async_note_cleanup(self, *paths: Path) -> None:
+        """Stop the batch after this photo if its cleanup left something behind."""
+        def left():
+            try:
+                self._evidence.check_roots(self.hass, (self._inbox_dir, self._library_dir), False)
+                return any(_duplicate_sidecar_version(path) is not None for path in paths)
+            except (OSError, UnsafeLocalPathError, RuntimeError):
+                return True
+
+        self._evidence.stop = await async_executor_job(self.hass, left)
 
     async def _async_sync_db_write(self, write, *args, **kwargs):
         """Own a SQLite write and check whether a failed call could have committed."""
@@ -1478,11 +1772,14 @@ class ContentCurator:
         skipped_count = 0
         failures = AnalysisFailures("Process Inbox")
         limits = _analyzer_limits(analyzer)
-        remaining = 0
+        remaining = unreached = 0
 
         for index, source_path in enumerate(files):
             if self._evidence is not None and self.hass.is_stopping:
                 remaining = len(files) - index
+                break
+            if self._evidence is not None and (self._evidence.stop or not self._evidence.certain):
+                unreached = len(files) - index
                 break
             filename = source_path.name
 
@@ -1538,6 +1835,11 @@ class ContentCurator:
             summary["merged_duplicates"] = merged_duplicates
         if remaining:
             summary["warning"] = _shutdown_warning(remaining, "in the Inbox")
+        if unreached:
+            summary["warning"] = (
+                f"Stopped after a step that could not be confirmed. Photos left in the Inbox for the next run: {unreached}."
+            )
+            _LOGGER.warning("Process Inbox: %s", summary["warning"])
         failures.add_to_summary(summary)
         return summary
 
@@ -1559,6 +1861,7 @@ class ContentCurator:
             raise
         if self._evidence is not None:
             self._evidence.record_duplicate(merged)
+            await self._async_note_cleanup(*merged.absent)
         self._request_duplicate_export(merged)
         return True
 
@@ -1635,6 +1938,9 @@ class ContentCurator:
         if self._evidence is not None:
             self._evidence.record_commit(pending.dest, tag_file)
             self._evidence.absent.update((source, tag_file_path(source)))
+            await self._async_note_cleanup(
+                source, *((tag_file_path(source), tag_file_path(pending.dest)) if tag_file else ()),
+            )
         await async_index_new_file(self.hass, str(pending.dest))
         return pending.dest, pending.created[pending.dest].version
 

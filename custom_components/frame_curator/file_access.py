@@ -12,6 +12,9 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
+NO_IMAGES_REASON = "the folder holds no images"
+
+
 class UnsafeLocalPathError(ValueError):
     """Raised when a local artwork path leaves the configured trust boundary."""
 
@@ -193,7 +196,7 @@ def library_unreadable_reason(
     except OSError as err:
         return f"the folder cannot be read: {err.strerror or err}"
     if not has_image:
-        return "the folder holds no images"
+        return NO_IMAGES_REASON
     return None
 
 

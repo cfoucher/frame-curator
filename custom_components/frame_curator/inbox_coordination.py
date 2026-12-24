@@ -17,6 +17,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .async_settlement import COORDINATED_WORK, Drain, async_settle
+from .file_access import open_regular_local_file
 from .mountinfo import mount_filesystem, paths_overlap
 
 if sys.platform == "linux":
@@ -36,7 +37,7 @@ _REASONS = {
     "unavailable": "check the configured directory, filesystem, permissions, and state",
     "busy": "another participant owns the gate",
     "producer-hold": "publication requires explicit recovery",
-    CONSUMER_HOLD: "earlier consumer work requires explicit reconciliation",
+    CONSUMER_HOLD: 'photo imports are paused until the files and the library agree; see the repair "Photo imports are paused"',
     "shutting-down": "the library does not accept new work",
     "unfenced": "stop all participants and reconcile the gate, files, and rows before re-enrollment",
 }
@@ -63,7 +64,10 @@ class ReconciliationRequired(CoordinationWorkError):
     """The consumer must preserve its hold until explicit reconciliation."""
 
     def __init__(self, result=None):
-        super().__init__(result, "Inbox coordination could not confirm safe completion. Reconcile the files and rows before retrying.")
+        super().__init__(result, (
+            "Inbox coordination could not confirm safe completion. Reconcile the files and rows before retrying. Frame Curator "
+            'checks again about every 15 minutes. If the repair "Photo imports are paused" appears, it names the files.'
+        ))
 
 
 class FinalizationError(CoordinationWorkError):
@@ -228,6 +232,14 @@ def _fence(directory, state=CONSUMER_HOLD, *, standalone=False):
         else:
             _write_state(directory, state)
     except OSError:
+        if standalone:
+            try:
+                # On a full disk nothing was replaced: the hold is still there, and deleting it would last for good.
+                if _read_state(directory, _mount_id(directory)) == state:
+                    os.fsync(directory)
+                    return True
+            except (OSError, CoordinationBlocked):
+                pass
         try:
             try:
                 os.unlink("gate.state", dir_fd=directory)
@@ -271,13 +283,15 @@ def _open_gate(configured_path, media_roots, stack, errors, *, read_only=False, 
 
 
 @contextmanager
-def _lease(configured_path, media_roots, result):
+def _lease(configured_path, media_roots, result, expected_state=READY, found=None):
     """Own the same open directory and lock until the caller settles."""
     errors = []
     try:
         with ExitStack() as stack:
             try:
-                directory, _, _ = _open_gate(configured_path, media_roots, stack, errors)
+                directory, _, mount_id = _open_gate(configured_path, media_roots, stack, errors, expected_state=expected_state)
+                if found is not None:
+                    found.append(_read_state(directory, mount_id))
                 _remove_stale_temporaries(directory, standalone=True)
             except (OSError, ValueError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
@@ -333,8 +347,19 @@ class InboxCoordination:
         self.path = path
         self._owner = None
         self._closing = False
+        self.reported: str | None = None  # The result of the hold check that was logged last.
 
-    async def async_run(self, media_roots, work, verify, action):
+    def state_hint(self):
+        """Blocking: the current state word, without the lock. Only a hint for the timer."""
+        try:
+            with open_regular_local_file(Path(self.path, "gate.state")) as file:
+                data = file.read(_STATE_LIMIT)
+        except (OSError, TypeError, ValueError):
+            return None
+        return next((state for state, expected in _STATES.items() if data == expected), None)
+
+    async def async_run(self, media_roots, work, verify, action, *, recover=None):
+        """Run work under the gate. A found consumer hold needs a clean ``recover`` first."""
         require_local_fence(self.hass)
         if self._closing:
             raise CoordinationBlocked("shutting-down")
@@ -342,7 +367,7 @@ class InboxCoordination:
             raise CoordinationBlocked("busy")
         async def own_and_report():
             try:
-                return await self._async_own(media_roots, work, verify)
+                return await self._async_own(media_roots, work, verify, recover)
             except CoordinationWorkError as err:
                 # The caller can receive cancellation instead of this error.
                 # Report once here, after lease cleanup and before we settle.
@@ -353,7 +378,11 @@ class InboxCoordination:
                 )
                 summary = f" Completed result: {counts}." if counts else ""
                 try:
-                    persistent_notification.async_create(self.hass, f"{action}: {err}{summary}", title="Frame Curator")
+                    # The timer repeats a failed check. Without a result, one notification per action is enough.
+                    persistent_notification.async_create(
+                        self.hass, f"{action}: {err}{summary}", title="Frame Curator",
+                        notification_id=None if err.result else f"frame_curator_{action}",
+                    )
                 except Exception:
                     _LOGGER.exception("%s: Could not notify after Inbox coordination failure: %s", action, err)
                 raise
@@ -364,11 +393,12 @@ class InboxCoordination:
         finally:
             self._owner = None
 
-    async def _async_own(self, media_roots, work, verify):
+    async def _async_own(self, media_roots, work, verify, recover):
         drain = Drain()
         loop = asyncio.get_running_loop()
         result = [None]
-        lease = _lease(self.path, media_roots, result)
+        found = None if recover is None else []
+        lease = _lease(self.path, media_roots, result, READY if recover is None else (READY, CONSUMER_HOLD), found)
         directory = await drain.wait(loop.run_in_executor(None, lease.__enter__))
         effects = ConsumerEffects(directory)
         token = COORDINATED_WORK.set(True)
@@ -383,6 +413,14 @@ class InboxCoordination:
 
         try:
             try:
+                if found and found[0] == CONSUMER_HOLD:
+                    clean = await drain.wait(asyncio.create_task(recover(), name="Frame Curator import hold check"))
+                    drain.propagate()
+                    if self._closing or self.hass.is_stopping:
+                        raise CoordinationBlocked("shutting-down")
+                    if clean is not True:
+                        raise CoordinationBlocked(CONSUMER_HOLD)
+                    await finalize()
                 result[0] = await drain.wait(asyncio.create_task(work(effects), name="Frame Curator coordinated work"))
                 if effects.count:
                     safe = await drain.wait(asyncio.create_task(verify(), name="Frame Curator coordination verification"))
