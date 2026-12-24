@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import itertools
 import logging
 import sqlite3
 from contextlib import ExitStack, closing
@@ -729,6 +730,153 @@ async def test_next_rotation_at_is_null_after_a_restart_until_a_good_poll(hass, 
     assert _next_at(hass, r) is None
     await r.poll()
     assert _next_at(hass, r) is not None
+
+
+# -- next_photo_text: the same time as a ready text for a dashboard label ---------
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (86_400, "Next photo in 24 h"),
+        (7200, "Next photo in 2 h"),
+        (4379, "Next photo in 1 h 12 min"),
+        (300, "Next photo in 5 min"),
+        (60, "Next photo in 1 min"),
+        (59, "Changing soon"),
+        (0, "Changing soon"),
+        (-300, "Changing soon"),
+        (-301, None),
+        (None, None),
+    ],
+)
+def test_next_photo_text_values(seconds, text):
+    from custom_components.frame_curator.sensor import next_photo_text
+
+    at = None if seconds is None else WALL0 + timedelta(seconds=seconds)
+    assert next_photo_text(at, WALL0) == text
+
+
+async def test_next_photo_text_is_unrecorded_and_not_in_the_write_key(hass, rig):
+    from custom_components.frame_curator.sensor import FramePlaylistSensor
+
+    assert "next_photo_text" in FramePlaylistSensor._unrecorded_attributes
+    r = await _settled(hass, rig)
+    texts = (f"t{i}" for i in itertools.count())
+    with patch(f"{PKG}.sensor.next_photo_text", side_effect=texts):
+        await r.polls(3)
+        _, writes = _playlist_writes(hass, r)
+        await r.polls(8)
+    # A text that differs at every call still writes once a minute only.
+    assert 4 <= len(writes) <= 5
+    assert writes[-1].attributes["next_photo_text"].startswith("t")
+
+
+async def test_next_photo_text_appears_and_goes_with_the_time(hass, rig):
+    r = await _settled(hass, rig)
+
+    def _shown_text():
+        attrs = _playlist_attrs(hass, r)
+        return attrs["next_photo_text"], attrs["next_rotation_at"]
+
+    due = _iso(11_800)
+    assert _shown_text() == ("Next photo in 30 min", due)
+    await r.poll()  # inside the minute: no write, so the label is late
+    assert _shown_text() == ("Next photo in 30 min", due)
+    await r.poll()
+    assert _shown_text() == ("Next photo in 29 min", due)
+    _, writes = _playlist_writes(hass, r)
+    await r.poll(status="off")
+    assert _shown_text() == (None, None)
+    assert len(writes) == 1
+    await r.poll()
+    assert _shown_text() == ("Next photo in 29 min", _iso(11_860))
+    assert len(writes) == 2
+
+
+async def test_next_photo_text_goes_away_five_minutes_after_a_failed_change(hass, rig):
+    r = await _settled(hass, rig)
+    r.client.async_select_content.return_value = False
+    await r.polls(62)
+    assert _playlist_attrs(hass, r)["next_photo_text"] == "Changing soon"
+    await r.polls(10)
+    assert _playlist_attrs(hass, r)["next_photo_text"] is None
+    assert _next_at(hass, r) == _iso(11_800)
+
+
+async def test_next_photo_text_is_empty_after_a_large_interval_cut(hass, rig):
+    """Seen for 20 minutes, then an interval of 5: due 15 minutes ago. The
+    label is empty until the next poll changes the picture."""
+    r = await _settled(hass, rig)
+    await r.polls(40)
+    await r.set_options(slideshow_interval=5)
+    assert _next_at(hass, r) == _iso(10_300)
+    assert _playlist_attrs(hass, r)["next_photo_text"] is None
+    await r.poll()
+    assert r.selected() == ["MY_B"]
+
+
+async def _two_phases(r, count, dt, after_phase):
+    """The same polls with the text, then without it."""
+    for text in (True, False):
+        with ExitStack() as stack:
+            if not text:
+                stack.enter_context(patch(f"{PKG}.sensor.next_photo_text", return_value=None))
+            for _ in range(count):
+                await r.poll(dt=dt)
+        await after_phase()
+
+
+@pytest.mark.parametrize(("dt", "count"), [(30.0, 360), (32.0, 338)])
+async def test_next_photo_text_adds_no_write(hass, rig, dt, count):
+    r = await _settled(hass, rig, options={"slideshow_interval": 1440})
+    await r.polls(4)
+    _, writes = _playlist_writes(hass, r)
+    phases = []
+
+    async def _count():
+        phases.append([w.attributes["next_photo_text"] for w in writes])
+        writes.clear()
+
+    await _two_phases(r, count, dt, _count)
+    with_text, without_text = phases
+    assert len(with_text) == len(without_text) > 100
+    assert len(set(with_text)) > 100
+    assert set(without_text) == {None}
+
+
+async def test_recorder_stores_neither_the_text_nor_more_rows(hass, rig, tmp_path):
+    """The real recorder, on a database file (it refuses one in memory)."""
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.db_schema import StateAttributes, States
+    from homeassistant.helpers import recorder as recorder_helper
+    from homeassistant.setup import async_setup_component
+
+    recorder_helper.async_initialize_recorder(hass)  # bootstrap does this in a real start
+    config = {"db_url": f"sqlite:///{tmp_path}/recorder.db", "commit_interval": 0}
+    assert await async_setup_component(hass, "recorder", {"recorder": config})
+    r = await _settled(hass, rig, options={"slideshow_interval": 1440})
+    await r.polls(4)
+
+    def _read():
+        with recorder_helper.session_scope(hass=hass, read_only=True) as session:
+            stored = [row.shared_attrs for row in session.query(StateAttributes)]
+            return session.query(States).count(), stored
+
+    counts = []
+
+    async def _count():
+        await get_instance(hass).async_block_till_done()
+        counts.append(await get_instance(hass).async_add_executor_job(_read))
+
+    await _count()
+    await _two_phases(r, 60, 32.0, _count)
+    states = [count for count, _ in counts]
+    assert states[1] - states[0] == states[2] - states[1] > 0
+    stored = counts[-1][1]
+    assert len(stored) == len(counts[0][1])
+    assert any('"cursor"' in attrs for attrs in stored), "attributes are stored at all"
+    assert not [a for a in stored if "next_photo_text" in a or "next_rotation_at" in a]
 
 
 # -- The Art preview image announces a new picture at the poll that sees it ------

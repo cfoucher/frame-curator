@@ -33,10 +33,28 @@ POLL_WRITE_SECONDS = 60.0
 # next_rotation_at keeps its published value until the new one differs this much.
 NEXT_ROTATION_HOLD_SECONDS = 2.0
 
+ATTR_NEXT_PHOTO_TEXT = "next_photo_text"
+
 
 def _utcnow() -> datetime:
     """The wall clock (tests replace it)."""
     return dt_util.utcnow()
+
+
+def next_photo_text(at: datetime | None, now: datetime) -> str | None:
+    """The time until the next picture as a dashboard label, or None.
+
+    None also when the change is more than 5 minutes late: it failed.
+    """
+    if at is None or (left := (at - now).total_seconds()) < -300:
+        return None
+    if left < 60:
+        return "Changing soon"
+    hours, minutes = divmod(int(left // 60), 60)
+    parts = [f"{hours} h"] if hours else []
+    if minutes:
+        parts.append(f"{minutes} min")
+    return f"Next photo in {' '.join(parts)}"
 
 
 async def async_setup_entry(
@@ -77,7 +95,7 @@ class FramePlaylistSensor(SensorEntity):
     _attr_should_poll = False
     # 3.3.0: these change at every 30 s poll; keep them out of the recorder.
     _unrecorded_attributes = frozenset(
-        {"seen_minutes", "rotates_in_minutes", "next_rotation_at"}
+        {"seen_minutes", "rotates_in_minutes", "next_rotation_at", ATTR_NEXT_PHOTO_TEXT}
     )
 
     def __init__(self, entry: SamsungFrameConfigEntry, frame: FrameRuntime) -> None:
@@ -115,6 +133,9 @@ class FramePlaylistSensor(SensorEntity):
             "seen_minutes": seen_minutes,
             "rotates_in_minutes": rotates_in,
             "next_rotation_at": next_rotation.isoformat() if next_rotation else None,
+            # Not in the write key: it is as old as the last write, so polls
+            # save nothing more because of it.
+            ATTR_NEXT_PHOTO_TEXT: next_photo_text(next_rotation, _utcnow()),
         }
 
     def _next_rotation_at(self) -> datetime | None:
