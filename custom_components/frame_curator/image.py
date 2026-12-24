@@ -6,12 +6,13 @@ from io import BytesIO
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 from PIL import Image, ImageOps
 
 from .image_access import open_image
+from .media_player import ensure_art_coordinator
 from .runtime import SamsungFrameConfigEntry, frame_device_info
 from .tv_entity import TvBackedEntity, tv_ready
 
@@ -62,6 +63,39 @@ class SamsungFrameArtImage(TvBackedEntity, ImageEntity):
         self._preview_source: bytes | None = None
         self._preview_bytes: bytes | None = None
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._coordinator = ensure_art_coordinator(self.hass, self._entry)
+        self.async_on_remove(self._coordinator.async_add_listener(self._on_poll))
+        self._note_poll()  # adding the entity writes the first state
+
+    def _note_poll(self) -> bool:
+        """True when the last poll shows a new picture.
+
+        Only this changes ``image_last_updated``. Browsers load the picture
+        again when it changes, so a fetch must not change it a second time.
+        """
+        data = self._coordinator.data or {}  # None before the first poll
+        content_id = str(data.get("content_id") or "")
+        if (
+            not self._coordinator.last_update_success
+            or not data.get("fresh")
+            or not content_id
+            or content_id == self._last_content_id
+        ):
+            return False
+        self._last_content_id = content_id
+        self._attr_image_last_updated = dt_util.utcnow()
+        drop = getattr(self._client, "_drop_art_preview_cache", None)
+        if callable(drop):
+            drop()  # it can hold the old picture for some seconds
+        return True
+
+    @callback
+    def _on_poll(self) -> None:
+        if self._note_poll() and self.hass is not None and self.entity_id:
+            self.async_write_ha_state()
+
     async def async_image(self) -> bytes | None:
         """Return bytes of image."""
         if not tv_ready(self._client):
@@ -76,11 +110,6 @@ class SamsungFrameArtImage(TvBackedEntity, ImageEntity):
             _LOGGER.debug("Art Preview: received %d bytes for ID %s", len(image_bytes), content_id)
         else:
             _LOGGER.debug("Art Preview: no image bytes received for ID %s", content_id)
-
-        if content_id != self._last_content_id:
-            _LOGGER.debug("Art Preview: content_id changed from %s to %s", self._last_content_id, content_id)
-            self._last_content_id = content_id
-            self._attr_image_last_updated = dt_util.utcnow()
 
         self._last_image = image_bytes
         # frameart-preview-patch: serve a smaller copy and cache the encode.

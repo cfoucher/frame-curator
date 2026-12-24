@@ -503,13 +503,11 @@ async def test_playlist_sensor_shows_seen_and_rotates_in(hass, rig):
 # -- 3.3.1: the Playlist sensor writes the seen time at most once a minute -------
 
 
-def _playlist_writes(hass, r) -> tuple[str, list]:
-    """Record the Playlist sensor's state writes (each one is a recorder row)."""
+def _entity_writes(hass, r, domain, unique_id) -> tuple[str, list]:
+    """Record one entity's state writes (each one is a recorder row)."""
     from homeassistant.const import EVENT_STATE_CHANGED
 
-    entity_id = er.async_get(hass).async_get_entity_id(
-        "sensor", DOMAIN, f"{r.entry.entry_id}_playlist"
-    )
+    entity_id = er.async_get(hass).async_get_entity_id(domain, DOMAIN, unique_id)
     writes: list = []
 
     def _listen(event) -> None:
@@ -518,6 +516,14 @@ def _playlist_writes(hass, r) -> tuple[str, list]:
 
     r.entry.async_on_unload(hass.bus.async_listen(EVENT_STATE_CHANGED, _listen))
     return entity_id, writes
+
+
+def _playlist_writes(hass, r) -> tuple[str, list]:
+    return _entity_writes(hass, r, "sensor", f"{r.entry.entry_id}_playlist")
+
+
+def _preview_writes(hass, r) -> tuple[str, list]:
+    return _entity_writes(hass, r, "image", f"{r.entry.entry_id}_art_preview")
 
 
 async def test_playlist_sensor_writes_seen_time_at_most_once_a_minute(hass, rig):
@@ -723,6 +729,109 @@ async def test_next_rotation_at_is_null_after_a_restart_until_a_good_poll(hass, 
     assert _next_at(hass, r) is None
     await r.poll()
     assert _next_at(hass, r) is not None
+
+
+# -- The Art preview image announces a new picture at the poll that sees it ------
+
+
+async def test_art_preview_writes_nothing_while_the_photo_stays(hass, rig):
+    r = await _settled(hass, rig)
+    entity_id, writes = _preview_writes(hass, r)
+    before = hass.states.get(entity_id).state
+    assert before != "unknown"
+    drop = r.client._drop_art_preview_cache
+    drop.reset_mock()
+    await r.polls(20)
+    await r.poll(fail=True)
+    await r.poll()
+    await r.poll(status="off")
+    await r.poll(content=None, status="off")
+    await r.poll()
+    assert writes == []
+    assert hass.states.get(entity_id).state == before
+    drop.assert_not_called()
+
+
+async def test_art_preview_writes_exactly_once_for_a_new_photo(hass, rig):
+    r = await _settled(hass, rig)
+    entity_id, writes = _preview_writes(hass, r)
+    before = hass.states.get(entity_id).state
+    await r.polls(3)
+    drop = r.client._drop_art_preview_cache
+    drop.reset_mock()
+    await r.poll("MY_X")
+    assert len(writes) == 1
+    assert writes[0].state != before
+    drop.assert_called_once()  # the next request must not get the old picture
+    await r.polls(5, "MY_X")
+    assert len(writes) == 1
+    await r.poll("MY_A")
+    assert len(writes) == 2
+
+
+async def test_a_fetch_after_the_image_write_finds_the_new_id_on_the_media_player(hass, rig):
+    """The preview reads the picture that the media player reports."""
+    from homeassistant.const import EVENT_STATE_CHANGED
+    from homeassistant.core import callback
+
+    r = await _settled(hass, rig)
+    image_id, _ = _preview_writes(hass, r)
+    player_id = er.async_get(hass).async_get_entity_id("media_player", DOMAIN, r.entry.entry_id)
+    seen = []
+
+    async def _fetch():
+        seen.append(hass.states.get(player_id).attributes["content_id"])
+
+    @callback
+    def _changed(event):
+        if event.data["entity_id"] == image_id:
+            hass.async_create_task(_fetch(), eager_start=False)
+
+    stop = hass.bus.async_listen(EVENT_STATE_CHANGED, _changed)
+    await r.poll("MY_X")
+    stop()
+    assert seen == ["MY_X"]
+
+
+async def test_art_preview_announces_with_the_media_player_disabled(hass, rig):
+    r = await _settled(hass, rig, disabled=(("media_player", "{entry_id}"),))
+    _, writes = _preview_writes(hass, r)
+    await r.poll("MY_X")
+    assert len(writes) == 1
+
+
+async def _second_preview(hass, r):
+    from custom_components.frame_curator import image
+
+    add = MagicMock()
+    await image.async_setup_entry(hass, r.entry, add)
+    return add.call_args.args[0][0]
+
+
+async def test_async_image_never_changes_image_last_updated(hass, rig):
+    """Only a poll announces a picture: a fetch must not add a second change."""
+    r = await _settled(hass, rig)
+    entity = await _second_preview(hass, r)
+    stamp = dt_util.utcnow()
+    entity._last_content_id = "MY_A"
+    entity._attr_image_last_updated = stamp
+    r.client.async_get_current_art = AsyncMock(
+        return_value={"content_id": "MY_OTHER", "image": None}
+    )
+    assert await entity.async_image() is None
+    assert entity.image_last_updated == stamp
+    assert entity._last_content_id == "MY_A"
+
+
+async def test_art_preview_accepts_a_coordinator_without_data(hass, rig):
+    """No poll has run yet: the coordinator counts as successful, without data."""
+    r = await _settled(hass, rig)
+    entity = await _second_preview(hass, r)
+    entity._coordinator = r.coordinator
+    with patch.object(r.coordinator, "data", None):
+        assert r.coordinator.last_update_success is True
+        assert entity._note_poll() is False
+    assert entity.image_last_updated is None
 
 
 def _our_warnings(caplog) -> list[str]:
