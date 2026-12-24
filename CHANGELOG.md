@@ -13,9 +13,10 @@ smoke checks and historical release notes.
   import hold now clears itself. Frame Curator checks a `consumer-hold` after
   Home Assistant starts, about every 15 minutes, and when **Process inbox** or
   **Sync library** is called. It clears the hold when every library entry has
-  its file, every Library photo has its entry, and no private import folder is
-  left. No action is needed. A hold that 4.2.0 set because of file times clears
-  at the first start if the files and entries agree.
+  a readable file that is not empty, every Library photo has its entry, and no
+  private import folder is left. No action is needed. A hold that 4.2.0 set
+  because of file times clears at the first start if the files and entries
+  agree.
 - The check removes a leftover copy only if the same photo with its tags is
   safe in the library or still waits in the Inbox. It never removes a file that
   a library entry points to, and it changes no entry.
@@ -28,8 +29,26 @@ smoke checks and historical release notes.
   library** with coordination. The next action removes them.
 - With coordination, an import stops at the first step that it cannot confirm.
   The remaining photos stay in the Inbox for the next run.
+- A hold stays in place when the disk of the coordination folder is full, and
+  clears once there is space.
 - If you go back to an older version, a hold that exists at that moment does not
   clear itself.
+
+## 4.3.1 (2026-12-24)
+
+### Changed
+
+- Photo tiles show the hand pointer.
+
+### Fixed
+
+- **Manage rotation** opens faster and reacts much faster in a library with
+  thousands of tags. Each click there rebuilt the whole card.
+- Art mode brightness, color temperature, auto brightness, motion sensitivity
+  and motion timer show a change made on the TV once Art Mode comes back on, or
+  the TV comes back in Art Mode, instead of after a restart of Home Assistant.
+  They are read at most every 2 minutes, and a failed read keeps the last value.
+  No action is needed.
 
 ## 4.3.0 (2026-12-24)
 
