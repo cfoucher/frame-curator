@@ -1361,7 +1361,8 @@ class FrameCuratorCard extends HTMLElement {
     return size !== "s" && tileWidth * (window.devicePixelRatio || 1) > (size === "l" ? 420 : 236);
   }
 
-  // Fetch the 960 px previews of the tiles near the screen.
+  // Fetch the 960 px previews of the tiles near the screen. Where the 420 px
+  // one is sharp enough, only a tile whose 420 px one failed gets it.
   _syncLarge() {
     this._largeObserver?.disconnect();
     this._largeObserver = null;
@@ -1369,7 +1370,8 @@ class FrameCuratorCard extends HTMLElement {
     if ((size !== "m" && size !== "l") || this._detached || !this._canObserve()) return;
     const root = this.shadowRoot.querySelector(".panel.viewer .scroll");
     const tile = root?.querySelector(".grid .tile");
-    if (!tile || !this._needsLarge(size, tile.getBoundingClientRect().width)) return;
+    if (!tile) return;
+    const which = this._needsLarge(size, tile.getBoundingClientRect().width) ? "" : "img.thumb[data-failed] ~ ";
     // A local const: this._largeObserver may be null or replaced when the callback runs.
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
@@ -1381,7 +1383,7 @@ class FrameCuratorCard extends HTMLElement {
       }
     }, { root, rootMargin: "50% 0px" });
     this._largeObserver = observer;
-    root.querySelectorAll("img.hi[data-src]:not([src])").forEach((img) => observer.observe(img));
+    root.querySelectorAll(`${which}img.hi[data-src]:not([src])`).forEach((img) => observer.observe(img));
   }
 
   _viewTitle() {
@@ -1425,6 +1427,10 @@ class FrameCuratorCard extends HTMLElement {
     if (event.target?.tagName !== "IMG" || this._detached || !this._index) return;
     // Without its 960 px preview a tile keeps the 420 px one below it.
     if (event.target.classList?.contains("hi")) { event.target.remove(); return; }
+    if (event.target.classList?.contains("thumb")) {
+      event.target.dataset.failed = "";
+      this._syncLarge();
+    }
     // Signed URLs can expire while a view stays open. Back off in case
     // the image still fails after the refresh, and share an existing read.
     const now = Date.now();

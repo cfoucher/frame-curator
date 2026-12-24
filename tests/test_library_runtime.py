@@ -48,6 +48,7 @@ from custom_components.frame_curator.share_auth import (
     keys_to_options,
     new_key,
 )
+from custom_components.frame_curator.share_client import SourceError
 from tests.ha_helpers import MockConfigEntry
 
 pytestmark = pytest.mark.no_library
@@ -122,6 +123,42 @@ async def test_roles_helpers(hass):
     assert entry_kind(library) == KIND_LIBRARY
     assert frame_entries(hass) == [legacy, frame]
     assert library_runtime(hass) is None
+
+
+@pytest.mark.parametrize("option", ["library_dir", "inbox_dir"])
+@pytest.mark.parametrize("folder", ["420", "960"])
+async def test_no_preview_cache_in_a_folder_with_originals(
+    http, hass, tmp_path, cache_root, aioclient_mock, option, folder,
+):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    originals = cache_root / "thumbs" / folder
+    originals.mkdir(parents=True)
+    kept = [originals / "a.jpg.avif", originals / "b.jpg.1.part"]
+    for path in kept:
+        path.write_bytes(b"original")
+    entry, _secret, _internal = _primary(tmp_path)
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, option: str(originals)})
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    cache = entry.runtime_data.cache
+    with pytest.raises(SourceError):
+        await cache.thumb(entry.runtime_data.client, "a.jpg", int(folder))
+    cache.invalidate_changed({"a.jpg": (1, None)})
+    cache.sweep_parts()
+    assert [path.read_bytes() for path in kept] == [b"original", b"original"]
+
+
+async def test_no_preview_cache_when_setup_creates_the_library_there(http, hass, tmp_path, cache_root, aioclient_mock):
+    aioclient_mock.get(LOOPBACK + SHARE, status=304)
+    entry, _secret, _internal = _primary(tmp_path)
+    options = {**entry.options, "library_dir": str(cache_root / "thumbs" / "420")}
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options=options)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    with pytest.raises(SourceError):
+        await entry.runtime_data.cache.thumb(entry.runtime_data.client, "a.jpg")
 
 
 async def test_primary_setup_and_unload(http, hass, tmp_path, cache_root, aioclient_mock):

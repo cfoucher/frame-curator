@@ -205,6 +205,31 @@ test("960 is fetched only where the tile needs more pixels than the 420 has", as
   assert.equal(await needs("l", 349, 1.34), true);
 });
 
+test("a failed 420 asks for the 960 at any density, but not at Small", async () => {
+  const observed = [];
+  const IntersectionObserver = class { observe(img) { observed.push(img); } disconnect() {} };
+  const { c } = await card({ globals: { IntersectionObserver, window: { devicePixelRatio: 1 } } });
+  act(c, "all");
+  const hi = largeImage(null, { src: "/thumb/a.jpg?authSig=1&width=960" });
+  const small = { ...fakeImage("/thumb/a.jpg?authSig=1"), classList: { contains: (name) => name === "thumb" } };
+  const root = {
+    querySelector: () => ({ getBoundingClientRect: () => ({ width: 200 }) }),
+    querySelectorAll: (s) => (s.includes("img.thumb[data-failed]") && !("failed" in small.dataset) ? [] : [hi]),
+  };
+  const query = c.shadowRoot.querySelector.bind(c.shadowRoot);
+  for (const [size, expected] of [["s", []], ["m", [hi]], ["l", [hi]]]) {
+    choose(c, size);
+    delete small.dataset.failed;
+    c.shadowRoot.querySelector = (s) => (s === ".panel.viewer .scroll" ? root : query(s));
+    observed.length = 0;
+    c._syncLarge();
+    assert.deepEqual(observed, [], `${size}: the 420 is enough`);
+    c._onImageError({ target: small });
+    assert.deepEqual(observed, expected, size);
+    c.shadowRoot.querySelector = query;
+  }
+});
+
 test("a tile never loads the original, also after its previews fail", async () => {
   const { c } = await card();
   act(c, "all");

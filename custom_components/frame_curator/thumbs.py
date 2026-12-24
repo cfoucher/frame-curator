@@ -26,6 +26,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .async_settlement import async_settle
+from .cache import _NamedLock
 from .const import DOMAIN
 from .file_access import library_unreadable_reason, open_regular_local_file, same_file_version
 from .image_access import UnsafeImageError, open_image
@@ -60,10 +61,17 @@ BACKFILL_CONCURRENCY = 2
 # Process-wide cap on concurrent full-image decodes (view + backfill).
 RENDER_CONCURRENCY = 2
 _RENDER_SLOTS = threading.BoundedSemaphore(RENDER_CONCURRENCY)
+# One render per photo at a time: both sizes come from the same decode, and a
+# render of an earlier photo must not finish after the import that replaced it.
+_RENDER_LOCKS: dict[tuple[str, str], list] = {}
 # The backfill gives up after this many OSErrors in a row (mount gone).
 MAX_CONSECUTIVE_OS_ERRORS = 10
 _PROGRESS_EVERY = 100
 _CHUNK = 1024 * 1024
+
+
+def render_lock(thumbs_dir: str, name: str) -> _NamedLock:
+    return _NamedLock(_RENDER_LOCKS, (thumbs_dir, name))
 
 
 def thumb_etag(sha256: str) -> str:
@@ -221,10 +229,13 @@ def index_file(db_path: str, library_dir: str, thumbs_dir: str, name: str,
     if not name or name != os.path.basename(name) or name in (".", ".."):
         raise ValueError(f"not a plain file name: {name!r}")
     if file_path is not None and previews_allowed(thumbs_dir, library_dir, inbox_dir):
-        for edge in PREVIEW_EDGES:
-            with suppress(OSError):
-                preview_path(thumbs_dir, name, edge).unlink()
-        render_previews(Path(library_dir) / name, Path(thumbs_dir), name)
+        try:
+            for edge in PREVIEW_EDGES:
+                preview_path(thumbs_dir, name, edge).unlink(missing_ok=True)
+        except OSError as err:
+            _LOGGER.warning("Preview: cannot remove the previous one of %s: %s", name, err)
+        else:
+            render_previews(Path(library_dir) / name, Path(thumbs_dir), name)
     sha256 = known_sha256
     if sha256 is None:
         sha256 = file_sha256(Path(library_dir) / name)
@@ -409,16 +420,17 @@ async def async_index_new_file(hass: HomeAssistant, file_path: str) -> None:
             if getattr(primary, "writer", None) is not None:
                 await _index_enrolled(hass, primary, path.name, file_path)
             return
-        await async_run_library_job(
-            hass, index_file,
-            primary.db_path,
-            str(path.parent),
-            primary.thumbs_dir,
-            path.name,
-            None,
-            file_path,
-            getattr(primary, "inbox_dir", None),
-        )
+        async with render_lock(primary.thumbs_dir, path.name):
+            await async_run_library_job(
+                hass, index_file,
+                primary.db_path,
+                str(path.parent),
+                primary.thumbs_dir,
+                path.name,
+                None,
+                file_path,
+                getattr(primary, "inbox_dir", None),
+            )
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Thumbnail: cannot index %s: %s", path.name, err)
 
@@ -489,10 +501,11 @@ async def async_backfill(hass: HomeAssistant, primary: Any) -> None:
             if enrolled:
                 await _index_enrolled(hass, primary, name)
             else:
-                await hass.async_add_executor_job(
-                    index_file, primary.db_path, primary.library_dir, primary.thumbs_dir, name, sha256,
-                    None, getattr(primary, "inbox_dir", None),
-                )
+                async with render_lock(primary.thumbs_dir, name):
+                    await hass.async_add_executor_job(
+                        index_file, primary.db_path, primary.library_dir, primary.thumbs_dir, name, sha256,
+                        None, getattr(primary, "inbox_dir", None),
+                    )
         except (CoordinationBlocked, WriterBlocked):
             # Optional writes resume on a later request or backfill.
             failed += 1

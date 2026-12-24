@@ -189,6 +189,27 @@ async def test_thumb_lru_evicts_oldest(hass, aioclient_mock, tmp_path):
     assert left == ["420/fresh.jpg.avif", "mid.jpg", "new.jpg"]
 
 
+async def test_thumb_eviction_skips_files_already_gone(tmp_path, monkeypatch):
+    from custom_components.frame_curator import cache as cache_module
+
+    thumbs = tmp_path / "thumbs"
+    names = ["gone.jpg", "old.jpg", "420/gone.jpg.avif", "420/old.jpg.avif", "960/gone.jpg.avif", "960/new.jpg.avif"]
+    for mtime, name in enumerate(names, 1_000):
+        _make(thumbs / name, 40, mtime=mtime)
+    listing = cache_module._cache_files
+
+    def then_removed(directory):
+        entries = listing(directory)
+        for path in directory.glob("gone*"):
+            path.unlink()
+        return entries
+
+    monkeypatch.setattr(cache_module, "_cache_files", then_removed)
+    removed = FrameCache(tmp_path, thumb_cap_bytes=80)._evict_thumbs(thumbs / "960" / "new.jpg.avif")
+    assert removed == ["old.jpg"]
+    assert _leftovers(thumbs) == ["new.jpg.avif", "old.jpg.avif"]
+
+
 async def test_thumb_hit_touches_without_download(hass, aioclient_mock, tmp_path):
     thumbs = tmp_path / "thumbs"
     _make(thumbs / "420" / "a.jpg.avif", 5, mtime=1_000)

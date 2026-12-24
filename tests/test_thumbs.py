@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -24,6 +24,7 @@ from custom_components.frame_curator.library_db import (
     prepare_library_database,
 )
 from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
+from custom_components.frame_curator.share_api import ShareContext, ShareThumbView
 from custom_components.frame_curator.thumbs import (
     THUMB_VERSION,
     async_backfill,
@@ -182,6 +183,54 @@ def test_import_replaces_previews_of_a_reused_name(tmp_path):
     assert _size(preview_path(primary.thumbs_dir, "a.jpg", 420)) == (300, 300)
     # The hash raises the row's revision: clients refetch only after the new previews exist.
     assert order == ["render", "store"]
+
+
+@pytest.mark.parametrize("running", ["view", "backfill"])
+async def test_import_waits_for_a_running_render_of_the_same_name(hass, tmp_path, running):
+    """A render that began with the previous photo must not finish last."""
+    primary = _primary(tmp_path, ("a.jpg",))
+    hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(primary=primary)
+    reading, finish = threading.Event(), threading.Event()
+    real = thumbs.open_image
+
+    @contextmanager
+    def first_one_is_slow(*args, **kwargs):
+        with real(*args, **kwargs) as image:
+            if not reading.is_set():
+                image.load()
+                reading.set()
+                finish.wait(10)
+            yield image
+
+    with patch.object(thumbs, "open_image", first_one_is_slow):
+        if running == "view":
+            context = ShareContext(primary.db_path, primary.library_dir, primary.thumbs_dir, keys=[])
+            older = asyncio.create_task(ShareThumbView(hass)._render(context, "a.jpg"))
+        else:
+            older = asyncio.create_task(async_backfill(hass, primary))
+        assert await hass.async_add_executor_job(reading.wait, 10)
+        photo = tmp_path / "library" / "a.jpg"
+        photo.unlink()
+        _jpeg(photo, (300, 300))
+        importing = asyncio.create_task(thumbs.async_index_new_file(hass, str(photo)))
+        await asyncio.sleep(0.3)
+        finish.set()
+        await asyncio.gather(older, importing)
+    for edge in (420, 960):
+        assert _size(preview_path(primary.thumbs_dir, "a.jpg", edge)) == (300, 300)
+
+
+def test_import_makes_no_preview_when_the_old_one_stays(tmp_path):
+    primary = _primary(tmp_path, ("a.jpg",))
+    _import(primary)
+    source = _jpeg(tmp_path / "library" / "a.jpg", (300, 300))
+    with (
+        patch.object(thumbs.Path, "unlink", side_effect=PermissionError),
+        patch.object(thumbs, "render_previews") as render,
+    ):
+        _import(primary)
+    render.assert_not_called()
+    assert _hashes(primary) == {"a.jpg": _digest(source)}
 
 
 def test_failed_import_render_leaves_no_old_preview(tmp_path):

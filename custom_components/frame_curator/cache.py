@@ -100,6 +100,8 @@ class FrameCache:
         self.thumb_dir = self.root / _THUMBS
         self.cap_bytes = cap_bytes
         self.thumb_cap_bytes = thumb_cap_bytes
+        # Setup turns previews off when a size folder is the Library or the Inbox.
+        self.previews = True
         # One download per (kind, name) at a time: concurrent requests for the
         # same thumbnail would otherwise share one ``.part`` path.
         self._locks: dict[tuple[str, str], list] = {}
@@ -159,7 +161,7 @@ class FrameCache:
                 path = self.path(name)
             except ValueError:
                 continue
-            if self._validate_storage is None:
+            if self._validate_storage is None and self.previews:
                 for edge in _THUMB_EDGES:
                     _unlink(self.thumb_path(name, edge))
             if size is None and sha256 is None:
@@ -227,6 +229,8 @@ class FrameCache:
         """Return the cached preview of that size, fetching it on a miss."""
         if self._validate_storage is not None:
             raise SourceError("Enrolled Frames serve thumbnails from the source")
+        if not self.previews:
+            raise SourceError("The preview folder of the frame cache holds originals")
         final = self.thumb_path(name, edge)
         # The small one is the source's default size.
         size = {} if edge == 420 else {"width": edge}
@@ -310,11 +314,13 @@ class FrameCache:
 
     def _evict_thumbs(self, protect: Path) -> list[str]:
         """Blocking: drop least-recently-used previews while over the cap."""
-        entries = [
-            (entry.stat(follow_symlinks=False), entry)
-            for directory in self._thumb_dirs()
-            for entry in _cache_files(directory)
-        ]
+        entries = []
+        for directory in self._thumb_dirs():
+            for entry in _cache_files(directory):
+                try:
+                    entries.append((entry.stat(follow_symlinks=False), entry))
+                except FileNotFoundError:
+                    continue
         total = sum(stat.st_size for stat, _ in entries)
         removed: list[str] = []
         for stat, entry in sorted(entries, key=lambda item: item[0].st_mtime):
@@ -329,7 +335,7 @@ class FrameCache:
 
     def sweep_parts(self) -> None:
         """Blocking: remove stale ``.part`` files left by an earlier run."""
-        directories = (self.root, *self._thumb_dirs())
+        directories = (self.root, *(self._thumb_dirs() if self.previews else ()))
         if self._validate_storage is not None:
             self._validate_storage()
             directories = (self.root,)

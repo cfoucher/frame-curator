@@ -31,7 +31,6 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .cache import _NamedLock
 from .const import DOMAIN
 from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type, same_file_version
 from .library_db import changes_since, current_epoch, library_schema, max_revision
@@ -52,6 +51,7 @@ from .thumbs import (
     preview_path,
     previews_allowed,
     read_enrolled_thumbnail,
+    render_lock,
     store_sha256,
     thumb_etag,
     verified_media_digest,
@@ -75,8 +75,6 @@ RENDER_WAIT_SECONDS = 10.0
 RENDER_RETRY_AFTER = 5
 # Marker from ``_file``: the file must be rendered before it can be served.
 _NEEDS_RENDER = object()
-# One render per photo at a time: both sizes come from the same decode.
-_RENDER_LOCKS: dict[tuple[str, str], list] = {}
 _LOOP_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
@@ -730,7 +728,7 @@ class ShareThumbView(_ShareFileView):
             try:
                 async with asyncio.timeout(RENDER_WAIT_SECONDS):
                     # A second request for this photo finds both files made.
-                    await held.enter_async_context(_NamedLock(_RENDER_LOCKS, (context.thumbs_dir, name)))
+                    await held.enter_async_context(render_lock(context.thumbs_dir, name))
                     await slots.acquire()
                     held.callback(slots.release)
             except TimeoutError:
