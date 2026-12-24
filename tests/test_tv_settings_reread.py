@@ -442,7 +442,8 @@ async def test_a_read_that_art_mode_off_overtook_is_repeated_at_the_return(frame
     await _poll_behind_a_blocked_read(frame, tv, art="off")
     assert tv.reads == ["brightness", "color_temperature"]
     tv.settings.update(CHANGED)
-    await _return_to_art_mode(frame, tv)
+    tv.art = "on"  # no second poll with Art Mode off: that alone would repeat every read
+    await frame.poll(after=tv_entity.SETTINGS_REREAD_SECONDS)
     assert frame.shown() == SHOWN_CHANGED
 
 
