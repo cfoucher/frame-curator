@@ -7,8 +7,14 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Changed
+
+- Photo tiles show the hand pointer.
+
 ### Fixed
 
+- **Manage rotation** opens faster and reacts much faster in a library with
+  thousands of tags. Each click there rebuilt the whole card.
 - Art mode brightness, color temperature, auto brightness, motion sensitivity
   and motion timer show a change made on the TV once Art Mode comes back on, or
   the TV comes back in Art Mode, instead of after a restart of Home Assistant.
