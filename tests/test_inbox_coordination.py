@@ -2254,3 +2254,135 @@ async def test_failed_first_look_at_a_new_library_file_leaves_nothing_to_sync(
     assert source.read_bytes() == original and not rows(api)
     assert dest.exists() is (failures > 1)
     assert (gate / "gate.state").read_bytes() == (READY if failures == 1 else CONSUMER_HOLD)
+
+
+def _coordination(hass, gate):
+    return inbox_coordination.InboxCoordination(hass, str(gate))
+
+
+async def _run(hass, gate, tmp_path, recover, ran, coordination=None):
+    async def work(effects):
+        ran.append(True)
+        return {"count": 0}
+
+    roots = (tmp_path / "inbox", tmp_path / "library")
+    return await (coordination or _coordination(hass, gate)).async_run(roots, work, None, "Fixture", recover=recover)
+
+
+async def test_found_hold_becomes_ready_only_after_a_clean_recover(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    ran = []
+    assert await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran) == {"count": 0}
+    assert ran and (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("outcome", ["not-clean", "none", "error", "check-cancelled"])
+async def test_found_hold_stays_without_a_clean_recover(hass, tmp_path, gate, outcome):
+    write_state(gate, CONSUMER_HOLD)
+    before, ran = (gate / "gate.state").stat(), []
+    # "check-cancelled": the check itself ends cancelled. A cancelled caller is another case, see Step 4.
+    effect = {"not-clean": False, "none": None, "error": RuntimeError("fixture"),
+              "check-cancelled": asyncio.CancelledError()}[outcome]
+    recover = AsyncMock(side_effect=[effect] if isinstance(effect, BaseException) else None, return_value=effect)
+    with pytest.raises((HomeAssistantError, RuntimeError, asyncio.CancelledError)):
+        await _run(hass, gate, tmp_path, recover, ran)
+    assert not ran
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    assert os.path.samestat(before, (gate / "gate.state").stat())   # no write at all
+
+
+async def test_stop_during_recover_leaves_the_hold(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    before, ran = (gate / "gate.state").stat(), []
+    coordination = _coordination(hass, gate)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def recover():
+        started.set()
+        await release.wait()
+        return True                         # the check itself was clean
+
+    request = asyncio.create_task(_run(hass, gate, tmp_path, recover, ran, coordination))
+    await asyncio.wait_for(started.wait(), 5)
+    shutdown = asyncio.create_task(coordination.async_shutdown())   # sets _closing, then waits for the owner
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(HomeAssistantError, match="shutting-down"):
+        await request
+    await shutdown
+    assert not ran
+    assert os.path.samestat(before, (gate / "gate.state").stat())
+
+
+@pytest.mark.parametrize("fault", ["before-rename", "after-rename", "invalidate", "unfenced"])
+async def test_failed_ready_write_after_a_clean_recover_is_fenced(hass, tmp_path, gate, monkeypatch, fault):
+    write_state(gate, CONSUMER_HOLD)
+    write, failed, ran = inbox_coordination._write_state, [], []
+
+    def fail_ready(directory, state, **kwargs):
+        if state == "ready":
+            if fault != "before-rename":
+                write(directory, state, **kwargs)
+            failed.append(True)
+            raise OSError(errno.EIO, "synthetic ready failure")
+        if failed and fault == "invalidate":
+            raise OSError(errno.EIO, "synthetic hold restoration failure")
+        write(directory, state, **kwargs)
+
+    monkeypatch.setattr(inbox_coordination, "_write_state", fail_ready)
+    if fault == "unfenced":
+        monkeypatch.setattr(inbox_coordination, "_fence", lambda *_args, **_kwargs: False)
+    expected = "Stop all participants" if fault == "unfenced" else "Reconcile before retrying"
+    with pytest.raises(inbox_coordination.FinalizationError, match=expected):
+        await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran)
+    assert not ran
+    if fault == "invalidate":
+        assert not (gate / "gate.state").exists()
+    elif fault != "unfenced":
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+    else:
+        with pytest.raises(HomeAssistantError, match="unfenced"):   # only finalize() records this
+            await _run(hass, gate, tmp_path, AsyncMock(return_value=True), ran)
+
+
+@pytest.mark.parametrize("state", ["producer-hold", "missing", "malformed", "wrong-mode", "ready"])
+async def test_recover_runs_for_a_consumer_hold_only(hass, tmp_path, gate, state):
+    if state == "missing":
+        (gate / "gate.state").unlink()
+    elif state != "ready":
+        write_state(gate, PRODUCER_HOLD if state == "producer-hold" else b"something else\n")
+        if state == "wrong-mode":
+            write_state(gate, CONSUMER_HOLD)
+            (gate / "gate.state").chmod(0o644)
+    recover, ran = AsyncMock(return_value=True), []
+    before = (gate / "gate.state").read_bytes() if state != "missing" else None
+    if state == "ready":
+        await _run(hass, gate, tmp_path, recover, ran)
+    else:
+        with pytest.raises(HomeAssistantError, match="producer-hold|unavailable"):
+            await _run(hass, gate, tmp_path, recover, ran)
+        assert not ran
+    recover.assert_not_awaited()
+    assert ((gate / "gate.state").read_bytes() if state != "missing" else None) == before
+    assert state != "missing" or not (gate / "gate.state").exists()
+
+
+async def test_busy_lock_refuses_before_recover(hass, tmp_path, gate):
+    write_state(gate, CONSUMER_HOLD)
+    recover = AsyncMock(return_value=True)
+    async with external_lock(gate) as (_, outcome):
+        assert outcome == b"locked"
+        with pytest.raises(HomeAssistantError, match="busy"):
+            await _run(hass, gate, tmp_path, recover, [])
+        assert _coordination(hass, gate).state_hint() == "consumer-hold"   # no lock needed
+    recover.assert_not_awaited()
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
+def test_state_hint_reads_exact_words_only(hass, gate):
+    coordination = _coordination(hass, gate)
+    assert coordination.state_hint() == "ready"
+    write_state(gate, b"frame-curator-coordination-v1 consumer-hold")   # no newline
+    assert coordination.state_hint() is None
+    (gate / "gate.state").unlink()
+    assert coordination.state_hint() is None
