@@ -399,7 +399,7 @@ async def test_v1_claim_holds_when_a_move_may_have_happened(
             rename(path, destination)
         elif fault == "source-replaced":
             replacement = tmp_path / "replacement"
-            replacement.write_bytes(path.read_bytes())
+            replacement.write_bytes(path.read_bytes()[:-1] + b" ")
             replacement.replace(path)
         elif fault == "claim-present":
             destination.write_bytes(b"unexpected claim")
@@ -606,10 +606,10 @@ def stop(at):
 
 write, rename, lstat = curator._write_exclusive, Path.rename, Path.lstat
 
-def write_then_stop(hass, path, *args, **kwargs):
+def write_then_stop(path, *args, **kwargs):
     if path.parent == folders[1]:
         stop("claim-folders")
-    write(hass, path, *args, **kwargs)
+    write(path, *args, **kwargs)
     if path.parent == folders[1]:
         stop("write-image" if path.suffix == ".png" else "write-sidecar")
 
@@ -634,7 +634,7 @@ async def work(effects=None):
     image, tags = curator._read_import_pair(hass, source, "Process Inbox")
     stop("read-pair")
     kwargs = {} if effects is None else {"effects": effects}
-    curator._move_import_pair(hass, source, folders[1], image, tags, set(), True, **kwargs)
+    curator._move_import_pair(hass, source, folders[1], image, tags, set(), **kwargs)
     raise AssertionError("Expected the process to stop during work")
 
 gate = inbox_coordination.InboxCoordination(hass, str(root / "coordination"))
@@ -803,7 +803,7 @@ async def test_conflict_preserves_original_pair_when_private_claim_is_lost(hass,
     original_tags = b'{"tags":["winter"]}'
     tags(source).write_bytes(original_tags)
     replacement = original[:-1] + bytes([original[-1] ^ 1])
-    save, open_file, sync = api.async_add_local_art, Path.open, curator._sync_import_file
+    save, open_file, sync = api.async_add_local_art, Path.open, os.fsync
     changed_claim = None
 
     async def conflict(**_kwargs):
@@ -823,14 +823,15 @@ async def test_conflict_preserves_original_pair_when_private_claim_is_lost(hass,
             raise OSError(errno.ENOSPC, "fixture recovery write failed")
         return open_file(path, mode, *args, **kwargs)
 
-    def fail_recovery_sync(hass, path, version):
+    def fail_recovery_sync(fd):
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
         if loss == "recovery-sync-error" and path.parent.name.startswith(".frame-curator-recovery-"):
             raise OSError(errno.EIO, "fixture recovery sync failed")
-        return sync(hass, path, version)
+        sync(fd)
 
     monkeypatch.setattr(api, "async_add_local_art", conflict)
     monkeypatch.setattr(Path, "open", fail_recovery_write)
-    monkeypatch.setattr(curator, "_sync_import_file", fail_recovery_sync)
+    monkeypatch.setattr(os, "fsync", fail_recovery_sync)
     with pytest.raises(HomeAssistantError, match="Reconcile"):
         await call(hass, "process_inbox")
     assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
@@ -952,8 +953,8 @@ async def test_inbox_accepts_delayed_ctime(hass, tmp_path, gate, monkeypatch, st
             "st_atime_ns": info.st_atime_ns, "st_mtime_ns": info.st_mtime_ns, "st_ctime_ns": info.st_mtime_ns,
         })
 
-    def write_then_settle(hass, path, data, version, created, **kwargs):
-        write(hass, path, data, version, created, **kwargs)
+    def write_then_settle(path, data, version, created, **kwargs):
+        write(path, data, version, created, **kwargs)
         if path == dest and stage in {"copy", "source"}:
             assert tags(dest) in created
             settle(source if stage == "source" else dest)
@@ -1165,7 +1166,7 @@ async def test_late_collision_rechecks_ctime_before_rolling_back_sidecar(
     monkeypatch.setattr(Path, "open", collide_after_tag_check)
     monkeypatch.setattr(curator, "_claim_import_file", change_at_claim)
     retry = dest.with_stem("art_1")
-    if tamper:
+    if tamper and tagged:
         with pytest.raises(HomeAssistantError, match="Reconcile"):
             await call(hass, "process_inbox")
         assert tags(dest).read_bytes() == changed_tags
@@ -1192,7 +1193,7 @@ async def test_initial_claim_recovery_checks_late_ctime_before_removing_library_
     original_tags = b'{"tags":["winter"]}'
     tags(source).write_bytes(original_tags)
     changed_tags = b'{"tags":["summer"]}'
-    rename, sync_file, sync_dir = Path.rename, curator._sync_import_file, curator._sync_import_directory
+    rename, sync_file, sync_dir = Path.rename, os.fsync, curator._sync_import_directory
     changed = False
 
     def settle_metadata(path):
@@ -1208,13 +1209,14 @@ async def test_initial_claim_recovery_checks_late_ctime_before_removing_library_
             claimed.unlink()
         return claimed
 
-    def change_during_file_sync(hass, path, expected):
+    def change_during_file_sync(fd):
         nonlocal changed
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
         if timing == "file-sync" and path.parent.name.startswith(".frame-curator-recovery-") and path.name == tags(source).name:
             if not changed:
                 changed = True
                 settle_metadata(path)
-        return sync_file(hass, path, expected)
+        sync_file(fd)
 
     def change_after_directory_sync(path):
         nonlocal changed
@@ -1224,7 +1226,7 @@ async def test_initial_claim_recovery_checks_late_ctime_before_removing_library_
             settle_metadata(path / tags(source).name)
 
     monkeypatch.setattr(Path, "rename", lose_claim)
-    monkeypatch.setattr(curator, "_sync_import_file", change_during_file_sync)
+    monkeypatch.setattr(os, "fsync", change_during_file_sync)
     monkeypatch.setattr(curator, "_sync_import_directory", change_after_directory_sync)
     with pytest.raises(HomeAssistantError, match="Reconcile"):
         await call(hass, "process_inbox")
@@ -1546,15 +1548,14 @@ async def test_inbox_syncs_destination_before_claiming_source(hass, tmp_path, ga
     monkeypatch.setattr(os, "fsync", observe_sync)
     monkeypatch.setattr(curator, "_claim_import_file", observe_claim)
     if fault:
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
+        await call(hass, "process_inbox")
         assert fault in synced
         assert source.read_bytes() == original
         assert tags(source).read_bytes() == original_tags
         assert not dest.exists()
         assert not tags(dest).exists()
         assert rows(api) == {}
-        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        assert (gate / "gate.state").read_bytes() == READY
     else:
         await call(hass, "process_inbox")
         assert not source.exists()
@@ -1844,27 +1845,86 @@ async def test_library_photo_changed_after_commit_does_not_stop_imports(hass, tm
     assert (library / "later.png").read_bytes() == later
 
 
-@pytest.mark.parametrize("damage", ["truncated", "same-size", "missing", "disk-full"])
+class _FileCutAfterLastBlock:
+    """Shorten the file after its last block is read, before the reader checks it again."""
+
+    def __init__(self, handle, path, size):
+        self.handle, self.path, self.size = handle, path, size
+
+    def __enter__(self):
+        self.handle.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.handle.__exit__(*args)
+
+    def fileno(self):
+        return self.handle.fileno()
+
+    def read(self, size=-1):
+        data = self.handle.read(size)
+        if self.handle.tell() == self.size:
+            os.truncate(self.path, 20)
+        return data
+
+
+@pytest.mark.parametrize("damage", [
+    "truncated", "truncated-after-last-block", "same-size", "missing", "disk-full", "delayed-write-error",
+    "delayed-tag-write-error", "disk-full-after-copy", "folder-sync-error",
+    "delayed-private-tag-write-error",
+])
 async def test_incomplete_library_copy_keeps_inbox_original_and_continues(
     hass, tmp_path, gate, monkeypatch, caplog, damage,
 ):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     originals = _inbox_batch(inbox, 3)
-    write, damaged = curator._write_exclusive, library / "art-01.png"
+    write, open_file, fsync, damaged = (
+        curator._write_exclusive, curator.open_regular_local_file, os.fsync, library / "art-01.png",
+    )
+    folder_synced = []
 
-    def write_then_damage(hass, path, data, *args, **kwargs):
-        write(hass, path, data, *args, **kwargs)
+    def write_then_damage(path, data, *args, **kwargs):
+        if damage == "disk-full-after-copy" and path.name == tags(damaged).name and path.parent != library:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, data, *args, **kwargs)
         if path == damaged:
             if damage == "disk-full":
                 path.write_bytes(data[:20])
                 raise OSError(errno.ENOSPC, "No space left on device")
             if damage == "missing":
                 path.unlink()
-            else:
+            elif damage in ("truncated", "same-size"):
                 path.write_bytes(data[:20] if damage == "truncated" else data[:-1] + bytes([data[-1] ^ 1]))
+
+    def open_then_truncate(path):
+        handle = open_file(path)
+        # Cut the file in the last read before the original moves.
+        if path == damaged and damage == "truncated-after-last-block" and folder_synced:
+            return _FileCutAfterLastBlock(handle, path, len(originals[path.name]))
+        return handle
+
+    def fail_late_write(fd):
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        if (
+            (damage == "delayed-write-error" and path == damaged)
+            or (damage == "delayed-tag-write-error" and path == tags(damaged))
+            or (damage == "delayed-private-tag-write-error" and path.name == tags(damaged).name and path.parent != library)
+        ):
+            os.truncate(path, 5)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        fsync(fd)
+        if path == library and damaged.exists():
+            if damage == "folder-sync-error" and not folder_synced:
+                folder_synced.append(True)
+                raise OSError(errno.EIO, "Input/output error")
+            folder_synced.append(True)
+            if damage == "truncated-after-last-block":
+                os.utime(damaged, (1, 1))
 
     with monkeypatch.context() as patch:
         patch.setattr(curator, "_write_exclusive", write_then_damage)
+        patch.setattr(curator, "open_regular_local_file", open_then_truncate)
+        patch.setattr(os, "fsync", fail_late_write)
         await call(hass, "process_inbox")
     assert (inbox / "art-01.png").read_bytes() == originals["art-01.png"]
     assert {path.name for path in inbox.iterdir()} == {"art-01.png", "art-01.png.tags.json"}
@@ -1872,6 +1932,155 @@ async def test_incomplete_library_copy_keeps_inbox_original_and_continues(
     assert "art-01.png" in caplog.text and "original stays in the Inbox" in caplog.text
     assert (gate / "gate.state").read_bytes() == READY
 
+    # The incomplete copy is gone, so Sync Library cannot add it as a photo.
+    await call(hass, "sync_library")
+    assert set(rows(api)) == {str(library / name) for name in ("art-00.png", "art-02.png")}
+
     await call(hass, "process_inbox")
     assert {path.name: path.read_bytes() for path in library.iterdir()} == originals
     assert not list(inbox.iterdir())
+
+
+async def test_other_file_at_the_library_name_is_kept_and_holds(hass, tmp_path, gate, monkeypatch):
+    """A different file is not our copy. Do not delete it or let Sync Library add it."""
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source, dest = inbox / "art.png", library / "art.png"
+    original, write = image(source), curator._write_exclusive
+
+    def write_then_replace(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path == dest:
+            (tmp_path / "other").write_bytes(b"another file")
+            (tmp_path / "other").replace(dest)
+
+    monkeypatch.setattr(curator, "_write_exclusive", write_then_replace)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, "process_inbox")
+    assert source.read_bytes() == original and dest.read_bytes() == b"another file"
+    with pytest.raises(HomeAssistantError, match="consumer-hold"):
+        await call(hass, "sync_library")
+    assert rows(api) == {}
+
+
+async def test_same_bytes_with_a_new_inode_are_the_same_photo(hass, tmp_path, gate, monkeypatch):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    originals, write, snapshot = _inbox_batch(inbox, 2), curator._write_exclusive, curator._snapshot_inbox_candidates
+
+    def new_inode(path):
+        copy = tmp_path / "copy"
+        copy.write_bytes(path.read_bytes())
+        copy.replace(path)
+
+    def write_then_replace(path, *args, **kwargs):
+        write(path, *args, **kwargs)
+        if path.parent == library:
+            new_inode(path)
+
+    monkeypatch.setattr(curator, "_write_exclusive", write_then_replace)
+    await call(hass, "process_inbox")
+    assert {path.name: path.read_bytes() for path in library.iterdir()} == originals
+    assert not list(inbox.iterdir())
+
+    def snapshot_then_replace(*args):
+        candidates = snapshot(*args)
+        for path in list(library.glob("*.png")):
+            new_inode(path)
+        return candidates
+
+    monkeypatch.setattr(curator, "_snapshot_inbox_candidates", snapshot_then_replace)
+    (inbox / "again.png").write_bytes(originals["art-00.png"])
+    await call(hass, "process_inbox")
+    assert {path.name: path.read_bytes() for path in library.iterdir()} == originals
+    assert set(rows(api)) == {str(library / name) for name in originals}
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("change", ["times", "edited", "truncated", "missing"])
+@pytest.mark.parametrize("moment", ["claimed", "committed", "tag-removed"])
+async def test_changed_library_photo_does_not_stop_a_duplicate_merge(hass, tmp_path, gate, monkeypatch, change, moment):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    target, source = library / "art.png", inbox / "again.png"
+    data = image(target)
+    await api.async_add_local_art(str(target), "", "", 4, 3, len(data), specified_tags="winter")
+    source.write_bytes(data)
+    tags(source).write_text('{"tags":["snow"]}')
+    rename, save, unlink, changes = Path.rename, curator._save_inbox_recovery, Path.unlink, []
+
+    def change_photo(at):
+        if at != moment or changes:
+            return
+        changes.append(at)
+        if change == "missing":
+            unlink(target)
+        elif change == "times":
+            os.utime(target, (1, 1))
+        else:
+            target.write_bytes(b"edited" if change == "edited" else data[:20])
+
+    def rename_then_change(path, destination):
+        result = rename(path, destination)
+        if path == tags(source):
+            change_photo("claimed")
+        return result
+
+    def save_then_change(*args):
+        change_photo("committed")
+        return save(*args)
+
+    def unlink_then_change(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        if path.name == tags(source).name:
+            change_photo("tag-removed")
+
+    monkeypatch.setattr(Path, "rename", rename_then_change)
+    monkeypatch.setattr(curator, "_save_inbox_recovery", save_then_change)
+    monkeypatch.setattr(Path, "unlink", unlink_then_change)
+    await call(hass, "process_inbox")
+    assert changes == [moment]
+    assert rows(api) == {str(target): ("winter,snow", "")}
+    assert not list(inbox.iterdir())
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("coordinated", [False, True])
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_library_photo_is_synced_and_then_read_once_before_the_original_moves(
+    hass, tmp_path, gate, monkeypatch, coordinated, duplicate,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch, enabled=coordinated)
+    source, dest = inbox / "art.png", library / "art.png"
+    data = image(source)
+    if duplicate:
+        dest.write_bytes(data)
+        await api.async_add_local_art(str(dest), "", "", 4, 3, len(data))
+    fsync, open_file, rename, events = os.fsync, curator.open_regular_local_file, Path.rename, []
+
+    def record_sync(fd):
+        path = Path(os.readlink(f"/proc/self/fd/{fd}"))
+        if path in (dest, library):
+            events.append(f"sync {path.name}")
+        fsync(fd)
+        if path == dest:
+            os.utime(dest, (1, 1))  # The share replaces the times after the write.
+
+    def record_read(path):
+        if path == dest:
+            events.append("open")
+        return open_file(path)
+
+    def record_move(path, destination):
+        if path == source:
+            events.append("move")
+        return rename(path, destination)
+
+    monkeypatch.setattr(os, "fsync", record_sync)
+    monkeypatch.setattr(curator, "open_regular_local_file", record_read)
+    monkeypatch.setattr(Path, "rename", record_move)
+    await call(hass, "process_inbox")
+    before = events[:events.index("move")]
+    assert before[-1] == "open"
+    assert before.index("sync art.png") < before.index("sync library") < len(before) - 1
+    if not duplicate:
+        assert events.count("open") == 1
+    assert not list(inbox.iterdir()) and dest.read_bytes() == data

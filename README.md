@@ -364,16 +364,19 @@ remain valid. Publish complete images under unrelated names without
 overwrites. Before rollout, validate the effective identities, mount layout,
 publication and restoration operations, and crash recovery on the target.
 
-With coordination enabled, **Process inbox** syncs the destination image,
-its tag file if present, and the Library directory before it claims the
-source image. It also confirms the size and bytes of the Library copy. If
-the copy is incomplete, it logs a warning, leaves the original pair in the
-Inbox and continues with the next image. A sync error before the claim leaves
-the original Inbox pair in place and retains the hold. File times do not
-decide whether an import succeeded. A change to a Library image after its
-import does not set a hold. The file sync and the database commit do not
-form one transaction. Test power-loss recovery across the actual Inbox,
-Library, database, and gate mounts before rollout.
+Before **Process inbox** moves an original out of the Inbox, it syncs the
+Library copy, its tag file if present, and the Library folder, then confirms
+the size and bytes of the copy. If any of these steps fails, it removes its
+files from the Library, logs a warning, leaves the original pair in the Inbox
+and continues with the next image. If it cannot remove those files, for
+example because the share is offline, it retains the hold. Without a gate, it
+logs the error instead: check the Library for an incomplete copy before you
+run **Sync library**. File times do not decide whether an import succeeded,
+and a later change to a Library image does not set a hold. The offline writer
+enrollment below still compares file times and stops at the first failed
+copy. The file sync and the database commit do not form one transaction.
+Test power-loss recovery across the actual Inbox, Library, database, and gate
+mounts before rollout.
 
 ### Offline writer enrollment
 

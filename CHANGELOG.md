@@ -10,12 +10,14 @@ smoke checks and historical release notes.
 ### Fixed
 
 - **Process inbox** no longer stops on a consumer hold when a network share
-  changes the times of a file it just imported. It confirms the size and bytes
-  of each Library copy once, before it removes the Inbox original. File times
-  do not decide whether an import succeeded, and a later change to an imported
-  photo does not stop the batch or later imports.
-- If a Library copy is incomplete, **Process inbox** logs a warning, skips that
-  photo and continues. The original and its tag file stay in the Inbox.
+  changes the times of a file it just imported. Size and bytes decide whether
+  an import succeeded, not file times. A later change to a Library photo does
+  not stop the batch, a duplicate merge or later imports. Offline writer
+  enrollment keeps its file time checks.
+- **Process inbox** now syncs each Library copy to storage before it moves the
+  original, with or without a coordination folder. If the copy fails or is
+  incomplete, it removes the copy, logs a warning and continues. The original
+  and its tag file stay in the Inbox.
 - **Rename** targets the selected saved rotation even if another dashboard
   renames it or reuses its old name before you confirm. The WebSocket command
   `frame_curator/saved_rotations/rename` now accepts `saved_id` (as the card

@@ -262,7 +262,7 @@ class EnrolledImports:
                         for value in row if isinstance(value, str) and value
                     }
                     pending = curator._move_import_pair(
-                        self.hass, pair.path, self.library, image, pair.tags, reserved, True,
+                        self.hass, pair.path, self.library, image, pair.tags, reserved,
                         recheck_source=pair.require_current,
                     )
                     path = pending.dest
@@ -365,7 +365,7 @@ class EnrolledImports:
         self._require_image(duplicate.path, duplicate.version)
         return curator._merge_inbox_duplicate(
             self.hass, lambda *, write: self._database(write=write, admitted=True),
-            duplicate, pair.path, image, pair.tags, coordinated=True, recheck=pair.require_current,
+            duplicate, pair.path, image, pair.tags, recheck=pair.require_current,
         )
 
     def _confirm_duplicate_cleanup(self, result):
