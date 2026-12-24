@@ -368,12 +368,16 @@ hold, stop all participants and reconcile before re-enrollment.
 #### How an import hold clears
 
 Frame Curator checks a `consumer-hold` after Home Assistant starts, about every
-15 minutes while the hold lasts, and when you call **Process inbox** or **Sync
-library**. It clears the hold only if all of these are true:
+15 minutes while the hold or its repair lasts, and when you call **Process
+inbox** or **Sync library**. It clears the hold only if all of these are true:
 
-- Every library entry has its file.
+- Every library entry has its file. The file is not empty and can be read.
 - Every photo in the Library folder has its entry.
 - Neither folder contains a `.frame-curator-*` item.
+
+The check reads one byte of each file and decodes no photo, so it does not
+notice a file that was cut off after the import. An import compares the Library
+copy with the original before it moves the original.
 
 The check runs under `gate.lock` and reads the state again under that lock. It
 then replaces `gate.state` like any other state change. It never changes
@@ -400,6 +404,10 @@ If the check cannot read a file or folder, the hold stays, and the repair says
 why. The same applies if every photo that the library expects in the Library
 folder is missing: the folder is probably not mounted, so do not delete the
 entries.
+
+If the share hangs without an answer, the check waits until the share answers.
+Tag edits and a reload of the library wait too, and Home Assistant takes longer
+to stop.
 
 The gate covers the two named actions and only coordinates participants that
 use the agreement. Do not run other writers that can claim a reserved name or

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
@@ -198,6 +199,58 @@ async def test_directory_named_like_a_photo_is_a_missing_file(hass, tmp_path, ga
     assert (library / "dir.png").is_dir() and rows(api) == before
 
 
+@pytest.mark.parametrize("others", ["other-photo", "only-photo"])
+async def test_empty_file_counts_as_missing(hass, tmp_path, gate, monkeypatch, others):
+    _, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    for name in ("art.png", "kept.png")[:1 if others == "only-photo" else 2]:
+        image(library / name)
+        await register(api, library / name)
+    data = (library / "art.png").read_bytes()
+    (library / "art.png").write_bytes(b"")
+    before = rows(api)
+    hold(gate)
+    assert await act(hass, gate) == CONSUMER_HOLD
+    found = details(hass).partition("missing from the Library folder, or its file is empty")[2]
+    assert "art.png" in found and "kept.png" not in found
+    assert "cannot check this yet" not in details(hass)
+    assert rows(api) == before
+    (library / "art.png").write_bytes(data[:20])  # Only a file without content counts. Nothing is decoded.
+    assert await act(hass, gate) == READY
+
+
+@pytest.mark.parametrize("step", ["open", "read"])
+async def test_photo_that_cannot_be_read_gives_no_verdict(hass, tmp_path, gate, monkeypatch, step):
+    _, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    for name in ("art.png", "kept.png"):
+        image(library / name)
+        await register(api, library / name)
+    bad, before = library / "art.png", files(library)
+    open_file, read = os.open, os.read
+    failing = set()
+
+    def open_or_fail(path, *args, **kwargs):
+        if str(path) == str(bad) and step == "open":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        fd = open_file(path, *args, **kwargs)
+        (failing.add if str(path) == str(bad) else failing.discard)(fd)
+        return fd
+
+    def read_or_fail(fd, count):
+        if fd in failing:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(fd, count)
+
+    hold(gate)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_or_fail)
+        patch.setattr(os, "read", read_or_fail)
+        assert await act(hass, gate) == CONSUMER_HOLD
+    assert "cannot check this yet" in details(hass) and str(bad) in details(hass)
+    assert "missing" not in details(hass) and "delete" not in details(hass)
+    assert files(library) == before
+    assert await act(hass, gate) == READY
+
+
 async def test_check_twice_changes_nothing(hass, tmp_path, gate, monkeypatch, caplog):
     _, _, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
     image(library / "extra.png")
@@ -236,7 +289,7 @@ async def test_share_offline_gives_no_verdict(hass, tmp_path, gate, monkeypatch,
         image(library / name)
         await register(api, library / name)
     before, put_back, looks = rows(api), [], []
-    readable, listing, stat = curator.library_unreadable_reason, curator.library_image_files, os.stat
+    readable, listing, open_file = curator.library_unreadable_reason, curator.library_image_files, os.open
     hold(gate)
 
     def drop_before_the_last_look(*args):
@@ -253,7 +306,7 @@ async def test_share_offline_gives_no_verdict(hass, tmp_path, gate, monkeypatch,
     def offline_entry(path, *args, **kwargs):
         if str(path) == str(library / "two.png"):
             raise OSError(errno.EHOSTDOWN, "Host is down")
-        return stat(path, *args, **kwargs)
+        return open_file(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         if moment in ("before", "other-folder"):
@@ -265,7 +318,7 @@ async def test_share_offline_gives_no_verdict(hass, tmp_path, gate, monkeypatch,
         elif moment == "listing":
             patch.setattr(curator, "library_image_files", offline_listing)
         else:
-            patch.setattr(os, "stat", offline_entry)
+            patch.setattr(os, "open", offline_entry)
         assert await act(hass, gate) == CONSUMER_HOLD
     assert "cannot check this yet" in details(hass)
     assert rows(api) == before
@@ -320,6 +373,46 @@ async def test_failed_ready_write_shows_the_issue_until_ready_is_written(hass, t
     assert "could not write the ready state" in details(hass)
     assert await act(hass, gate) == READY
     assert issue(hass) is None
+
+
+@pytest.mark.parametrize("found", ["hold", "import"])
+async def test_full_disk_keeps_the_hold_until_there_is_space(hass, tmp_path, gate, monkeypatch, found):
+    """Neither ready nor a new hold can be written. The hold on disk is still good."""
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    if found == "hold":
+        hold(gate)
+    else:
+        image(inbox / "art.png")
+    replace_file = inbox_coordination._replace_gate_file
+
+    def full_disk(*args, **kwargs):
+        if state(gate) == CONSUMER_HOLD:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace_file(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox_coordination, "_replace_gate_file", full_disk)
+        with pytest.raises(HomeAssistantError, match="finalize"):
+            await call(hass, "process_inbox")
+        assert (gate / "gate.state").exists() and state(gate) == CONSUMER_HOLD
+    assert "could not write the ready state" in details(hass)
+    assert await act(hass, gate) == READY
+    assert issue(hass) is None and len(rows(api)) == (found == "import")
+
+
+async def test_failed_checks_do_not_pile_up_notifications(hass, tmp_path, gate, monkeypatch):
+    """The timer repeats the check, for example until a full disk has space."""
+    primary, *_ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    hold(gate)
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(inbox_coordination, "_replace_gate_file", full_disk)
+    for _ in range(3):
+        assert await check(hass, primary, gate) == CONSUMER_HOLD
+    [shown] = persistent_notification._async_get_or_create_notifications(hass).values()
+    assert "Import check" in shown["message"] and "finalize" in shown["message"]
 
 
 async def test_empty_library_without_entries_clears(hass, tmp_path, gate, monkeypatch):
@@ -690,6 +783,7 @@ async def test_unreadable_private_file_shows_the_issue(hass, tmp_path, gate, mon
 
 @pytest.mark.parametrize("change", [
     "entry-appears", "other-entry-appears", "inbox-photo-changes", "inbox-tag-changes", "empty-inbox-tag-appears",
+    "copy-changes", "copy-tag-changes",
 ])
 async def test_nothing_is_removed_when_state_changes_before_the_removal(hass, tmp_path, gate, monkeypatch, change):
     primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
@@ -712,6 +806,10 @@ async def test_nothing_is_removed_when_state_changes_before_the_removal(hass, tm
                     conn.commit()
             elif change == "inbox-photo-changes":
                 image(inbox / "art.png", "blue")
+            elif change.startswith("copy"):
+                path = library / "art.png"
+                tags(path).write_text('{"tags":["snow"]}') if change == "copy-tag-changes" else image(path, "blue")
+                copies.update(files(library))
             else:
                 tags(inbox / "art.png").write_text("" if change == "empty-inbox-tag-appears" else '{"tags":["summer"]}')
         return connect(db_path, mode)
@@ -973,6 +1071,45 @@ async def test_next_action_removes_a_stale_issue(hass, tmp_path, gate, monkeypat
     await call(hass, "process_inbox")
     assert issue(hass) is None and state(gate) == READY
     assert files(library) == {library / "extra.png": data}
+
+
+@pytest.mark.parametrize("extra", [False, True])
+async def test_timer_removes_the_issue_of_a_private_folder_beside_a_ready_gate(
+    hass, tmp_path, gate, monkeypatch, start_checks, extra,
+):
+    """A private folder refuses every action, also without a hold. The issue ends with the folder."""
+    primary, _, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    start_checks(primary)
+    await settle(hass)
+    folder = inbox / ".frame-curator-a"
+    folder.mkdir()
+    (folder / "note.txt").write_text("note")
+    if extra:
+        image(library / "extra.png")
+    assert await act(hass, gate) == READY
+    assert str(folder) in details(hass)
+    assert "extra.png" not in details(hass)  # It pauses nothing here: Sync library imports it.
+    await next_turn(hass)
+    assert str(folder) in details(hass)
+    (folder / "note.txt").unlink()
+    folder.rmdir()
+    ready = (gate / "gate.state").stat()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=32))
+    await settle(hass)
+    assert issue(hass) is None and state(gate) == READY
+    assert os.path.samestat(ready, (gate / "gate.state").stat())
+
+
+async def test_timer_removes_the_issue_after_a_manual_clear(hass, tmp_path, gate, monkeypatch, start_checks):
+    primary, _, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    image(library / "extra.png")
+    hold(gate)
+    start_checks(primary)
+    await settle(hass)
+    assert "extra.png" in details(hass)
+    write_state(gate, READY)
+    await next_turn(hass)
+    assert issue(hass) is None and state(gate) == READY
 
 
 async def test_timer_skips_its_turn_while_an_import_runs(hass, tmp_path, gate, monkeypatch, start_checks):

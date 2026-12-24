@@ -232,6 +232,14 @@ def _fence(directory, state=CONSUMER_HOLD, *, standalone=False):
         else:
             _write_state(directory, state)
     except OSError:
+        if standalone:
+            try:
+                # On a full disk nothing was replaced: the hold is still there, and deleting it would last for good.
+                if _read_state(directory, _mount_id(directory)) == state:
+                    os.fsync(directory)
+                    return True
+            except (OSError, CoordinationBlocked):
+                pass
         try:
             try:
                 os.unlink("gate.state", dir_fd=directory)
@@ -370,7 +378,11 @@ class InboxCoordination:
                 )
                 summary = f" Completed result: {counts}." if counts else ""
                 try:
-                    persistent_notification.async_create(self.hass, f"{action}: {err}{summary}", title="Frame Curator")
+                    # The timer repeats a failed check. Without a result, one notification per action is enough.
+                    persistent_notification.async_create(
+                        self.hass, f"{action}: {err}{summary}", title="Frame Curator",
+                        notification_id=None if err.result else f"frame_curator_{action}",
+                    )
                 except Exception:
                     _LOGGER.exception("%s: Could not notify after Inbox coordination failure: %s", action, err)
                 raise

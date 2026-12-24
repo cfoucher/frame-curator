@@ -1221,7 +1221,7 @@ def _hold_details(report: _HoldReport, limit: int | None = 10) -> str:
         parts.append(f"There are {limit} folders above and {len(report.folders) - limit} more.")
     if report.reason is None and report.missing:
         parts.append(
-            f"In the library but missing from the Library folder: {cut(report.missing)}. "
+            f"In the library but missing from the Library folder, or its file is empty: {cut(report.missing)}. "
             "Put the files back, or delete these photos in Frame Curator."
         )
     parts.append(
@@ -1303,13 +1303,14 @@ def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_Ho
             report.missing.append(name)
             continue
         registered.setdefault(str(path).casefold(), set()).add(path)
-        # Path.is_file() hides read errors. An offline share must not look like deleted photos.
+        # Read one byte, decode nothing. An offline share must not look like deleted photos, so other errors stay errors.
         with _naming(path):
             try:
-                found = stat.S_ISREG(path.stat().st_mode)
-            except FileNotFoundError:
-                found = False
-        report.missing += [] if found else [name]
+                with open_regular_local_file(path) as file:
+                    found, empty = True, not os.read(file.fileno(), 1)
+            except (FileNotFoundError, UnsafeLocalPathError):
+                found = empty = False
+        report.missing += [name] if empty or not found else []
         if path.is_relative_to(library):
             expected.append(name)
             found_any |= found
@@ -1593,13 +1594,14 @@ class ContentCurator:
                 try:
                     await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
                 except _UnresolvedImportClaims:
-                    await self._async_check_hold()  # It removes leftovers that nobody needs.
+                    await self._async_check_hold(held=False)  # It removes leftovers that nobody needs.
                     await async_executor_job(self.hass, evidence.check_roots, self.hass, roots, False)
             except _UnresolvedImportClaims as err:
                 raise CoordinationBlocked("unavailable", detail=str(err)) from err
             except (OSError, UnsafeLocalPathError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
             self._issue(ISSUE_IMPORT_HOLD, None)
+            gate.reported = None
             evidence.effects = effects
             return await work(*args)
 
@@ -1626,7 +1628,7 @@ class ContentCurator:
         finally:
             self._evidence = None
 
-    async def _async_check_hold(self) -> bool:
+    async def _async_check_hold(self, *, held=True) -> bool:
         """Whether a found hold can be cleared. If not, a repair issue says why."""
         gate = self._primary.inbox_coordination
         try:
@@ -1636,9 +1638,11 @@ class ContentCurator:
         except Exception:  # A stuck hold must always be visible.
             _LOGGER.exception("Import check: unexpected error")
             report = _HoldReport("an unexpected error; the Home Assistant log has the details")
+        if not held and report.reason is None:  # Only private folders stop an action beside a ready gate.
+            report = _HoldReport(folders=report.folders)
         if report.clean:
-            _LOGGER.warning("Import check: the Library folder and the library agree")
-            gate.reported = None
+            if held:
+                _LOGGER.warning("Import check: the Library folder and the library agree")
             return True
         full = _hold_details(report, None)
         if full != gate.reported:

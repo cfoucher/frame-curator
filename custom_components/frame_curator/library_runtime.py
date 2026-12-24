@@ -289,10 +289,12 @@ def async_delete_legacy_issues(hass: HomeAssistant) -> None:
 
 def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: PrimaryState) -> Callable[[], None]:
     """Check a paused import now and about every 15 minutes. Return the stop function."""
-    from .curator import ContentCurator
+    from .curator import ISSUE_IMPORT_HOLD, ContentCurator
 
     async def check(_now=None) -> None:
-        if await hass.async_add_executor_job(primary.inbox_coordination.state_hint) != CONSUMER_HOLD:
+        # The issue can outlive the hold, or come from a private folder beside a ready gate.
+        if (await hass.async_add_executor_job(primary.inbox_coordination.state_hint) != CONSUMER_HOLD
+                and ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_IMPORT_HOLD) is None):
             return
         try:
             await ContentCurator(hass, entry, None).async_check_import_hold()
