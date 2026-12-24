@@ -307,8 +307,8 @@
       "description": "Home Assistant kann nicht in den Frame-Cache unter {path} schreiben. Prüfe, ob der Medienordner mit Schreibzugriff eingebunden ist und Home Assistant in den Cache schreiben kann. Lade danach den Bibliothekseintrag von Frame Curator neu."
     },
     "library_unreadable": {
-      "title": "Bibliotheks-Sync übersprungen: Bibliotheksordner unbrauchbar",
-      "description": "„Sync library“ hat nichts getan, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher wurden keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe „Sync library“ erneut aus."
+      "title": "Bibliotheks-Sync gestoppt: Bibliotheksordner unbrauchbar",
+      "description": "„Sync library“ wurde gestoppt, weil der Bibliotheksordner {path} unbrauchbar ist: {reason}. Ein fehlendes Laufwerk darf nicht wie gelöschte Bilder aussehen, daher werden in diesem Zustand keine Einträge entfernt. Prüfe, ob der Ordner eingebunden ist und die Bilder enthält, und führe „Sync library“ erneut aus."
     },
     "bulk_delete_blocked": {
       "title": "Bibliotheks-Sync hat Einträge ohne Datei behalten",

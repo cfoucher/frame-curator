@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from contextlib import asynccontextmanager, contextmanager
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -541,6 +542,91 @@ async def test_sync_registration_error_fences_only_possible_db_effects(hass, tmp
         assert rows(api) == {str(source): ("", "")}
         assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
     assert source.read_bytes() == content
+
+
+async def test_inbox_keeps_a_cut_off_photo_and_imports_the_others(hass, tmp_path, gate, monkeypatch, caplog):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    whole = BytesIO()
+    Image.effect_noise((900, 600), 60).convert("RGB").save(whole, "JPEG")
+    cut_off = inbox / "b-cut.jpg"
+    cut_off.write_bytes(whole.getvalue()[:-4096])
+    for name in ("a.png", "c.png"):
+        image(inbox / name, "red" if name == "a.png" else "blue")
+
+    await call(hass, "process_inbox")
+
+    assert set(rows(api)) == {str(library / "a.png"), str(library / "c.png")}
+    assert [path.name for path in inbox.iterdir()] == ["b-cut.jpg"]
+    assert cut_off.read_bytes() == whole.getvalue()[:-4096]
+    assert "b-cut.jpg" in caplog.text
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("moment", ["before-folder-check", "between-removals"])
+async def test_sync_keeps_an_entry_whose_file_is_back(hass, tmp_path, gate, monkeypatch, moment):
+    primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    content = image(library / "here.png")
+    for name in ("here.png", "first.png", "second.png"):
+        await api.async_add_local_art(str(library / name), "", "", 4, 3, len(content), specified_tags="family")
+    sync = curator.ContentCurator(hass, primary, api)
+    readable, remove = sync._library_readable, api.async_remove_local_art_by_path
+    returned = library / "second.png"
+    looks = []
+
+    def return_before_second_look():
+        looks.append(True)
+        if len(looks) == 2:
+            returned.write_bytes(content)
+        return readable()
+
+    async def return_after_first_removal(path, *args):
+        nonlocal returned
+        removed = await remove(path, *args)
+        if not returned.exists():
+            returned = next(library / name for name in ("first.png", "second.png") if str(library / name) in rows(api))
+            returned.write_bytes(content)
+        return removed
+
+    if moment == "before-folder-check":
+        monkeypatch.setattr(sync, "_library_readable", return_before_second_look)
+    else:
+        monkeypatch.setattr(api, "async_remove_local_art_by_path", return_after_first_removal)
+
+    result = await sync.async_sync_library(confirm_bulk_delete=True)
+
+    assert (result["stale_removed"], result["added"]) == (1, 0)
+    assert rows(api) == {str(library / "here.png"): ("family", ""), str(returned): ("family", "")}
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_sync_stops_when_the_share_drops_between_removals(hass, tmp_path, gate, monkeypatch, enabled):
+    primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch, enabled=enabled)
+    content = image(library / "here.png")
+    names = ("here.png", "first.png", "second.png")
+    for name in names:
+        await api.async_add_local_art(str(library / name), "", "", 4, 3, len(content), specified_tags="family")
+    sync = curator.ContentCurator(hass, primary, api)
+    remove = api.async_remove_local_art_by_path
+    calls = []
+
+    async def drop_the_share(path, *args):
+        # Without coordination: after one removal. With it: before any change.
+        calls.append(path)
+        if len(calls) == (1 if enabled else 2):
+            library.rename(library.with_name("dropped"))
+            library.mkdir()
+        return await remove(path, *args)
+
+    monkeypatch.setattr(api, "async_remove_local_art_by_path", drop_the_share)
+
+    result = await sync.async_sync_library(confirm_bulk_delete=True)
+
+    assert "holds no images" in result["error"]
+    assert result["stale_removed"] == (0 if enabled else 1)
+    assert len(calls) == (1 if enabled else 2)
+    assert len(rows(api)) == (3 if enabled else 2)
+    assert (gate / "gate.state").read_bytes() == READY
 
 
 @pytest.mark.parametrize(

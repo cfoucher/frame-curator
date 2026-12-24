@@ -9,11 +9,16 @@ smoke checks and historical release notes.
 
 ### Fixed
 
-- **Sync library** no longer treats a photo that it cannot check as deleted. If
-  the network share goes offline during the scan, the entries stay. If the
-  Library folder is unusable after the scan, it stops before it removes or adds
-  a photo.
-- **Sync library** no longer adds an incomplete photo when no AI provider is set.
+- **Sync library** removes an entry only if its file is not found twice: during
+  the scan, and again right before the removal while the Library folder can be
+  read. A photo that it cannot read, or a folder with the photo's name, keeps
+  its entry.
+- If the Library folder can no longer be read during a sync, **Sync library**
+  stops with the "library folder unusable" repair and still reports the entries
+  that it already removed.
+- Without an AI provider, **Process inbox** and **Sync library** now skip a photo
+  that does not load, such as a JPEG that was cut off. It stays where it is, the
+  log names it, and the other photos are imported.
 
 ## 4.2.1 (2026-12-24)
 

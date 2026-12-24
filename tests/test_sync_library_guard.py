@@ -14,6 +14,7 @@ import pytest
 from homeassistant.helpers import issue_registry as ir
 
 from custom_components.frame_curator import async_setup
+from custom_components.frame_curator import curator as curator_module
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.curator import ContentCurator
@@ -34,11 +35,15 @@ def _setup(hass, tmp_path, *, rows: int = 0, missing: int = 0, make_dir: bool = 
         if make_dir and i >= missing:
             path.write_bytes(b"x")
         paths.append(str(path))
+
+    async def remove(_path, confirm=None):
+        return True if confirm is None or confirm() else None
+
     entry = SimpleNamespace(options={"inbox_dir": str(config / "inbox"), "library_dir": str(library)})
     api = SimpleNamespace(
         async_remove_duplicate_local_art=AsyncMock(return_value=0),
         async_get_local_art_paths=AsyncMock(return_value=paths),
-        async_remove_local_art_by_path=AsyncMock(return_value=True),
+        async_remove_local_art_by_path=AsyncMock(side_effect=remove),
         async_add_local_art=AsyncMock(),
     )
     curator = ContentCurator(hass, entry, api)
@@ -162,6 +167,39 @@ async def test_sync_changes_nothing_when_the_share_drops_during_the_scan(hass, t
     assert result["error"]
     assert result["stale_removed"] == 0
     api.async_remove_local_art_by_path.assert_not_awaited()
+    assert _issue(hass, "library_unreadable") is not None
+
+
+async def test_sync_keeps_the_entry_of_a_folder_with_a_photo_name(hass, tmp_path):
+    curator, api, library = _setup(hass, tmp_path, rows=100, missing=1)
+    (library / "img000.jpg").mkdir()
+
+    result = await curator.async_sync_library()
+
+    assert result["stale_removed"] == 0
+    api.async_remove_local_art_by_path.assert_not_awaited()
+
+
+@pytest.mark.parametrize("step", ["path", "listing"])
+async def test_sync_reports_a_share_that_fails_late(hass, tmp_path, monkeypatch, step):
+    curator, api, library = _setup(hass, tmp_path, rows=100, missing=1)
+    remove = api.async_remove_local_art_by_path.side_effect
+
+    def host_down(*_args):
+        raise OSError(errno.EHOSTDOWN, "Host is down")
+
+    async def remove_then_fail(path, *args):
+        removed = await remove(path, *args)
+        name = "ensure_allowed_local_path" if step == "path" else "library_image_files"
+        monkeypatch.setattr(curator_module, name, host_down)
+        return removed
+
+    api.async_remove_local_art_by_path.side_effect = remove_then_fail
+
+    result = await curator.async_sync_library()
+
+    assert "Host is down" in result["error"]
+    assert (result["added"], result["stale_removed"]) == (0, 1)
     assert _issue(hass, "library_unreadable") is not None
 
 

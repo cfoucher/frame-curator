@@ -151,18 +151,6 @@ def _ai_payload(original: bytes, limits: tuple[int, int, int], max_edge: int = A
     return payload
 
 
-def _library_file_missing(path: Path) -> bool:
-    """Blocking: only "not found" means missing; any other read error is raised.
-
-    Path.is_file() hides read errors since Python 3.14, so an offline share
-    would look like deleted photos.
-    """
-    try:
-        return not stat.S_ISREG(path.stat().st_mode)
-    except FileNotFoundError:
-        return True
-
-
 def library_image_files(directory: Path) -> list[Path]:
     """Blocking: the entries of ``directory`` with a library image suffix, by name.
 
@@ -292,8 +280,9 @@ def _read_import_pair(
 ) -> tuple[ValidatedImage, TagFile | None]:
     """Blocking: validate the image before taking a snapshot of its tag file."""
     image = _read_library_image(hass, path)
-    if operation == "Sync Library":
-        # verify() accepts a cut-off JPEG. Without an AI provider nothing else decodes it.
+    # verify() accepts a cut-off JPEG. Without an AI provider nothing else decodes it.
+    # A reserved batch is prepared as a whole, so one such photo would stop all of it.
+    if operation != "Reserved Inbox":
         with BytesIO(image.original) as source, open_image(source, render_size=(1, 1)) as decoded:
             decoded.load()
     tag_file = _load_import_tags(hass, path, operation)
@@ -1658,7 +1647,24 @@ class ContentCurator:
 
     def _library_readable(self) -> str | None:
         """Blocking: return why the library directory cannot be trusted, or None."""
-        return library_unreadable_reason(self.hass, self._library_dir)
+        try:
+            return library_unreadable_reason(self.hass, self._library_dir)
+        except OSError as err:
+            return f"the folder cannot be read: {err.strerror or err}"
+
+    def _is_stale(self, raw_path: str) -> bool:
+        """Blocking: whether an entry's file is not found or its path is not allowed.
+
+        Any other read error proves nothing. Path.is_file() hides those since
+        Python 3.14, so an offline share would look like deleted photos.
+        """
+        try:
+            ensure_allowed_local_path(self.hass, raw_path).stat()
+        except (UnsafeLocalPathError, FileNotFoundError):
+            return True
+        except OSError as err:
+            _LOGGER.warning("Sync Library: Could not check '%s'; kept its entry: %s", os.path.basename(raw_path), err)
+        return False
 
     async def _async_clean_registered_tag_file(self, image: Path, db_path: str, version: os.stat_result) -> None:
         """Finish an interrupted cleanup only when the row already has the tags."""
@@ -1708,15 +1714,15 @@ class ContentCurator:
             translation_placeholders=placeholders,
         )
 
-    def _library_unusable(self, reason: str, duplicates_removed: int = 0) -> dict:
-        """Report a library folder that Sync Library cannot trust."""
-        _LOGGER.error("Sync Library: Skipped; library folder %s is unusable: %s", self._library_dir, reason)
+    def _library_unusable(self, reason: str, duplicates_removed: int = 0, stale_removed: int = 0) -> dict:
+        """Stop Sync Library at a folder it cannot trust, and report what it already changed."""
+        _LOGGER.error("Sync Library: Stopped; library folder %s is unusable: %s", self._library_dir, reason)
         self._issue(ISSUE_LIBRARY_UNREADABLE, {"path": str(self._library_dir), "reason": reason})
-        outcome = "no photo was added or removed" if duplicates_removed else "nothing was changed"
+        outcome = "the sync stopped early" if duplicates_removed or stale_removed else "nothing was changed"
         return {
             "added": 0,
             "skipped": 0,
-            "stale_removed": 0,
+            "stale_removed": stale_removed,
             "duplicates_removed": duplicates_removed,
             "error": f"Library folder {self._library_dir} is unusable ({reason}); {outcome}.",
         }
@@ -1772,18 +1778,7 @@ class ContentCurator:
 
         def _check_stale():
             """Return list of DB paths whose files no longer exist on disk."""
-            stale = []
-            for raw_path in db_paths:
-                try:
-                    path = ensure_allowed_local_path(self.hass, raw_path)
-                except UnsafeLocalPathError:
-                    stale.append(raw_path)
-                    continue
-                try:
-                    if _library_file_missing(path):
-                        stale.append(raw_path)
-                except OSError as err:
-                    _LOGGER.warning("Sync Library: Could not check '%s'; kept its entry: %s", path.name, err)
+            stale = [raw_path for raw_path in db_paths if self._is_stale(raw_path)]
             # A share that was unmounted during the scan has no files either.
             return stale, self._library_readable() if stale else None
 
@@ -1808,6 +1803,13 @@ class ContentCurator:
         else:
             self._issue(ISSUE_BULK_DELETE_BLOCKED, None)
 
+        def _confirm_stale(raw_path):
+            """Look again right before the removal. A share can come back or drop at any time."""
+            nonlocal unreadable
+            stale = self._is_stale(raw_path)
+            unreadable = self._library_readable()
+            return stale and unreadable is None
+
         remaining = 0
         for index, path in enumerate(stale_paths):
             if self._evidence is not None and self.hass.is_stopping:
@@ -1815,7 +1817,9 @@ class ContentCurator:
                 break
             before = self._effect_count
             try:
-                removed = await self._async_sync_db_write(self.api.async_remove_local_art_by_path, path)
+                removed = await self._async_sync_db_write(
+                    self.api.async_remove_local_art_by_path, path, partial(_confirm_stale, path),
+                )
             except CoordinationBlocked:
                 raise
             except Exception:
@@ -1827,7 +1831,12 @@ class ContentCurator:
                     "duplicates_removed": dupes_removed,
                     "error": "Could not remove a stale library entry. See the log for details.",
                 }
-            if removed:
+            if removed is None:
+                if self._effects is not None:
+                    self._effects.discard_attempt()
+                if unreadable is not None:
+                    return self._library_unusable(unreadable, dupes_removed, stale_count)
+            elif removed:
                 stale_count += 1
                 del db_paths[path]
                 if self._evidence is not None:
@@ -1845,8 +1854,6 @@ class ContentCurator:
 
         def _get_disk_files():
             library_dir = ensure_allowed_local_path(self.hass, self._library_dir)
-            if not library_dir.is_dir():
-                return [], {}
             tracked_paths = {}
             case_variants = {}
             for raw_path in db_paths:
@@ -1898,6 +1905,10 @@ class ContentCurator:
             self._mark_unconfirmed()
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
+        except OSError as err:
+            return self._library_unusable(
+                f"the folder cannot be read: {err.strerror or err}", dupes_removed, stale_count,
+            )
         for index, (image_path, (db_path, version)) in enumerate(leftovers.items()):
             if self._evidence is not None and self.hass.is_stopping:
                 remaining += len(leftovers) - index
