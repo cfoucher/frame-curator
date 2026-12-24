@@ -151,6 +151,18 @@ def _ai_payload(original: bytes, limits: tuple[int, int, int], max_edge: int = A
     return payload
 
 
+def _library_file_missing(path: Path) -> bool:
+    """Blocking: only "not found" means missing; any other read error is raised.
+
+    Path.is_file() hides read errors since Python 3.14, so an offline share
+    would look like deleted photos.
+    """
+    try:
+        return not stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
+        return True
+
+
 def library_image_files(directory: Path) -> list[Path]:
     """Blocking: the entries of ``directory`` with a library image suffix, by name.
 
@@ -280,6 +292,10 @@ def _read_import_pair(
 ) -> tuple[ValidatedImage, TagFile | None]:
     """Blocking: validate the image before taking a snapshot of its tag file."""
     image = _read_library_image(hass, path)
+    if operation == "Sync Library":
+        # verify() accepts a cut-off JPEG. Without an AI provider nothing else decodes it.
+        with BytesIO(image.original) as source, open_image(source, render_size=(1, 1)) as decoded:
+            decoded.load()
     tag_file = _load_import_tags(hass, path, operation)
     _check_import_pair(hass, path, image, tag_file)
     return image, tag_file
@@ -1692,6 +1708,19 @@ class ContentCurator:
             translation_placeholders=placeholders,
         )
 
+    def _library_unusable(self, reason: str, duplicates_removed: int = 0) -> dict:
+        """Report a library folder that Sync Library cannot trust."""
+        _LOGGER.error("Sync Library: Skipped; library folder %s is unusable: %s", self._library_dir, reason)
+        self._issue(ISSUE_LIBRARY_UNREADABLE, {"path": str(self._library_dir), "reason": reason})
+        outcome = "no photo was added or removed" if duplicates_removed else "nothing was changed"
+        return {
+            "added": 0,
+            "skipped": 0,
+            "stale_removed": 0,
+            "duplicates_removed": duplicates_removed,
+            "error": f"Library folder {self._library_dir} is unusable ({reason}); {outcome}.",
+        }
+
     async def _async_sync_library_locked(self, confirm_bulk_delete: bool = False):
         """Full bidirectional sync: remove stale entries, deduplicate, and add untracked files."""
         _LOGGER.info("Sync Library: Starting full sync...")
@@ -1699,19 +1728,7 @@ class ContentCurator:
         # ── Guard: never act on a library folder we cannot see ─────────
         unreadable = await async_executor_job(self.hass, self._library_readable)
         if unreadable is not None:
-            _LOGGER.error(
-                "Sync Library: Skipped; library folder %s is unusable: %s",
-                self._library_dir,
-                unreadable,
-            )
-            self._issue(ISSUE_LIBRARY_UNREADABLE, {"path": str(self._library_dir), "reason": unreadable})
-            return {
-                "added": 0,
-                "skipped": 0,
-                "stale_removed": 0,
-                "duplicates_removed": 0,
-                "error": f"Library folder {self._library_dir} is unusable ({unreadable}); nothing was changed.",
-            }
+            return self._library_unusable(unreadable)
         self._issue(ISSUE_LIBRARY_UNREADABLE, None)
 
         try:
@@ -1762,11 +1779,17 @@ class ContentCurator:
                 except UnsafeLocalPathError:
                     stale.append(raw_path)
                     continue
-                if not path.is_file():
-                    stale.append(raw_path)
-            return stale
+                try:
+                    if _library_file_missing(path):
+                        stale.append(raw_path)
+                except OSError as err:
+                    _LOGGER.warning("Sync Library: Could not check '%s'; kept its entry: %s", path.name, err)
+            # A share that was unmounted during the scan has no files either.
+            return stale, self._library_readable() if stale else None
 
-        stale_paths = await async_executor_job(self.hass, _check_stale)
+        stale_paths, unreadable = await async_executor_job(self.hass, _check_stale)
+        if unreadable is not None:
+            return self._library_unusable(unreadable, dupes_removed)
         stale_blocked = 0
         total = len(db_paths)
         if stale_paths and not confirm_bulk_delete and (

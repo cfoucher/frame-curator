@@ -5,6 +5,16 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- **Sync library** no longer treats a photo that it cannot check as deleted. If
+  the network share goes offline during the scan, the entries stay. If the
+  Library folder is unusable after the scan, it stops before it removes or adds
+  a photo.
+- **Sync library** no longer adds an incomplete photo when no AI provider is set.
+
 ## 4.2.1 (2026-12-24)
 
 ### Fixed

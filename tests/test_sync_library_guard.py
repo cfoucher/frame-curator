@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -123,6 +125,44 @@ async def test_guard_allows_small_delete(hass, tmp_path):
     removed = sorted(call.args[0] for call in api.async_remove_local_art_by_path.await_args_list)
     assert [Path(p).name for p in removed] == ["img000.jpg", "img001.jpg", "img002.jpg"]
     assert _issue(hass, "bulk_delete_blocked") is None
+
+
+async def test_sync_keeps_entries_it_cannot_check(hass, tmp_path, monkeypatch):
+    curator, api, library = _setup(hass, tmp_path, rows=100, missing=1)
+    real_stat = os.stat
+
+    def stat_with_read_errors(path, *args, **kwargs):
+        if str(path) in (str(library / "img001.jpg"), str(library / "img002.jpg")):
+            raise OSError(errno.EHOSTDOWN, "Host is down")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_with_read_errors)
+
+    result = await curator.async_sync_library()
+
+    removed = [Path(call.args[0]).name for call in api.async_remove_local_art_by_path.await_args_list]
+    assert removed == ["img000.jpg"]
+    assert result["stale_removed"] == 1
+
+
+async def test_sync_changes_nothing_when_the_share_drops_during_the_scan(hass, tmp_path):
+    curator, api, library = _setup(hass, tmp_path, rows=100)
+    dropped = library.with_name("dropped")
+
+    async def paths_then_drop():
+        # The first folder check has passed. An unmounted share leaves an empty folder.
+        library.rename(dropped)
+        library.mkdir()
+        return [str(library / f"img{i:03d}.jpg") for i in range(10)]
+
+    api.async_get_local_art_paths = paths_then_drop
+
+    result = await curator.async_sync_library(confirm_bulk_delete=True)
+
+    assert result["error"]
+    assert result["stale_removed"] == 0
+    api.async_remove_local_art_by_path.assert_not_awaited()
+    assert _issue(hass, "library_unreadable") is not None
 
 
 async def test_path_query_failure_aborts_before_sync_writes(hass, tmp_path):
