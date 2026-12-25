@@ -2675,6 +2675,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) this._resetPaging();
     this._render();
     const box = this._savedBox();
     if (box) box.scrollTop = 0;

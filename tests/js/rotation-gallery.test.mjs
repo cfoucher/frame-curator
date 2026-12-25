@@ -800,3 +800,29 @@ test("the box keeps its place through a render and goes to the top for a message
   await flush();
   assert.equal(f.pane.scrollTop, 0);
 });
+
+async function applyBeach(options = {}) {
+  const { card: c } = await open({ items: photos(130), frame: { playlist: names(130), cursor: 0 }, ...options });
+  act(c, "manager-panel", { pane: "saved" });
+  await flush();
+  const scroll = { scrollTop: 900 };
+  c.shadowRoot.querySelector = (s) => (s === ".panel.viewer .scroll" ? scroll : null);
+  c._visible = 120;
+  c._scroll.view = 900;
+  act(c, "saved-switch", { name: "Beach" });
+  await flush();
+  assert.equal(c._nav.cur.pane, "saved");
+  return { text: html(c), at: [c._visible, c._scroll.view, scroll.scrollTop] };
+}
+
+test("Apply starts the new rotation at the top and leaves the box open", async () => {
+  const { text, at } = await applyBeach();
+  assert.deepEqual(at, [60, 0, 0]);
+  assert.match(text, /Switched to Beach/);
+});
+
+test("a failed Apply moves nothing", async () => {
+  const { text, at } = await applyBeach({ service: () => ({ context: {}, response: { error: "boom" } }) });
+  assert.deepEqual(at, [120, 900, 900]);
+  assert.match(text, /boom/);
+});
