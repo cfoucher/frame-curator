@@ -16,7 +16,7 @@ const ONCE = [".manager-head", ".manager-tools", ...Array(3).fill(".manager-pane
 function model(html) {
   const marks = [...html.matchAll(/<\w+[^>]*?class="([^"]*)"/g)].map((m) => {
     const names = m[1].split(/\s+/);
-    const hint = html.slice(0, m.index).endsWith("<h2>Library tags</h2>");
+    const hint = m[0].startsWith("<span") && names.includes("manager-hint") && html.slice(0, m.index).endsWith("</h2>");
     return { at: m.index, cut: names.includes("manager-search-box") || names.includes("taglist"),
       name: hint ? HINT : PARTS.find((p) => p !== HINT && names.includes(p.slice(1))) };
   }).filter((mark) => mark.name || mark.cut);
@@ -24,13 +24,28 @@ function model(html) {
   return { parts, list: tagList(html.match(/<div class="taglist">([\s\S]*?)<\/div>\s*<\/div>\s*<\/div>\s*<div class="rotation-draft">/)?.[1] ?? "") };
 }
 
+// The manager's markup without the parts that a repaint replaces and without
+// the pane name on the body: a live value in the rest would never be repainted.
+function outside(html) {
+  const part = /<(\w+)[^>]*?class="[^"]*(?<![\w-])(?:manager-head|manager-tools|manager-pane|manager-group|rotation-draft)(?![\w-])[^"]*"[^>]*>/;
+  for (let start; (start = html.match(part));) {
+    const tags = new RegExp(`<(/?)${start[1]}\\b[^>]*>`, "g");
+    tags.lastIndex = start.index;
+    let depth = 0;
+    do depth += tags.exec(html)[1] ? -1 : 1; while (depth);
+    html = html.slice(0, start.index) + html.slice(tags.lastIndex);
+  }
+  return html.replace(/(<\/h2>)<span class="manager-hint">[^<]*<\/span>/, "$1").replace(/data-pane="[^"]*"/, "");
+}
+
 function tagList(first) {
   const list = { writes: 0 };
   const parse = (html) => {
     list.rows = [...html.matchAll(/data-library-tag="([^"]*)"[\s\S]*?<span class="c">(\d+)<\/span>/g)].map((m) => [m[1], m[2]]);
-    list.buttons = [...html.matchAll(/<button class="b ([^"]*)" data-act="([^"]+)"(?: data-tag="([^"]*)")?[^>]*aria-pressed="(\w+)"/g)]
+    list.buttons = [...html.matchAll(/<button class="([^"]*)" data-act="([^"]+)"(?: data-tag="([^"]*)")?[^>]*aria-pressed="(\w+)"/g)]
+      .filter((m) => m[1].split(/\s+/).includes("b"))
       .map(([, cls, act, tag, on]) => {
-        const classes = new Set(cls.split(" ").filter(Boolean));
+        const classes = new Set(cls.split(/\s+/).filter((name) => name && name !== "b"));
         const attrs = { "aria-pressed": on };
         return {
           dataset: tag === undefined ? { act } : { act, tag }, attrs, classes,
@@ -115,9 +130,13 @@ async function manager() {
   act(c, "builder");
   await flush();
   const w = fakeWindow(c, parsed);
+  const opened = outside(c._builderHtml(""));
+  assert.doesNotMatch(opened, /manager-(head|tools|pane)\b|class="manager-group[ "]|rotation-draft|Edits go to group/);
+  assert.match(opened, /manager-search-box[\s\S]*class="taglist"/);
   const same = () => {
     const key = c._tagRowsKey;
     assert.deepEqual(shown(w.live), shown(model(c._builderHtml())));
+    assert.equal(outside(c._builderHtml("")), opened, "nothing changed outside the repainted parts");
     c._tagRowsKey = key; // the comparison is not a repaint
   };
   return { c, hass, brightness, data, w, same };
