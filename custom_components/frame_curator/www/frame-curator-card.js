@@ -2183,10 +2183,13 @@ class FrameCuratorCard extends HTMLElement {
   // Always in the markup, so a repaint finds one old and one new node.
   _singlePhotosHtml() {
     const applied = this._kept("singles", [this._appliedRule()], () => this._parseRule(this._appliedRule()));
+    const own = this._lightbox?.pid ? String(this._lightbox.pid).toLowerCase() : "";
     const row = (kind, title, meaning, draft, before) => {
       // The last one added comes first; a removal or its Undo moves nothing.
-      const pids = [...[...draft].filter((pid) => !before.has(pid)).reverse(), ...[...before].reverse()];
-      if (!pids.length) return "";
+      const all = [...[...draft].filter((pid) => !before.has(pid)).reverse(), ...[...before].reverse()];
+      if (!all.length) return "";
+      // The opened photo stands before them.
+      const pids = all.includes(own) ? [own, ...all.filter((pid) => pid !== own)] : all;
       const open = !!this._nav.cur?.singles?.[kind];
       // Closed: five and the button on a wide window; the styles show three on a phone.
       const wide = pids.length > 6;
@@ -2197,12 +2200,13 @@ class FrameCuratorCard extends HTMLElement {
         const item = this._pidItem(pid);
         const gone = !!this._index && !item;
         const removed = !draft.has(pid);
+        const mine = pid === own;
         const id = this._esc(pid);
-        const note = [gone ? "not in library" : "", removed ? "removed" : before.has(pid) ? "" : "not applied"].filter(Boolean).join(" · ");
+        const note = [mine ? "this photo" : "", gone ? "not in library" : "", removed ? "removed" : before.has(pid) ? "" : "not applied"].filter(Boolean).join(" · ");
         const body = `${item?.thumb ? `<img src="${this._esc(item.thumb)}" alt="">` : `<span class="noimg" aria-hidden="true">${gone ? "?" : ""}</span>`}<span class="single-id"><code>#${id}</code>${note ? `<small>${note}</small>` : ""}</span>`;
-        return `<div class="single${removed ? " removed" : ""}${removed || !before.has(pid) ? " pending" : ""}">${item
+        return `<div class="single${removed ? " removed" : ""}${removed || !before.has(pid) ? " pending" : ""}${mine ? " own" : ""}">${item && !mine
           ? `<button class="single-open" data-act="open-pid" data-pid="${id}" title="${this._esc(item.name || item.id)}" aria-label="Open photo ${id}${note ? `, ${note}` : ""}">${body}</button>`
-          : `<span class="single-open">${body}</span>`}<button class="single-x" data-act="pid-${kind}" data-pid="${id}" title="${removed ? "Undo" : "Remove"}" aria-label="${removed
+          : `<span class="single-open"${item ? ` title="${this._esc(item.name || item.id)}"` : ""}>${body}</span>`}<button class="single-x" data-act="pid-${kind}" data-pid="${id}" title="${removed ? "Undo" : "Remove"}" aria-label="${removed
           ? `Undo: keep photo ${id} in ${where}` : `Remove photo ${id} from ${where}`}">${removed ? FrameCuratorCard.ICON_UNDO : '<span aria-hidden="true">×</span>'}</button></div>`;
       };
       return `<div class="singles-row ${kind}"><h3>${title} <span class="c">${draft.size}</span><small>${meaning}</small></h3>
@@ -2216,27 +2220,6 @@ class FrameCuratorCard extends HTMLElement {
       .map((pid) => `<div class="warn exboth">#${this._esc(pid)} is both included and excluded; the exclusion wins.</div>`).join("");
     return `<section class="singles" aria-label="Single photos"${rows ? "" : " hidden"}>${rows
       ? `<div class="singles-head"><h2>Single photos</h2><small class="manager-hint">For the whole rotation</small></div>${rows}${both}` : ""}</section>`;
-  }
-
-  // 3.4.0: the draft's Included and Excluded pictures as #id chips. A chip
-  // opens its picture; a pid not in the index is shown as missing.
-  _exceptionRowsHtml() {
-    const chip = (pid) => {
-      const item = this._pidItem(pid);
-      const id = this._esc(pid);
-      if (!item) return `<span class="pidchip missing" title="No longer in the library">#${id}</span>`;
-      const thumb = item.thumb ? `<img src="${this._esc(item.thumb)}" alt="" loading="lazy">` : "";
-      return `<button class="pidchip" data-act="open-pid" data-pid="${id}" title="${this._esc(item.name || item.id)}">${thumb}#${id}</button>`;
-    };
-    const row = (kind, label, pids) => (pids.length
-      ? `<div class="exrow ${kind}"><span class="rl-label">${label}:</span> ${pids.map(chip).join("")}</div>`
-      : "");
-    const inc = [...this._pidInc].sort();
-    const exc = [...this._pidExc].sort();
-    const both = inc.filter((pid) => this._pidExc.has(pid))
-      .map((pid) => `<div class="warn exboth" style="margin:4px 0">#${this._esc(pid)} is both included and excluded; the exclusion wins.</div>`)
-      .join("");
-    return `${row("inc", "Included", inc)}${row("exc", "Excluded", exc)}${both}`;
   }
 
   // Apply disables its own button, so a browser may drop the focus, or a
@@ -3836,16 +3819,6 @@ class FrameCuratorCard extends HTMLElement {
         .ruleline .rl-label { color: var(--secondary-text-color); }
         .ruleline .c { color: var(--secondary-text-color); font-size: 12px; }
         .ruleline .warn { font-size: 12px; }
-        .exrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-          gap: 4px; margin: 2px 0 6px; font-size: 12px; }
-        .exrow .rl-label { color: var(--secondary-text-color); }
-        .pidchip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 2px;
-          border-radius: 999px; border: 1px solid var(--divider-color); background: none;
-          color: inherit; font: 12px monospace; cursor: pointer; }
-        .exrow.inc .pidchip { border-color: var(--primary-color); }
-        .exrow.exc .pidchip { border-color: #b3261e; }
-        .pidchip img { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
-        .pidchip.missing { cursor: default; padding-left: 8px; opacity: .6; text-decoration: line-through; }
         .exboth { color: var(--error-color); font-size: 12px; text-align: center; }
         .whead .pid { color: var(--secondary-text-color); font: 12px monospace; margin-left: 6px; }
         .groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
@@ -4048,6 +4021,7 @@ class FrameCuratorCard extends HTMLElement {
         .singles-list { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
         .single { display: flex; box-sizing: border-box; min-width: 0; max-width: 100%; border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
         .single.pending { border: 1px dashed var(--rotation-blue); }
+        .single.own { outline: 2px solid var(--secondary-text-color); outline-offset: -1px; }
         .single-open { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 0 6px 0 0; border: 0; border-radius: 9px 0 0 9px; background: none; color: inherit; font: inherit; text-align: start; }
         button.single-open { cursor: pointer; }
         button.single-open:hover code { text-decoration: underline; }

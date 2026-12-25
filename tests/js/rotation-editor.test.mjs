@@ -1071,3 +1071,23 @@ test("the editor is not repainted in place while the window still shows another 
   assert.equal(c._patchRotationEditor(), false);
   assert.equal(w.writes(), 0);
 });
+
+test("below a photo, x and Undo of a single photo and Exclude repaint the editor only, and another edit keeps the section's node", async () => {
+  const { c } = await photo("a.jpg", "winter, snow+mountains, -#dddddddd");
+  const w = editorWindow(c);
+  let paints = 0;
+  const paint = c._paintWindow.bind(c);
+  c._paintWindow = (...args) => { paints += 1; return paint(...args); };
+  const first = w.singles;
+  assert.match(first.html, /data-act="pid-exc" data-pid="dddddddd"/);
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(w.singles, first, "an edit of a group keeps the node");
+  for (const name of ["pid-exc", "pid-exc"]) {     // x, then Undo
+    act(c, name, { pid: "dddddddd" });
+    same(c, w);
+  }
+  act(c, "pic-exclude");
+  assert.match(w.singles.html, /<div class="single pending own">[\s\S]*?<code>#aaaaaaaa<\/code><small>this photo · not applied<\/small>/);
+  same(c, w);
+  assert.equal(paints, 0, "the photo element is left alone");
+});

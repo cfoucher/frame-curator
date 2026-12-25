@@ -323,7 +323,7 @@ test("Include on keeps an existing exclusion (it wins, with the warning); Exclud
   assert.equal(card._editPid("ffffffff", "inc"), true);
   assert.equal(card._ruleText(), "winter, -#ffffffff, +#ffffffff");
   assert.equal(card._previewCount(), 1, "the exclusion wins");
-  assert.match(card._exceptionRowsHtml(), /#ffffffff is both included and excluded; the exclusion wins/);
+  assert.ok(card._pidInc.has("ffffffff") && card._pidExc.has("ffffffff"), "both: the section warns (single-photos.test.mjs)");
   card._loadDraft("winter, +#ffffffff");
   assert.equal(card._editPid("ffffffff", "exc"), true);
   assert.equal(card._ruleText(), "winter, +#ffffffff, -#ffffffff");
