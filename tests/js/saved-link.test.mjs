@@ -1,6 +1,6 @@
 // 3.5.0: a frame is linked to the saved rotation it follows. The Current
-// rotation view's header shows the state (Xmas, Xmas (edited), Unsaved rule)
-// and the actions for it; Switch to and Apply tell set_rule how to link.
+// rotation view's header shows the state (Saved: Xmas; Xmas, edited; Not saved)
+// and its box has the actions for it; Switch to and Apply tell set_rule how to link.
 
 import assert from "node:assert/strict";
 import test from "node:test";

@@ -73,7 +73,7 @@ async def async_follow(
     (the user may not control it) is left alone and reported as "Not
     permitted". Returns the titles of the frames that followed and
     ``[{"title", "error"}]`` for those that could not (they keep their rule and
-    so show "(edited)"). Edited frames, frames on another rotation and the
+    so show "edited"). Edited frames, frames on another rotation and the
     origin are not reported.
     """
     followed: list[str] = []
