@@ -794,3 +794,23 @@ test("the focus stays on a single photo's button through x and Undo, and goes to
   press("singles-more", { kind: "exc" }, [fewer]);
   assert.equal(c.shadowRoot.activeElement, fewer, "Show all: the button with the same act and row keeps the focus");
 });
+
+test("a photo opens on the first group that has it, else on the first that excludes it, else the selection stays", async () => {
+  const { c } = await card("summer, snow-winter, snow+mountains");
+  act(c, "all");
+  c._openTile("b.jpg");
+  assert.equal(c._group, 1, "b has snow and mountains: group 2 comes before group 3");
+  act(c, "nav-back");
+  act(c, "g-select", { i: "0" });
+  c._openTile("a.jpg");
+  assert.equal(c._group, 1, "a is kept out of group 2 by winter, and no group has it");
+  act(c, "nav-back");
+  act(c, "g-select", { i: "2" });
+  c._openTile("d.jpg");
+  assert.equal(c._group, 0, "d is in group 1");
+  const { c: other } = await card("winter, snow+mountains");
+  act(other, "all");
+  act(other, "g-select", { i: "1" });
+  other._openTile("d.jpg");
+  assert.equal(other._group, 1, "no group has or excludes d: the selection stays");
+});

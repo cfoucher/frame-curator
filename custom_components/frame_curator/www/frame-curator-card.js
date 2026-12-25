@@ -6413,9 +6413,9 @@ class FrameCuratorCard extends HTMLElement {
     const item = this._index?.items.find((photo) => photo.id === id);
     if (!item) return;
     this._ensureSelection();
-    const tags = item.tags.map((t) => t.toLowerCase());
-    const hit = this._groups.findIndex((group) => (group.inc.size || group.fav) && this._groupMatches(group, tags, !!item.fav));
-    if (hit !== -1) this._group = hit;
+    const found = this._membership({ groups: this._groups, include: this._pidInc, exclude: this._pidExc }, item);
+    const hit = [...found.groups.keys(), ...found.blocked.keys()][0];
+    if (hit !== undefined) this._group = hit;
     this._openLightbox(item, this._lbOrder());
   }
 
