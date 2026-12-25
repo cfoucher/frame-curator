@@ -1662,6 +1662,34 @@ class FrameCuratorCard extends HTMLElement {
     return this._ruleMatches(parsed, tags, !!item.fav, item.pid);
   }
 
+  // Why a rule plays a photo or not: the required tags of each group that has
+  // it, and the excluding tags of each group it would match without them. A
+  // group with no required tag is still being built and does not count.
+  _membership({ groups, include, exclude }, item) {
+    const pid = String(item.pid || "").toLowerCase();
+    const tags = item.tags.map((tag) => tag.toLowerCase());
+    const found = { included: include.has(pid), excluded: exclude.has(pid), groups: new Map(), blocked: new Map() };
+    groups.forEach((group, index) => {
+      const required = [...group.inc, ...(group.fav ? ["favorites"] : [])];
+      const has = (tag) => (tag === "favorites" ? !!item.fav : tags.includes(tag));
+      if (!required.length || !required.every(has)) return;
+      const blockers = [...group.exc, ...(group.favExc ? ["favorites"] : [])].filter(has);
+      if (blockers.length) found.blocked.set(index, blockers);
+      else found.groups.set(index, required);
+    });
+    return { ...found, in: !found.excluded && (found.included || found.groups.size > 0) };
+  }
+
+  _membershipText({ included, excluded, groups, blocked, in: inside }) {
+    const list = (map, word) => [...map].map(([index, tags]) => word(index + 1, tags.join(" + "))).join(", ");
+    if (excluded) return "Not in the rotation: this photo is excluded";
+    if (inside) {
+      return `In the rotation: ${[included ? "this photo is included" : "", list(groups, (n, tags) => `group ${n} (${tags})`)].filter(Boolean).join(", ")}`;
+    }
+    if (blocked.size) return `Not in the rotation: ${list(blocked, (n, tags) => `excluded by ${tags} in group ${n}`)}`;
+    return "Not in the rotation: no group matches this photo";
+  }
+
   // The builder's draft as a parsed rule. A draft whose groups are all empty
   // has none (a rule of only pictures); otherwise every group counts.
   _draft() {
@@ -4825,6 +4853,12 @@ class FrameCuratorCard extends HTMLElement {
   _draftFeedbackHtml(visible = true) {
     const { message, tone } = this._draftFeedback(visible);
     return `<div class="draft-feedback ${tone}" role="status">${this._esc(message)}</div>`;
+  }
+
+  // One sentence: what is, or with a label what will be after Apply.
+  _membershipHtml(text, isIn, when) {
+    return `<p class="member${isIn ? " in" : ""}"><span class="member-mark" aria-hidden="true">${isIn ? "✓" : "✕"}</span>
+          <span>${when ? `<strong class="member-when${when === "Now" ? "" : " next"}">${when}</strong> ` : ""}${this._esc(text)}</span></p>`;
   }
 
   _rotationDraftHtml({ manager = false, changed = this._rotationComparison().changed } = {}) {
