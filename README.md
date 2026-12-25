@@ -659,8 +659,9 @@ The card finds the frame's rule, cache and favorite entities through the frame's
 **Views.** The header holds the **All**, **Favorites** and **Current rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
 - **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
-- **S**, **M** and **L** beside the sort menu set the preview size in those views: Small, Medium or Large. Small and Medium show square previews. Large shows uncropped photos in 16:9 tiles. One choice applies to every library view and frame. The device keeps it until you sign out.
-- **Current rotation** opens the frame's playlist in play order: the *Now* marker, one status chip per tile (*Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant), drag to reorder, and **Shuffle**. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
+- **S**, **M** and **L** in the header set the preview size in every view: Small, Medium or Large. Small and Medium show square previews. Large shows uncropped photos in 16:9 tiles. One choice applies to every view and frame. The device keeps it until you sign out.
+- **Current rotation** opens the frame's playlist as a view of the same kind. It is always in play order, so it has no sort menu. Its header has **Previous**, **Next** and **Shuffle**. **now 8** goes to the current photo, which is number 8 here. Each tile shows its position. Drag a tile to move it. On a touch screen, drag its ⠿ handle, and hold it near the top or bottom edge to scroll. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
+- Every view shows the number of artworks beside its name, frames the frame's current photo and marks it *Now*. Each tile has one status chip: *Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant. Narrow tiles show *TV* and *HA*.
 - Every view loads more photos as you scroll.
 - On a cached first load, the card can show tags and photo names while it fetches images and photo editing controls.
 - **Filter tags** narrows the tag chips as you type. The text stays when you open, switch or close views, step through photos, and when the card refreshes; the **×** button or emptying the box clears it. A page reload starts with no filter.
@@ -700,35 +701,43 @@ Expand the rule in Manage rotation to show **Included** and **Excluded** rows of
 
 - **Save as…** asks for a name (1–40 characters) and saves the rule shown in the editor, including picture exceptions. It does not apply edits to this frame. A name already in use requires confirmation. Other loaded frames on the replaced rotation switch to the new rule if their rule has no edits. You cannot save an empty rule.
 - **Apply to frame** sets the frame's rule to the saved rule and loads it into the editor.
-- **Rename** keeps every frame's link. **Delete** asks for confirmation. On phones and tablets, open **⋮** on the row for these actions.
+- **Rename** keeps every frame's link. **Delete** asks for confirmation. On phones and tablets, they are the pencil and the bin in the row.
+- **Update** saves the frame's rule over its saved rotation. The button shows when the frame plays an edited saved rotation and the editor has no unapplied edits.
 
 Manage rotation compares rules without regard to case or tag and group order.
 Below the frame name, it shows **Current rotation · Saved as** with the matching
-name, **Current rotation isn't saved**, or **Edits match** with a name when
-the draft matches a saved rule. Saved rows show **Applied to this frame** or
-**Matches edits** when their rules match.
+name, **Current rotation · *name*, edited** when the rule differs from its
+saved rotation, **Current rotation isn't saved**, or **Edits match** with a name
+when the draft matches a saved rule. Saved rows show **Applied to this frame**
+or **Matches edits** when their rules match, and **Edited on this frame** when
+the frame plays an edited version.
 
 **Current rotation playlist.** Each frame remembers which saved rotation its
-rule came from. This view works with the applied rule. Its header shows only
-the controls for the current link state:
+rule came from. The header of this view has one button with that state. It opens
+the same **Saved rotations** box, which works with the applied rule here:
 
 | State | Buttons |
 |---|---|
-| **Xmas** (the rule matches the link) | Delete "Xmas" |
-| **Xmas (edited)** (the rule differs from the link) | Update "Xmas", Save as new…, Delete "Xmas" |
-| **Unsaved rule** | Save as… |
+| **Saved: Xmas** (the rule equals a saved one) | Save as… |
+| **Xmas, edited** (the rule differs from the linked one) | Update Xmas, Save as new… |
+| **Not saved** | Save as… |
 
-- **Delete "Xmas"** removes the saved rotation from the list. Frames keep their pictures and show **Unsaved rule**.
-- **Update "Xmas"** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **(edited)** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
+The card compares the meaning of the rules, so a rule that equals a saved one
+reads **Saved** also without a link. After a change on another dashboard, the
+button can show the old state until you open the box, which reads the list again.
+
+- Each row has **Apply to frame**, **Rename** and **Delete**. Delete asks first. Frames keep their pictures and show **Not saved**.
+- **Apply to frame** also replaces edits that wait in the editor of Manage rotation, as it does there.
+- **Update Xmas** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **edited** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
 - **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
 
 Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
 
-**Upgrading from 3.4.x:** the saved list and every frame's playlist stay intact. The Current rotation view shows **Unsaved rule** until you apply a saved rotation or save the current rule from that frame.
+**Upgrading from 3.4.x:** the saved list and every frame's playlist stay intact. The Current rotation view shows **Not saved**, or **Saved:** and a name when the rule equals a saved one, until you apply a saved rotation or save the current rule from that frame.
 
 A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
-The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time the builder opens, so a change made from another frame's dashboard shows up there.
+The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time Manage rotation or the **Saved rotations** box opens, so a change made from another frame's dashboard shows up there.
 
 A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`. One exception: when you upgrade from 3.4.x, Home Assistant rewrites the file once in the new format as it loads it, so a later `.corrupt-<time>` backup holds that converted file, not the original bytes.
 
@@ -1039,7 +1048,7 @@ have) terms, plus picture exceptions `+#id` and `-#id`; see
 It also takes an optional `saved_link`: `keep`, or the ID of a saved rotation.
 `keep` leaves the frame's link as it is (a frame with no link still gets linked
 when the rule is exactly a saved rotation's). Left out, the frame links to a saved rotation whose rule is exactly equal (the
-current link first), or to none, which shows as **Unsaved rule** in the card.
+current link first), or to none, which shows as **Not saved** in the card.
 An unknown ID returns the error "No saved rotation with that ID". When the
 card applies a saved rotation by ID, it sends `verify_saved_rule: true` to
 refuse the apply if the saved rule no longer matches. Automations normally
