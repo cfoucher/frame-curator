@@ -4075,7 +4075,7 @@ class FrameCuratorCard extends HTMLElement {
           .tb::after { inset: -12px -1px; }
           .term-chip, .manager-summary, .manager-head .close { position: relative; }
           .term-chip::after, .manager-summary::after, .manager-head .close::after { content: ""; position: absolute; }
-          .term-chip::after { inset: -8px 0; }
+          .term-chip::after { inset: -8px -3px; }
           .manager-summary::after { inset: -6px 0; }
           .manager-head .close::after { inset: -3px -6px; }
         }
