@@ -352,15 +352,19 @@ function editorWindow(c) {
   const w = { dom, page, full: 0, controls: [], strip: { scrollLeft: 0 }, tab: button({ act: "g-select", i: "0" }), cancel: button({ act: "g-cancel" }),
     apply: button({ act: "apply" }), discard: button({ act: "discard-draft" }), button };
   w.feedback = feedback(opened.draft);
-  w.edit = Object.assign(slot(opened.editor), { querySelector: (s) => (s === ".group-strip" ? w.strip : null) });
+  w.edit = Object.assign(slot(opened.editor, () => { if (c.shadowRoot.activeElement === w.menu) c.shadowRoot.activeElement = null; }), { querySelector: (s) => ({ ".group-strip": w.strip, ".manager-overflow summary": w.menu })[s] || null });
+  w.menu = { focused: 0, matches: (s) => s === ".rotation-edit summary", closest: () => null, focus() { w.menu.focused += 1; c.shadowRoot.activeElement = w.menu; } };
   w.after = slot(opened.after);
   w.after.dataset.key = opened.afterKey;
-  w.draft = slot(opened.draft, (markup) => { w.feedback = feedback(markup); });
+  // A repaint brings a new box for the opened rule text: it starts at its top.
+  w.preview = { hidden: false, scrollTop: 0 };
+  w.draft = slot(opened.draft, (markup) => { w.feedback = feedback(markup); w.preview = { hidden: false, scrollTop: 0 }; });
   // What the bar holds; _patchManagerApply reads the same nodes through ".builder .rotation-draft".
-  const inBar = (s) => ({ ".after-apply": w.after, ".bar-draft": w.draft, ".draft-feedback": w.feedback, '[data-act="apply"]': w.apply, '[data-act="discard-draft"]': w.discard })[s] || null;
+  const inBar = (s) => ({ ".draft-preview": w.preview, ".after-apply": w.after, ".bar-draft": w.draft, ".draft-feedback": w.feedback, '[data-act="apply"]': w.apply, '[data-act="discard-draft"]': w.discard })[s] || null;
   w.bar = { hidden: !opened.open, classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) }, querySelector: inBar };
   const mine = { ".rotation-edit": w.edit, ".rotation-bar": w.bar, ".builder .rotation-draft": { querySelector: inBar }, '.builder [data-act="apply"]': w.apply,
     '.builder [role="tab"][aria-selected="true"]': w.tab, '[data-act="g-cancel"]': w.cancel, ".group-strip": w.strip };
+  Object.defineProperty(mine, ".builder .draft-preview", { get: () => w.preview });
   if (photo) {
     // The window's own node: a refresh paints into it. A write to it counts as a full render.
     w.window = { className: "", setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] };
@@ -419,6 +423,9 @@ test("an edit in the tag gallery repaints the editor and the bar, and shows what
   assert.match(w.edit.html, /Remove group 1\?/);
   step("g-cancel");
   step("clear");
+  step("fav-inc");
+  assert.match(w.edit.html, /data-act="fav-inc"/, "a favorites condition shows in the group");
+  step("fav-inc");
   step("discard-draft");
   step("gallery-add");
   step("gallery-expand");
@@ -469,6 +476,31 @@ test("a repaint of the whole window keeps the scroll position of the group tabs 
   w.strip.scrollLeft = 0;      // as after the window's markup was written again
   c._afterWindow();
   assert.equal(w.strip.scrollLeft, 702);
+});
+
+test("a repaint keeps the scroll position of the opened rule text in a tag gallery", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  act(c, "manager-summary");
+  w.preview.scrollTop = 80;
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(w.preview.scrollTop, 80, "an edit");
+  c._captureScrolls();
+  w.preview.scrollTop = 0;     // as after the window's markup was written again
+  c._afterWindow();
+  assert.equal(w.preview.scrollTop, 80, "the whole window");
+});
+
+test("a repaint keeps the focus on the three-dot menu in a tag gallery", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  c.shadowRoot.activeElement = w.menu;
+  c._renderDraftControls();
+  assert.equal(w.menu.focused, 1);
+  assert.equal(c.shadowRoot.activeElement, w.menu);
+  assert.equal(w.full, 0);
 });
 
 test("an index refresh and a rule change from outside repaint the editor in place; another entity repaints nothing", async () => {
@@ -629,9 +661,10 @@ const css = (c) => html(c).match(/<style>([\s\S]*?)<\/style>/)[1];
 test("the editor outside Manage rotation has its styles, and the old tag panel has none left", async () => {
   const { c } = await card();
   const style = css(c);
-  for (const rule of [".rotation-bar {", ".rotation-bar.changed {", ".scroll > .manager-pane {", ".scroll:has(> .manager-pane) { overflow-anchor: none; }",
+  for (const rule of [".rotation-bar {", ".rotation-bar.changed {", ".scroll > #manager-rotation {", ".scroll:has(> #manager-rotation) { overflow-anchor: none; }",
     ".membership {", ".member-mark {", ".match {", ".builder .rotation-draft {", ".manager-summary > .caret {"]) assert.ok(style.includes(rule), rule);
   assert.doesNotMatch(style, /\.gallery-edit|\.gallery-tag|\.gallery-draft|\.summary-arrow|\.photo-apply|\.builder > \.rotation-draft|\.gallery-split:has\(\[aria-expanded\]\)/);
+  assert.doesNotMatch(style, /\.scroll(?::has\()?\s*> \.manager-pane/, "Saved, Playback and Settings of Manage rotation are panes in a .scroll too");
   assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stays in the part that the rule line opens");
   for (const rule of [".gchip", ".tchip", ".tb {", ".light-groups", ".ruleline", ".exrow {", ".pidchip {", ".exboth {"]) assert.ok(style.includes(rule), `${rule} stays for the photo until part 2`);
 });

@@ -3863,7 +3863,7 @@ class FrameCuratorCard extends HTMLElement {
         .sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
         .sized > .pill > .caret { margin: 0; }
         .gallery-split { display: inline-flex; }
-        .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
+        .gallery-split button { background: var(--primary-color); color: var(--text-primary-color); }
         .gallery-split button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
           border: 0; padding: 0 12px; font: inherit; cursor: pointer; }
         .gallery-split button:first-child { border-start-start-radius: 999px; border-end-start-radius: 999px; }
@@ -3918,8 +3918,8 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-bar.changed .rotation-draft { border-top: 0; padding-top: 4px; }
         .rotation-bar.changed .summary-count { color: inherit; font-weight: 700; }
         .after-apply:empty { display: none; }
-        .scroll > .manager-pane { margin-bottom: 12px; }
-        .scroll:has(> .manager-pane) { overflow-anchor: none; }
+        .scroll > #manager-rotation { margin-bottom: 12px; }
+        .scroll:has(> #manager-rotation) { overflow-anchor: none; }
         .rotation-edit > .taglist { margin: 0; }
         .builder { --member-green: color-mix(in srgb, #2e7d32 75%, var(--primary-text-color)); }
         .membership { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 18px; }
@@ -4223,7 +4223,7 @@ class FrameCuratorCard extends HTMLElement {
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
           .bgrid.scroll { padding-top: 10px; }
-          .scroll > .manager-pane { padding: 12px; }
+          .scroll > #manager-rotation { padding: 12px; }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
         }
       </style>
@@ -4471,7 +4471,7 @@ class FrameCuratorCard extends HTMLElement {
     const light = root.querySelector(".panel.light .scroll");
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
-    const preview = this._builder ? root.querySelector(".builder .draft-preview") : null;
+    const preview = root.querySelector(".builder .draft-preview");
     if (preview && !preview.hidden) this._nav.cur.previewScrollTop = preview.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
@@ -4499,13 +4499,13 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder) {
       const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
-      const preview = root.querySelector(".builder .draft-preview");
-      if (preview) preview.scrollTop = this._nav.cur.previewScrollTop ?? 0;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
     }
+    const preview = root.querySelector(".builder .draft-preview");
+    if (preview) preview.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
     this._shownEntry = this._nav.cur;
@@ -4546,6 +4546,8 @@ class FrameCuratorCard extends HTMLElement {
     if (applyOnly && parts.open && this._patchManagerApply()) return true;
     const active = root.activeElement?.closest?.(".builder button[data-act]");
     const focused = active ? { ...active.dataset } : null;
+    const menu = root.activeElement?.matches?.(".rotation-edit summary");
+    const top = bar.querySelector(".draft-preview")?.scrollTop ?? 0;
     const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
     node.innerHTML = parts.editor;
     bar.hidden = !parts.open;
@@ -4558,10 +4560,13 @@ class FrameCuratorCard extends HTMLElement {
     const live = bar.querySelector(".draft-feedback");
     bar.querySelector(".bar-draft").innerHTML = parts.draft;
     this._keepFeedback(live, bar);
+    const preview = bar.querySelector(".draft-preview");
+    if (preview) preview.scrollTop = top;
     const strip = node.querySelector(".group-strip");
     if (strip) strip.scrollLeft = left;
     this._revealManagerTab();
-    if (focused) this._restoreManagerButton(focused);
+    if (menu) node.querySelector(".manager-overflow summary")?.focus({ preventScroll: true });
+    else if (focused) this._restoreManagerButton(focused);
     return true;
   }
 
@@ -6225,7 +6230,7 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "fav-inc" || act === "fav-exc") {
         this._editTerm("fav", "favorites", act === "fav-inc" ? "inc" : "exc");
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if (act === "g-select") {
