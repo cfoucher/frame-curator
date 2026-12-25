@@ -311,15 +311,6 @@ test("the new group button works while an Apply runs, as + and Add group do", as
   assert.equal(c._group, 2);
 });
 
-test("part 1: the opened photo still removes a group with one click", async () => {
-  const { c } = await card();
-  act(c, "all");
-  c._openTile("a.jpg");
-  act(c, "g-del");
-  assert.equal(c._draftText().trim(), "snow+mountains");
-  assert.match(html(c), /class="gchip add" data-act="g-add"/, "the photo keeps today's group buttons");
-});
-
 // The open tag gallery, or the opened photo, as the nodes an edit may write.
 // Everything else is the text of the opening render: a write to it counts as
 // a full render. With a photo open (c._lightbox) it is the photo's window.
@@ -707,7 +698,6 @@ test("the editor outside Manage rotation has its styles, and the old tag panel h
   assert.doesNotMatch(style, /\.gallery-edit|\.gallery-tag|\.gallery-draft|\.summary-arrow|\.photo-apply|\.builder > \.rotation-draft|\.gallery-split:has\(\[aria-expanded\]\)/);
   assert.doesNotMatch(style, /\.scroll(?::has\()?\s*> \.manager-pane/, "Saved, Playback and Settings of Manage rotation are panes in a .scroll too");
   assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stays in the part that the rule line opens");
-  for (const rule of [".gchip", ".tchip", ".tb {", ".light-groups", ".ruleline", ".exrow {", ".pidchip {", ".exboth {"]) assert.ok(style.includes(rule), `${rule} stays for the photo until part 2`);
 });
 
 test("the Edit rotation button has the header's height, and on a phone it fills its row at 44 px", async () => {
@@ -793,4 +783,472 @@ test("the focus stays on a single photo's button through x and Undo, and goes to
   const fewer = w.button({ act: "singles-more", kind: "exc" });
   press("singles-more", { kind: "exc" }, [fewer]);
   assert.equal(c.shadowRoot.activeElement, fewer, "Show all: the button with the same act and row keeps the focus");
+});
+
+test("a photo opens on the first group that has it, else on the first that excludes it, else the selection stays", async () => {
+  const { c } = await card("summer, snow-winter, snow+mountains");
+  act(c, "all");
+  c._openTile("b.jpg");
+  assert.equal(c._group, 1, "b has snow and mountains: group 2 comes before group 3");
+  act(c, "nav-back");
+  act(c, "g-select", { i: "0" });
+  c._openTile("a.jpg");
+  assert.equal(c._group, 1, "a is kept out of group 2 by winter, and no group has it");
+  act(c, "nav-back");
+  act(c, "g-select", { i: "2" });
+  c._openTile("d.jpg");
+  assert.equal(c._group, 0, "d is in group 1");
+  const { c: other } = await card("winter, snow+mountains");
+  act(other, "all");
+  act(other, "g-select", { i: "1" });
+  other._openTile("d.jpg");
+  assert.equal(other._group, 1, "no group has or excludes d: the selection stays");
+});
+
+async function photo(id = "a.jpg", rule) {
+  const made = await card(rule);
+  act(made.c, "all");
+  made.c._openTile(id);
+  await flush();
+  return made;
+}
+
+test("the photo's actions stand in its header, each with a name", async () => {
+  const { c, hass } = await photo("a.jpg");
+  const head = html(c).match(/<div class="panel-head whead gallery-head sized photo-head">[\s\S]*?<button class="close"/)[0];
+  assert.match(head, /<div class="photo-title"><strong class="ttl">a<\/strong>\s*<span class="pid" title="Picture ID">#aaaaaaaa<\/span><span class="lbpos">\d+ \/ 4<\/span><\/div>/);
+  const order = ["tv", "pl-play-next", "pl-to-end", "fav", "photo-tag-edit"].map((name) => head.indexOf(`data-act="${name}"`));
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), "Show now, Play next, Move to end, Favorite, Edit tags");
+  assert.ok(order.every((at) => at > 0));
+  assert.match(head, /<span class="gallery-split"><button data-act="tv" data-id="a\.jpg" title="Show now" aria-label="Show now"><svg[\s\S]*?<span class="long">Show now<\/span><\/button><\/span>\s*<span class="gallery-split"><button data-act="pl-play-next"[\s\S]*?<button data-act="pl-to-end"[\s\S]*?<\/span>/);
+  assert.match(head, /<button class="pill" data-act="fav" data-id="a\.jpg" title="Favorite" aria-label="Favorite">/);
+  assert.match(head, /<button class="pill" data-act="photo-tag-edit" data-pane="tags" aria-controls="manager-tags" aria-expanded="false">Edit tags/);
+  c._openTile("b.jpg");
+  const other = html(c);
+  assert.match(other, /<span class="gallery-split solo"><button data-act="tv" data-id="b\.jpg"/, "alone, Show now keeps its text on a phone");
+  assert.doesNotMatch(other, /pl-play-next|pl-to-end/);
+  assert.doesNotMatch(html(c).split('<div class="scroll">')[1], /data-act="(tv|fav|photo-tag-edit|pl-play-next)"/, "no second copy below the photo");
+  assert.deepEqual(hass.calls.services, [], "opening a photo calls no service");
+});
+
+test("Edit tags opens a box between the header and the photo", async () => {
+  const { c } = await photo("a.jpg");
+  c._photoTags = { name: "a.jpg", input: "", tags: new Set(["snow", "winter"]), original: new Set(["snow", "winter"]) };
+  const page = c._lightboxHtml();
+  assert.match(page, /aria-controls="manager-tags" aria-expanded="true">Edit tags/);
+  assert.match(page, /<\/div>\s*<section id="manager-tags" class="manager-pane" aria-label="Edit tags">\s*<form class="photo-tag-editor" id="photo-tag-editor" aria-label="Edit photo tags">/);
+  assert.ok(page.indexOf('id="manager-tags"') < page.indexOf('<div class="scroll">'));
+  assert.match(page, /<div class="edit-tags" role="group" aria-label="Photo tags">\s*<button type="button" class="term-chip" data-act="photo-tag-remove"\s+data-tag="snow" aria-label="Remove snow">snow <span aria-hidden="true">×<\/span><\/button>/);
+  assert.match(page, /<div class="edit-fields"><label for="photo-tag-input">New tag<\/label>[\s\S]*?<button type="submit" class="pill">Add tag<\/button>\s*<div class="edit-end"><button type="button" class="pill" data-act="photo-tag-cancel">Cancel<\/button>\s*<button type="button" class="pill primary" data-act="photo-tag-save">Save tags<\/button><\/div><\/div>/);
+  c._photoTags = null;
+  assert.doesNotMatch(c._lightboxHtml(), /id="manager-tags"/);
+});
+
+test("a photo that left the library shows its header with close and the text only", async () => {
+  const { c } = await photo("a.jpg");
+  c._lightbox = { ...c._lightbox, missing: true };
+  const page = c._lightboxHtml();
+  assert.match(page, /a\.jpg is no longer in the library\./);
+  assert.doesNotMatch(page, /data-act="(tv|fav|photo-tag-edit|apply|g-add)"/);
+});
+
+test("below the photo: the sentence, Include and Exclude, the groups, the photo's tags, the bar", async () => {
+  const { c } = await photo("a.jpg");
+  const page = html(c).split('<div class="scroll">')[1];
+  const at = ['class="lbstage"', 'class="builder rotation-edit photo-rotation"', 'class="membership"', 'class="this-photo"', 'class="manager-group"', "<h2>Tags of this photo</h2>", 'class="builder rotation-bar"']
+    .map((part) => page.indexOf(part));
+  assert.deepEqual(at, [...at].sort((x, y) => x - y));
+  assert.ok(at.every((place) => place >= 0), JSON.stringify(at));
+  assert.match(page, /<p class="member in">[\s\S]*?<span>In the rotation: group 1 \(winter\)<\/span>/);
+  assert.match(page, /<div class="this-photo" role="group" aria-label="This photo"><span>This photo<\/span>\s*<button class="pill" data-act="pic-include"[^>]*>＋ Include<\/button>\s*<button class="pill" data-act="pic-exclude"[^>]*>− Exclude<\/button><\/div>/);
+  assert.match(page, /aria-label="Group 1, 1 required · 0 excluded, has this photo"/);
+  assert.match(page, /<span class="manager-hint">Edits go to group 1<\/span>/);
+  const rows = [...page.matchAll(/data-library-tag="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(rows, ["favorites", "snow", "winter"], "favorites first, then the photo's tags in their order");
+  assert.match(page, /data-library-tag="winter">\s*<button class="bt" data-act="open-tag" data-tag="winter"><span class="tag-name">winter<\/span>\s*<span class="match">✓ group 1<\/span><\/button>/);
+  assert.match(page, /data-library-tag="favorites">\s*<button class="bt" data-act="open-favs">/);
+  assert.match(page, /data-act="apply" disabled>Apply to rotation/, "Apply is off without an edit");
+  assert.doesNotMatch(win(c), /gchip|tchip|tlabel|class="tb"|light-groups|class="ruleline"/);
+});
+
+test("the bar below a photo stays inside the editor: it never covers the photo or its crop buttons", async () => {
+  const { c } = await photo("c.jpg");
+  c._index.frame = { ...c._index.frame, fit: "smart", crop_edit: true };
+  Object.assign(c._lightbox, { width: 2000, height: 3000, crop: { kind: "blur" } });
+  act(c, "g-add");
+  act(c, "b-inc", { tag: "snow" });
+  const scroll = win(c).split('<div class="scroll">')[1];
+  // A sticky bar cannot leave its parent, so the parent must start below the photo and end with the bar.
+  const at = ['class="lbstage"', 'class="cropnote"', 'data-act="crop-whole"', '<div class="photo-editor"><div class="builder rotation-edit photo-rotation">', '<div class="builder rotation-bar changed">'].map((part) => scroll.indexOf(part));
+  assert.ok(at.every((place, i) => place > (at[i - 1] ?? -1)), JSON.stringify(at));
+  const inside = scroll.slice(at[3], at[4]);
+  assert.equal(inside.match(/<div\b/g).length - inside.match(/<\/div>/g).length, 1, "only .photo-editor is open where the bar starts");
+});
+
+test("the sentence under the photo says what is, the bar says what will be", async () => {
+  const { c, hass } = await photo("c.jpg");
+  assert.match(html(c), /<p class="member">[\s\S]*?<span>Not in the rotation: no group matches this photo<\/span>/);
+  act(c, "g-add");
+  act(c, "b-inc", { tag: "snow" });
+  const page = html(c);
+  assert.match(page, /<strong class="member-when">Now<\/strong> Not in the rotation: no group matches this photo/);
+  assert.match(page, /<div class="builder rotation-bar changed">\s*<div class="after-apply" role="status" data-key="true\|In the rotation: group 3 \(snow\)">/);
+  assert.match(page, /<span class="summary-count">2 → 3 photos<\/span>/);
+  assert.match(page, /aria-label="Group 3, 1 required · 0 excluded, has this photo"/, "the marks follow the draft");
+  act(c, "pic-exclude");
+  assert.match(html(c), /After Apply<\/strong> Not in the rotation: this photo is excluded/);
+  assert.match(html(c), /<button class="pill on" data-act="pic-exclude"[^>]*>✓ Excluded/);
+  const { c: kept } = await photo("a.jpg");
+  act(kept, "b-exc", { tag: "snow" });
+  assert.match(html(kept), /data-library-tag="snow">(?:(?!data-library-tag)[\s\S])*?<span class="match no">✕ group 1<\/span>/);
+  assert.match(html(kept), /aria-label="Group 1, 1 required · 1 excluded, excludes this photo"/);
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("Remove group asks first below a photo, and Escape cancels the question without closing", async () => {
+  const { c } = await photo("a.jpg");
+  act(c, "g-del");
+  assert.equal(c._draftText(), "winter, snow+mountains");
+  assert.match(html(c), /Remove group 1\?/);
+  c._onWindowKey({ key: "Escape", preventDefault() {} });
+  assert.ok(c._lightbox, "the photo stays open");
+  assert.doesNotMatch(html(c), /Remove group 1\?/);
+  act(c, "g-del");
+  act(c, "g-confirm");
+  assert.equal(c._draftText().trim(), "snow+mountains");
+});
+
+test("the Remove question does not follow to the next photo, and a new photo shows its selected tab", async () => {
+  const { c } = await photo("a.jpg");
+  let reveals = 0;
+  c._revealManagerTab = () => { reveals += 1; };
+  c._render();
+  assert.equal(reveals, 0, "the same photo again: the tabs stay where they are");
+  act(c, "g-del");
+  assert.match(c._lightboxHtml(), /Remove group 1\?/);
+  reveals = 0;                 // an edit may reveal the tab too; count the step alone
+  assert.ok(c._stepLightbox(1) || c._stepLightbox(-1));
+  assert.notEqual(c._lightbox.id, "a.jpg");
+  assert.doesNotMatch(c._lightboxHtml(), /Remove group \d\?/);
+  assert.equal("removeGroup" in c._nav.cur, false);
+  assert.equal(reveals, 1, "the new photo's window brings the selected tab into view");
+});
+
+test("below a photo, After Apply names the right group after an edit that leaves the rule's text as it was", async () => {
+  const { c } = await photo("c.jpg", "winter, snow");
+  act(c, "g-select", { i: "0" });   // the photo opened on group 2, the one that has it
+  act(c, "clear");                  // group 1 is empty now, snow is group 2
+  act(c, "g-del");
+  act(c, "g-confirm");              // group 1 is gone, snow is group 1; the rule's text did not change
+  const parts = c._editorParts();
+  assert.match(parts.after, /After Apply<\/strong> In the rotation: group 1 \(snow\)/);
+  assert.match(parts.editor, /aria-label="Group 1, 1 required · 0 excluded, has this photo"/);
+  c._keptFacts = {};
+  assert.deepEqual(c._editorParts(), parts, "kept facts equal fresh ones");
+});
+
+test("below a photo, After Apply says why Apply would refuse the draft, with the cross", async () => {
+  const { c } = await photo("a.jpg");
+  act(c, "g-add");
+  act(c, "b-exc", { tag: "snow" });       // group 3 only excludes
+  assert.match(c._editorParts().after, /<p class="member"><span class="member-mark" aria-hidden="true">✕<\/span>\s*<span><strong class="member-when next">After Apply<\/strong> Group 3 needs at least one \+ tag or favorites\.<\/span>/);
+  act(c, "discard-draft");
+  act(c, "g-select", { i: "0" });
+  act(c, "clear");                         // group 1 has nothing left
+  assert.match(c._editorParts().after, /After Apply<\/strong> Group 1 needs at least one \+ tag or favorites\./);
+  const { c: none } = await photo("a.jpg", "winter");
+  act(none, "b-inc", { tag: "summer" });  // a valid rule that no photo matches
+  const parts = none._editorParts();
+  assert.match(parts.after, /<p class="member"><span class="member-mark" aria-hidden="true">✕<\/span>\s*<span><strong class="member-when next">After Apply<\/strong> No photo matches this rule<\/span>/);
+  assert.match(parts.draft, /<span class="summary-count">1 → <span class="warn">no matches<\/span><\/span>/);
+});
+
+test("below a photo, Now says that the previous rotation keeps playing when the applied rule matches no photo", async () => {
+  const { c, data } = await photo("a.jpg", "nosuchtag");
+  assert.match(c._editorParts().editor, /<p class="member"><span class="member-mark" aria-hidden="true">✕<\/span>\s*<span>The rule matches no photo; the previous rotation keeps playing<\/span>/);
+  data.playlist = [];          // nothing plays: the usual sentence
+  await c._load();
+  await flush();
+  assert.match(c._editorParts().editor, /<span>Not in the rotation: no group matches this photo<\/span>/);
+});
+
+test("an edit below a photo repaints the editor and the bar, never the photo", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  let paints = 0;
+  const paint = c._paintWindow.bind(c);
+  c._paintWindow = (...args) => { paints += 1; return paint(...args); };
+  for (const [name, dataset] of [["b-inc", { tag: "snow" }], ["b-exc", { tag: "winter" }], ["fav-inc", {}], ["pic-include", {}], ["pic-exclude", {}],
+    ["g-add", {}], ["g-select", { i: "0" }], ["manager-summary", {}], ["g-del", {}], ["g-cancel", {}], ["clear", {}], ["discard-draft", {}]]) {
+    act(c, name, dataset);
+    same(c, w);
+    assert.equal(paints, 0, `${name} leaves the photo element alone`);
+  }
+});
+
+test("a rule change from outside repaints the editor in place; an index refresh keeps the photo element; a frame setting repaints nothing", async () => {
+  const { c, hass, data, brightness, ruleId } = await photo("a.jpg");
+  const w = editorWindow(c);
+  const writes = w.writes();
+  c.hass = { ...hass, states: { ...hass.states, [brightness]: { state: "4", attributes: { min: 0, max: 10, step: 1 } } } };
+  assert.equal(w.writes(), writes);
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  c.hass = hass;
+  same(c, w);
+  assert.match(w.edit.html, /Not in the rotation: no group matches this photo/);
+  // A refresh paints the window's contents into the window's node, as today;
+  // _replaceWindowMarkup keeps the image element.
+  const paints = [];
+  c._replaceWindowMarkup = (container, markup) => paints.push([container, markup === c._windowInner()]);
+  data.favorites = ["a.jpg"];
+  await c._load();
+  await flush();
+  assert.ok(paints.length > 0);
+  assert.ok(paints.every(([container, current]) => container === w.window && current), "each paint writes the current window into the window's node");
+  assert.equal(w.full, 0, "the card behind the window is not built again");
+});
+
+test("the photo's sentence is computed once per change of the rule, the draft, the index or the photo's tags", async () => {
+  const { c, hass, ruleId } = await photo("a.jpg");
+  let calls = 0;
+  const membership = c._membership.bind(c);
+  c._membership = (...args) => { calls += 1; return membership(...args); };
+  const during = async (run) => { calls = 0; await run(); return calls; };
+  assert.equal(await during(() => c._render()), 0, "both are kept from the opening");
+  assert.equal(await during(() => act(c, "b-inc", { tag: "snow" })), 1, "After Apply; Now is kept while the draft changes");
+  assert.equal(await during(() => act(c, "g-select", { i: "1" })), 0);
+  assert.equal(await during(() => act(c, "manager-summary")), 0);
+  assert.equal(await during(() => act(c, "crop-start")), 0, "another part of the window");
+  assert.equal(await during(() => c._stepLightbox(1)), 2, "another photo");
+  assert.equal(await during(() => c._load()), 2, "a new index");
+  assert.equal(await during(() => { c._lightbox.tags = [...c._lightbox.tags, "summer"]; c._paintWindow(true); }), 2, "tags saved in the tag editor");
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  assert.equal(await during(() => { c.hass = hass; }), 2, "a new applied rule, and the draft follows it");
+});
+
+test("below a photo the focus ends on the selected group tab after Discard, Remove group, Cancel and Escape", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  const press = (name) => { c.shadowRoot.activeElement = w.button({ act: name }); w.controls = []; act(c, name); };
+  act(c, "b-inc", { tag: "snow" });
+  press("discard-draft");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Discard");
+  press("g-del");
+  assert.equal(c.shadowRoot.activeElement, w.cancel);
+  press("g-cancel");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Cancel");
+  act(c, "g-del");
+  c.shadowRoot.activeElement = w.cancel;
+  c._onWindowKey({ key: "Escape", preventDefault() {} });
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Escape");
+  act(c, "g-del");
+  press("g-confirm");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Remove group");
+});
+
+test("below a photo, a successful Apply moves the focus to the selected group tab", async () => {
+  const { c, hass } = await photo("a.jpg");
+  hass.callService = async () => ({ response: { count: 3 } });
+  const w = editorWindow(c);
+  act(c, "b-inc", { tag: "snow" });
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  assert.equal(c.shadowRoot.activeElement, null, "Apply is disabled while it runs");
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.tab);
+});
+
+test("below a photo, an Apply that is answered at once still moves the focus to the selected group tab", async () => {
+  const { c, hass } = await photo("a.jpg");
+  hass.callService = async () => ({ response: { count: 3 } });
+  const w = editorWindow(c);
+  act(c, "b-inc", { tag: "snow" });
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  c.shadowRoot.activeElement = w.window;    // as in a browser: the repaint left the focus on the window itself
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.tab);
+});
+
+test("an arrow key on a group tab changes the group, not the photo", async () => {
+  const { c } = await photo("a.jpg");
+  const before = c._lightbox.id;
+  const tab = { dataset: { i: "0" }, closest: (s) => (s === '.group-tabs [role="tab"]' ? tab : null) };
+  c._onManagerTabKey({ key: "ArrowRight", target: tab, preventDefault() {} });
+  assert.deepEqual([c._group, c._lightbox.id], [1, before]);
+});
+
+test("the editor is not repainted in place while the window still shows another photo", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  c._lightbox = c._index.items.find((item) => item.id === "b.jpg");
+  assert.equal(c._patchRotationEditor(), false);
+  assert.equal(w.writes(), 0);
+});
+
+test("below a photo, x and Undo of a single photo and Exclude repaint the editor only, and another edit keeps the section's node", async () => {
+  const { c } = await photo("a.jpg", "winter, snow+mountains, -#dddddddd");
+  const w = editorWindow(c);
+  let paints = 0;
+  const paint = c._paintWindow.bind(c);
+  c._paintWindow = (...args) => { paints += 1; return paint(...args); };
+  const first = w.singles;
+  assert.match(first.html, /data-act="pid-exc" data-pid="dddddddd"/);
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(w.singles, first, "an edit of a group keeps the node");
+  for (const name of ["pid-exc", "pid-exc"]) {     // x, then Undo
+    act(c, name, { pid: "dddddddd" });
+    same(c, w);
+  }
+  act(c, "pic-exclude");
+  assert.match(w.singles.html, /<div class="single pending own">[\s\S]*?<code>#aaaaaaaa<\/code><small>this photo · not applied<\/small>/);
+  same(c, w);
+  assert.equal(paints, 0, "the photo element is left alone");
+});
+
+// The window of an opened photo with measures, as on a 600 px high page: the
+// bar is 75 px high with Discard and Apply at its bottom, and `row` is where
+// the Include row ends in the page.
+function measured(c, { row = 588, scrollTop = 0 } = {}) {
+  const w = editorWindow(c);
+  const page = { scrollTop, getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
+    querySelector: (s) => (s === ".membership" ? { getBoundingClientRect: () => ({ top: row - 52 - page.scrollTop, bottom: row - page.scrollTop }) } : null) };
+  const lift = () => parseFloat(style["--bar-lift"] ?? "0");
+  const style = { setProperty(name, value) { style[name] = value; } };
+  const box = (left, right) => ({ getBoundingClientRect: () => ({ left, right, top: 560 - lift(), bottom: 600 - lift() }) });
+  const buttons = { discard: box(1212, 1325), apply: box(1333, 1449) };
+  Object.assign(w.bar, { isConnected: true, style, closest: (s) => (s === ".scroll" ? page : null), querySelectorAll: () => Object.values(buttons) });
+  w.bar.classList.contains = (name) => name === "changed" && w.shown().changed;
+  Object.defineProperty(w.bar, "offsetHeight", { get: () => 75 + lift() });
+  const find = c.shadowRoot.querySelector;
+  c.shadowRoot.querySelector = (s) => (s === ".photo-editor > .rotation-bar:not(.changed)" ? (w.shown().changed ? null : w.bar) : find(s));
+  // No place: pressed with a key. The browser then sends the middle of the button.
+  const click = (name, at, dataset = {}) => c._onClick({ detail: at ? 1 : 0, clientX: at?.[0] ?? 1321, clientY: at?.[1] ?? 568,
+    target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: name, ...dataset } } : null), classList: { contains: () => false }, dataset: {} } });
+  const over = ([x, y]) => Object.keys(buttons).find((name) => { const b = buttons[name].getBoundingClientRect(); return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; });
+  return { w, page, click, over, lift, clear: () => 600 - 75 - lift() - (row - page.scrollTop) };
+}
+
+test("the first edit below a photo scrolls just enough for the sentence, its buttons and Apply", async () => {
+  for (const [how, at] of [["with a key", null], ["with a click beside Discard and Apply", [400, 570]]]) {
+    const { c } = await photo("c.jpg");
+    const m = measured(c);
+    m.click("pic-include", at);
+    assert.equal(m.page.scrollTop, 63, how);
+    assert.equal(m.clear(), 0, "the row ends where the bar starts");
+    assert.equal(m.lift(), 0, "no empty place without need");
+  }
+  const { c } = await photo("c.jpg");
+  const m = measured(c, { row: 300, scrollTop: 20 });
+  m.click("pic-include", null);
+  assert.equal(m.page.scrollTop, 20, "no scroll if the row stands above the bar already");
+});
+
+test("a second click at the same place never hits Discard or Apply when the bar appears below a photo", async () => {
+  for (const act of ["pic-include", "pic-exclude"]) for (const x of [1282, 1321, 1329, 1360, 1376, 1445]) for (const y of [549, 560, 568, 580, 599]) {
+    const { c } = await photo("c.jpg");
+    const m = measured(c);
+    m.click(act, [x, y]);
+    for (const [dx, dy] of [[0, 0], [-8, 0], [8, 0], [0, -8], [0, 8]]) assert.equal(m.over([x + dx, Math.min(599, y + dy)]), undefined, `${act} at ${x}, ${y}`);
+    assert.equal(m.clear(), 0, "the row still stands above the higher bar");
+  }
+  // A tag's + low in the window, on a phone: no scroll, the buttons stand higher.
+  const { c } = await photo("c.jpg");
+  const m = measured(c, { row: 200 });
+  m.click("b-inc", [1400, 580], { tag: "snow" });
+  assert.equal(m.page.scrollTop, 0);
+  assert.equal(m.over([1400, 580]), undefined);
+});
+
+test("only the first edit scrolls: no later edit, no refresh and no photo opened with edits", async () => {
+  const { c } = await photo("c.jpg");
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  assert.equal(m.page.scrollTop, 107);
+  m.page.scrollTop = 5;                               // the user looks at the photo again
+  m.click("pic-exclude", [1400, 460]);
+  m.click("g-add", [1400, 568]);
+  assert.equal(m.page.scrollTop, 5, "later edits");
+  assert.equal(m.lift(), 44, "Discard and Apply keep their place");
+  c._patchRotationEditor();
+  assert.equal(m.page.scrollTop, 5, "a refresh");
+  assert.match(c._lightboxHtml(), /<div class="builder rotation-bar changed" style="--bar-lift: 44px">/, "a new window keeps the place of the buttons too");
+  m.click("discard-draft", null);
+  m.click("pic-include", null);
+  assert.equal(m.page.scrollTop, 63, "the bar appears again, now with a key");
+  assert.equal(m.lift(), 0);
+
+  c._openTile("a.jpg");
+  const next = measured(c);
+  assert.equal(next.w.shown().changed, true, "opened with an edit");
+  next.click("pic-include", [1400, 568]);
+  assert.equal(next.page.scrollTop, 0);
+  assert.doesNotMatch(c._lightboxHtml(), /--bar-lift/);
+});
+
+test("a step to another photo drops the empty place below Discard and Apply", async () => {
+  for (const by of [1, -1]) {
+    const { c } = await photo("b.jpg");
+    const m = measured(c);
+    m.click("pic-include", [1400, 568]);
+    assert.match(c._lightboxHtml(), /rotation-bar changed" style="--bar-lift: 44px">/);
+    c._stepLightbox(by);
+    assert.notEqual(c._lightbox.id, "b.jpg");
+    assert.match(c._lightboxHtml(), /<div class="builder rotation-bar changed">/, "the edit stays, the empty place goes");
+  }
+});
+
+test("an edit in the view of a tag scrolls nothing", async () => {
+  const { c } = await gallery();
+  act(c, "gallery-expand");
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(c._nav.cur.barLift, undefined);
+  assert.doesNotMatch(html(c).slice(html(c).indexOf('data-panel="window"')), /--bar-lift/);
+});
+
+test("a photo opened from Single photos selects its group, as from the grid", async () => {
+  const { c } = await card("winter, snow+mountains, -#dddddddd, +#bbbbbbbb");
+  act(c, "builder");
+  assert.equal(c._group, 0);
+  act(c, "open-pid", { pid: "bbbbbbbb" });
+  assert.equal(c._lightbox.id, "b.jpg");
+  assert.equal(c._group, 1, "group 2 has the photo");
+  act(c, "nav-back");
+  act(c, "open-pid", { pid: "dddddddd" });
+  assert.equal(c._group, 1, "no group has d: the selection stays");
+  const blocked = (await card("winter, snow-mountains, +#bbbbbbbb")).c;
+  act(blocked, "builder");
+  act(blocked, "open-pid", { pid: "bbbbbbbb" });
+  assert.equal(blocked._group, 1, "group 2 keeps the photo out");
+});
+
+test("the photo's name is escaped in the header", async () => {
+  const { c } = await card();
+  c._index.items[0].name = '<img src=x onerror="x()"> & "a"';
+  act(c, "all");
+  c._openTile("a.jpg");
+  assert.match(win(c), /<strong class="ttl">&lt;img src=x onerror=&quot;x\(\)&quot;&gt; &amp; &quot;a&quot;<\/strong>/);
+  assert.doesNotMatch(win(c), /<img src=x/);
+});
+
+test("the photo leaves room for the note, and more for the crop buttons, on a desktop and a phone", async () => {
+  const style = css((await card()).c);
+  const room = (selector) => [...style.matchAll(new RegExp(`\\n *\\.panel\\.window\\.light \\.scroll${selector} \\{[^}]*--photo-h: max\\((180px|56\\.25cqw), 100cqh - (\\d+)px\\); \\}`, "g"))].map((m) => [m[1], Number(m[2])]);
+  const plain = room("");
+  const crop = room(":has\\(\\.croprow\\)");
+  assert.deepEqual(plain.map(([least]) => least), ["180px", "56.25cqw"]);
+  assert.deepEqual(crop.map(([least]) => least), ["180px", "56.25cqw"]);
+  crop.forEach(([, px], i) => assert.ok(px - plain[i][1] >= 48, `${px} px: a row of buttons and its margin`));
+});
+
+test("the photo's styles: stacked editor, sticky bar, centered tag box, and no rule of the old controls", async () => {
+  const { c } = await card();
+  const style = css(c);
+  for (const rule of [".photo-rotation {", ".light .rotation-bar.changed { position: sticky; bottom: 0; padding-bottom: var(--bar-lift, 0px);",
+    "margin-bottom: -12px; padding-bottom: calc(12px + var(--bar-lift, 0px)); }", ".this-photo {", ".photo-tag-editor { text-align: center;",
+    ".edit-tags {", ".edit-fields {", ".edit-end {", ".photo-head .photo-title {", ".manager-pane .pill.primary {", ".photo-head .solo .long { display: inline; }"]) assert.ok(style.includes(rule), rule);
+  const phone = style.slice(style.indexOf(".photo-head .photo-title strong { flex: 0 1 auto; }")).split("@media (max-width: 600px)")[1];
+  assert.match(phone, /\.photo-head \.photo-title strong \{ flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; \}/, "a long name wraps on a phone; on a desktop it is cut");
+  assert.doesNotMatch(style, /\.gchip|\.tchip|\.tlabel|\.tb\b|\.light-groups|\.ruleline|\.groups \{|\n\s*\.tags \{|78vh|:has\(\.gallery-split \+/);
 });

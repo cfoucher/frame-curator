@@ -210,7 +210,7 @@ test("play next and move to end call services", async () => {
   const memberHtml = card._lightboxHtml();
   assert.match(memberHtml, /data-act="pl-play-next" data-id="c\.jpg"/);
   assert.match(memberHtml, /data-act="pl-to-end" data-id="c\.jpg"/);
-  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg">▣ Show now</);
+  assert.match(memberHtml, /data-act="tv" data-id="c\.jpg" title="Show now" aria-label="Show now">/);
   card._lightbox = outsider;
   const outsiderHtml = card._lightboxHtml();
   assert.doesNotMatch(outsiderHtml, /pl-play-next/);

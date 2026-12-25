@@ -509,7 +509,12 @@ test("C8: a quota failure removes the stale cache", async () => {
 test("R2-C1: coarse pointer controls enlarge their hit areas without changing the layout", async () => {
   const { card } = await mountCard(hassFor());
   const coarse = card.shadowRoot.innerHTML.split("@media (pointer: coarse)")[1].split(".missing {")[0];
-  for (const selector of [".ov", ".tb", ".ptile .handle", ".term-chip", ".manager-summary", ".manager-head .close"]) assert.ok(coarse.includes(`${selector}::after`));
+  for (const selector of [".ov", ".ptile .handle", ".term-chip", ".manager-summary", ".manager-head .close", ".manager-head .navb", ".manager-sections button"]) assert.ok(coarse.includes(`${selector}::after`));
+  // A button of 36 px (34 px inside its border) with 5 px on each side is 44 px or more.
+  for (const rule of [".sized :is(.navb, .close, .psize button)::after { content: \"\"; position: absolute; inset: -5px; }", ".manager-head .navb::after { inset: -5px; }", ".manager-sections button::after { inset: -5px 0; }"]) {
+    assert.ok(card.shadowRoot.innerHTML.includes(rule), rule);
+  }
+  assert.match(card.shadowRoot.innerHTML, /\n *\.navb \{[^}]*box-sizing: border-box; width: 36px; height: 36px;/);
   assert.doesNotMatch(coarse, /(?:width|height): 44px|\.tmid/);
 });
 

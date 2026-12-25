@@ -1,5 +1,5 @@
 // The section "Single photos": the photos that a rotation includes or excludes
-// one by one, in Manage rotation and in a tag gallery.
+// one by one, in Manage rotation, in a tag gallery and below an opened photo.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -42,8 +42,8 @@ async function gallery(rule, items) {
   return made;
 }
 
-// Both hosts of part 1 show the same section.
-const HOSTS = [["Manage rotation", manager], ["a tag gallery", gallery]];
+// All three show the same section. The opened photo is in no row here.
+const HOSTS = [["Manage rotation", manager], ["a tag gallery", gallery], ["an opened photo", (rule, items) => photo("p0.jpg", rule, "all", items)]];
 
 const html = (c) => c.shadowRoot.innerHTML;
 // The open window's markup, without the style block and the card behind it.
@@ -204,12 +204,13 @@ for (const [where, open] of HOSTS) {
   test(`${where}: a click on the picture opens the photo, and Back returns to the section`, async () => {
     const { c, hass } = await open(`snow, -#${pid(5)}`);
     const { kind } = c._nav.cur;
+    const before = c._lightbox?.id;
     assert.match(section(c), new RegExp(`<button class="single-open" data-act="open-pid" data-pid="${pid(5)}"`));
     act(c, "open-pid", { pid: pid(5) });
     assert.equal(c._lightbox.id, "p5.jpg");
     act(c, "nav-back");
     assert.equal(c._nav.cur.kind, kind);
-    assert.ok(!c._lightbox);
+    assert.equal(c._lightbox?.id, before);
     assert.deepEqual(ids(c, "exc"), [pid(5)]);
     assert.deepEqual(hass.calls.services, []);
   });
@@ -231,17 +232,6 @@ test("a name and a file name with special characters is escaped in the section",
 });
 
 // A guard: it passes before this task too. It fails if this task changes what the photo shows.
-test("part 1: the opened photo keeps its chip rows and its warning below the rule, and has no section", async () => {
-  const { c } = await card(`snow, +#${pid(5)}, -#${pid(5)}`);
-  act(c, "all");
-  c._openTile("p0.jpg");
-  const page = c._lightboxHtml();
-  assert.match(page, /<div class="exrow inc"><span class="rl-label">Included:<\/span> <button class="pidchip" data-act="open-pid" data-pid="a0000005"/);
-  assert.match(page, /<div class="exrow exc"><span class="rl-label">Excluded:<\/span> <button class="pidchip" data-act="open-pid" data-pid="a0000005"/);
-  assert.match(page, /<div class="warn exboth" style="margin:4px 0">#a0000005 is both included and excluded; the exclusion wins\.<\/div>/);
-  assert.doesNotMatch(page, /class="singles/);
-});
-
 const css = (c) => html(c).match(/<style>([\s\S]*?)<\/style>/)[1];
 
 test("the section's styles: a gap between its rows, one column on a phone, and buttons of 44 px", async () => {
@@ -264,4 +254,91 @@ test("the section's styles: a gap between its rows, one column on a phone, and b
   assert.doesNotMatch(mine.replace(/\{[^{}]*\}/g, "").replace(/:nth-child\([^)]*\)/g, ""), /[+~]/, "no sibling combinator");
   const coarse = style.split("@media (pointer: coarse)")[1].split(".missing {")[0];
   assert.doesNotMatch(coarse, /\.single/);
+});
+
+async function photo(id, rule, from = "all", items = ITEMS) {
+  const made = await card(rule, items);
+  act(made.c, from, from === "tag" ? { tag: "snow" } : {});
+  await flush();
+  made.c._openTile(id);
+  await flush();
+  return made;
+}
+
+const HIDDEN = '<section class="singles" aria-label="Single photos" hidden></section>';
+
+test("below a photo, the section stands between the group box and the photo's tags, and the opened photo comes first, as this photo and without a link", async () => {
+  const { c } = await photo("p6.jpg", `snow, ${terms("-", 5, 3)}`);          // excluded: 5, 6, 7; the photo is 6
+  const page = win(c);
+  const at = ['<div class="manager-group">', '<section class="singles"', "<h2>Tags of this photo</h2>"].map((part) => page.indexOf(part));
+  assert.ok(at.every((place) => place >= 0), JSON.stringify(at));
+  assert.deepEqual(at, [...at].sort((x, y) => x - y));
+  assert.deepEqual(photos(c, "exc"), [[pid(6), "own", "this photo"], [pid(7), "", ""], [pid(5), "", ""]]);
+  assert.match(row(c, "exc"), new RegExp(`<div class="single own"><span class="single-open" title="p6"><img src="/thumb/p6\\.jpg" alt=""><span class="single-id"><code>#${pid(6)}</code><small>this photo</small></span></span>`
+    + `<button class="single-x" data-act="pid-exc" data-pid="${pid(6)}" title="Remove"`));
+  assert.doesNotMatch(row(c, "exc"), new RegExp(`data-act="open-pid" data-pid="${pid(6)}"`));
+  assert.match(row(c, "exc"), new RegExp(`data-act="open-pid" data-pid="${pid(7)}"`), "the other photos keep their link");
+  const { c: other } = await photo("p0.jpg", `snow, ${terms("-", 5, 3)}`);   // a photo that is in no row
+  assert.deepEqual(photos(other, "exc"), [[pid(7), "", ""], [pid(6), "", ""], [pid(5), "", ""]]);
+  assert.doesNotMatch(section(other), /this photo|class="single[^"]* own"/);
+});
+
+test("below a photo, Exclude and the x of the photo's own chip are one switch", async () => {
+  const on = (c) => /<button class="pill on" data-act="pic-exclude"[^>]*>✓ Excluded/.test(win(c));
+  const { c, hass } = await photo("p6.jpg", "snow");                          // not excluded
+  assert.equal(section(c), HIDDEN);
+  act(c, "pic-exclude");
+  assert.deepEqual(photos(c, "exc"), [[pid(6), "pending own", "this photo · not applied"]]);
+  assert.equal(on(c), true);
+  act(c, "pid-exc", { pid: pid(6) });                                         // the x of the chip
+  assert.equal(section(c), HIDDEN, "the x takes the photo out again");
+  assert.equal(on(c), false, "and Exclude is off");
+  const { c: was } = await photo("p6.jpg", `snow, -#${pid(6)}`);              // excluded and applied
+  const state = () => [photos(was, "exc"), on(was), was._pidExc.has(pid(6))];
+  const start = state();
+  assert.deepEqual(start, [[[pid(6), "own", "this photo"]], true, true]);
+  act(was, "pic-exclude");                                                    // a second click on Excluded
+  const off = state();
+  assert.deepEqual(off, [[[pid(6), "removed pending own", "this photo · removed"]], false, false]);
+  act(was, "pic-exclude");
+  assert.deepEqual(state(), start, "Exclude again");
+  act(was, "pid-exc", { pid: pid(6) });                                       // the same with the x of the chip
+  assert.deepEqual(state(), off, "the x does what the second click on Excluded does");
+  act(was, "pid-exc", { pid: pid(6) });                                       // Undo
+  assert.deepEqual(state(), start, "and Undo does what Exclude does");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("below a photo, Include and the x of the photo's own chip are one switch", async () => {
+  const on = (c) => /<button class="pill on" data-act="pic-include"[^>]*>/.test(win(c));
+  const { c } = await photo("p6.jpg", "snow");
+  act(c, "pic-include");
+  assert.deepEqual(photos(c, "inc"), [[pid(6), "pending own", "this photo · not applied"]]);
+  assert.equal(on(c), true);
+  act(c, "pid-inc", { pid: pid(6) });
+  assert.equal(section(c), HIDDEN);
+  assert.equal(on(c), false);
+});
+
+test("below a photo, stepping to the next photo moves the mark", async () => {
+  // The three photos with the tag snow are excluded; the photo opens from that tag's gallery.
+  const { c } = await photo("p1.jpg", `summer, ${terms("-", 0, 3)}`, "tag");
+  assert.deepEqual(photos(c, "exc")[0], [pid(1), "own", "this photo"]);
+  assert.ok(c._stepLightbox(1) || c._stepLightbox(-1));
+  c._render();
+  const now = String(c._lightbox.pid);
+  assert.notEqual(now, pid(1));
+  assert.deepEqual(photos(c, "exc").filter(([, state]) => state === "own").map(([id]) => id), [now], "only the photo that is open now has the mark");
+  assert.equal(ids(c, "exc")[0], now, "and it comes first");
+  assert.match(row(c, "exc"), new RegExp(`data-act="open-pid" data-pid="${pid(1)}"`), "the photo before has its link again");
+  assert.equal(ids(c, "exc").length, 3);
+});
+
+test("the chip rows of the old rule line are gone from the code and from the styles", async () => {
+  const { c } = await card();
+  assert.equal(c._exceptionRowsHtml, undefined);
+  const style = css(c);
+  assert.doesNotMatch(style, /\.exrow|\.pidchip/);
+  assert.ok(style.includes(".single.own { outline: 2px solid var(--secondary-text-color); outline-offset: -1px; }"));
+  assert.ok(style.includes(".exboth { color: var(--error-color); font-size: 12px; text-align: center; }"), "the warning of the section still uses the base's rule");
 });

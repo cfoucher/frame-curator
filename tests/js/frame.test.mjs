@@ -205,8 +205,8 @@ test("apply calls set_rule and shows success", async () => {
   assert.equal(hass.calls.services.filter((c) => c.service === "apply_selection").length, 0);
   assert.ok(card._lightbox, "the popup stays open");
   const html = card.shadowRoot.innerHTML;
-  assert.match(html, /class="ok"[^>]*>Applied: 2 artworks in the rotation</);
-  assert.doesNotMatch(html, /class="warn" style/);
+  assert.match(html, /class="draft-feedback ok" role="status">Applied: 2 artworks in the rotation</);
+  assert.doesNotMatch(html, /class="draft-feedback warn"/);
 });
 
 test("apply error keeps popup with red notice", async () => {
@@ -229,7 +229,7 @@ test("apply error keeps popup with red notice", async () => {
   assert.equal(serviceCalls(hass, "text").length, 0);
   assert.ok(card._lightbox, "the popup stays open");
   assert.equal(card._applyOk, "");
-  assert.match(card.shadowRoot.innerHTML, /class="warn" style="margin:6px 0">No artwork matches the rule\.</);
+  assert.match(card.shadowRoot.innerHTML, /class="draft-feedback warn" role="status">No artwork matches the rule\.</);
   assert.equal(card._applying, false);
 });
 
@@ -247,7 +247,7 @@ test("apply shows a rejected set_rule call in red", async () => {
   await card._applyBuilder();
 
   assert.ok(card._lightbox);
-  assert.match(card.shadowRoot.innerHTML, /class="warn" style="margin:6px 0">The Samsung Frame playlist is not ready</);
+  assert.match(card.shadowRoot.innerHTML, /class="draft-feedback warn" role="status">The Samsung Frame playlist is not ready</);
 });
 
 test("favorite sends the wanted state and Show now uses the name", async () => {
