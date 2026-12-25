@@ -4968,25 +4968,29 @@ class FrameCuratorCard extends HTMLElement {
     return (this._nav.cur?.search || "").trim().toLowerCase();
   }
 
-  _managerTagRowsHtml(group) {
-    this._tagRowsKey = this._managerTagsKey();
-    const tags = this._index ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag)) : [];
-    const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
-    const query = this._managerQuery();
-    const row = (name, count, inc, exc, favorite = false) => {
-      const tag = this._esc(name);
-      const dataTag = favorite ? "" : ` data-tag="${tag}"`;
-      const edit = favorite ? "fav" : "b";
-      const browse = favorite ? "open-favs" : "open-tag";
-      return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${name.toLowerCase().includes(query) ? "" : " hidden"}>
-        <button class="bt" data-act="${browse}"${dataTag}><span class="tag-name">${tag}</span>
-          <span class="c">${this._esc(count)}</span></button>
+  // One tag with its + and −, for the selected group.
+  _tagRowHtml(name, note, inc, exc, { favorite = false, hidden = false, here = false } = {}) {
+    const tag = this._esc(name);
+    const dataTag = favorite ? "" : ` data-tag="${tag}"`;
+    const edit = favorite ? "fav" : "b";
+    const browse = favorite ? "open-favs" : "open-tag";
+    return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${hidden ? " hidden" : ""}>
+        ${here ? "<span class=\"bt\">" : `<button class="bt" data-act="${browse}"${dataTag}>`}<span class="tag-name">${tag}</span>
+          ${note}${here ? "</span>" : "</button>"}
         <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">
           <span aria-hidden="true">+</span><span class="wide-only">Require</span></button>
         <button class="b ${exc ? "exc" : ""}" data-act="${edit}-exc"${dataTag} aria-label="Exclude ${tag}" aria-pressed="${exc}">
           <span aria-hidden="true">−</span><span class="wide-only">Exclude</span></button>
       </div>`;
-    };
+  }
+
+  _managerTagRowsHtml(group) {
+    this._tagRowsKey = this._managerTagsKey();
+    const tags = this._index ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag)) : [];
+    const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
+    const query = this._managerQuery();
+    const row = (name, count, inc, exc, favorite) => this._tagRowHtml(name, `<span class="c">${this._esc(count)}</span>`,
+      inc, exc, { favorite, hidden: !name.toLowerCase().includes(query) });
     return row("favorites", favCount, group.fav, group.favExc, true) +
       tags.map(({ tag, count }) => row(tag, count, group.inc.has(tag), group.exc.has(tag))).join("");
   }
@@ -5000,20 +5004,23 @@ class FrameCuratorCard extends HTMLElement {
     </details>`;
   }
 
-  _managerGroupTabHtml(group, index) {
+  _managerGroupTabHtml(group, index, marks, noun) {
     const selected = index === this._group;
     const required = group.inc.size + Number(group.fav);
     const excluded = group.exc.size + Number(group.favExc);
     const label = `Group ${index + 1}`;
     const counts = `${required} required · ${excluded} excluded`;
+    // A mark is a word and a sign, never the look of the selected tab.
+    const [mark, match] = marks?.groups.has(index) ? ["✓", `has this ${noun}`]
+      : marks?.blocked.has(index) ? ["✕", `excludes this ${noun}`] : [];
     return `<button class="group-tab" role="tab" id="manager-tab-${index}" data-act="g-select" data-i="${index}"
-      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}">
-      <strong>${label}</strong><span class="wide-only">${counts}</span>
+      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}${match ? `, ${match}` : ""}">
+      <strong>${label}${match ? ` <span class="match${mark === "✓" ? "" : " no"}" aria-hidden="true">${mark}<span class="wide-only"> ${match}</span></span>` : ""}</strong><span class="wide-only">${counts}</span>
       <span class="compact-counts" aria-hidden="true"><span>+${required}</span><span>−${excluded}</span></span>
     </button>`;
   }
 
-  _managerGroupHtml(group) {
+  _managerGroupHtml(group, marks, noun) {
     const chip = (name, sign, favorite = false) => {
       const tag = this._esc(name);
       const inc = sign === "inc";
@@ -5036,7 +5043,7 @@ class FrameCuratorCard extends HTMLElement {
       </div>
       <div class="group-strip">
         <div class="group-tabs" role="tablist" aria-label="Rotation groups">
-          ${this._groups.map((g, index) => this._managerGroupTabHtml(g, index)).join("")}
+          ${this._groups.map((g, index) => this._managerGroupTabHtml(g, index, marks, noun)).join("")}
         </div>
         <button class="pill group-add" data-act="g-add" data-compact aria-label="Add group">+</button>
       </div>
