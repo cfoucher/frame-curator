@@ -179,6 +179,7 @@ class FrameCuratorCard extends HTMLElement {
   // 3.4.0 window Back and Forward (MDI arrow-left, arrow-right).
   static ICON_BACK = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z"/></svg>';
   static ICON_FORWARD = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z"/></svg>';
+  static ICON_UNDO = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12.5,8C9.85,8 7.45,9 5.6,10.6L2,7V16H11L7.38,12.38C8.77,11.22 10.54,10.5 12.5,10.5C16.04,10.5 19.05,12.81 20.1,16L22.47,15.22C21.08,11.03 17.15,8 12.5,8Z"/></svg>';
   // Drawn, not typed: a sign from a font sits at another height in every font.
   static ICON_CARET = '<svg class="caret" viewBox="0 0 10 6" width="9" height="5" aria-hidden="true"><path fill="currentColor" d="M0 0h10L5 6z"/></svg>';
   static ICON_CLOSE = '<svg viewBox="5 5 14 14" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>';
@@ -2190,6 +2191,47 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="ruleline"><span class="rl-label">${label}</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>${this._exceptionRowsHtml()}`;
   }
 
+  // The photos that the rotation includes or excludes one by one. They belong
+  // to the whole rotation, so they stand below the group box. A photo whose
+  // removal is not applied yet stays, with Undo: nobody finds it again by hand.
+  // Always in the markup, so a repaint finds one old and one new node.
+  _singlePhotosHtml() {
+    const applied = this._kept("singles", [this._appliedRule()], () => this._parseRule(this._appliedRule()));
+    const row = (kind, title, meaning, draft, before) => {
+      // The last one added comes first; a removal or its Undo moves nothing.
+      const pids = [...[...draft].filter((pid) => !before.has(pid)).reverse(), ...[...before].reverse()];
+      if (!pids.length) return "";
+      const open = !!this._nav.cur?.singles?.[kind];
+      // Closed: five and the button on a wide window; the styles show three on a phone.
+      const wide = pids.length > 6;
+      const phone = pids.length > 4;
+      const shown = wide && !open ? pids.slice(0, 5) : pids;
+      const where = kind === "inc" ? "Included" : "Excluded";
+      const chip = (pid) => {
+        const item = this._pidItem(pid);
+        const gone = !!this._index && !item;
+        const removed = !draft.has(pid);
+        const id = this._esc(pid);
+        const note = [gone ? "not in library" : "", removed ? "removed" : before.has(pid) ? "" : "not applied"].filter(Boolean).join(" · ");
+        const body = `${item?.thumb ? `<img src="${this._esc(item.thumb)}" alt="">` : `<span class="noimg" aria-hidden="true">${gone ? "?" : ""}</span>`}<span class="single-id"><code>#${id}</code>${note ? `<small>${note}</small>` : ""}</span>`;
+        return `<div class="single${removed ? " removed" : ""}${removed || !before.has(pid) ? " pending" : ""}">${item
+          ? `<button class="single-open" data-act="open-pid" data-pid="${id}" title="${this._esc(item.name || item.id)}" aria-label="Open photo ${id}${note ? `, ${note}` : ""}">${body}</button>`
+          : `<span class="single-open">${body}</span>`}<button class="single-x" data-act="pid-${kind}" data-pid="${id}" title="${removed ? "Undo" : "Remove"}" aria-label="${removed
+          ? `Undo: keep photo ${id} in ${where}` : `Remove photo ${id} from ${where}`}">${removed ? FrameCuratorCard.ICON_UNDO : '<span aria-hidden="true">×</span>'}</button></div>`;
+      };
+      return `<div class="singles-row ${kind}"><h3>${title} <span class="c">${draft.size}</span><small>${meaning}</small></h3>
+        <div class="singles-list${phone && !open ? " cut" : ""}" role="group" aria-label="${title} photos">${shown.map(chip).join("")}${phone
+          ? `<button class="pill singles-more${wide ? "" : " phone-only"}" data-act="singles-more" data-kind="${kind}" aria-expanded="${open}">${open ? "Show fewer" : `Show all ${pids.length}`}</button>` : ""}</div>
+      </div>`;
+    };
+    const rows = row("inc", "Included", "always play", this._pidInc, applied.include)
+      + row("exc", "Excluded", "never play", this._pidExc, applied.exclude);
+    const both = [...this._pidInc].sort().filter((pid) => this._pidExc.has(pid))
+      .map((pid) => `<div class="warn exboth">#${this._esc(pid)} is both included and excluded; the exclusion wins.</div>`).join("");
+    return `<section class="singles" aria-label="Single photos"${rows ? "" : " hidden"}>${rows
+      ? `<div class="singles-head"><h2>Single photos</h2><small class="manager-hint">For the whole rotation</small></div>${rows}${both}` : ""}</section>`;
+  }
+
   // 3.4.0: the draft's Included and Excluded pictures as #id chips. A chip
   // opens its picture; a pid not in the index is shown as missing.
   _exceptionRowsHtml() {
@@ -4008,6 +4050,35 @@ class FrameCuratorCard extends HTMLElement {
           border: 0; border-radius: 999px; color: inherit; background: var(--rotation-muted); overflow-wrap: anywhere;
           min-height: 32px; font: inherit; font-size: 13px; cursor: pointer; }
         .term-chip span { color: var(--secondary-text-color); font-size: 15px; line-height: 1; }
+        .singles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 18px; }
+        .singles[hidden] { display: none; }
+        .singles-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+        .singles-head h2 { font-size: 17px; }
+        .singles-row { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 8px 12px; }
+        .singles-row h3 { align-self: start; box-sizing: border-box; min-height: 46px; display: grid; grid-template-columns: auto 1fr; align-content: center; align-items: center; gap: 2px 6px; font-size: 13px; color: var(--rotation-blue); }
+        .singles-row.exc h3 { color: var(--rotation-red); }
+        .singles-row h3 .c { justify-self: start; padding: 1px 7px; border-radius: 999px; background: var(--rotation-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .singles-row h3 small { grid-column: 1 / -1; font-size: 12px; font-weight: 400; color: var(--secondary-text-color); }
+        .singles-list { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+        .single { display: flex; box-sizing: border-box; min-width: 0; max-width: 100%; border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
+        .single.pending { border: 1px dashed var(--rotation-blue); }
+        .single-open { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 0 6px 0 0; border: 0; border-radius: 9px 0 0 9px; background: none; color: inherit; font: inherit; text-align: start; }
+        button.single-open { cursor: pointer; }
+        button.single-open:hover code { text-decoration: underline; }
+        .single :is(img, .noimg) { flex: none; width: 60px; height: 44px; object-fit: cover; border-radius: 9px 0 0 9px; }
+        .single .noimg { display: grid; place-items: center; background: var(--rotation-muted); color: var(--secondary-text-color); font-size: 18px; font-weight: 700; }
+        .single-id { display: grid; min-width: 0; line-height: 1.25; }
+        .single code { font: 12px monospace; }
+        .single small { overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--secondary-text-color); white-space: nowrap; }
+        .single.pending small { color: var(--rotation-blue); }
+        .single.removed img { opacity: .4; }
+        .single.removed code { text-decoration: line-through; color: var(--secondary-text-color); }
+        .single-x { flex: none; display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; border: 0; border-inline-start: 1px solid var(--divider-color); border-radius: 0 9px 9px 0; background: none; color: var(--secondary-text-color); font: inherit; font-size: 18px; cursor: pointer; }
+        .single-x:hover { background: var(--rotation-muted); }
+        .builder .single button:focus-visible { outline-offset: -3px; }
+        .builder .singles-more { min-height: 46px; }
+        .singles .singles-more.phone-only { display: none; }
+        .singles .exboth { text-align: start; }
         .remove-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px;
           border-top: 1px solid var(--divider-color); background: var(--rotation-red-tint); }
         .remove-group strong { flex: 1 1 auto; }
@@ -4164,6 +4235,8 @@ class FrameCuratorCard extends HTMLElement {
           .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
           .builder .manager-pane { margin: 0; padding: 0; border: 0; }
           .manager-group, .membership { margin-bottom: 12px; }
+          .singles { margin-bottom: 12px; }
+          .singles-head h2 { font-size: 19px; }
           .membership > .pill { flex: 1 0 100%; min-height: 44px; }
           .group-tab .match { padding: 0 3px; }
           .manager-group-head { margin-bottom: 10px; }
@@ -4225,6 +4298,13 @@ class FrameCuratorCard extends HTMLElement {
           .bgrid.scroll { padding-top: 10px; }
           .scroll > #manager-rotation { padding: 12px; }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
+          .singles-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+          .singles-row h3 { min-height: 0; display: flex; }
+          .singles-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+          .singles-list.cut .single:nth-child(n+4) { display: none; }
+          .singles .singles-more.phone-only { display: block; }
+          .single-open { flex: 1; gap: 6px; padding-inline-end: 2px; }
+          .single :is(img, .noimg) { width: 46px; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -4549,7 +4629,9 @@ class FrameCuratorCard extends HTMLElement {
     const menu = root.activeElement?.matches?.(".rotation-edit summary");
     const top = bar.querySelector(".draft-preview")?.scrollTop ?? 0;
     const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
+    const singles = node.querySelector(".singles");
     node.innerHTML = parts.editor;
+    this._keepSingles(singles, node);
     bar.hidden = !parts.open;
     bar.classList.toggle("changed", parts.changed);
     const after = bar.querySelector(".after-apply");
@@ -4568,6 +4650,12 @@ class FrameCuratorCard extends HTMLElement {
     if (menu) node.querySelector(".manager-overflow summary")?.focus({ preventScroll: true });
     else if (focused) this._restoreManagerButton(focused);
     return true;
+  }
+
+  // The pictures of an unchanged section are not loaded again by an edit.
+  _keepSingles(live, container) {
+    const fresh = container.querySelector(".singles");
+    if (live && fresh && live !== fresh && live.isEqualNode(fresh)) fresh.replaceWith(live);
   }
 
   // The same live region after a repaint, so a refused edit is announced.
@@ -4590,10 +4678,15 @@ class FrameCuratorCard extends HTMLElement {
     if (!list) return false;
     const template = document.createElement("template");
     template.innerHTML = this._builderHtml("");
-    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .manager-find > .manager-hint, .rotation-draft";
+    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .singles, .manager-find > .manager-hint, .rotation-draft";
     const next = [...template.content.querySelectorAll(parts)];
     const live = node.querySelector(".draft-feedback");
-    [...node.querySelectorAll(parts)].forEach((el, i) => el.replaceWith(next[i]));
+    // An unchanged section stays: its pictures are not loaded again, and a focus in it is not lost.
+    const singles = node.querySelector(".singles");
+    [...node.querySelectorAll(parts)].forEach((el, i) => {
+      if (el === singles && el.isEqualNode(next[i])) return;
+      el.replaceWith(next[i]);
+    });
     this._keepFeedback(live, node);
     node.querySelector(".manager-body").dataset.pane = this._nav.cur.pane || "groups";
     const group = this._cur();
@@ -4657,7 +4750,7 @@ class FrameCuratorCard extends HTMLElement {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add"].includes(focused.act)
+    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc"].includes(focused.act)
       ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
     (same || group)?.focus({ preventScroll: true });
   }
@@ -4954,7 +5047,7 @@ class FrameCuratorCard extends HTMLElement {
         ${FrameCuratorCard.ICON_CARET}
       </button>
       <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
-        <b>${rule}</b>${this._exceptionRowsHtml()}
+        <b>${rule}</b>
       </div>
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
@@ -4968,6 +5061,7 @@ class FrameCuratorCard extends HTMLElement {
   _rotationEditorHtml({ now, isIn, changed, marks, noun, title, rows, extra = "" }) {
     return `<div class="membership">${this._membershipHtml(now, isIn, changed ? "Now" : "")}${extra}</div>
       ${this._managerGroupHtml(this._cur(), marks, noun)}
+      ${this._singlePhotosHtml()}
       <div class="manager-find"><h2>${title}</h2><span class="manager-hint">Edits go to group ${this._group + 1}</span></div>
       <div class="taglist">${rows}</div>`;
   }
@@ -5196,6 +5290,7 @@ class FrameCuratorCard extends HTMLElement {
         ${this._managerPanelsHtml(rotation)}
         <div class="manager-groups" id="manager-groups">
           ${this._managerGroupHtml(group)}
+          ${this._singlePhotosHtml()}
           <div class="manager-find">
             <h2>Library tags</h2><span class="manager-hint">Edits go to group ${this._group + 1}</span>
             <label class="manager-search-box">
@@ -6083,7 +6178,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act.startsWith("photo-tag-")) { this._photoTagAction(act, button.dataset.tag); return; }
       if (act.startsWith("b-") || act === "fav-inc" || act === "fav-exc" || act === "clear"
           || act === "g-select" || act === "g-add" || act === "g-del"
-          || act === "pic-include" || act === "pic-exclude") {
+          || act === "pic-include" || act === "pic-exclude" || act === "pid-inc" || act === "pid-exc") {
         this._applyError = "";
         this._applyOk = "";
       }
@@ -6230,6 +6325,22 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "fav-inc" || act === "fav-exc") {
         this._editTerm("fav", "favorites", act === "fav-inc" ? "inc" : "exc");
+        this._renderDraftControls();
+        return;
+      }
+      if (act === "pid-inc" || act === "pid-exc") {
+        this._editPid(button.dataset.pid, act.slice(4));
+        this._renderDraftControls();
+        return;
+      }
+      if (act === "singles-more") {
+        const entry = this._nav.cur;
+        const open = { ...entry.singles };
+        const { kind } = button.dataset;
+        if (open[kind]) delete open[kind];
+        else open[kind] = true;
+        if (Object.keys(open).length) entry.singles = open;
+        else delete entry.singles;
         this._renderDraftControls();
         return;
       }

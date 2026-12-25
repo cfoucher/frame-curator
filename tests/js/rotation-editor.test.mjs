@@ -352,7 +352,16 @@ function editorWindow(c) {
   const w = { dom, page, full: 0, controls: [], strip: { scrollLeft: 0 }, tab: button({ act: "g-select", i: "0" }), cancel: button({ act: "g-cancel" }),
     apply: button({ act: "apply" }), discard: button({ act: "discard-draft" }), button };
   w.feedback = feedback(opened.draft);
-  w.edit = Object.assign(slot(opened.editor, () => { if (c.shadowRoot.activeElement === w.menu) c.shadowRoot.activeElement = null; }), { querySelector: (s) => ({ ".group-strip": w.strip, ".manager-overflow summary": w.menu })[s] || null });
+  // The section "Single photos" inside the editor: new markup brings a new node.
+  const singles = (markup) => {
+    const found = markup.match(/<section class="singles"[\s\S]*?<\/section>/);
+    return found ? { html: found[0], isEqualNode: (other) => other.html === found[0], replaceWith(node) { w.singles = node; } } : null;
+  };
+  w.singles = singles(opened.editor);
+  w.edit = Object.assign(slot(opened.editor, (markup) => {
+    if (c.shadowRoot.activeElement === w.menu) c.shadowRoot.activeElement = null;
+    w.singles = singles(markup);
+  }), { querySelector: (s) => ({ ".group-strip": w.strip, ".manager-overflow summary": w.menu, ".singles": w.singles })[s] || null });
   w.menu = { focused: 0, matches: (s) => s === ".rotation-edit summary", closest: () => null, focus() { w.menu.focused += 1; c.shadowRoot.activeElement = w.menu; } };
   w.after = slot(opened.after);
   w.after.dataset.key = opened.afterKey;
@@ -703,4 +712,53 @@ test("the selected tab scrolls clear of the + at the end of the strip", async ()
   c.shadowRoot.querySelector = (s) => (s === '.group-tab[aria-selected="true"]' ? tab : null);
   c._revealManagerTab();
   assert.equal(strip.scrollLeft, 290 - (300 - 44 - 8));
+});
+
+test("an edit that leaves the single photos as they are keeps the section's node; x and Undo bring a new one", async () => {
+  const { c } = await gallery("winter, snow+mountains, -#dddddddd");
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  const first = w.singles;
+  assert.match(first.html, /data-act="pid-exc" data-pid="dddddddd"/);
+  for (const [name, dataset] of [["b-inc", { tag: "snow" }], ["g-add", {}], ["g-select", { i: "0" }], ["manager-summary", {}], ["discard-draft", {}]]) {
+    act(c, name, dataset);
+    assert.equal(w.singles, first, `${name} keeps the node, so its pictures are not loaded again`);
+    same(c, w);
+  }
+  act(c, "pid-exc", { pid: "dddddddd" });
+  assert.notEqual(w.singles, first, "x brings a new node");
+  assert.match(w.singles.html, /class="single removed pending"/);
+  same(c, w);
+  const removed = w.singles;
+  act(c, "pid-exc", { pid: "dddddddd" });
+  assert.notEqual(w.singles, removed, "Undo brings a new node");
+  assert.equal(w.singles.html, first.html, "with the markup of the beginning");
+  same(c, w);
+  act(c, "gallery-expand");
+  assert.equal(w.singles, null, "a closed editor has no section");
+  assert.equal(w.full, 0);
+});
+
+test("the focus stays on a single photo's button through x and Undo, and goes to the selected group tab when the photo goes away", async () => {
+  const { c } = await gallery("winter, snow+mountains, -#dddddddd");
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  const press = (name, dataset, after) => {
+    c.shadowRoot.activeElement = w.button({ act: name, ...dataset });
+    w.controls = after;          // the buttons that the repainted editor has
+    w.tab.focused = 0;
+    act(c, name, dataset);
+  };
+  const undo = w.button({ act: "pid-exc", pid: "dddddddd" });
+  press("pid-exc", { pid: "dddddddd" }, [undo]);
+  assert.equal(c.shadowRoot.activeElement, undo, "x: the button at the same place is Undo now");
+  const x = w.button({ act: "pid-exc", pid: "dddddddd" });
+  press("pid-exc", { pid: "dddddddd" }, [x]);
+  assert.equal(c.shadowRoot.activeElement, x, "Undo: the button at the same place is x again");
+  c._editPid("cccccccc", "exc");  // a photo that is not applied
+  press("pid-exc", { pid: "cccccccc" }, [x]);
+  assert.equal(c.shadowRoot.activeElement, w.tab, "the photo went away: the selected group tab");
+  const fewer = w.button({ act: "singles-more", kind: "exc" });
+  press("singles-more", { kind: "exc" }, [fewer]);
+  assert.equal(c.shadowRoot.activeElement, fewer, "Show all: the button with the same act and row keeps the focus");
 });

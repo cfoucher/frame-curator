@@ -1,5 +1,5 @@
 // 3.4.0 picture exceptions in the card: the picture view's #id with Include
-// and Exclude, the Included / Excluded chip rows under the rule, and Apply.
+// and Exclude, the Single photos section, the chip rows under a picture's rule, and Apply.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -111,26 +111,37 @@ test("a picture opened from a chip (not a tile) also starts from the frame's rul
   assert.match(button(windowHtml(c), "pic-exclude"), /Excluded/);
 });
 
-test("Included and Excluded chip rows under the rule, in the builder and the picture view; a stale pid is missing", async () => {
+test("single photos show in their section in the builder, and as chip rows under the rule in the picture view; a stale pid is missing", async () => {
   const { card: c } = await card("winter, +#aaaaaaaa, +#eeeeeeee, -#cccccccc");
   act(c, "builder");
-  for (const html of [windowHtml(c), (tileClick(c, "b.jpg"), c._lightboxHtml())]) {
-    const included = (html.match(/<div class="exrow inc">[\s\S]*?<\/div>/) || [""])[0];
-    const excluded = (html.match(/<div class="exrow exc">[\s\S]*?<\/div>/) || [""])[0];
-    assert.match(included, /Included/);
-    assert.match(included, /<button class="pidchip"[^>]*data-act="open-pid" data-pid="aaaaaaaa"[^>]*>[\s\S]*?#aaaaaaaa/);
-    // Not in the index: shown as missing, not a button.
-    assert.match(included, /<span class="pidchip missing"[^>]*>#eeeeeeee/);
-    assert.doesNotMatch(included, /data-pid="eeeeeeee"/);
-    assert.match(excluded, /Excluded/);
-    assert.match(excluded, /data-act="open-pid" data-pid="cccccccc"/);
-  }
+  const section = (windowHtml(c).match(/<section class="singles"[^>]*>[\s\S]*?<\/section>/) || [""])[0];
+  const [, inc = "", exc = ""] = section.split(/<div class="singles-row (?:inc|exc)">/);
+  assert.match(inc, /^<h3>Included <span class="c">2<\/span>/);
+  assert.match(inc, /<button class="single-open" data-act="open-pid" data-pid="aaaaaaaa"[^>]*>[\s\S]*?#aaaaaaaa/);
+  // Not in the index: shown as missing, not a link.
+  assert.match(inc, /<span class="single-open"><span class="noimg" aria-hidden="true">\?<\/span><span class="single-id"><code>#eeeeeeee<\/code><small>not in library<\/small>/);
+  assert.doesNotMatch(inc, /data-act="open-pid" data-pid="eeeeeeee"/);
+  assert.match(exc, /^<h3>Excluded <span class="c">1<\/span>/);
+  assert.match(exc, /data-act="open-pid" data-pid="cccccccc"/);
+  assert.doesNotMatch(windowHtml(c), /class="exrow/, "the builder has no chip rows any more");
+  // Part 1: the picture view keeps its chip rows below the rule.
+  tileClick(c, "b.jpg");
+  const html = c._lightboxHtml();
+  const included = (html.match(/<div class="exrow inc">[\s\S]*?<\/div>/) || [""])[0];
+  const excluded = (html.match(/<div class="exrow exc">[\s\S]*?<\/div>/) || [""])[0];
+  assert.match(included, /Included/);
+  assert.match(included, /<button class="pidchip"[^>]*data-act="open-pid" data-pid="aaaaaaaa"[^>]*>[\s\S]*?#aaaaaaaa/);
+  assert.match(included, /<span class="pidchip missing"[^>]*>#eeeeeeee/);
+  assert.doesNotMatch(included, /data-pid="eeeeeeee"/);
+  assert.match(excluded, /Excluded/);
+  assert.match(excluded, /data-act="open-pid" data-pid="cccccccc"/);
 });
 
-test("no exception rows without exceptions", async () => {
+test("without a single photo the section is hidden", async () => {
   const { card: c } = await card("winter");
   act(c, "builder");
-  assert.doesNotMatch(windowHtml(c), /class="exrow/);
+  assert.match(windowHtml(c), /<section class="singles" aria-label="Single photos" hidden><\/section>/);
+  assert.doesNotMatch(windowHtml(c), /class="exrow|class="singles-row/);
 });
 
 test("a chip opens its picture as the next view; a missing one does nothing", async () => {
