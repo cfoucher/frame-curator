@@ -693,7 +693,7 @@ A line says how many photos of the tag play and through which groups, and with u
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
 
-Expand the rule in Manage rotation to show **Included** and **Excluded** rows of `#id` chips with a small thumbnail. The picture view shows these rows below the rule. Select a chip to open that picture. A faded, struck-through chip means the picture is no longer in the library.
+**Single photos.** When the rule includes or excludes pictures one by one (see [Picture exceptions](#picture-exceptions)), Manage rotation and the editor of a tag gallery show a **Single photos** section below the groups. It has an **Included** and an **Excluded** row, each with its count. Every picture shows with a thumbnail and its `#id`, the newest first. Select a picture to open it. **×** takes a picture out of its row: until you apply, it stays in place as *removed*, with **Undo**. A picture that you added and did not apply yet says *not applied*. A picture that is no longer in the library shows **?** and *not in library*. A long row shows its first pictures and **Show all**. A picture that is both included and excluded gets a warning in this section. The rule line at the bottom opens only the text of the rule. The picture view shows **Included** and **Excluded** rows of `#id` chips below its rule; select a chip to open that picture. A faded, struck-through chip means the picture is no longer in the library.
 
 #### Saved rotations
 
