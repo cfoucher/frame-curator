@@ -1690,6 +1690,20 @@ class FrameCuratorCard extends HTMLElement {
     return "Not in the rotation: no group matches this photo";
   }
 
+  // The same for the photos of one tag: how many play, and through which groups.
+  _tagSentence(rule, items) {
+    const n = items.length;
+    if (!n) return { text: "No photo has this tag", in: false };
+    const found = items.map((item) => this._membership(rule, item)).filter((m) => m.in);
+    const groups = new Map(found.flatMap((m) => [...m.groups]).sort(([a], [b]) => a - b));
+    const byHand = found.filter((m) => !m.groups.size).length;
+    const by = [...groups].map(([index, tags]) => `group ${index + 1} (${tags.join(" + ")})`).concat(byHand ? [`${byHand} included one by one`] : []);
+    if (by.length > 3) by.splice(3, by.length, `${by.length - 3} more`);
+    const text = n === 1 ? `Its only photo is ${found.length ? "" : "not "}in the rotation`
+      : `${!found.length ? "None of the" : found.length === n ? "All" : `${found.length} of`} ${n} photos in the rotation`;
+    return { text: `${text}${by.length ? `: ${by.join(", ")}` : ""}`, in: found.length > 0 };
+  }
+
   // The builder's draft as a parsed rule. A draft whose groups are all empty
   // has none (a rule of only pictures); otherwise every group counts.
   _draft() {
@@ -2115,11 +2129,19 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
+  // A fact that changes only with its key (the index, a rule text): kept between repaints.
+  _kept(slot, key, make) {
+    const held = (this._keptFacts ||= {})[slot];
+    if (held && held.key.length === key.length && held.key.every((part, i) => part === key[i])) return held.value;
+    const value = make();
+    this._keptFacts[slot] = { key, value };
+    return value;
+  }
+
   // The draft's rotation size: its usable groups and its picture exceptions
   // (a group still being built is left out, as before).
-  _previewCount() {
+  _previewCount(draft = this._draft()) {
     if (!this._index) return 0;
-    const draft = this._draft();
     const groups = draft.groups.filter((group) => group.inc.size || group.fav);
     if (!groups.length && !draft.include.size) return 0;
     // A picture cannot match more distinct required tags than it has tags.

@@ -56,3 +56,47 @@ test("_membershipHtml marks the state with a sign and a word, and labels Now and
   assert.match(c._membershipHtml("x", false, "Now"), /<p class="member"><span class="member-mark" aria-hidden="true">✕<\/span>\s*<span><strong class="member-when">Now<\/strong> x<\/span>/);
   assert.match(c._membershipHtml("x", true, "After Apply"), /<strong class="member-when next">After Apply<\/strong> x/);
 });
+
+const SNOW = [
+  { pid: "aaaaaaaa", tags: ["snow", "winter"], fav: false },
+  { pid: "bbbbbbbb", tags: ["snow", "mountains"], fav: false },
+  { pid: "cccccccc", tags: ["snow"], fav: false },
+];
+
+test("_tagSentence counts the photos of a tag that play, and says through which groups", async () => {
+  const c = await card();
+  const of = (rule, items = SNOW) => c._tagSentence(c._parseRule(rule), items);
+  assert.deepEqual(of("winter, lake, snow+mountains"), { text: "2 of 3 photos in the rotation: group 1 (winter), group 3 (snow + mountains)", in: true });
+  assert.deepEqual(of("snow"), { text: "All 3 photos in the rotation: group 1 (snow)", in: true });
+  assert.deepEqual(of("summer"), { text: "None of the 3 photos in the rotation", in: false });
+  assert.deepEqual(of("summer, +#cccccccc"), { text: "1 of 3 photos in the rotation: 1 included one by one", in: true });
+  assert.deepEqual(of("winter, +#cccccccc, -#aaaaaaaa"), { text: "1 of 3 photos in the rotation: 1 included one by one", in: true });
+  const many = [{ pid: "eeeeeeee", tags: ["snow", "a", "b", "c", "d"], fav: false }, ...SNOW];
+  assert.equal(of("snow, a, b, c, d", many).text, "All 4 photos in the rotation: group 1 (snow), group 2 (a), group 3 (b), 2 more");
+  assert.equal(of("snow", SNOW.slice(0, 1)).text, "Its only photo is in the rotation: group 1 (snow)");
+  assert.equal(of("summer", SNOW.slice(0, 1)).text, "Its only photo is not in the rotation");
+  assert.deepEqual(of("snow", []), { text: "No photo has this tag", in: false });
+});
+
+test("_kept computes a fact again only when a part of its key changed", async () => {
+  const c = await card();
+  let made = 0;
+  const index = {};
+  const get = (key) => c._kept("now", key, () => { made += 1; return { made }; });
+  const first = get([index, 1, "winter"]);
+  assert.equal(get([index, 1, "winter"]), first);
+  assert.equal(made, 1);
+  assert.notEqual(get([index, 1, "winter, snow"]), first);
+  assert.notEqual(get([{}, 1, "winter, snow"]).made, 2, "a new index object");
+  assert.equal(made, 3);
+  c._kept("next", [index], () => 7);
+  assert.equal(get([{}, 1, "winter, snow"]).made, 4, "slots do not share a value");
+});
+
+test("_previewCount counts any parsed rule, by default the draft", async () => {
+  const c = await card({ frame: { rule: "winter" } });
+  c._loadDraft("summer");
+  assert.equal(c._previewCount(), 1);
+  assert.equal(c._previewCount(c._parseRule("winter, summer")), 2);
+  assert.equal(c._previewCount(c._parseRule("")), 0);
+});
