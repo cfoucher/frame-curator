@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
+import { FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard, viewDom } from "./helpers.mjs";
 
 const ITEMS = [
   { id: "a.jpg", title: "a", pid: "aaaaaaaa", tags: ["snow", "winter"] },
@@ -318,4 +318,200 @@ test("part 1: the opened photo still removes a group with one click", async () =
   act(c, "g-del");
   assert.equal(c._draftText().trim(), "snow+mountains");
   assert.match(html(c), /class="gchip add" data-act="g-add"/, "the photo keeps today's group buttons");
+});
+
+// The open tag gallery, or the opened photo, as the nodes an edit may write.
+// Everything else is the text of the opening render: a write to it counts as
+// a full render. With a photo open (c._lightbox) it is the photo's window.
+function editorWindow(c) {
+  const photo = !!c._lightbox;
+  const page = () => (photo ? c._lightboxHtml() : c._gridHtml());
+  const opened = c._editorParts();
+  const { dom, parse } = photo ? { dom: {}, parse() {} } : viewDom(c);
+  parse();
+  const view = photo ? { one: () => null, all: () => [] } : { one: c.shadowRoot.querySelector, all: c.shadowRoot.querySelectorAll };
+  const text = c.shadowRoot.innerHTML;
+  const slot = (first, wrote = () => {}) => {
+    const node = { html: first, writes: 0, dataset: {} };
+    Object.defineProperty(node, "innerHTML", { get: () => node.html, set(value) { node.html = value; node.writes += 1; wrote(value); } });
+    return node;
+  };
+  const button = (dataset = {}) => {
+    // Not in the three-dot menu: _restoreManagerButton asks for ".manager-overflow" first.
+    const el = { dataset, focused: 0, off: false, textContent: "", closest: (s) => (s === ".manager-overflow" ? null : el), focus() { el.focused += 1; c.shadowRoot.activeElement = el; } };
+    // As in a browser: a button that is disabled while it has the focus loses the focus.
+    Object.defineProperty(el, "disabled", { get: () => el.off, set(value) { el.off = !!value; if (el.off && c.shadowRoot.activeElement === el) c.shadowRoot.activeElement = null; } });
+    return el;
+  };
+  // The feedback line below Discard and Apply: new markup brings a new node.
+  const feedback = (markup) => {
+    const found = markup.match(/class="(draft-feedback[^"]*)" role="status">([^<]*)</);
+    return found ? { className: found[1], textContent: found[2], replaceWith(node) { w.feedback = node; } } : null;
+  };
+  const classes = new Set(opened.changed ? ["changed"] : []);
+  const w = { dom, page, full: 0, controls: [], strip: { scrollLeft: 0 }, tab: button({ act: "g-select", i: "0" }), cancel: button({ act: "g-cancel" }),
+    apply: button({ act: "apply" }), discard: button({ act: "discard-draft" }), button };
+  w.feedback = feedback(opened.draft);
+  w.edit = Object.assign(slot(opened.editor), { querySelector: (s) => (s === ".group-strip" ? w.strip : null) });
+  w.after = slot(opened.after);
+  w.after.dataset.key = opened.afterKey;
+  w.draft = slot(opened.draft, (markup) => { w.feedback = feedback(markup); });
+  // What the bar holds; _patchManagerApply reads the same nodes through ".builder .rotation-draft".
+  const inBar = (s) => ({ ".after-apply": w.after, ".bar-draft": w.draft, ".draft-feedback": w.feedback, '[data-act="apply"]': w.apply, '[data-act="discard-draft"]': w.discard })[s] || null;
+  w.bar = { hidden: !opened.open, classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) }, querySelector: inBar };
+  const mine = { ".rotation-edit": w.edit, ".rotation-bar": w.bar, ".builder .rotation-draft": { querySelector: inBar }, '.builder [data-act="apply"]': w.apply,
+    '.builder [role="tab"][aria-selected="true"]': w.tab, '[data-act="g-cancel"]': w.cancel, ".group-strip": w.strip };
+  if (photo) {
+    // The window's own node: a refresh paints into it. A write to it counts as a full render.
+    w.window = { className: "", setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] };
+    Object.defineProperty(w.window, "innerHTML", { get: () => "", set() { w.full += 1; } });
+    mine[".panel.window"] = w.window;
+  } else {
+    w.pane = { hidden: !opened.open, offsetHeight: 430 };
+    w.toggle = { expanded: String(opened.open), setAttribute(name, value) { if (name === "aria-expanded") w.toggle.expanded = value; } };
+    dom.scroll.querySelector = (s) => (s === ".manager-pane" ? w.pane : null);
+    Object.assign(mine, { "#manager-rotation": w.pane, '[data-act="gallery-expand"]': w.toggle });
+  }
+  c.shadowRoot.querySelector = (s) => mine[s] || view.one(s);
+  c.shadowRoot.querySelectorAll = (s) => (s.startsWith(".builder button[data-act]") ? w.controls : view.all(s));
+  Object.defineProperty(c.shadowRoot, "innerHTML", { configurable: true, get: () => text, set() { w.full += 1; } });
+  w.shown = () => ({ open: !w.bar.hidden, changed: classes.has("changed"), editor: w.edit.html, after: w.after.html, afterKey: w.after.dataset.key, draft: w.draft.html,
+    ...(photo ? {} : { pane: !w.pane.hidden, expanded: w.toggle.expanded }) });
+  w.writes = () => w.edit.writes + w.after.writes + w.draft.writes;
+  w.outside = outside(page(), opened);
+  return w;
+}
+
+// A full render without the parts an edit writes: what must never go stale.
+const outside = (page, parts) => [parts.editor, parts.after, parts.draft]
+  .reduce((rest, part) => (part ? rest.replace(part, "") : rest), page)
+  .replace(/ aria-expanded="\w+"| hidden(?=[ >])| disabled(?=[ >])| changed(?=")| data-key="[^"]*"/g, "");
+
+function same(c, w) {
+  const parts = c._editorParts();
+  assert.deepEqual(w.shown(), { open: parts.open, changed: parts.changed, editor: parts.editor, after: parts.after, afterKey: parts.afterKey, draft: parts.draft,
+    ...(c._lightbox ? {} : { pane: parts.open, expanded: String(parts.open) }) }, "each part shows what a full render shows");
+  assert.equal(outside(w.page(), parts), w.outside, "the window around the parts is as it was opened");
+  assert.equal(w.full, 0, "neither the card nor the photos were built again");
+}
+
+test("an edit in the tag gallery repaints the editor and the bar, and shows what a full render shows", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  let grids = 0;
+  const grid = c._grid.bind(c);
+  c._grid = (...args) => { grids += 1; return grid(...args); };
+  const step = (name, dataset) => {
+    grids = 0;
+    act(c, name, dataset);
+    assert.equal(grids, 0, `${name} builds no photo`);
+    same(c, w);
+  };
+  step("gallery-expand");
+  step("b-inc", { tag: "snow" });
+  assert.match(w.edit.html, /aria-label="Group 1, 2 required · 0 excluded, has this tag"/);
+  assert.match(w.after.html, /After Apply<\/strong> 2 of 3 photos in the rotation: group 1 \(winter \+ snow\), group 2 \(snow \+ mountains\)/);
+  step("b-exc", { tag: "snow" });
+  step("g-add");
+  step("g-select", { i: "0" });
+  step("manager-summary");
+  step("g-del");
+  assert.match(w.edit.html, /Remove group 1\?/);
+  step("g-cancel");
+  step("clear");
+  step("discard-draft");
+  step("gallery-add");
+  step("gallery-expand");
+  assert.deepEqual([w.pane.hidden, w.bar.hidden, w.edit.html], [true, true, ""]);
+});
+
+test("the After Apply line is one live region: it is written only when its sentence changes", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  addTag(c);
+  assert.equal(w.after.writes, 1);
+  act(c, "manager-summary");
+  act(c, "g-select", { i: "0" });
+  assert.equal(w.after.writes, 1, "the same sentence is not written again");
+  act(c, "discard-draft");
+  assert.deepEqual([w.after.writes, w.after.html, w.after.dataset.key], [2, "", ""]);
+});
+
+test("the feedback line stays one node: an edit, a refused edit and a rejected Apply write into it", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  const line = w.feedback;
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(w.feedback, line, "an edit puts the same node back");
+  act(c, "b-inc", { tag: "snow#deadbeef" });   // a tag name with a picture ID: the edit is refused
+  assert.equal(w.feedback, line);
+  assert.equal(line.className, "draft-feedback warn");
+  assert.match(line.textContent, /contains a picture ID/);
+  act(c, "b-exc", { tag: "winter" });
+  assert.deepEqual([w.feedback, line.textContent], [line, ""], "the next edit clears the message in the same node");
+  act(c, "clear");                              // group 1 has nothing left: Apply refuses it without a call
+  const before = w.writes();
+  act(c, "apply");
+  assert.equal(w.feedback, line);
+  assert.match(line.textContent, /Group 1 needs at least one \+ tag or favorites/);
+  assert.equal(line.className, "draft-feedback warn");
+  assert.equal(w.writes(), before, "a rejected Apply replaces no part");
+  assert.equal(w.full, 0);
+});
+
+test("a repaint of the whole window keeps the scroll position of the group tabs in a tag gallery", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  Object.assign(w.strip, { clientWidth: 300, scrollLeft: 702 });
+  c._captureScrolls();
+  w.strip.scrollLeft = 0;      // as after the window's markup was written again
+  c._afterWindow();
+  assert.equal(w.strip.scrollLeft, 702);
+});
+
+test("an index refresh and a rule change from outside repaint the editor in place; another entity repaints nothing", async () => {
+  const { c, hass, data, brightness, ruleId } = await gallery();
+  const w = editorWindow(c);
+  act(c, "gallery-expand");
+  act(c, "g-del");
+  w.controls = [w.cancel];        // the repainted editor has the same Cancel button again
+  w.cancel.focus();
+  data.favorites = ["d.jpg"];     // a new index; d.jpg is not in this gallery, so no tile changes
+  await c._load();
+  await flush();
+  same(c, w);
+  assert.match(w.edit.html, /Remove group 1\?/, "the open question survives a refresh");
+  assert.equal(c.shadowRoot.activeElement, w.cancel);
+  act(c, "g-cancel");
+  const writes = w.writes();
+  c.hass = { ...hass, states: { ...hass.states, [brightness]: { state: "4", attributes: { min: 0, max: 10, step: 1 } } } };
+  assert.equal(w.writes(), writes, "a frame setting is not shown here");
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  c.hass = hass;
+  same(c, w);
+  assert.match(w.edit.html, /None of the 3 photos in the rotation/);
+  assert.equal(c._draftText(), "summer");
+});
+
+test("the tag sentence is computed once per change of the rule, the draft or the index", async () => {
+  const { c, hass, data, ruleId } = await gallery();
+  let calls = 0;
+  const membership = c._membership.bind(c);
+  c._membership = (...args) => { calls += 1; return membership(...args); };
+  const during = async (run) => { calls = 0; await run(); return calls; };
+  const N = 3;
+  assert.equal(await during(() => act(c, "gallery-expand")), N, "Now; the draft equals the rule");
+  assert.equal(await during(() => act(c, "manager-summary")), 0);
+  assert.equal(await during(() => act(c, "g-add")), 0, "an empty group is no edit");
+  assert.equal(await during(() => act(c, "b-inc", { tag: "snow" })), N, "After Apply; Now is kept");
+  assert.equal(await during(() => act(c, "g-select", { i: "0" })), 0);
+  assert.equal(await during(() => c._render()), 0, "a repaint of other parts");
+  assert.equal(await during(() => c._flasher("Next", 1)), 0, "a status message");
+  data.favorites = ["d.jpg"];
+  assert.equal(await during(() => c._load()), 2 * N, "a new index: Now and After Apply");
+  assert.equal(await during(() => act(c, "fav", { id: "c.jpg" })), 2 * N, "a favorite can change a group");
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  assert.equal(await during(() => { c.hass = hass; }), N, "a new applied rule: Now; the draft follows it");
 });

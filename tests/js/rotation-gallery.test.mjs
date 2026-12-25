@@ -147,7 +147,6 @@ test("the close sign and the arrows are drawn", async () => {
   assert.doesNotMatch(body(c), /✕|▾|▴/);
   assert.match(c._disclosureButton("saved", "Saved rotations", true), /Saved rotations<svg class="caret"[^\n]*<\/svg><\/button>$/);
   assert.match(css(c), /\[aria-expanded="true"\] > \.caret \{ rotate: 180deg; \}/);
-  assert.doesNotMatch(c._patchGalleryDraft.toString(), /textContent = open/, "a patch leaves the drawn arrow");
 });
 
 test("one set of phone rules for every gallery header", async () => {

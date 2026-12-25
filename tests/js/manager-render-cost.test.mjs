@@ -81,8 +81,14 @@ function fakeWindow(c, parsed) {
   const html = c.shadowRoot.innerHTML;
   const live = model(html);
   const w = { live, full: 0, replaced: [], body: { dataset: { pane: "groups" }, scrollTop: 0 }, status: { textContent: "" }, controls: [] };
+  // The feedback line inside ".rotation-draft": a new draft part brings a new node.
+  const feedback = (markup) => {
+    const [, className, textContent] = markup.match(/class="(draft-feedback[^"]*)" role="status">([^<]*)</);
+    return { className, textContent, replaceWith(node) { w.feedback = node; } };
+  };
   const adopt = (part) => Object.assign(part, {
     replaceWith(next) {
+      if (part.name === ".rotation-draft") w.feedback = feedback(next.html);
       live.parts[live.parts.indexOf(part)] = adopt(next);
       w.replaced.push(part.name);
       w.body.scrollTop = 0; // as when a browser clamps it
@@ -90,9 +96,10 @@ function fakeWindow(c, parsed) {
     },
   });
   live.parts.forEach(adopt);
+  w.feedback = feedback(live.parts.find((p) => p.name === ".rotation-draft").html);
   const node = {
     contains: (el) => w.controls.includes(el),
-    querySelector: (s) => ({ ".taglist": live.list, ".manager-body": w.body, ".status": w.status })[s] || null,
+    querySelector: (s) => (s === ".draft-feedback" ? w.feedback : ({ ".taglist": live.list, ".manager-body": w.body, ".status": w.status })[s] || null),
     querySelectorAll: (s) => (s.startsWith("button,") ? w.controls : select(live.parts, s)),
   };
   c.shadowRoot.querySelector = (s) => ({ ".panel.window": node, ".bgrid.scroll": w.body })[s] || null;
@@ -225,6 +232,20 @@ test("a repaint keeps the manager's focus, scroll position and status line", asy
   const row = w.focus("list", "");
   c._render();
   assert.deepEqual([c.shadowRoot.activeElement, row.focused], [row, 0], "a control in the list is left alone");
+});
+
+test("the manager's feedback line stays one node, so a refused edit is announced", async () => {
+  const { c, w } = await manager();
+  const line = w.feedback;
+  act(c, "b-inc", { tag: "sea" });
+  assert.equal(w.feedback, line, "an edit puts the same node back");
+  act(c, "b-inc", { tag: "sea#deadbeef" });     // a tag name with a picture ID: the edit is refused
+  assert.equal(w.feedback, line);
+  assert.equal(line.className, "draft-feedback warn");
+  assert.match(line.textContent, /contains a picture ID/);
+  act(c, "b-exc", { tag: "sea" });
+  assert.deepEqual([w.feedback, line.textContent], [line, ""], "the next edit clears the message in the same node");
+  assert.equal(w.full, 0);
 });
 
 test("a manager entry that the window does not show yet is rendered in full", async () => {

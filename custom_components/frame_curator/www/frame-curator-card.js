@@ -648,7 +648,7 @@ class FrameCuratorCard extends HTMLElement {
     if (count) count.textContent = this._countText();
     const end = root.querySelector(".panel.viewer .pageend");
     if (end) end.innerHTML = this._pageEndInner(Math.min(this._visible, total), total);
-    if (this._galleryExpanded()) this._patchGalleryDraft();
+    if (this._galleryExpanded()) this._patchRotationEditor();
     this._applyTagFilter(); // 2.1.3
     this._syncLarge();
     return true;
@@ -4437,11 +4437,9 @@ class FrameCuratorCard extends HTMLElement {
     if (builder) this._scroll.builder = builder.scrollTop;
     const preview = this._builder ? root.querySelector(".builder .draft-preview") : null;
     if (preview && !preview.hidden) this._nav.cur.previewScrollTop = preview.scrollTop;
-    const groupStrip = this._builder ? root.querySelector(".group-strip") : null;
+    const groupStrip = root.querySelector(".group-strip");
     if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
     if (light) this._scroll.light = light.scrollTop;
-    const gallery = this._view ? root.querySelector(".gallery-edit") : null;
-    if (gallery && !gallery.hidden) this._nav.cur.galleryScrollTop = gallery.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
   }
@@ -4458,8 +4456,6 @@ class FrameCuratorCard extends HTMLElement {
     if (this._view) {
       const el = root.querySelector(".panel.viewer .scroll");
       if (el) el.scrollTop = this._scroll.view;
-      const gallery = root.querySelector(".gallery-edit");
-      if (gallery && !gallery.hidden) gallery.scrollTop = this._nav.cur.galleryScrollTop ?? 0;
       const saved = root.querySelector("#manager-saved");
       if (saved && !saved.hidden) saved.scrollTop = this._nav.cur.savedScrollTop ?? 0;
     }
@@ -4469,13 +4465,13 @@ class FrameCuratorCard extends HTMLElement {
       if (el) el.scrollTop = this._scroll.builder;
       const preview = root.querySelector(".builder .draft-preview");
       if (preview) preview.scrollTop = this._nav.cur.previewScrollTop ?? 0;
-      const groupStrip = root.querySelector(".group-strip");
-      if (groupStrip) groupStrip.scrollLeft = this._nav.cur.groupScrollLeft ?? 0;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
     }
+    const groupStrip = root.querySelector(".group-strip");
+    if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
     this._shownEntry = this._nav.cur;
     this._shownPhotoId = this._lightbox?.id;
   }
@@ -4500,34 +4496,47 @@ class FrameCuratorCard extends HTMLElement {
     if (!keep || focus) this._focusWindow(focus);
   }
 
-  // Edit the draft panel without replacing the photo tiles or the header.
-  _patchGalleryDraft() {
+  // An edit repaints the shared editor and its bar: never the photos, the
+  // header or the card. `applyOnly`: only the buttons and the message changed.
+  _patchRotationEditor(applyOnly = false) {
+    const parts = this._shownEntry === this._nav.cur ? this._editorParts() : null;
     const root = this.shadowRoot;
-    const panel = root.querySelector(".gallery-edit");
-    const fields = panel?.querySelector(".gallery-draft-fields");
-    const feedback = panel?.querySelector(".draft-feedback");
-    const toggle = root.querySelector('[data-act="gallery-expand"]');
-    const add = root.querySelector('[data-act="gallery-add"]');
-    if (!fields || !feedback || !toggle || !add) return false;
-    const open = this._galleryExpanded();
-    const active = root.activeElement;
-    const focused = panel.contains(active) ? active.dataset : null;
-    if (!panel.hidden) this._nav.cur.galleryScrollTop = panel.scrollTop;
-    toggle.setAttribute("aria-expanded", String(open));
-    add.disabled = !!this._applying;
-    panel.hidden = !open;
-    fields.innerHTML = open ? this._galleryDraftHtml(this._viewItems().length) : "";
-    // Keep the live region in the DOM so assistive technology can hear changes.
-    const { message, tone } = this._draftFeedback(open);
-    feedback.className = `draft-feedback ${tone}`;
-    if (feedback.textContent !== message) feedback.textContent = message;
-    if (open) panel.scrollTop = this._nav.cur.galleryScrollTop ?? 0;
-    if (focused) {
-      const same = [...panel.querySelectorAll("button[data-act]:not(:disabled)")].find(({ dataset }) =>
-        dataset.act === focused.act && dataset.i === focused.i && dataset.pid === focused.pid);
-      (same || toggle).focus({ preventScroll: true });
+    const node = parts && root.querySelector(".rotation-edit");
+    const bar = node && root.querySelector(".rotation-bar");
+    if (!bar) return false;
+    root.querySelector("#manager-rotation").hidden = !parts.open;
+    root.querySelector('[data-act="gallery-expand"]').setAttribute("aria-expanded", String(parts.open));
+    // Keep the feedback's live region mounted so a rejected Apply is announced.
+    if (applyOnly && parts.open && this._patchManagerApply()) return true;
+    const active = root.activeElement?.closest?.(".builder button[data-act]");
+    const focused = active ? { ...active.dataset } : null;
+    const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
+    node.innerHTML = parts.editor;
+    bar.hidden = !parts.open;
+    bar.classList.toggle("changed", parts.changed);
+    const after = bar.querySelector(".after-apply");
+    if (after.dataset.key !== parts.afterKey) {
+      after.innerHTML = parts.after;
+      after.dataset.key = parts.afterKey;
     }
+    const live = bar.querySelector(".draft-feedback");
+    bar.querySelector(".bar-draft").innerHTML = parts.draft;
+    this._keepFeedback(live, bar);
+    const strip = node.querySelector(".group-strip");
+    if (strip) strip.scrollLeft = left;
+    this._revealManagerTab();
+    if (focused) this._restoreManagerButton(focused);
     return true;
+  }
+
+  // The same live region after a repaint, so a refused edit is announced.
+  _keepFeedback(live, container) {
+    const fresh = container.querySelector(".draft-feedback");
+    if (!live || !fresh || live === fresh) return;
+    const { className, textContent } = fresh;
+    fresh.replaceWith(live);
+    live.className = className;
+    if (live.textContent !== textContent) live.textContent = textContent;
   }
 
   // Repaint the open manager around its tag list. The list has a row for every
@@ -4542,7 +4551,9 @@ class FrameCuratorCard extends HTMLElement {
     template.innerHTML = this._builderHtml("");
     const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .manager-find > .manager-hint, .rotation-draft";
     const next = [...template.content.querySelectorAll(parts)];
+    const live = node.querySelector(".draft-feedback");
     [...node.querySelectorAll(parts)].forEach((el, i) => el.replaceWith(next[i]));
+    this._keepFeedback(live, node);
     node.querySelector(".manager-body").dataset.pane = this._nav.cur.pane || "groups";
     const group = this._cur();
     if (this._tagRowsKey !== this._managerTagsKey()) {
@@ -4569,7 +4580,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _renderDraftControls(applyOnly = false) {
-    if (this._viewKind() === "tag" && this._patchGalleryDraft()) return;
+    if (this._patchRotationEditor(applyOnly)) return;
     if (applyOnly && this._builder && this._patchManagerApply()) return;
     this._render();
   }
