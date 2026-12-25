@@ -599,7 +599,6 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _visibleIds() {
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) return this._playlist().slice(0, this._visible);
     return this._viewItems().slice(0, this._visible).map((item) => item.id);
   }
 
@@ -619,20 +618,18 @@ class FrameCuratorCard extends HTMLElement {
     if (rotation && !this._patchRotationHead(root)) return false;
     const frame = this._index.frame || {};
     const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
-    const currentName = this._currentName();
-    const byId = new Map(this._index.items.map((i) => [i.id, i]));
-    const onTv = this._onTvSet();
+    const items = this._viewItems();
+    const context = this._tileContext();
     parts.forEach(([el, head, foot], i) => {
-      const name = ids[i];
-      const item = byId.get(name);
-      const current = rotation ? i === cursor : name === currentName;
-      const nextHead = rotation ? this._ptileHeadInner(i, current) : this._libHeadInner(current);
+      const item = items[i];
+      const current = i === cursor;
+      const nextHead = rotation ? this._ptileHeadInner(i, current) : this._tileHeadInner(item, context);
       if (head.innerHTML !== nextHead) head.innerHTML = nextHead;
-      const tv = onTv.has(name);
+      const tv = context.onTv.has(item.id);
       const footState = this._tileFootState(item, tv);
       if (el.dataset.foot !== footState) {
         const focus = this._focusIn(foot);
-        foot.innerHTML = this._tileFootInner(item, this._esc(name), tv);
+        foot.innerHTML = this._tileFootInner(item, tv);
         el.dataset.foot = footState;
         this._restoreControl(foot, focus);
       }
@@ -1165,7 +1162,8 @@ class FrameCuratorCard extends HTMLElement {
     let list;
     if (playlist) {
       const byId = new Map(items.map((i) => [i.id, i]));
-      list = playlist.map((name) => byId.get(name)).filter(Boolean);
+      // A name without a photo keeps its place in the order.
+      list = playlist.map((name) => byId.get(name) || { id: name, name, tags: [], missing: true });
     } else {
       if (view === FrameCuratorCard.ALL_VIEW) list = items;
       else if (view === FrameCuratorCard.FAV_VIEW) list = items.filter((i) => i.fav);
@@ -2956,17 +2954,17 @@ class FrameCuratorCard extends HTMLElement {
   // One status chip per tile: on the TV wins over cached on Home Assistant.
   _statusChip(item, onTv) {
     if (onTv) return `<span class="badge tv" title="Uploaded to the TV">Cached TV</span>`;
-    if (item && item.cached) return `<span class="badge cached" title="Cached on Home Assistant">Cached HA</span>`;
+    if (item.cached) return `<span class="badge cached" title="Cached on Home Assistant">Cached HA</span>`;
     return "";
   }
 
   // Bottom row of a tile: ♡ (left), status chip, ▣ (right).
-  _tileFoot(item, id, onTv) {
-    return `<div class="tfoot">${this._tileFootInner(item, id, onTv)}</div>`;
+  _tileFoot(item, onTv) {
+    return `<div class="tfoot">${this._tileFootInner(item, onTv)}</div>`;
   }
 
   _tileFootState(item, onTv) {
-    return `${item ? (item.fav ? "favorite" : "photo") : "missing"}:${onTv ? "tv" : item?.cached ? "ha" : ""}`;
+    return `${item.missing ? "missing" : item.fav ? "favorite" : "photo"}:${onTv ? "tv" : item.cached ? "ha" : ""}`;
   }
 
   _openPhotoButton(item) {
@@ -2974,10 +2972,12 @@ class FrameCuratorCard extends HTMLElement {
       aria-label="Open ${this._esc(item.name)}"></button>`;
   }
 
-  // Top rows: a library tile's centred Now badge; a playlist tile's
-  // position, Now badge and drag handle.
-  _libHeadInner(current) {
-    return `<span></span><span class="tmid">${current ? `<span class="badge now">Now</span>` : ""}</span><span></span>`;
+  // Top row: the Now badge; a tile that can be moved also has its number and
+  // the drag handle.
+  _tileHeadInner(item, { current, positions }) {
+    return `${positions ? `<span class="pos">${positions.get(item.id) + 1}</span>` : ""}
+        <span class="tmid">${item.id === current ? `<span class="badge now">Now</span>` : ""}</span>
+        ${positions ? `<span class="handle" title="Drag to reorder">⠿</span>` : ""}`;
   }
 
   _ptileHeadInner(pos, current) {
@@ -2988,15 +2988,12 @@ class FrameCuratorCard extends HTMLElement {
       `;
   }
 
-  _tileFootInner(item, id, onTv) {
-    const fav = item
-      ? `<button class="ov fav ${item.fav ? "on" : ""}" data-act="fav" data-id="${id}"
-        title="${item.fav ? "Remove from favorites" : "Add to favorites"}">${item.fav ? "♥" : "♡"}</button>`
-      : `<span></span>`;
-    const send = item
-      ? `<button class="ov tv" data-act="tv" data-id="${id}" title="Show now" aria-label="Show now">▣</button>`
-      : `<span></span>`;
-    return `${fav}<span class="tmid">${this._statusChip(item, onTv)}</span>${send}`;
+  _tileFootInner(item, onTv) {
+    const id = this._esc(item.id);
+    const chip = `<span class="tmid">${this._statusChip(item, onTv)}</span>`;
+    if (item.missing) return chip;
+    return `<button class="ov fav ${item.fav ? "on" : ""}" data-act="fav" data-id="${id}"
+        title="${item.fav ? "Remove from favorites" : "Add to favorites"}">${item.fav ? "♥" : "♡"}</button>${chip}<button class="ov tv" data-act="tv" data-id="${id}" title="Show now" aria-label="Show now">▣</button>`;
   }
 
   // The playlist item at the cursor (the one showing now), or null.
@@ -3014,14 +3011,14 @@ class FrameCuratorCard extends HTMLElement {
 
   _playlistTile(name, pos, item, current, onTv) {
     const n = this._esc(name);
-    const picture = item
+    const picture = !item.missing
       ? `<img class="thumb" loading="lazy" draggable="false"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
       ${this._openPhotoButton(item)}`
       : `<div class="missing">${n}</div>`;
     return `<div class="tile ptile${current ? " current" : ""}" data-id="${n}" data-pos="${pos}" data-name="${n}" draggable="true" data-foot="${this._tileFootState(item, onTv)}">
       ${picture}
       <div class="thead">${this._ptileHeadInner(pos, current)}</div>
-      ${this._tileFoot(item, n, onTv)}
+      ${this._tileFoot(item, onTv)}
     </div>`;
   }
 
@@ -3050,20 +3047,11 @@ class FrameCuratorCard extends HTMLElement {
         </section>` : ""}
         <div class="scroll">${this._grid(items, this._visible)}</div>`;
     }
-    const playlist = this._playlist();
-    const frame = this._index && this._index.frame ? this._index.frame : {};
-    const byId = new Map((this._index ? this._index.items : []).map((i) => [i.id, i]));
-    const onTv = this._onTvSet();
-    const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
-    // Pages of `_visible`; data-pos is the absolute playlist position.
-    const shown = playlist.slice(0, this._visible);
-    const tiles = shown
-      .map((name, pos) => this._playlistTile(name, pos, byId.get(name), pos === cursor, onTv.has(name)))
-      .join("");
-    const body = playlist.length
+    const total = this._pageTotal();
+    const body = total
       ? `<p class="muted reorder-hint">Drag a tile, or its ⠿ handle on touch, to reorder. With a keyboard, open a photo for Play next and Move to end.</p>
-        <div class="grid">${tiles}</div>
-        ${this._pageEndHtml(shown.length, playlist.length)}`
+        <div class="grid">${this._pageTilesHtml(0, this._visible)}</div>
+        ${this._pageEndHtml(Math.min(this._visible, total), total)}`
       : this._index?.items.length === 0 ? this._emptyLibraryHtml() : `<div class="muted pad">Nothing here yet.</div>`;
     const state = this._rotationState();
     const notes = `${this._savedDialogHtml()}${this._savedNotesHtml()}`;
@@ -3178,31 +3166,39 @@ class FrameCuratorCard extends HTMLElement {
     return `${item.thumb}&width=960`;
   }
 
-  _tile(item, onTv = this._onTvSet(), size = this._previewSize()) {
+  // What the tiles of the open view share, read once per pass. `positions`
+  // (name to place in the play order) is there when tiles can be moved.
+  _tileContext() {
+    return { onTv: this._onTvSet(), size: this._previewSize(), current: this._currentName(), positions: null };
+  }
+
+  _tile(item, context) {
     const id = this._esc(item.id);
-    const current = this._currentName() === item.id;
+    const { onTv, size, positions } = context;
     const tv = onTv.has(item.id);
+    // The browser's own image drag would take the place of moving the tile.
+    const still = positions ? ` draggable="false"` : "";
     const large = size === "m" || size === "l"
-      ? `<img class="hi" alt="" decoding="async"${item.thumb ? ` data-src="${this._esc(this._largeUrl(item))}"` : ""}>` : "";
-    return `<div class="tile" data-id="${id}" data-foot="${this._tileFootState(item, tv)}">
-      <img class="thumb" loading="lazy"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      ? `<img class="hi" alt="" decoding="async"${still}${item.thumb ? ` data-src="${this._esc(this._largeUrl(item))}"` : ""}>` : "";
+    const picture = item.missing ? `<div class="missing">${id}</div>`
+      : `<img class="thumb" loading="lazy"${still}${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
       ${large}
-      ${this._openPhotoButton(item)}
-      <div class="thead">${this._libHeadInner(current)}</div>
-      ${this._tileFoot(item, id, tv)}
+      ${this._openPhotoButton(item)}`;
+    const move = positions ? ` data-pos="${positions.get(item.id)}" data-name="${id}" draggable="true"` : "";
+    return `<div class="tile${positions ? " ptile" : ""}" data-id="${id}"${move} data-foot="${this._tileFootState(item, tv)}">
+      ${picture}
+      <div class="thead">${this._tileHeadInner(item, context)}</div>
+      ${this._tileFoot(item, tv)}
     </div>`;
   }
 
   _grid(items, cap) {
     if (this._index?.items.length === 0) return this._emptyLibraryHtml();
     if (!items.length) return `<div class="muted pad">Nothing here yet.</div>`;
-    const shown = cap ? items.slice(0, cap) : items;
-    const onTv = this._onTvSet();
     const choice = this._previewChoice();
-    const size = this._previewSize();
     return `
-      <div class="grid${choice ? ` ps-${choice}` : ""}">${shown.map((i) => this._tile(i, onTv, size)).join("")}</div>
-      ${this._pageEndHtml(shown.length, items.length)}`;
+      <div class="grid${choice ? ` ps-${choice}` : ""}">${this._pageTilesHtml(0, cap)}</div>
+      ${this._pageEndHtml(Math.min(cap, items.length), items.length)}`;
   }
 
   _emptyLibraryHtml() {
@@ -3244,22 +3240,17 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _pageTotal() {
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) return this._playlist().length;
     return this._viewItems().length;
   }
 
   _pageTilesHtml(from, to) {
-    const onTv = this._onTvSet();
+    const items = this._viewItems().slice(from, to);
+    const context = this._tileContext();
     if (this._view === FrameCuratorCard.ROTATION_VIEW) {
-      const frame = this._index && this._index.frame ? this._index.frame : {};
-      const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
-      const byId = new Map((this._index ? this._index.items : []).map((i) => [i.id, i]));
-      return this._playlist().slice(from, to)
-        .map((name, i) => this._playlistTile(name, from + i, byId.get(name), from + i === cursor, onTv.has(name)))
-        .join("");
+      const cursor = this._index?.frame?.cursor;
+      return items.map((item, i) => this._playlistTile(item.id, from + i, item, from + i === cursor, context.onTv.has(item.id))).join("");
     }
-    const size = this._previewSize();
-    return this._viewItems().slice(from, to).map((item) => this._tile(item, onTv, size)).join("");
+    return items.map((item) => this._tile(item, context)).join("");
   }
 
   _loadNextPage() {
@@ -3290,18 +3281,14 @@ class FrameCuratorCard extends HTMLElement {
   _ensureLoaded(id) {
     if (!this._index) return;
     if (this._view) {
-      const pos = this._view === FrameCuratorCard.ROTATION_VIEW
-        ? this._playlist().indexOf(id)
-        : this._viewItems().findIndex((item) => item.id === id);
+      const pos = this._viewItems().findIndex((item) => item.id === id);
       let guard = 0;
       while (pos >= this._visible && guard < 1000 && this._loadNextPage()) guard += 1;
       return;
     }
     const below = this._nav.back[this._nav.back.length - 1];
     if (!below || below.kind !== "grid") return;
-    const list = below.view === FrameCuratorCard.ROTATION_VIEW
-      ? this._playlist()
-      : this._viewItems(below.view).map((item) => item.id);
+    const list = this._viewItems(below.view).map((item) => item.id);
     const pos = list.indexOf(id);
     const page = this._config.page_size;
     let visible = below.visible;
@@ -4743,14 +4730,24 @@ class FrameCuratorCard extends HTMLElement {
         <div class="manager-status" aria-live="polite">${this._managerStatusHtml(rotation)}</div>
       </div>
       <div class="manager-disclosures">
-        ${panels.map(([key, label]) => `<button class="pill" data-act="manager-panel" data-pane="${key}"
-          aria-controls="manager-${key}" aria-expanded="${selected === key}">${label} <span aria-hidden="true">${selected === key ? "▴" : "▾"}</span></button>`).join("")}
+        ${panels.map(([key, label]) => this._disclosureButton(key, label, selected === key)).join("")}
       </div>
       <div class="manager-sections" role="group" aria-label="Rotation sections">
         ${sections.map(([key, , label]) => `<button data-act="manager-section" data-pane="${key}" aria-controls="manager-${key}"
           aria-pressed="${(selected || "groups") === key}">${label}</button>`).join("")}
       </div>
     </div>`;
+  }
+
+  // A button that opens a box between the header and the content.
+  _disclosureButton(key, label, open, act = "manager-panel") {
+    return `<button class="pill" data-act="${act}" data-pane="${key}" aria-controls="manager-${key}" aria-expanded="${open}">${label} <span aria-hidden="true">${open ? "▴" : "▾"}</span></button>`;
+  }
+
+  _disclosurePane(key, label, open, html) {
+    return `<section id="manager-${key}" class="manager-pane" aria-label="${label}"${open ? "" : " hidden"}>
+        ${html}
+      </section>`;
   }
 
   _managerPanelsHtml(rotation) {
@@ -4761,9 +4758,7 @@ class FrameCuratorCard extends HTMLElement {
       settings: this._settingsHtml(),
     };
     return FrameCuratorCard.MANAGER_PANELS.map(([key, label]) =>
-      `<section id="manager-${key}" class="manager-pane" aria-label="${label}"${selected === key ? "" : " hidden"}>
-        ${contents[key]}
-      </section>`).join("");
+      this._disclosurePane(key, label, selected === key, contents[key])).join("");
   }
 
   _managerQuery() {
@@ -5425,7 +5420,7 @@ class FrameCuratorCard extends HTMLElement {
   _lbOrder() {
     const items = this._viewItems();
     if (this._photoOrder?.items !== items) {
-      this._photoOrder = { items, order: items.map((item) => item.id) };
+      this._photoOrder = { items, order: items.filter((item) => !item.missing).map((item) => item.id) };
     }
     return this._photoOrder.order;
   }
