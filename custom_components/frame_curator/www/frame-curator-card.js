@@ -2211,6 +2211,16 @@ class FrameCuratorCard extends HTMLElement {
     return `${row("inc", "Included", inc)}${row("exc", "Excluded", exc)}${both}`;
   }
 
+  // Apply disables its own button, so a browser may drop the focus, or a
+  // repaint may leave it on the window.
+  _focusAfterApply(done) {
+    const root = this.shadowRoot;
+    const active = root.activeElement;
+    const elsewhere = document.activeElement && document.activeElement !== document.body;
+    if (active && active !== this._windowNode() ? active.dataset?.act !== "apply" : !active && elsewhere) return;
+    root.querySelector(done ? '.builder [role="tab"][aria-selected="true"]' : '.builder [data-act="apply"]')?.focus({ preventScroll: true });
+  }
+
   // Sets the pinned frame's rule through set_rule; its response drives the
   // notices (error text, or the new playlist length).
   async _applyBuilder() {
@@ -2232,6 +2242,7 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const entry = this._nav.cur;
+    const focused = this.shadowRoot.activeElement?.dataset?.act === "apply";
     const request = { rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
     this._applying = request;
     clearTimeout(this._statusTimer);
@@ -2257,6 +2268,7 @@ class FrameCuratorCard extends HTMLElement {
       this._applying = false;
       this._applyError = error;
       this._renderDraftControls(true);
+      if (focused) this._focusAfterApply(false);
       this._flasher(error, 4000);
       return;
     }
@@ -2270,6 +2282,7 @@ class FrameCuratorCard extends HTMLElement {
     this._applying = false;
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
+    if (focused) this._focusAfterApply(true);
     this._flasher(this._applyOk, 4000);
   }
 
@@ -4616,7 +4629,7 @@ class FrameCuratorCard extends HTMLElement {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || focused.act === "g-del" || focused.act === "g-confirm" || focused.act === "g-cancel"
+    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add"].includes(focused.act)
       ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
     (same || group)?.focus({ preventScroll: true });
   }
@@ -6150,7 +6163,21 @@ class FrameCuratorCard extends HTMLElement {
         delete this._nav.cur.removeGroup;
         const own = this._ownGroup(this._view);
         if (this._nav.cur.galleryOpen && own !== -1) this._group = own;
+        const page = this.shadowRoot.querySelector(".panel.viewer .scroll");
+        const from = page?.scrollTop;
+        const height = (page?.querySelector(".manager-pane")?.offsetHeight ?? 0) + 12;
         this._renderDraftControls();
+        if (page) {
+          const entry = this._nav.cur;
+          if (entry.galleryOpen) {
+            entry.galleryFrom ??= from;
+            page.scrollTop = 0;
+          } else {
+            // The same photos stay in view, or come back if the page never left the editor.
+            page.scrollTop = from > height ? from - height : entry.galleryFrom ?? 0;
+            delete entry.galleryFrom;
+          }
+        }
         return;
       }
       if (act === "discard-draft") {

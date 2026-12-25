@@ -515,3 +515,111 @@ test("the tag sentence is computed once per change of the rule, the draft or the
   hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
   assert.equal(await during(() => { c.hass = hass; }), N, "a new applied rule: Now; the draft follows it");
 });
+
+test("opening the editor goes to the top of the page, closing it shows the same photos again", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  const page = w.dom.scroll;
+  page.scrollTop = 600;
+  act(c, "gallery-expand");
+  assert.equal(page.scrollTop, 0);
+  act(c, "gallery-expand");
+  assert.equal(page.scrollTop, 600, "closed from the editor: back to where the user was");
+  assert.equal("galleryFrom" in c._nav.cur, false, "the history entry keeps no leftover key");
+  act(c, "gallery-expand");
+  page.scrollTop = 900;
+  act(c, "gallery-expand");
+  assert.equal(page.scrollTop, 900 - 430 - 12, "closed from the photos: the same photos stay in view");
+  act(c, "gallery-expand");
+  page.scrollTop = 200;
+  act(c, "gallery-add");
+  assert.equal(page.scrollTop, 200, "the new group button does not move the page");
+  act(c, "b-exc", { tag: "snow" });
+  assert.equal(page.scrollTop, 200, "an edit does not move the page");
+});
+
+test("the focus is never lost: Discard, Apply, Remove group, Cancel and Escape end on the selected group tab", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  const press = (name, dataset) => {
+    const el = w.button({ act: name, ...dataset });
+    c.shadowRoot.activeElement = el;
+    w.controls = [];            // after the repaint the pressed button is gone or disabled
+    w.tab.focused = 0;
+    act(c, name, dataset);
+    return el;
+  };
+  act(c, "gallery-expand");
+  press("gallery-add");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "the new group button goes away with its click: the selected group tab gets the focus");
+  assert.equal(c._group, 2, "and that tab is the new group");
+  press("discard-draft");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Discard");
+  press("g-del");
+  assert.equal(c.shadowRoot.activeElement, w.cancel, "the question takes the focus");
+  press("g-cancel");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Cancel");
+  act(c, "g-del");
+  c.shadowRoot.activeElement = w.cancel;
+  c._onWindowKey({ key: "Escape", preventDefault() {} });
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Escape");
+  act(c, "g-del");
+  press("g-confirm");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Remove group");
+  assert.equal(c._draftText().trim(), "snow+mountains");
+  const plus = w.button({ act: "b-inc", tag: "snow" });
+  c.shadowRoot.activeElement = plus;
+  w.controls = [w.button({ act: "b-inc", tag: "snow" })];
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(c.shadowRoot.activeElement, w.controls[0], "+ keeps the focus on the same control");
+});
+
+test("after a successful Apply in the tag gallery the focus goes to the selected group tab", async () => {
+  const { c, hass } = await gallery();
+  hass.callService = async () => ({ response: { count: 3 } });
+  const w = editorWindow(c);
+  addTag(c);
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  assert.equal(c.shadowRoot.activeElement, null, "Apply is disabled while it runs: the focus is dropped, as in a browser");
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.tab);
+});
+
+test("after a rejected Apply the focus goes back to Apply; a focus that moved elsewhere is left alone", async () => {
+  const { c, hass } = await gallery();
+  hass.callService = async () => ({ response: { error: "The Samsung Frame playlist is not ready" } });
+  const w = editorWindow(c);
+  addTag(c);
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.apply, "Apply can be pressed again");
+  assert.equal(w.feedback.textContent, "The Samsung Frame playlist is not ready");
+  const other = w.button({ act: "b-inc", tag: "snow" });
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  c.shadowRoot.activeElement = other;       // the user moved on while Apply ran
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, other);
+  assert.equal(w.apply.focused, 1, "Apply was focused once, by the first rejection");
+});
+
+test("after Apply a focus on the window itself moves on: to the selected tab, or back to Apply", async () => {
+  const { c } = await gallery();
+  const w = editorWindow(c);
+  addTag(c);
+  // An answer that comes at once: the repaint finds Apply disabled and puts the focus on the window.
+  const panel = { dataset: {} };
+  c._windowNode = () => panel;
+  c.shadowRoot.activeElement = panel;
+  c._focusAfterApply(true);
+  assert.equal(c.shadowRoot.activeElement, w.tab, "success");
+  c.shadowRoot.activeElement = panel;
+  c._focusAfterApply(false);
+  assert.equal(c.shadowRoot.activeElement, w.apply, "an error");
+  const other = w.button({ act: "b-inc", tag: "snow" });
+  c.shadowRoot.activeElement = other;
+  c._focusAfterApply(true);
+  assert.equal(c.shadowRoot.activeElement, other, "a control that the user chose keeps the focus");
+});

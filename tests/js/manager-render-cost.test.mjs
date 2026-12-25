@@ -234,6 +234,20 @@ test("a repaint keeps the manager's focus, scroll position and status line", asy
   assert.deepEqual([c.shadowRoot.activeElement, row.focused], [row, 0], "a control in the list is left alone");
 });
 
+test("Discard in the manager moves the focus to the selected group tab", async () => {
+  const { c, w } = await manager();
+  act(c, "b-inc", { tag: "sea" });
+  const tab = { tagName: "BUTTON", focused: 0, focus() { tab.focused += 1; c.shadowRoot.activeElement = tab; } };
+  const lookup = c.shadowRoot.querySelector;
+  c.shadowRoot.querySelector = (s) => (s === '.builder [role="tab"][aria-selected="true"]' ? tab : lookup(s));
+  c.shadowRoot.querySelectorAll = () => [];
+  const discard = w.focus(".rotation-draft", "");
+  discard.dataset = { act: "discard-draft" };
+  discard.closest = () => discard;
+  act(c, "discard-draft");
+  assert.equal(c.shadowRoot.activeElement, tab);
+});
+
 test("the manager's feedback line stays one node, so a refused edit is announced", async () => {
   const { c, w } = await manager();
   const line = w.feedback;
