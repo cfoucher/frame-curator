@@ -5,6 +5,42 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Changed
+
+- A tag view edits the rotation with the group editor of **Manage rotation**.
+  **Edit rotation** opens it above the photos, and **Discard all edits** and
+  **Apply to rotation** stay at the bottom of the window. A line says how many
+  photos of the tag play and through which groups, now and after Apply.
+  **Remove group** asks first there too.
+- The header of a tag view has one button, **Edit rotation**. It only opens
+  and closes the editor and never changes the rule. **Add _tag_ as a new
+  group**, beside the first line of the editor, replaces **Add to rotation**.
+  It shows only when the tag has no group of its own (a group that requires
+  this tag and nothing else). If the tag has one, that group is selected when
+  the editor opens.
+- If **Apply to rotation** would refuse an edit, the "After Apply" line says
+  why, for example "No photo matches this rule". If the applied rule matches no
+  photo while the TV still plays the earlier photos, the first line says "The
+  rule matches no photo; the previous rotation keeps playing".
+- **Manage rotation** has the same bar at its bottom, so it changes too. The
+  bar shows "no matches" in place of "0 photos". After **Discard all edits**
+  or **Remove group**, the keyboard focus moves to the selected group tab, and
+  after a rejected Apply it returns to **Apply to rotation**. A screen reader
+  should read out an edit that is refused.
+- On a phone, **Manage rotation** keeps the **+** for a new group at the right
+  edge of the group tabs. Condition chips, the rule line and the close button
+  have a larger touch area.
+
+### Fixed
+
+- For a short time after a rule change from another dashboard, Manage rotation
+  said that a saved rotation was edited and offered **Update**. It no longer does
+  (#71).
+
+No action is needed.
+
 ## 4.5.0 (2026-12-25)
 
 ### Added

@@ -681,9 +681,9 @@ Select a condition chip to remove that tag, or use **Clear tags** to clear the g
 
 Open **Saved rotations**, **Playback**, or **Frame settings** from the toolbar. On phones and tablets, use **Groups**, **Saved**, **Playback**, and **Frame**. Playback shows the current picture and position, with **Previous**, **Next**, and **Shuffle**. Frame settings groups controls under **Rotation**, **Display**, and **Cache**, with **Trim TV now** under Cache.
 
-**A tag gallery.** **Add to rotation** adds the tag as a separate OR group. It selects an equivalent group if one exists, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
+**A tag gallery.** **Edit rotation** opens and closes the rotation groups above the photos. It never changes the rule. They are the groups of **Manage rotation**: select a group, then use **+** or **−** to require or exclude the tag in it. If the tag has a group of its own (a group that requires this tag and nothing else), that group is selected when the groups open. Otherwise **Add _tag_ as a new group** shows beside the first line. It adds the tag as a separate OR group, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
 
-Use the arrow beside **Add to rotation** to show or hide the group controls and rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
+A line says how many photos of the tag play and through which groups, and with unapplied edits a second line says what **Apply to rotation** will change. **Remove group** asks first. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
 
 **A picture.** Select a photo to open it:
 
