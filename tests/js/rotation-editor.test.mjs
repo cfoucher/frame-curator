@@ -1187,6 +1187,18 @@ test("only the first edit scrolls: no later edit, no refresh and no photo opened
   assert.doesNotMatch(c._lightboxHtml(), /--bar-lift/);
 });
 
+test("a step to another photo drops the empty place below Discard and Apply", async () => {
+  for (const by of [1, -1]) {
+    const { c } = await photo("b.jpg");
+    const m = measured(c);
+    m.click("pic-include", [1400, 568]);
+    assert.match(c._lightboxHtml(), /rotation-bar changed" style="--bar-lift: 44px">/);
+    c._stepLightbox(by);
+    assert.notEqual(c._lightbox.id, "b.jpg");
+    assert.match(c._lightboxHtml(), /<div class="builder rotation-bar changed">/, "the edit stays, the empty place goes");
+  }
+});
+
 test("an edit in the view of a tag scrolls nothing", async () => {
   const { c } = await gallery();
   act(c, "gallery-expand");

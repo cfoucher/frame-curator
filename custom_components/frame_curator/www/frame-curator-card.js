@@ -5879,6 +5879,7 @@ class FrameCuratorCard extends HTMLElement {
     this._lightbox = item;
     this._cropDrag = null;
     delete cur?.removeGroup;
+    delete cur?.barLift;
     this._applyOk = "";
     this._applyError = "";
     this._scroll.light = 0;
