@@ -15,7 +15,7 @@ const XMAS = { id: "id-x", name: "Xmas", edited: false };
 // A card with one view open. A test changes `data` (the index) and `list` (the
 // saved rotations) to say what the backend answers next.
 async function open({
-  saved = XMAS, rule = "winter", list = structuredClone(LIST), frame = {}, items = ITEMS, view = "rotation", dataset = {},
+  saved = XMAS, rule = "winter", entityRule = rule, list = structuredClone(LIST), frame = {}, items = ITEMS, view = "rotation", dataset = {},
   service = () => ({ context: {}, response: { count: 2 } }), fail = {}, reply, globals = {},
 } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
@@ -24,7 +24,7 @@ async function open({
     frame: { rule, saved, playlist: PLAYLIST, cursor: 2, favorites: [], on_tv: ["a.jpg"], ...frame },
   });
   const hass = makeHass({ display: a.display, full: a.full, service, indexes: { entryA: () => structuredClone(data) } });
-  hass.states[a.ids.rotation_rule] = { state: rule, attributes: { full_rule: rule } };
+  hass.states[a.ids.rotation_rule] = { state: entityRule, attributes: { full_rule: entityRule } };
   const callWS = hass.callWS.bind(hass);
   hass.callWS = async (msg) => {
     if (!msg.type.startsWith(`${DOMAIN}/saved_rotations/`)) return callWS(msg);
@@ -188,9 +188,10 @@ test("one saved state for both windows", async () => {
   assert.deepEqual(state("winter", { ...XMAS, name: "Renamed" }), { kind: "saved", name: "Renamed" }, "the list is old");
   // Another frame's Update changed Xmas and this frame followed: new index, old list.
   assert.deepEqual(state("winter, sea", XMAS), { kind: "saved", name: "Xmas" });
-  assert.deepEqual(c._savedState(c._rotationKey("snow")), { kind: "edited", name: "Xmas" }, "the link speaks for the index rule only");
+  assert.deepEqual(c._savedState(c._rotationKey("snow")), { kind: "none", name: "" }, "an unedited link says nothing about another rule");
   assert.deepEqual(state("winter", XMAS, null), { kind: "saved", name: "Xmas" });
   assert.deepEqual(state("winter, sea", edited, null), { kind: "edited", name: "Xmas" });
+  assert.deepEqual(c._savedState(c._rotationKey("snow")), { kind: "edited", name: "Xmas" }, "the link itself says edited");
   assert.deepEqual(state("snow", null, null), { kind: "unknown", name: "" });
   assert.deepEqual(state("snow", null, [{ name: "No id", rule: "snow" }]), { kind: "saved", name: "No id" });
 });
@@ -207,6 +208,13 @@ test("Manage rotation offers Update only without unapplied edits, and its status
   c._saved = null;
   c._render();
   assert.equal(managerStatus(c), "");
+});
+
+test("a rule entity older than the index does not make a saved rotation edited", async () => {
+  const { card: c } = await open({ view: "builder", saved: { ...XMAS, name: "Beach", id: "id-b" }, rule: "sea", entityRule: "snow" });
+  assert.deepEqual(c._savedState(), { kind: "saved", name: "Beach" }, "Current rotation reads the index");
+  assert.doesNotMatch(managerStatus(c), /, edited/);
+  assert.doesNotMatch(box(c), /rot-update|[Ee]dited on this frame/);
 });
 
 test("a row has three named buttons and no menu", async () => {

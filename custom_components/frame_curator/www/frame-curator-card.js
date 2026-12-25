@@ -2807,13 +2807,14 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // Is the rule of `key` saved? The index is newer than the list, so an
-  // unedited link answers first for the index rule.
+  // unedited link answers first for the index rule. For another rule (an old
+  // rule entity) an unedited link says nothing.
   _savedState(key = this._indexRuleKey()) {
     const linked = this._frameSaved();
     if (linked && !linked.edited && key === this._indexRuleKey()) return { kind: "saved", name: linked.name };
     const match = this._savedMatch(key);
     if (match) return { kind: "saved", name: linked && match.id === linked.id ? linked.name : match.name };
-    if (linked) return { kind: "edited", name: linked.name };
+    if (linked?.edited) return { kind: "edited", name: linked.name };
     return { kind: this._saved ? "none" : "unknown", name: "" };
   }
 
