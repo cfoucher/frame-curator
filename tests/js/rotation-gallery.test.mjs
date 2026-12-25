@@ -128,3 +128,39 @@ test("every gallery frames the current photo above the sharp preview and shorten
   assert.match(style, /@container \(max-width: 124px\) \{[\s\S]*?\.badge\.tv::after \{[^}]*content: "TV"[\s\S]*?\.badge\.cached::after \{[^}]*content: "HA"/);
   assert.match(body(c), /class="badge tv"[^>]*>Cached TV</);
 });
+
+// ---- one header for every gallery ----
+
+test("every gallery shows the count right of its title", async () => {
+  for (const [view, dataset] of [["all"], ["favs"], ["tag", { tag: "sea" }]]) {
+    const { card: c } = await open({ view, dataset });
+    assert.match(body(c), /<div class="panel-head whead gallery-head sized">/, view);
+    assert.match(body(c), /<span class="heading" title="([^"]*)"><strong>\1<\/strong>\s*<span class="muted count">\d+ artworks<\/span><\/span>/, view);
+    assert.doesNotMatch(body(c), /sized plain/, view);
+  }
+});
+
+test("the close sign and the arrows are drawn", async () => {
+  const { card: c } = await open({ view: "tag", dataset: { tag: "sea" } });
+  assert.match(body(c), /data-act="close"[^>]*><svg viewBox="5 5 14 14"/);
+  assert.match(body(c), /data-act="gallery-expand"[^>]*><svg class="caret"/);
+  assert.doesNotMatch(body(c), /✕|▾|▴/);
+  assert.match(c._disclosureButton("saved", "Saved rotations", true), /Saved rotations<svg class="caret"[^\n]*<\/svg><\/button>$/);
+  assert.match(css(c), /\[aria-expanded="true"\] > \.caret \{ rotate: 180deg; \}/);
+  assert.doesNotMatch(c._patchGalleryDraft.toString(), /textContent = open/, "a patch leaves the drawn arrow");
+});
+
+test("one set of phone rules for every gallery header", async () => {
+  const { card: c } = await open({ view: "all" });
+  const phone = css(c).split("@media (max-width: 600px) {")[1];
+  for (const rule of [
+    /\.panel-head\.sized \{ gap: 12px 8px; margin: 0; padding: 0 0 12px; \}/,
+    /\.sized \.close \{[^}]*width: 36px; height: 36px/,
+    /\.sized \.gallery-split button \{[^}]*min-height: 44px/,
+    /\.sized \.psize \{[^}]*height: 44px/,
+    /\.sized \.sort \{[^}]*height: 44px/,
+    /\.sized \.gallery-split:has\(\[aria-expanded\]\) \{ flex-basis: 100%; \}/,
+    /\.sized ~ \.scroll \{ padding-top: 12px; \}/,
+  ]) assert.match(phone, rule);
+  assert.doesNotMatch(css(c), /gallery-expand|\.plain\b/);
+});

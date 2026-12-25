@@ -176,6 +176,12 @@ class FrameCuratorCard extends HTMLElement {
   // 3.4.0 window Back and Forward (MDI arrow-left, arrow-right).
   static ICON_BACK = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z"/></svg>';
   static ICON_FORWARD = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z"/></svg>';
+  // Drawn, not typed: a sign from a font sits at another height in every font.
+  static ICON_CARET = '<svg class="caret" viewBox="0 0 10 6" width="9" height="5" aria-hidden="true"><path fill="currentColor" d="M0 0h10L5 6z"/></svg>';
+  static ICON_CLOSE = '<svg viewBox="5 5 14 14" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>';
+  static ICON_PREVIOUS = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M6,18V6H8V18H6M9.5,12L18,6V18L9.5,12Z"/></svg>';
+  static ICON_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16,18H18V6H16M6,18L14.5,12L6,6V18Z"/></svg>';
+  static ICON_SHUFFLE = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17,3L22.25,7.5L17,12L22.25,16.5L17,21V18H14.26L11.44,15.18L13.56,13.06L15.5,15H17V12L17,9H15.5L6.5,18H2V15H5.26L14.26,6H17V3M2,6H6.5L9.32,8.82L7.2,10.94L5.26,9H2V6Z"/></svg>';
   static ICON_REFRESH = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></svg>';
 
   constructor() {
@@ -3034,13 +3040,14 @@ class FrameCuratorCard extends HTMLElement {
       const open = this._galleryExpanded();
       const split = tagGrid ? `<span class="gallery-split">
           <button data-act="gallery-add" ${this._applying ? "disabled" : ""}>＋ Add to rotation</button>
-          <button data-act="gallery-expand" aria-label="Edit rotation groups" aria-expanded="${open}" aria-controls="gallery-draft">${open ? "▴" : "▾"}</button>
+          <button data-act="gallery-expand" aria-label="Edit rotation groups" aria-expanded="${open}" aria-controls="gallery-draft">${FrameCuratorCard.ICON_CARET}</button>
         </span>` : "";
-      return `${this._windowHead(`<strong>${this._esc(this._viewTitle())}</strong>
+      const title = this._esc(this._viewTitle());
+      return `${this._windowHead(`<span class="heading" title="${title}"><strong>${title}</strong>
+            <span class="muted count">${items.length} artworks</span></span>
           ${split}
           ${this._previewSizeHtml()}
-          ${this._sortHtml()}
-          <span class="muted count">${items.length} artworks</span>`, tagGrid ? "gallery-head sized" : "gallery-head sized plain")}
+          ${this._sortHtml()}`, "gallery-head sized")}
         ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
           <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(items.length) : ""}</div>
           ${this._draftFeedbackHtml(open)}
@@ -3657,11 +3664,20 @@ class FrameCuratorCard extends HTMLElement {
         .b.inc { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
         .b.exc { background: #b3261e; color: #fff; border-color: #b3261e; }
         .gallery-head { flex-wrap: wrap; }
-        .gallery-head strong { flex: 1 1 10ch; white-space: normal; overflow-wrap: anywhere; }
+        .heading { flex: 100 1 0; display: flex; align-items: baseline; gap: 0 8px; min-width: 0; }
+        .heading strong { flex: 0 1 auto; }
+        .heading .count { flex: none; }
+        .whead .close { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; }
+        .caret { flex: none; vertical-align: middle; }
+        .pill > .caret { margin-inline-start: 6px; }
+        [aria-expanded="true"] > .caret { rotate: 180deg; }
         .gallery-split { display: inline-flex; }
         .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
-        .gallery-split button { min-height: 40px; border: 0; border-radius: 999px 0 0 999px; padding: 0 12px; font: inherit; cursor: pointer; }
-        .gallery-split button:last-child { min-width: 44px; border-radius: 0 999px 999px 0; border-inline-start: 1px solid var(--text-primary-color); }
+        .gallery-split button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
+          border: 0; padding: 0 12px; font: inherit; cursor: pointer; }
+        .gallery-split button:first-child { border-start-start-radius: 999px; border-end-start-radius: 999px; }
+        .gallery-split button:last-child { border-start-end-radius: 999px; border-end-end-radius: 999px; }
+        .gallery-split button:not(:first-child) { border-inline-start: 1px solid var(--text-primary-color); }
         .gallery-split button:disabled { opacity: .55; cursor: default; }
         .tile img.hi { position: absolute; inset: 0; height: 100%; opacity: 0; transition: opacity .15s; }
         .tile img.hi.in { opacity: 1; }
@@ -3679,17 +3695,23 @@ class FrameCuratorCard extends HTMLElement {
         @media (max-width: 600px) {
           .grid.ps-m { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .grid.ps-l { grid-template-columns: minmax(0, 1fr); }
-          .panel-head.sized { gap: 8px; }
-          .sized .close { order: 1; }
-          .sized .gallery-split { order: 2; }
-          .sized .count { order: 3; flex: 1 0 auto; }
-          .sized .psize { order: 4; height: 44px; }
-          .sized .psize button { min-width: 44px; position: relative; }
-          .sized .psize button::after { content: ""; position: absolute; inset: -4px 0; }
-          .sized .sort { order: 5; flex: 1 1 120px; min-width: 0; max-width: none; }
-          .sized.plain .count { order: 0; flex: 0 0 auto; }
-          .sized.plain .close { order: 0; }
-          .sized.plain strong { flex: 1 1 0; }
+          /* One set of rules for every gallery header: each row starts and ends at
+             the edges of the photos. The window's controls are 36 px high and the
+             others 44 px; all have a tap area of 44 px or more. */
+          .panel-head.sized { gap: 12px 8px; margin: 0; padding: 0 0 12px; }
+          .heading { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; }
+          .sized :is(.navb, .close, .psize button) { position: relative; }
+          .sized :is(.navb, .close, .psize button)::after { content: ""; position: absolute; inset: -5px; }
+          .sized .psize button::after { inset-inline: 0; }
+          .sized .close { order: 1; justify-content: end; width: 36px; height: 36px; padding: 0; }
+          .sized .gallery-split { order: 3; flex: 1 1 auto; }
+          .sized .gallery-split:has([aria-expanded]) { flex-basis: 100%; }
+          .sized .gallery-split button { flex: 1 1 auto; min-height: 44px; }
+          .sized .psize { order: 4; flex: 1 1 auto; height: 44px; }
+          .sized .psize button { flex: 1 1 0; min-width: 44px; }
+          .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
+          .panel.window > .sized ~ .gallery-edit { margin-block: 12px 0; padding: 12px; }
+          .sized ~ .scroll { padding-top: 12px; }
         }
         .gallery-edit { flex: 0 1 auto; max-height: 42%; overflow: auto; margin-bottom: 10px; padding: 10px 12px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--secondary-background-color); }
@@ -4208,7 +4230,7 @@ class FrameCuratorCard extends HTMLElement {
           <button class="navb" data-act="nav-back" title="Back" aria-label="Back"${off(this._nav.back)}>${FrameCuratorCard.ICON_BACK}</button>
           <button class="navb" data-act="nav-fwd" title="Forward" aria-label="Forward"${off(this._nav.fwd)}>${FrameCuratorCard.ICON_FORWARD}</button>
           ${inner}
-          <button class="close" data-act="close" title="Close" aria-label="Close">✕</button>
+          <button class="close" data-act="close" title="Close" aria-label="Close">${FrameCuratorCard.ICON_CLOSE}</button>
         </div>`;
   }
 
@@ -4297,7 +4319,6 @@ class FrameCuratorCard extends HTMLElement {
     const focused = panel.contains(active) ? active.dataset : null;
     if (!panel.hidden) this._nav.cur.galleryScrollTop = panel.scrollTop;
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.textContent = open ? "▴" : "▾";
     add.disabled = !!this._applying;
     panel.hidden = !open;
     fields.innerHTML = open ? this._galleryDraftHtml(this._viewItems().length) : "";
@@ -4749,7 +4770,7 @@ class FrameCuratorCard extends HTMLElement {
 
   // A button that opens a box between the header and the content.
   _disclosureButton(key, label, open, act = "manager-panel") {
-    return `<button class="pill" data-act="${act}" data-pane="${key}" aria-controls="manager-${key}" aria-expanded="${open}">${label} <span aria-hidden="true">${open ? "▴" : "▾"}</span></button>`;
+    return `<button class="pill" data-act="${act}" data-pane="${key}" aria-controls="manager-${key}" aria-expanded="${open}">${label}${FrameCuratorCard.ICON_CARET}</button>`;
   }
 
   _disclosurePane(key, label, open, html) {
