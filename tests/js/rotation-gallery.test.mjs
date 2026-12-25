@@ -115,3 +115,16 @@ test("the drop-down button and its box have one form", async () => {
     /^<section id="manager-tags" class="manager-pane" aria-label="Edit tags" hidden>\s*<i>x<\/i>\s*<\/section>$/);
   assert.doesNotMatch(c._disclosurePane("tags", "Edit tags", true, "<i>x</i>"), / hidden/);
 });
+
+// ---- the tiles of every gallery ----
+
+test("every gallery frames the current photo above the sharp preview and shortens badges on narrow tiles", async () => {
+  const { card: c } = await open({ view: "all" });
+  const style = css(c);
+  assert.match(style, /\.tile:has\(\.badge\.now\)::after[^{]*\{[^}]*content: ""[^}]*position: absolute[^}]*inset: 0[^}]*border: 3px solid var\(--primary-color\)[^}]*border-radius: inherit[^}]*pointer-events: none/);
+  // The frame is the tile's last layer, so it lies above the 960 px image.
+  assert.doesNotMatch(style.match(/\.tile img\.hi \{[^}]*\}/)[0], /z-index/);
+  assert.match(style, /\.tfoot \{[^}]*container-type: inline-size/);
+  assert.match(style, /@container \(max-width: 124px\) \{[\s\S]*?\.badge\.tv::after \{[^}]*content: "TV"[\s\S]*?\.badge\.cached::after \{[^}]*content: "HA"/);
+  assert.match(body(c), /class="badge tv"[^>]*>Cached TV</);
+});

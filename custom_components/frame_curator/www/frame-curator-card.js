@@ -3543,6 +3543,13 @@ class FrameCuratorCard extends HTMLElement {
           overflow: hidden; text-overflow: ellipsis; max-width: 100%; background: rgba(0,0,0,.6); color: #fff; }
         .badge.now { background: var(--primary-color); color: var(--text-primary-color); }
         .badge.tv { background: #2e7d32; }
+        /* "Cached TV" and "Cached HA" do not fit between the buttons of a small tile. */
+        .tfoot { container-type: inline-size; }
+        @container (max-width: 124px) {
+          .badge.tv, .badge.cached { font-size: 0; }
+          .badge.tv::after { content: "TV"; font-size: 10px; }
+          .badge.cached::after { content: "HA"; font-size: 10px; }
+        }
         .pageend { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0 2px; text-align: center; }
         .sentinel { height: 1px; }
         .more { margin-top: 10px; width: 100%; padding: 8px; border-radius: 8px; cursor: pointer;
@@ -3821,6 +3828,7 @@ class FrameCuratorCard extends HTMLElement {
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
         .ptile .missing { cursor: grab; }
+        .tile:has(.badge.now)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--primary-color); border-radius: inherit; pointer-events: none; }
         .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .ptile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }
