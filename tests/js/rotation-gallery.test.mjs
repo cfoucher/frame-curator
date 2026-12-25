@@ -693,3 +693,110 @@ test('without a current photo "now" does nothing', async () => {
   const { card: all } = await open({ view: "all" });
   assert.doesNotMatch(body(all), /now-link/);
 });
+
+// ---- a question gives the list and the focus back ----
+
+// The box, its buttons and the window around it as nodes. `f.inBox` and
+// `f.inWindow` are the buttons that the next lookup finds.
+async function openQuestion(options = {}) {
+  const opened = await open(options);
+  const c = opened.card;
+  if (!c._builder) act(c, "manager-panel", { pane: "saved" });
+  await flush();
+  const f = { focused: null, state: [] };
+  f.button = (dataset) => ({
+    dataset, disabled: false, tabIndex: 0, getClientRects: () => [1],
+    focus() { f.focused = this; },
+  });
+  f.pane = { scrollTop: 640, querySelectorAll: (s) => (s === "button[data-act]" ? f.inBox : []) };
+  f.manager = { scrollTop: 300 };
+  f.other = f.button({ act: "saved-switch", name: "Beach" });
+  f.opener = f.button({ act: "saved-rename", name: "Beach" });
+  f.inBox = [f.other, f.opener];
+  f.inWindow = f.inBox;
+  c.shadowRoot.querySelector = (s) => (s === "#manager-saved" ? f.pane : s === ".bgrid.scroll" && c._builder ? f.manager : null);
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.window button[data-act]" ? f.inWindow : s === STATE_BUTTONS ? f.state : []);
+  return { ...opened, c, f };
+}
+
+test("Cancel puts the list back and the focus on the button that asked", async () => {
+  const { c, f } = await openQuestion();
+  act(c, "saved-rename", { name: "Beach" });
+  assert.deepEqual(c._savedDialog.from, { act: "saved-rename", name: "Beach", top: 640 });
+  assert.equal(f.pane.scrollTop, 0);
+  act(c, "saved-cancel");
+  assert.equal(c._savedDialog, null);
+  assert.equal(f.pane.scrollTop, 640);
+  assert.equal(f.focused, f.opener);
+
+  // Another row's button while a question is open.
+  const del = f.button({ act: "saved-delete", name: "Xmas" });
+  f.inBox.push(del);
+  act(c, "saved-rename", { name: "Beach" });
+  f.pane.scrollTop = 200;
+  act(c, "saved-delete", { name: "Xmas" });
+  assert.equal(c._savedDialog.kind, "delete");
+  assert.deepEqual(c._savedDialog.from, { act: "saved-delete", name: "Xmas", top: 200 });
+  act(c, "saved-cancel");
+  assert.equal(f.focused, del);
+  assert.equal(f.pane.scrollTop, 200);
+});
+
+test("Escape does the same, also after a live change meanwhile", async () => {
+  const { c, f } = await openQuestion();
+  act(c, "saved-rename", { name: "Beach" });
+  c._index.frame.cursor = 3;
+  c._update();
+  c._render();
+  const escape = {
+    key: "Escape",
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    composedPath: () => [{ tagName: "BUTTON" }],
+  };
+  c._onWindowKey(escape);
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(f.pane.scrollTop, 640);
+  assert.equal(f.focused, f.opener);
+  assert.equal(c._view, Object.getPrototypeOf(c).constructor.ROTATION_VIEW);
+});
+
+test("when the row is gone the focus goes to the button of the box", async () => {
+  const { c, f } = await openQuestion();
+  act(c, "saved-rename", { name: "Beach" });
+  f.inBox = f.inWindow = [f.other];
+  f.state = [f.button({ act: "manager-panel", pane: "saved" })];
+  act(c, "saved-cancel");
+  assert.equal(f.focused, f.state[0]);
+
+  // Manage rotation has "Save as…" in its status line too, before the box.
+  const manager = await openQuestion({ view: "builder", fail: { save: { code: "name_exists", message: "x" } } });
+  const m = manager.f;
+  const statusSave = m.button({ act: "saved-save" });
+  const boxSave = m.button({ act: "saved-save" });
+  m.inBox = [m.other, boxSave];
+  m.inWindow = [statusSave, m.other, boxSave];
+  act(manager.c, "saved-save");
+  assert.equal(m.manager.scrollTop, 0);
+  manager.c._savedDialog.value = "Xmas";
+  act(manager.c, "saved-ok");
+  await flush();
+  assert.equal(manager.c._savedDialog.kind, "overwrite");
+  assert.equal(manager.c._savedDialog.from.act, "saved-save");
+  act(manager.c, "saved-cancel");
+  assert.equal(m.manager.scrollTop, 300);
+  assert.equal(m.focused, boxSave);
+});
+
+test("the box keeps its place through a render and goes to the top for a message", async () => {
+  const { c, f } = await openQuestion();
+  f.pane.scrollTop = 300;
+  c._captureScrolls();
+  assert.equal(c._nav.cur.savedScrollTop, 300);
+  f.pane = { ...f.pane, scrollTop: 0 };
+  c._afterWindow();
+  assert.equal(f.pane.scrollTop, 300);
+  act(c, "saved-switch", { name: "Beach" });
+  await flush();
+  assert.equal(f.pane.scrollTop, 0);
+});

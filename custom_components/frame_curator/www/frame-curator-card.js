@@ -2341,19 +2341,26 @@ class FrameCuratorCard extends HTMLElement {
       .find((el) => this._tabStop(el))?.focus({ preventScroll: true });
   }
 
+  // What scrolls the saved rotations.
+  _savedBox() {
+    return this.shadowRoot.querySelector(this._builder ? ".bgrid.scroll" : "#manager-saved");
+  }
+
   // After a change of the box: Current rotation keeps its photos, which can be
-  // thousands of tiles.
-  _renderSaved() {
+  // thousands of tiles. `top` scrolls the box: 0 shows a question or a message.
+  _renderSaved(top) {
     const panel = this._builder ? null : this.shadowRoot.querySelector("#manager-saved");
     const button = panel && this.shadowRoot.querySelector('.panel.viewer [data-pane="saved"]');
-    if (!button) {
+    if (button) {
+      const open = this._nav.cur.pane === "saved";
+      button.setAttribute("aria-expanded", String(open));
+      panel.hidden = !open;
+      this._paintSavedPanel();
+    } else {
       this._render();
-      return;
     }
-    const open = this._nav.cur.pane === "saved";
-    button.setAttribute("aria-expanded", String(open));
-    panel.hidden = !open;
-    this._paintSavedPanel();
+    const box = this._savedBox();
+    if (box && top !== undefined) box.scrollTop = top;
   }
 
   _savedNotes() {
@@ -2369,18 +2376,26 @@ class FrameCuratorCard extends HTMLElement {
   _openSavedDialog(dialog) {
     if (this._savedActionPending() && (dialog.kind === "rename" || dialog.kind === "delete")) return;
     this._savedNotes();
-    this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, ...dialog };
+    this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, from: this._savedOpener, ...dialog };
     if (this._savedHost()) this._nav.cur.pane = "saved";
     // The name field, or the confirmation's primary button, takes the focus,
     // so Enter confirms and Escape cancels from the keyboard.
     this._savedFocus = true;
-    this._renderSaved();
+    this._renderSaved(0);
   }
 
   _cancelSavedDialog() {
     if (!this._savedDialog) return false;
+    const from = this._savedDialog.from;
     this._savedDialog = null;
-    this._renderSaved();
+    this._renderSaved(from?.top);
+    // The box first: Manage rotation has a second "Save as…" in its status line.
+    const root = this.shadowRoot;
+    const opener = from && [...(root.querySelector("#manager-saved")?.querySelectorAll("button[data-act]") || []),
+      ...root.querySelectorAll(".panel.window button[data-act]")]
+      .find((el) => el.dataset.act === from.act && el.dataset.name === from.name && !el.disabled);
+    if (opener) opener.focus({ preventScroll: true });
+    else this._focusSavedButton();
     return true;
   }
 
@@ -2429,7 +2444,7 @@ class FrameCuratorCard extends HTMLElement {
       const name = String(dialog.value || "").trim();
       if (name.length < 1 || name.length > SAVED_NAME_MAX) {
         dialog.error = this._savedErrorText({ code: "name_invalid" });
-        this._renderSaved();
+        this._renderSaved(0);
         return;
       }
       request = dialog.kind === "save"
@@ -2469,7 +2484,7 @@ class FrameCuratorCard extends HTMLElement {
           this._reloadLink();
         }
       }
-      this._renderSaved();
+      this._renderSaved(0);
       return;
     }
     if (this._savedDialog === dialog) this._savedDialog = null;
@@ -2488,7 +2503,7 @@ class FrameCuratorCard extends HTMLElement {
       delete: `Deleted ${dialog.name}`,
     }[dialog.kind];
     this._savedOk = done + this._followText(reply);
-    this._renderSaved();
+    this._renderSaved(0);
     this._flashFollow(reply, this._savedOk);
     // The frame's link (and a rename or delete's label) comes from the index.
     this._reloadLink();
@@ -2554,7 +2569,7 @@ class FrameCuratorCard extends HTMLElement {
       if (scope !== this._frameScope) return;
       this._savedBusy = false;
       this._savedError = this._savedErrorText(err);
-      this._renderSaved();
+      this._renderSaved(0);
       if (err && (err.code === "not_found" || err.code === "not_linked")) this._reloadLink();
       return;
     }
@@ -2565,7 +2580,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._savedBusy = false;
     this._savedOk = `Updated ${saved.name}${this._followText(reply)}`;
-    this._renderSaved();
+    this._renderSaved(0);
     this._flashFollow(reply, this._savedOk);
     this._reloadLink();
   }
@@ -2580,7 +2595,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedDialog = null;
       this._savedNotes();
       this._savedError = "Nothing to save: The rotation rule is empty.";
-      this._renderSaved();
+      this._renderSaved(0);
       return;
     }
     this._openSavedDialog({ kind: "save", rule: frame.rule });
@@ -2620,7 +2635,7 @@ class FrameCuratorCard extends HTMLElement {
     this._savedNotes();
     if (!this._hass || !this._frame) {
       this._savedError = "Not connected to Home Assistant";
-      this._renderSaved();
+      this._renderSaved(0);
       return;
     }
     const request = { rule: item.rule, echoed: false, ruleUpdates: 0, sawExternalRule: false, switching: true };
@@ -2644,7 +2659,7 @@ class FrameCuratorCard extends HTMLElement {
     if (error) {
       this._applying = false;
       this._savedError = error;
-      this._renderSaved();
+      this._renderSaved(0);
       this._flasher(error, 4000);
       this._loadSaved({ afterPending: true });
       return;
@@ -2661,6 +2676,8 @@ class FrameCuratorCard extends HTMLElement {
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     this._render();
+    const box = this._savedBox();
+    if (box) box.scrollTop = 0;
     this._flasher(this._savedOk, 4000);
   }
 
@@ -2851,10 +2868,8 @@ class FrameCuratorCard extends HTMLElement {
     const fresh = this._savedFocus;
     this._savedFocus = false;
     if (!caret && !fresh) return;
-    if (fresh && this._builder) {
-      const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
-      if (scroll) scroll.scrollTop = 0;
-    }
+    const box = fresh && this._savedBox();
+    if (box) box.scrollTop = 0;
     const input = this.shadowRoot.querySelector(".saved-name");
     if (!input) {
       const ok = this.shadowRoot.querySelector('.sdialog button[data-act="saved-ok"]');
@@ -4392,6 +4407,8 @@ class FrameCuratorCard extends HTMLElement {
     if (light) this._scroll.light = light.scrollTop;
     const gallery = this._view ? root.querySelector(".gallery-edit") : null;
     if (gallery && !gallery.hidden) this._nav.cur.galleryScrollTop = gallery.scrollTop;
+    const saved = this._view ? root.querySelector("#manager-saved") : null;
+    if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
   }
 
   // After the window's DOM changed (full render or repaint).
@@ -4408,6 +4425,8 @@ class FrameCuratorCard extends HTMLElement {
       if (el) el.scrollTop = this._scroll.view;
       const gallery = root.querySelector(".gallery-edit");
       if (gallery && !gallery.hidden) gallery.scrollTop = this._nav.cur.galleryScrollTop ?? 0;
+      const saved = root.querySelector("#manager-saved");
+      if (saved && !saved.hidden) saved.scrollTop = this._nav.cur.savedScrollTop ?? 0;
     }
     this._syncObserver();
     if (this._builder) {
@@ -6084,6 +6103,9 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (act === "apply") { this._applyBuilder(); return; }
+      if (["saved-save", "rot-save", "saved-rename", "saved-delete"].includes(act)) {
+        this._savedOpener = { act, name: button.dataset.name, top: this._savedBox()?.scrollTop };
+      }
       if (act === "saved-save") { this._startSave(); return; }
       if (act === "saved-ok") { this._confirmSaved(); return; }
       if (act === "saved-cancel") { this._cancelSavedDialog(); return; }
