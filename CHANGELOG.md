@@ -5,6 +5,27 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Changed
+
+- An opened photo has **Show now**, **Play next**, **Move to end**, **Favorite**
+  and **Edit tags** in its header. Below the photo, a line says if and why the
+  photo is in the rotation, with **Include** and **Exclude** beside it. The
+  group editor of **Manage rotation** replaces the tag chips and group buttons.
+  **Apply to rotation** is disabled until there is an edit, and **Remove
+  group** asks first. A photo opens on the group that has it or keeps it out.
+  The lines of the tag view are here too: why Apply would refuse an edit, and
+  "The rule matches no photo; the previous rotation keeps playing". A swipe on
+  the group tabs moves the tabs and does not step to another photo. The
+  **Single photos** section shows below the photo too. The opened photo comes
+  first there, marked "this photo", and its **×** is the same switch as
+  **Include** and **Exclude**.
+- On a touch screen, the back and forward buttons and the section buttons of
+  **Manage rotation** have a larger touch area.
+
+No action is needed.
+
 ## 4.6.0 (2026-12-25)
 
 ### Changed
@@ -41,20 +62,6 @@ smoke checks and historical release notes.
 - On a phone, **Manage rotation** keeps the **+** for a new group at the right
   edge of the group tabs. Condition chips, the rule line and the close button
   have a larger touch area.
-- An opened photo has **Show now**, **Play next**, **Move to end**, **Favorite**
-  and **Edit tags** in its header. Below the photo, a line says if and why the
-  photo is in the rotation, with **Include** and **Exclude** beside it. The
-  group editor of **Manage rotation** replaces the tag chips and group buttons.
-  **Apply to rotation** is disabled until there is an edit, and **Remove
-  group** asks first. A photo opens on the group that has it or keeps it out.
-  The lines of the tag view are here too: why Apply would refuse an edit, and
-  "The rule matches no photo; the previous rotation keeps playing". A swipe on
-  the group tabs moves the tabs and does not step to another photo. The
-  **Single photos** section shows below the photo too. The opened photo comes
-  first there, marked "this photo", and its **×** is the same switch as
-  **Include** and **Exclude**.
-- On a touch screen, the back and forward buttons and the section buttons of
-  **Manage rotation** have a larger touch area.
 
 ### Fixed
 
