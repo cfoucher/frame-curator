@@ -871,6 +871,20 @@ test("below the photo: the sentence, Include and Exclude, the groups, the photo'
   assert.doesNotMatch(win(c), /gchip|tchip|tlabel|class="tb"|light-groups|class="ruleline"/);
 });
 
+test("the bar below a photo stays inside the editor: it never covers the photo or its crop buttons", async () => {
+  const { c } = await photo("c.jpg");
+  c._index.frame = { ...c._index.frame, fit: "smart", crop_edit: true };
+  Object.assign(c._lightbox, { width: 2000, height: 3000, crop: { kind: "blur" } });
+  act(c, "g-add");
+  act(c, "b-inc", { tag: "snow" });
+  const scroll = win(c).split('<div class="scroll">')[1];
+  // A sticky bar cannot leave its parent, so the parent must start below the photo and end with the bar.
+  const at = ['class="lbstage"', 'class="cropnote"', 'data-act="crop-whole"', '<div class="photo-editor"><div class="builder rotation-edit photo-rotation">', '<div class="builder rotation-bar changed">'].map((part) => scroll.indexOf(part));
+  assert.ok(at.every((place, i) => place > (at[i - 1] ?? -1)), JSON.stringify(at));
+  const inside = scroll.slice(at[3], at[4]);
+  assert.equal(inside.match(/<div\b/g).length - inside.match(/<\/div>/g).length, 1, "only .photo-editor is open where the bar starts");
+});
+
 test("the sentence under the photo says what is, the bar says what will be", async () => {
   const { c, hass } = await photo("c.jpg");
   assert.match(html(c), /<p class="member">[\s\S]*?<span>Not in the rotation: no group matches this photo<\/span>/);

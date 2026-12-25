@@ -3915,6 +3915,7 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-bar.changed .summary-count { color: inherit; font-weight: 700; }
         /* Below a photo the bar scrolls with the page until there is an edit. */
         .light .rotation-bar { margin-top: 18px; }
+        /* Sticky inside .photo-editor only, so the bar cannot cover the photo or its crop buttons. */
         .light .rotation-bar.changed { position: sticky; bottom: 0; z-index: 2; background: var(--card-background-color); }
         .photo-rotation { --rotation-padding: 0px; margin-top: 12px; font-size: 14px; text-align: start; }
         .manager-pane .pill.primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
@@ -5334,7 +5335,7 @@ class FrameCuratorCard extends HTMLElement {
       ${form ? this._disclosurePane("tags", "Edit tags", true, form) : ""}
       <div class="scroll">
         ${picture}
-        ${parts ? `<div class="builder rotation-edit photo-rotation">${parts.editor}</div>${this._rotationBarHtml(parts)}` : ""}
+        ${parts ? `<div class="photo-editor"><div class="builder rotation-edit photo-rotation">${parts.editor}</div>${this._rotationBarHtml(parts)}</div>` : ""}
       </div>`;
   }
 
