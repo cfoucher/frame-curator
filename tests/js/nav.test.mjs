@@ -38,6 +38,12 @@ function act(c, name, dataset = {}) {
   });
 }
 
+// The new group button stands in the open editor: open it first.
+function addTag(c) {
+  if (!c._galleryExpanded()) act(c, "gallery-expand");
+  act(c, "gallery-add");
+}
+
 function tileClick(c, id) {
   c._onClick({
     target: {
@@ -593,7 +599,7 @@ test("Discard all edits in the manager and gallery resets edits from both views"
   act(c, "builder");
   act(c, "b-inc", { tag: "sea" });
   act(c, "open-tag", { tag: "sea" });
-  act(c, "gallery-add");
+  addTag(c);
   assert.equal(c._draftText(), "winter+sea, sea");
   assert.match(c.shadowRoot.innerHTML, /data-act="discard-draft">Discard all edits/);
   act(c, "nav-back");

@@ -127,6 +127,12 @@ function act(c, name, dataset = {}) {
   });
 }
 
+// The new group button stands in the open editor: open it first.
+function addTag(c) {
+  if (!c._galleryExpanded()) act(c, "gallery-expand");
+  act(c, "gallery-add");
+}
+
 // Typing in the dialog's name field.
 function type(c, value) {
   c._onSavedInput({ target: { value, classList: { contains: (cls) => cls === "saved-name" } } });
@@ -449,7 +455,7 @@ test("a new Save after gallery edits requires its own Replace confirmation", asy
   act(c, "saved-ok");
   await flush();
   act(c, "open-tag", { tag: "sea" });
-  act(c, "gallery-add");
+  addTag(c);
   act(c, "nav-back");
   assert.doesNotMatch(section(c), />Replace</);
   act(c, "saved-save");

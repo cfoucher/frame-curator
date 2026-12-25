@@ -131,6 +131,9 @@ const ruleTrim = (text) => String(text ?? "").replace(RULE_EDGE, "");
 const ruleTag = (text) => ruleTrim(text).replace(RULE_WS_RUN, " ").toLowerCase();
 const emptyRuleGroup = () => ({ inc: new Set(), exc: new Set(), fav: false, favExc: false });
 const groupIsEmpty = (group) => !group.inc.size && !group.exc.size && !group.fav && !group.favExc;
+// A group that requires this tag and nothing else.
+const isOwnGroup = (group, tag) => group.inc.size === 1 && group.inc.has(tag)
+  && !group.exc.size && !group.fav && !group.favExc;
 const exceptionId = (term) => {
   const match = PICTURE_ID.exec(ruleTrim(term));
   return match ? match[1].toLowerCase() : null;
@@ -2000,22 +2003,25 @@ class FrameCuratorCard extends HTMLElement {
     return this._takeEdit(items, expected); // refused, in words
   }
 
+  // The draft's group that is this tag alone, or -1.
+  _ownGroup(tag) {
+    return this._groups.findIndex((group) => isOwnGroup(group, tag));
+  }
+
   // Add an independent OR group, or select the same group if it already
   // exists. Stage the slot and its text together, so a refusal edits neither.
   _addGalleryTag(tag) {
-    const onlyTag = (group) => group.inc.size === 1 && group.inc.has(tag)
-      && !group.exc.size && !group.fav && !group.favExc;
     const parsed = this._parseRule(tag);
     if (TAG_WITH_ID.test(tag)) {
       this._applyError = ERROR_TAG_HAS_ID;
       return false;
     }
-    if (parsed.groups.length !== 1 || !onlyTag(parsed.groups[0]) || parsed.include.size || parsed.exclude.size) {
+    if (parsed.groups.length !== 1 || !isOwnGroup(parsed.groups[0], tag) || parsed.include.size || parsed.exclude.size) {
       this._applyError = "This tag's name can't be written as a single tag in a rotation rule.";
       return false;
     }
     this._ensureSelection();
-    const existing = this._groups.findIndex(onlyTag);
+    const existing = this._ownGroup(tag);
     if (existing !== -1) {
       this._group = existing;
       return true;
@@ -3131,6 +3137,7 @@ class FrameCuratorCard extends HTMLElement {
 
   // What a view adds to the shared gallery: `state` beside its title, `actions`
   // before the size control, and a `panel` between the header and the photos.
+  // The editor of a tag gallery scrolls with the photos (`top`); its `bar` stays below them.
   _viewExtras() {
     const kind = this._viewKind();
     if (kind === "rotation") {
@@ -3149,23 +3156,19 @@ class FrameCuratorCard extends HTMLElement {
       };
     }
     if (kind !== "tag") return { state: "", actions: "", panel: "" };
-    const open = this._galleryExpanded();
+    const parts = this._editorParts();
     return {
       state: "",
-      actions: `<span class="gallery-split">
-          <button data-act="gallery-add" ${this._applying ? "disabled" : ""}>＋ Add to rotation</button>
-          <button data-act="gallery-expand" aria-label="Edit rotation groups" aria-expanded="${open}" aria-controls="gallery-draft">${FrameCuratorCard.ICON_CARET}</button>
-        </span>`,
-      panel: `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
-          <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(this._pageTotal()) : ""}</div>
-          ${this._draftFeedbackHtml(open)}
-        </section>`,
+      actions: this._disclosureButton("rotation", "Edit rotation", parts.open, "gallery-expand"),
+      panel: "",
+      top: this._disclosurePane("rotation", "Edit rotation", parts.open, `<div class="builder rotation-edit">${parts.editor}</div>`),
+      bar: this._rotationBarHtml(parts),
     };
   }
 
   // The window's contents for every grid view (3.4.0: inside the one window).
   _gridHtml() {
-    const { state, actions, panel } = this._viewExtras();
+    const { state, actions, panel, top = "", bar = "" } = this._viewExtras();
     const title = this._esc(this._viewTitle());
     return `${this._windowHead(`<span class="heading" title="${title}"><strong>${title}</strong>
             <span class="muted count">${this._countText()}</span></span>
@@ -3174,7 +3177,8 @@ class FrameCuratorCard extends HTMLElement {
           ${this._previewSizeHtml()}
           ${this._sortHtml()}`, "gallery-head sized")}
         ${panel}
-        <div class="scroll">${this._grid()}</div>`;
+        <div class="scroll">${top}${this._grid()}</div>
+        ${bar}`;
   }
 
   _dragTile(event) {
@@ -4014,8 +4018,8 @@ class FrameCuratorCard extends HTMLElement {
           min-width: 0; min-height: 28px; color: inherit; background: transparent; font: inherit;
           text-align: start; cursor: pointer; }
         .manager-summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .manager-summary .rl-label, .summary-count, .summary-arrow { flex: none; color: var(--secondary-text-color); font-size: 12px; }
-        .summary-arrow { margin-inline-start: 2px; font-size: 16px; line-height: 1; }
+        .manager-summary .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
+        .manager-summary > .caret { flex: none; margin-inline-start: 2px; color: var(--secondary-text-color); }
         .builder .draft-preview { grid-column: 1 / -1; order: 2; min-width: 0; max-height: min(20vh, 150px);
           overflow: auto; overflow-wrap: anywhere; font-size: 13px; }
         .builder .rotation-draft .row { margin: 0; justify-content: flex-end; }
@@ -4620,7 +4624,7 @@ class FrameCuratorCard extends HTMLElement {
     if (next === undefined) return;
     event.preventDefault();
     this._group = next;
-    this._nav.cur.removeGroup = null;
+    delete this._nav.cur.removeGroup;
     this._renderDraftControls();
     this._revealManagerTab(true);
   }
@@ -4884,53 +4888,93 @@ class FrameCuratorCard extends HTMLElement {
           <span>${when ? `<strong class="member-when${when === "Now" ? "" : " next"}">${when}</strong> ` : ""}${this._esc(text)}</span></p>`;
   }
 
-  _rotationDraftHtml({ manager = false, changed = this._rotationComparison().changed } = {}) {
+  _rotationDraftHtml({ changed = this._rotationComparison().changed, before } = {}) {
     const label = changed ? "Edited — not applied" : "Current rotation:";
     const disabled = this._applying || !changed ? " disabled" : "";
-    let summary;
-    if (manager) {
-      const expanded = !!this._nav.cur?.summary;
-      const rule = this._esc(this._ruleText());
-      const count = this._previewCount();
-      summary = `<button class="manager-summary" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}">
-          <span class="rl-label">${label}</span><b>${rule}</b><span class="summary-count">${count} photos</span>
-          <span class="summary-arrow" aria-hidden="true">${expanded ? "⌃" : "⌄"}</span>
-        </button>
-        <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
-          <b>${rule}</b>${this._exceptionRowsHtml()}
-        </div>`;
-    } else {
-      summary = `<div class="draft-preview">${this._ruleLine(label)}</div>`;
-    }
+    const expanded = !!this._nav.cur?.summary;
+    const count = this._draftCount();
+    const rule = this._esc(this._ruleText());
     return `<div class="rotation-draft">
-      ${summary}
+      <button class="manager-summary" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}">
+        <span class="rl-label">${label}</span><b>${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
+        ${FrameCuratorCard.ICON_CARET}
+      </button>
+      <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
+        <b>${rule}</b>${this._exceptionRowsHtml()}
+      </div>
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
         <button class="pill primary" data-act="apply"${disabled}>${this._applying ? "Applying…" : "Apply to rotation"}</button>
       </div>
-      ${manager ? this._draftFeedbackHtml() : ""}
+      ${this._draftFeedbackHtml()}
     </div>`;
   }
 
-  _galleryDraftHtml(count) {
+  // Manage rotation's editor for one tag: what is, the groups, the tag.
+  _rotationEditorHtml({ now, isIn, changed, marks, noun, title, rows, extra = "" }) {
+    return `<div class="membership">${this._membershipHtml(now, isIn, changed ? "Now" : "")}${extra}</div>
+      ${this._managerGroupHtml(this._cur(), marks, noun)}
+      <div class="manager-find"><h2>${title}</h2><span class="manager-hint">Edits go to group ${this._group + 1}</span></div>
+      <div class="taglist">${rows}</div>`;
+  }
+
+  // The shared editor of the open tag gallery: one source for the full render
+  // and for the repaint. Null where no editor shows.
+  _editorParts() {
+    if (this._viewKind() !== "tag") return null;
+    const open = this._galleryExpanded();
+    if (!open) return { open, changed: false, editor: "", after: "", afterKey: "", draft: "" };
+    const tag = this._view;
+    const items = this._viewItems();
     const group = this._cur();
-    const name = this._view;
-    const tag = this._esc(name);
-    const inc = group.inc.has(name);
-    const exc = group.exc.has(name);
-    return `<strong>Match any group</strong>
-      <span class="muted">+ Require a tag · − Exclude a tag</span>
-      ${this._groupControlsHtml()}
-      <div class="row">
-        <strong>Group ${this._group + 1}</strong>
-        <span class="brow gallery-tag" role="group" aria-label="${tag}">
-          <span class="label">${tag}</span><span class="c">${count}</span>
-          <button class="b ${inc ? "inc" : ""}" data-act="b-inc" data-tag="${tag}" aria-label="Require ${tag}" aria-pressed="${inc}">+</button>
-          <button class="b ${exc ? "exc" : ""}" data-act="b-exc" data-tag="${tag}" aria-label="Exclude ${tag}" aria-pressed="${exc}">−</button>
-        </span>
-        <button class="pill" data-act="clear">Clear group</button>
-      </div>
-      ${this._rotationDraftHtml()}`;
+    const { changed } = this._rotationComparison();
+    const applied = this._appliedRule();
+    const data = [this._index, this._favRev, tag];
+    const now = this._kept("now", [...data, applied], () => this._tagSentence(this._parseRule(applied), items));
+    // Keyed by the item list, not the text: two drafts with one text can number their groups differently.
+    const next = changed ? this._kept("next", [...data, this._items], () => this._tagSentence(this._draft(), items)) : null;
+    const before = this._kept("before", [this._index, this._favRev, applied], () => this._previewCount(this._parseRule(applied)));
+    const current = this._nowFact(before, now);
+    const uses = (sign) => new Map([...this._groups.entries()].filter(([, g]) => g[sign].has(tag)).map(([index]) => [index, [tag]]));
+    return {
+      open,
+      changed,
+      editor: this._rotationEditorHtml({ now: current.text, isIn: current.in, changed, marks: { groups: uses("inc"), blocked: uses("exc") }, noun: "tag", title: "This tag",
+        // Only where it has an effect: not when the draft has a group that is this tag alone.
+        extra: this._ownGroup(tag) === -1 ? `<button class="pill" data-act="gallery-add"><span aria-hidden="true">＋</span><span>Add</span> <span class="tag-name">${this._esc(tag)}</span> <span>as a new group</span></button>` : "",
+        rows: this._tagRowHtml(tag, `<span class="c">${items.length}</span>`, group.inc.has(tag), group.exc.has(tag), { here: true }) }),
+      ...this._afterApply(changed, next),
+      draft: this._rotationDraftHtml({ changed, before }),
+    };
+  }
+
+  // The After Apply line: what will be, or why Apply would refuse the draft.
+  _afterApply(changed, fact) {
+    if (!changed) return { after: "", afterKey: "" };
+    const refused = this._draftError() || (this._draftCount() ? "" : "No photo matches this rule");
+    const text = refused || fact.text;
+    const isIn = !refused && fact.in;
+    return { after: this._membershipHtml(text, isIn, "After Apply"), afterKey: `${isIn}|${text}` };
+  }
+
+  // The photos the draft plays, counted once per draft.
+  _draftCount() {
+    return this._kept("count", [this._index, this._favRev, this._items], () => this._previewCount());
+  }
+
+  // An applied rule without a match leaves the playlist as it was.
+  _nowFact(before, fact) {
+    return !before && this._index?.frame?.playlist?.length
+      ? { text: "The rule matches no photo; the previous rotation keeps playing", in: false } : fact;
+  }
+
+  // What will be, the photos before and after, Discard and Apply. The first
+  // child is a live region: it stays mounted and only its content changes.
+  _rotationBarHtml({ open, changed, after, afterKey, draft }) {
+    return `<div class="builder rotation-bar${changed ? " changed" : ""}"${open ? "" : " hidden"}>
+        <div class="after-apply" role="status" data-key="${this._esc(afterKey)}">${after}</div>
+        <div class="bar-draft">${draft}</div>
+      </div>`;
   }
 
   _managerStatusHtml(rotation) {
@@ -5109,7 +5153,7 @@ class FrameCuratorCard extends HTMLElement {
           <div class="taglist">${tagRows ?? this._managerTagRowsHtml(group)}</div>
         </div>
       </div>
-      ${this._rotationDraftHtml({ manager: true, changed: rotation.changed })}`;
+      ${this._rotationDraftHtml({ changed: rotation.changed })}`;
   }
 
   // The picture view's contents. 3.4.0: a tag pill's text opens that tag's
@@ -5764,11 +5808,11 @@ class FrameCuratorCard extends HTMLElement {
       this._cancelSavedDialog();
       return;
     }
-    if (event.key === "Escape" && this._builder) {
+    if (event.key === "Escape") {
       if (this._managerRemovalPending()) {
         event.preventDefault();
-        this._nav.cur.removeGroup = null;
-        this._render();
+        delete this._nav.cur.removeGroup;
+        this._renderDraftControls();
         return;
       }
       const menu = this.shadowRoot.querySelector(".manager-overflow[open]");
@@ -6061,7 +6105,7 @@ class FrameCuratorCard extends HTMLElement {
         const entry = this._nav.cur;
         const previous = entry.pane;
         entry.pane = pane === "groups" || (act === "manager-panel" && previous === pane) ? null : pane;
-        entry.removeGroup = null;
+        delete entry.removeGroup;
         if (entry.pane === "saved" && this._savedDialog) this._savedFocus = true;
         if (entry.pane === "saved" && !this._builder) {
           // The list can have changed on another dashboard.
@@ -6075,23 +6119,26 @@ class FrameCuratorCard extends HTMLElement {
         }
         return;
       }
-      if (act === "manager-summary" && this._builder) {
+      if (act === "manager-summary") {
         this._nav.cur.summary = !this._nav.cur.summary;
-        this._render();
+        this._renderDraftControls();
         return;
       }
-      if (act === "gallery-expand" || act === "gallery-add") {
+      if (act === "gallery-add") {
+        if (this._viewKind() !== "tag") return;
+        this._applyError = "";
+        this._applyOk = "";
+        this._addGalleryTag(this._view);
+        this._renderDraftControls();
+        return;
+      }
+      if (act === "gallery-expand") {
         if (this._viewKind() !== "tag") return;
         this._ensureSelection();
-        if (act === "gallery-expand") {
-          this._nav.cur.galleryOpen = !this._galleryExpanded();
-        } else {
-          if (this._applying) return;
-          this._nav.cur.galleryOpen = true;
-          this._applyError = "";
-          this._applyOk = "";
-          this._addGalleryTag(this._view);
-        }
+        this._nav.cur.galleryOpen = !this._galleryExpanded();
+        delete this._nav.cur.removeGroup;
+        const own = this._ownGroup(this._view);
+        if (this._nav.cur.galleryOpen && own !== -1) this._group = own;
         this._renderDraftControls();
         return;
       }
@@ -6121,21 +6168,21 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "g-select") {
         this._ensureSelection();
         this._group = Number(button.dataset.i) || 0;
-        if (this._builder) this._nav.cur.removeGroup = null;
+        delete this._nav.cur.removeGroup;
         this._renderDraftControls();
         return;
       }
       if (act === "g-add") {
         this._addGroup();
         this._renderDraftControls();
-        if (this._builder) this._revealManagerTab(true);
+        this._revealManagerTab(true);
         return;
       }
-      if (this._builder && ["g-del", "g-confirm", "g-cancel"].includes(act)) {
+      if (!this._lightbox && ["g-del", "g-confirm", "g-cancel"].includes(act)) {
         const entry = this._nav.cur;
         if (act === "g-confirm" && this._managerRemovalPending()) this._delGroup();
-        entry.removeGroup = act === "g-del" && this._groups.length > 1
-          ? { items: this._items, group: this._group } : null;
+        if (act === "g-del" && this._groups.length > 1) entry.removeGroup = { items: this._items, group: this._group };
+        else delete entry.removeGroup;
         this._renderDraftControls();
         if (this._managerRemovalPending()) {
           this.shadowRoot.querySelector('[data-act="g-cancel"]')?.focus({ preventScroll: true });

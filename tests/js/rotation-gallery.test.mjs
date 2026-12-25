@@ -143,7 +143,7 @@ test("every gallery shows the count right of its title", async () => {
 test("the close sign and the arrows are drawn", async () => {
   const { card: c } = await open({ view: "tag", dataset: { tag: "sea" } });
   assert.match(body(c), /data-act="close"[^>]*><svg viewBox="5 5 14 14"/);
-  assert.match(body(c), /data-act="gallery-expand"[^>]*><svg class="caret"/);
+  assert.match(body(c), /data-act="gallery-expand"[^>]*>Edit rotation<svg class="caret"/);
   assert.doesNotMatch(body(c), /✕|▾|▴/);
   assert.match(c._disclosureButton("saved", "Saved rotations", true), /Saved rotations<svg class="caret"[^\n]*<\/svg><\/button>$/);
   assert.match(css(c), /\[aria-expanded="true"\] > \.caret \{ rotate: 180deg; \}/);
