@@ -183,6 +183,10 @@ class FrameCuratorCard extends HTMLElement {
   // Drawn, not typed: a sign from a font sits at another height in every font.
   static ICON_CARET = '<svg class="caret" viewBox="0 0 10 6" width="9" height="5" aria-hidden="true"><path fill="currentColor" d="M0 0h10L5 6z"/></svg>';
   static ICON_CLOSE = '<svg viewBox="5 5 14 14" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>';
+  static ICON_TV = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M4 4H20V20H4ZM6 6V18H18V6ZM8 8H16V16H8Z"/></svg>';
+  static ICON_PLAY_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M5 19h4a4 4 0 0 0 4-4V5M8 10l5-5 5 5"/></svg>';
+  static ICON_TO_END = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>';
+  static ICON_HEART = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path stroke="currentColor" stroke-width="2" d="M12 20.3C6 15.6 3 12.4 3 8.6a4.6 4.6 0 0 1 9-1.7 4.6 4.6 0 0 1 9 1.7c0 3.8-3 7-9 11.7Z"/></svg>';
   static ICON_PREVIOUS = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M6,18V6H8V18H6M9.5,12L18,6V18L9.5,12Z"/></svg>';
   static ICON_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16,18H18V6H16M6,18L14.5,12L6,6V18Z"/></svg>';
   static ICON_SHUFFLE = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17,3L22.25,7.5L17,12L22.25,16.5L17,21V18H14.26L11.44,15.18L13.56,13.06L15.5,15H17V12L17,9H15.5L6.5,18H2V15H5.26L14.26,6H17V3M2,6H6.5L9.32,8.82L7.2,10.94L5.26,9H2V6Z"/></svg>';
@@ -5315,25 +5319,28 @@ class FrameCuratorCard extends HTMLElement {
       : this._cropHtml(item, this._lbNavHtml());
     // 3.4.0: the picture's #id, and Include / Exclude for the draft.
     const pid = item.pid ? String(item.pid).toLowerCase() : "";
-    const pidHtml = pid ? `<span class="pid" title="Picture ID">#${this._esc(pid)}</span>` : "";
     const included = pid && this._pidInc.has(pid);
     const excluded = pid && this._pidExc.has(pid);
     const exceptionButtons = pid
       ? `<button class="pill${included ? " on" : ""}" data-act="pic-include" title="Always include this picture in the rotation">${included ? "✓ Included" : "＋ Include"}</button>
           <button class="pill${excluded ? " on" : ""}" data-act="pic-exclude" title="Always keep this picture out of the rotation">${excluded ? "✓ Excluded" : "− Exclude"}</button>`
       : "";
-    return `${this._windowHead(`<strong class="ttl">${this._esc(item.name)}</strong>${pidHtml}${this._lbPosHtml()}`)}
+    const id = this._esc(item.id);
+    const queued = this._inPlaylist(item.id);
+    const action = (act, icon, label, extra = "") => `<button${extra} data-act="${act}" data-id="${id}" title="${label}" aria-label="${label}">${icon}<span class="long">${label}</span></button>`;
+    const form = this._photoTagEditorHtml();
+    return `${this._windowHead(`<div class="photo-title"><strong class="ttl">${this._esc(item.name)}</strong>
+            ${pid ? `<span class="pid" title="Picture ID">#${this._esc(pid)}</span>` : ""}${this._lbPosHtml()}</div>
+          ${item.missing ? "" : `<span class="gallery-split${queued ? "" : " solo"}">${action("tv", FrameCuratorCard.ICON_TV, "Show now")}</span>
+          ${queued ? `<span class="gallery-split">${action("pl-play-next", FrameCuratorCard.ICON_PLAY_NEXT, "Play next")}${action("pl-to-end", FrameCuratorCard.ICON_TO_END, "Move to end")}</span>` : ""}
+          ${action("fav", FrameCuratorCard.ICON_HEART, item.fav ? "Unfavorite" : "Favorite", ` class="pill${item.fav ? " faved" : ""}"`)}
+          ${this._canEditPhotoTags() ? this._disclosureButton("tags", "Edit tags", !!form, "photo-tag-edit") : ""}`}`, "gallery-head sized photo-head")}
+      ${form ? this._disclosurePane("tags", "Edit tags", true, form) : ""}
       <div class="scroll">
         ${picture}
-        <div class="row">
-          <button class="pill" data-act="fav" data-id="${this._esc(item.id)}">${item.fav ? "♥ Unfavorite" : "♡ Favorite"}</button>
+        ${item.missing ? "" : `<div class="row">
           ${exceptionButtons}
-          ${this._canEditPhotoTags() ? `<button class="pill" data-act="photo-tag-edit" aria-expanded="${!!this._photoTags}"${this._photoTags ? ' aria-controls="photo-tag-editor"' : ""}>Edit tags</button>` : ""}
-          <button class="pill" data-act="tv" data-id="${this._esc(item.id)}">▣ Show now</button>
-          ${this._inPlaylist(item.id) ? `<button class="pill" data-act="pl-play-next" data-id="${this._esc(item.id)}">⤴ Play next</button>
-          <button class="pill" data-act="pl-to-end" data-id="${this._esc(item.id)}">⤓ Move to end</button>` : ""}
         </div>
-        ${this._photoTagEditorHtml()}
         ${this._groupControlsHtml({ light: true })}
         <div class="tags">
           <span class="tchip ${cur.fav ? "inc" : ""} ${cur.favExc ? "exc" : ""}">favorites<button class="tb" data-act="fav-inc" title="Only favorites in this group">+</button><button class="tb" data-act="fav-exc" title="Exclude favorites from this group">−</button></span>
@@ -5348,7 +5355,7 @@ class FrameCuratorCard extends HTMLElement {
         ${this._ruleLine()}
         ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
         ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
-        <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>
+        <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>`}
       </div>`;
   }
 
@@ -5364,19 +5371,16 @@ class FrameCuratorCard extends HTMLElement {
     return `<form class="photo-tag-editor" id="photo-tag-editor" aria-label="Edit photo tags">
       ${edit.error ? `<p role="alert">${this._esc(edit.error)}</p>` : ""}
       ${edit.busy ? `<p role="status">${edit.tags ? "Saving tags…" : "Loading tags…"}</p>` : ""}
-      ${edit.tags ? `
-        <div class="row" aria-label="Photo tags">
-          ${[...edit.tags].map((tag) => `<button type="button" class="pill" data-act="photo-tag-remove"
-            data-tag="${this._esc(tag)}" aria-label="Remove ${this._esc(tag)}"${disabled}>${this._esc(tag)} ×</button>`).join("")}
-        </div>
-        <label for="photo-tag-input">New tag</label>
+      ${edit.tags ? `<div class="edit-tags" role="group" aria-label="Photo tags">
+          ${[...edit.tags].map((tag) => `<button type="button" class="term-chip" data-act="photo-tag-remove"
+            data-tag="${this._esc(tag)}" aria-label="Remove ${this._esc(tag)}"${disabled}>${this._esc(tag)} <span aria-hidden="true">×</span></button>`).join("")}
+        </div>` : ""}
+      <div class="edit-fields">${edit.tags ? `<label for="photo-tag-input">New tag</label>
         <input id="photo-tag-input" list="photo-tag-suggestions" value="${this._esc(edit.input)}"${disabled}>
         <datalist id="photo-tag-suggestions">${suggestions.map(({ tag }) => `<option value="${this._esc(tag)}">`).join("")}</datalist>
-        <div class="row">
-          <button type="submit" class="pill"${disabled}>Add tag</button>
-          <button type="button" class="pill" data-act="photo-tag-save"${disabled}>Save tags</button>
-        </div>` : ""}
-      <button type="button" class="pill" data-act="photo-tag-cancel">Cancel</button>
+        <button type="submit" class="pill"${disabled}>Add tag</button>` : ""}
+        <div class="edit-end"><button type="button" class="pill" data-act="photo-tag-cancel">Cancel</button>
+          ${edit.tags ? `<button type="button" class="pill primary" data-act="photo-tag-save"${disabled}>Save tags</button>` : ""}</div></div>
     </form>`;
   }
 

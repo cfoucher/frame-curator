@@ -814,3 +814,50 @@ test("a photo opens on the first group that has it, else on the first that exclu
   other._openTile("d.jpg");
   assert.equal(other._group, 1, "no group has or excludes d: the selection stays");
 });
+
+async function photo(id = "a.jpg", rule) {
+  const made = await card(rule);
+  act(made.c, "all");
+  made.c._openTile(id);
+  await flush();
+  return made;
+}
+
+test("the photo's actions stand in its header, each with a name", async () => {
+  const { c, hass } = await photo("a.jpg");
+  const head = html(c).match(/<div class="panel-head whead gallery-head sized photo-head">[\s\S]*?<button class="close"/)[0];
+  assert.match(head, /<div class="photo-title"><strong class="ttl">a<\/strong>\s*<span class="pid" title="Picture ID">#aaaaaaaa<\/span><span class="lbpos">\d+ \/ 4<\/span><\/div>/);
+  const order = ["tv", "pl-play-next", "pl-to-end", "fav", "photo-tag-edit"].map((name) => head.indexOf(`data-act="${name}"`));
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), "Show now, Play next, Move to end, Favorite, Edit tags");
+  assert.ok(order.every((at) => at > 0));
+  assert.match(head, /<span class="gallery-split"><button data-act="tv" data-id="a\.jpg" title="Show now" aria-label="Show now"><svg[\s\S]*?<span class="long">Show now<\/span><\/button><\/span>\s*<span class="gallery-split"><button data-act="pl-play-next"[\s\S]*?<button data-act="pl-to-end"[\s\S]*?<\/span>/);
+  assert.match(head, /<button class="pill" data-act="fav" data-id="a\.jpg" title="Favorite" aria-label="Favorite">/);
+  assert.match(head, /<button class="pill" data-act="photo-tag-edit" data-pane="tags" aria-controls="manager-tags" aria-expanded="false">Edit tags/);
+  c._openTile("b.jpg");
+  const other = html(c);
+  assert.match(other, /<span class="gallery-split solo"><button data-act="tv" data-id="b\.jpg"/, "alone, Show now keeps its text on a phone");
+  assert.doesNotMatch(other, /pl-play-next|pl-to-end/);
+  assert.doesNotMatch(html(c).split('<div class="scroll">')[1], /data-act="(tv|fav|photo-tag-edit|pl-play-next)"/, "no second copy below the photo");
+  assert.deepEqual(hass.calls.services, [], "opening a photo calls no service");
+});
+
+test("Edit tags opens a box between the header and the photo", async () => {
+  const { c } = await photo("a.jpg");
+  c._photoTags = { name: "a.jpg", input: "", tags: new Set(["snow", "winter"]), original: new Set(["snow", "winter"]) };
+  const page = c._lightboxHtml();
+  assert.match(page, /aria-controls="manager-tags" aria-expanded="true">Edit tags/);
+  assert.match(page, /<\/div>\s*<section id="manager-tags" class="manager-pane" aria-label="Edit tags">\s*<form class="photo-tag-editor" id="photo-tag-editor" aria-label="Edit photo tags">/);
+  assert.ok(page.indexOf('id="manager-tags"') < page.indexOf('<div class="scroll">'));
+  assert.match(page, /<div class="edit-tags" role="group" aria-label="Photo tags">\s*<button type="button" class="term-chip" data-act="photo-tag-remove"\s+data-tag="snow" aria-label="Remove snow">snow <span aria-hidden="true">×<\/span><\/button>/);
+  assert.match(page, /<div class="edit-fields"><label for="photo-tag-input">New tag<\/label>[\s\S]*?<button type="submit" class="pill">Add tag<\/button>\s*<div class="edit-end"><button type="button" class="pill" data-act="photo-tag-cancel">Cancel<\/button>\s*<button type="button" class="pill primary" data-act="photo-tag-save">Save tags<\/button><\/div><\/div>/);
+  c._photoTags = null;
+  assert.doesNotMatch(c._lightboxHtml(), /id="manager-tags"/);
+});
+
+test("a photo that left the library shows its header with close and the text only", async () => {
+  const { c } = await photo("a.jpg");
+  c._lightbox = { ...c._lightbox, missing: true };
+  const page = c._lightboxHtml();
+  assert.match(page, /a\.jpg is no longer in the library\./);
+  assert.doesNotMatch(page, /data-act="(tv|fav|photo-tag-edit|apply|g-add)"/);
+});
