@@ -957,3 +957,117 @@ test("below a photo, Now says that the previous rotation keeps playing when the 
   await flush();
   assert.match(c._editorParts().editor, /<span>Not in the rotation: no group matches this photo<\/span>/);
 });
+
+test("an edit below a photo repaints the editor and the bar, never the photo", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  let paints = 0;
+  const paint = c._paintWindow.bind(c);
+  c._paintWindow = (...args) => { paints += 1; return paint(...args); };
+  for (const [name, dataset] of [["b-inc", { tag: "snow" }], ["b-exc", { tag: "winter" }], ["fav-inc", {}], ["pic-include", {}], ["pic-exclude", {}],
+    ["g-add", {}], ["g-select", { i: "0" }], ["manager-summary", {}], ["g-del", {}], ["g-cancel", {}], ["clear", {}], ["discard-draft", {}]]) {
+    act(c, name, dataset);
+    same(c, w);
+    assert.equal(paints, 0, `${name} leaves the photo element alone`);
+  }
+});
+
+test("a rule change from outside repaints the editor in place; an index refresh keeps the photo element; a frame setting repaints nothing", async () => {
+  const { c, hass, data, brightness, ruleId } = await photo("a.jpg");
+  const w = editorWindow(c);
+  const writes = w.writes();
+  c.hass = { ...hass, states: { ...hass.states, [brightness]: { state: "4", attributes: { min: 0, max: 10, step: 1 } } } };
+  assert.equal(w.writes(), writes);
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  c.hass = hass;
+  same(c, w);
+  assert.match(w.edit.html, /Not in the rotation: no group matches this photo/);
+  // A refresh paints the window's contents into the window's node, as today;
+  // _replaceWindowMarkup keeps the image element.
+  const paints = [];
+  c._replaceWindowMarkup = (container, markup) => paints.push([container, markup === c._windowInner()]);
+  data.favorites = ["a.jpg"];
+  await c._load();
+  await flush();
+  assert.ok(paints.length > 0);
+  assert.ok(paints.every(([container, current]) => container === w.window && current), "each paint writes the current window into the window's node");
+  assert.equal(w.full, 0, "the card behind the window is not built again");
+});
+
+test("the photo's sentence is computed once per change of the rule, the draft, the index or the photo's tags", async () => {
+  const { c, hass, ruleId } = await photo("a.jpg");
+  let calls = 0;
+  const membership = c._membership.bind(c);
+  c._membership = (...args) => { calls += 1; return membership(...args); };
+  const during = async (run) => { calls = 0; await run(); return calls; };
+  assert.equal(await during(() => c._render()), 0, "both are kept from the opening");
+  assert.equal(await during(() => act(c, "b-inc", { tag: "snow" })), 1, "After Apply; Now is kept while the draft changes");
+  assert.equal(await during(() => act(c, "g-select", { i: "1" })), 0);
+  assert.equal(await during(() => act(c, "manager-summary")), 0);
+  assert.equal(await during(() => act(c, "crop-start")), 0, "another part of the window");
+  assert.equal(await during(() => c._stepLightbox(1)), 2, "another photo");
+  assert.equal(await during(() => c._load()), 2, "a new index");
+  assert.equal(await during(() => { c._lightbox.tags = [...c._lightbox.tags, "summer"]; c._paintWindow(true); }), 2, "tags saved in the tag editor");
+  hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
+  assert.equal(await during(() => { c.hass = hass; }), 2, "a new applied rule, and the draft follows it");
+});
+
+test("below a photo the focus ends on the selected group tab after Discard, Remove group, Cancel and Escape", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  const press = (name) => { c.shadowRoot.activeElement = w.button({ act: name }); w.controls = []; act(c, name); };
+  act(c, "b-inc", { tag: "snow" });
+  press("discard-draft");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Discard");
+  press("g-del");
+  assert.equal(c.shadowRoot.activeElement, w.cancel);
+  press("g-cancel");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Cancel");
+  act(c, "g-del");
+  c.shadowRoot.activeElement = w.cancel;
+  c._onWindowKey({ key: "Escape", preventDefault() {} });
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Escape");
+  act(c, "g-del");
+  press("g-confirm");
+  assert.equal(c.shadowRoot.activeElement, w.tab, "Remove group");
+});
+
+test("below a photo, a successful Apply moves the focus to the selected group tab", async () => {
+  const { c, hass } = await photo("a.jpg");
+  hass.callService = async () => ({ response: { count: 3 } });
+  const w = editorWindow(c);
+  act(c, "b-inc", { tag: "snow" });
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  assert.equal(c.shadowRoot.activeElement, null, "Apply is disabled while it runs");
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.tab);
+});
+
+test("below a photo, an Apply that is answered at once still moves the focus to the selected group tab", async () => {
+  const { c, hass } = await photo("a.jpg");
+  hass.callService = async () => ({ response: { count: 3 } });
+  const w = editorWindow(c);
+  act(c, "b-inc", { tag: "snow" });
+  c.shadowRoot.activeElement = w.apply;
+  act(c, "apply");
+  c.shadowRoot.activeElement = w.window;    // as in a browser: the repaint left the focus on the window itself
+  await flush();
+  assert.equal(c.shadowRoot.activeElement, w.tab);
+});
+
+test("an arrow key on a group tab changes the group, not the photo", async () => {
+  const { c } = await photo("a.jpg");
+  const before = c._lightbox.id;
+  const tab = { dataset: { i: "0" }, closest: (s) => (s === '.group-tabs [role="tab"]' ? tab : null) };
+  c._onManagerTabKey({ key: "ArrowRight", target: tab, preventDefault() {} });
+  assert.deepEqual([c._group, c._lightbox.id], [1, before]);
+});
+
+test("the editor is not repainted in place while the window still shows another photo", async () => {
+  const { c } = await photo("a.jpg");
+  const w = editorWindow(c);
+  c._lightbox = c._index.items.find((item) => item.id === "b.jpg");
+  assert.equal(c._patchRotationEditor(), false);
+  assert.equal(w.writes(), 0);
+});
