@@ -164,3 +164,66 @@ test("one set of phone rules for every gallery header", async () => {
   ]) assert.match(phone, rule);
   assert.doesNotMatch(css(c), /gallery-expand|\.plain\b/);
 });
+
+// ---- the saved state, and the box in Manage rotation ----
+
+const box = (c) => (body(c).match(/<section id="manager-saved"[\s\S]*?<!-- \/saved -->/) || [""])[0];
+const row = (c, name) => box(c).split('<div class="srow">').find((part) => part.includes(`<strong class="sname">${name}<`)) || "";
+const managerStatus = (c) => body(c).match(/<div class="manager-status"[^>]*>(.*?)<\/div>/)?.[1] ?? "";
+
+test("one saved state for both windows", async () => {
+  const { card: c } = await open();
+  const state = (rule, saved, list = LIST) => {
+    Object.assign(c._index.frame, { rule, saved });
+    c._saved = list;
+    return c._savedState();
+  };
+  const edited = { ...XMAS, edited: true };
+  assert.deepEqual(state("winter", XMAS), { kind: "saved", name: "Xmas" });
+  assert.deepEqual(state("Winter", null), { kind: "saved", name: "Xmas" }, "the meaning counts, not the spelling");
+  assert.deepEqual(state("winter, sea", edited), { kind: "edited", name: "Xmas" });
+  assert.deepEqual(state("snow", null), { kind: "none", name: "" });
+  const twice = [{ id: "id-a", name: "A", rule: "winter" }, ...LIST];
+  assert.deepEqual(state("Winter", edited, twice), { kind: "saved", name: "Xmas" }, "the linked one before the first");
+  assert.deepEqual(state("winter", { ...XMAS, name: "Renamed" }), { kind: "saved", name: "Renamed" }, "the list is old");
+  // Another frame's Update changed Xmas and this frame followed: new index, old list.
+  assert.deepEqual(state("winter, sea", XMAS), { kind: "saved", name: "Xmas" });
+  assert.deepEqual(c._savedState(c._rotationKey("snow")), { kind: "edited", name: "Xmas" }, "the link speaks for the index rule only");
+  assert.deepEqual(state("winter", XMAS, null), { kind: "saved", name: "Xmas" });
+  assert.deepEqual(state("winter, sea", edited, null), { kind: "edited", name: "Xmas" });
+  assert.deepEqual(state("snow", null, null), { kind: "unknown", name: "" });
+  assert.deepEqual(state("snow", null, [{ name: "No id", rule: "snow" }]), { kind: "saved", name: "No id" });
+});
+
+test("Manage rotation offers Update only without unapplied edits, and its status line says edited", async () => {
+  const { card: c } = await open({ view: "builder", saved: { ...XMAS, edited: true }, rule: "winter, sea" });
+  assert.match(box(c), /data-act="rot-update"[^>]*>Update Xmas</);
+  assert.match(box(c), /data-act="saved-save"[^>]*>.*Save as new…</);
+  assert.match(box(c), /Apply a saved rule to this frame\./);
+  assert.doesNotMatch(box(c), /Plays |is not saved/);
+  assert.match(managerStatus(c), /Current rotation · Xmas, edited/);
+  act(c, "b-inc", { tag: "sea" });
+  assert.doesNotMatch(box(c), /rot-update/, "Update would save the rule that plays, not the edits");
+  c._saved = null;
+  c._render();
+  assert.equal(managerStatus(c), "");
+});
+
+test("a row has three named buttons and no menu", async () => {
+  const { card: c } = await open({ view: "builder" });
+  const beach = row(c, "Beach");
+  assert.match(beach, /data-act="saved-switch" data-name="Beach" aria-label="Apply Beach to this frame"/);
+  assert.match(beach, /data-act="saved-rename" data-name="Beach" aria-label="Rename Beach"[^>]*>.*<span class="wide-only"> Rename<\/span>/);
+  assert.match(beach, /data-act="saved-delete" data-name="Beach" aria-label="Delete Beach"/);
+  assert.doesNotMatch(box(c), /manager-overflow|data-compact|manager-actions/);
+  assert.match(row(c, "Xmas"), /<svg class="saved-sign saved"[\s\S]*?Applied to this frame/);
+});
+
+test("the box has its look outside Manage rotation", async () => {
+  const { card: c } = await open({ view: "all" });
+  assert.match(css(c), /\.panel\.window > \.manager-pane \{ flex: none; box-sizing: border-box; max-height: 60%; overflow: auto; margin-bottom: 10px; \}/);
+  assert.match(css(c), /\.panel\.window \{\s*--rotation-padding: 22px;/);
+  assert.match(css(c), /:is\(\.builder, \.manager-pane\) \.pill \{/);
+  assert.match(css(c), /\.builder \.manager-pane \{ margin: 0; padding: 0; border: 0; \}/);
+  assert.doesNotMatch(css(c), /\.applied-check/);
+});

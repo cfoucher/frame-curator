@@ -2306,8 +2306,7 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const caret = this._savedFieldFocus();
-    const active = this.shadowRoot.activeElement;
-    const focused = active && panel.contains(active) ? active.dataset : null;
+    const focus = this._focusIn(panel);
     const rotation = this._rotationComparison();
     panel.innerHTML = this._savedHtml(rotation);
     const status = this.shadowRoot.querySelector(".manager-status");
@@ -2315,7 +2314,7 @@ class FrameCuratorCard extends HTMLElement {
       const text = this._managerStatusHtml(rotation);
       if (status.innerHTML !== text) status.innerHTML = text;
     }
-    if (focused?.act && !caret && !this._savedFocus) this._restoreManagerButton(focused);
+    if (focus && !caret && !this._savedFocus) this._restoreControl(panel, focus);
     this._restoreSavedFocus(caret);
   }
 
@@ -2715,17 +2714,57 @@ class FrameCuratorCard extends HTMLElement {
     return text.length > max ? `${text.slice(0, max)}…` : text;
   }
 
+  _indexRuleKey() {
+    return this._rotationKey(this._index?.frame?.rule);
+  }
+
+  // The saved rotation with the rule of `key`, the frame's linked one first.
+  _savedMatch(key) {
+    const same = (this._saved || []).filter((item) => this._rotationKey(item.rule) === key);
+    return same.find((item) => item.id === this._frameSaved()?.id) || same[0];
+  }
+
+  // Is the rule of `key` saved? The index is newer than the list, so an
+  // unedited link answers first for the index rule.
+  _savedState(key = this._indexRuleKey()) {
+    const linked = this._frameSaved();
+    if (linked && !linked.edited && key === this._indexRuleKey()) return { kind: "saved", name: linked.name };
+    const match = this._savedMatch(key);
+    if (match) return { kind: "saved", name: linked && match.id === linked.id ? linked.name : match.name };
+    if (linked) return { kind: "edited", name: linked.name };
+    return { kind: this._saved ? "none" : "unknown", name: "" };
+  }
+
+  _savedSignHtml(kind) {
+    if (kind === "unknown") return "";
+    return `<svg class="saved-sign ${kind}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${
+      kind === "saved" ? `<path d="M1.5 6.5l3 3 6-7"/>` : `<circle cx="6" cy="6" r="4"/>`}</svg>`;
+  }
+
+  // The box of Manage rotation and of Current rotation. Only the first has a
+  // draft: its Save as… takes the edits, and Update waits until there are none.
   _savedHtml(rotation) {
     const list = this._saved || [];
     const off = this._savedActionPending() ? " disabled" : "";
     const switchOff = this._applying ? " disabled" : off;
+    const manager = this._builder;
+    const { kind, name: current } = this._savedState(rotation.applied);
+    const hint = manager ? "Apply a saved rule to this frame." : {
+      saved: `Plays the saved rotation <b>${this._esc(current)}</b>.`,
+      edited: `Plays <b>${this._esc(current)}</b> with unsaved changes.`,
+      none: "This rotation is not saved.",
+      unknown: "",
+    }[kind];
+    const update = kind === "edited" && !(manager && rotation.changed)
+      ? `<button class="pill on" data-act="rot-update"${off}>Update ${this._esc(current)}</button>` : "";
     const rows = list.map((item) => {
       const name = this._esc(item.name);
       const key = this._rotationKey(item.rule);
       const rule = this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX));
       const status = key === rotation.applied
-        ? `<span class="applied-check" aria-hidden="true">✓</span> Applied to this frame`
-        : key === rotation.edited ? "Matches edits" : rule;
+        ? `${this._savedSignHtml("saved")}Applied to this frame`
+        : manager && key === rotation.edited ? "Matches edits"
+        : kind === "edited" && item.id === this._frameSaved().id ? `${this._savedSignHtml("edited")}Edited on this frame` : rule;
       return `<div class="srow">
           <div class="saved-description" title="${rule}">
             <strong class="sname">${name}</strong><span class="saved-status">${status}</span>
@@ -2733,22 +2772,19 @@ class FrameCuratorCard extends HTMLElement {
           <button class="pill saved-apply" data-act="saved-switch" data-name="${name}" aria-label="Apply ${name} to this frame"${switchOff}>
             ${FrameCuratorCard.ICON_FORWARD}<span class="wide-only">Apply to frame</span>
           </button>
-          <div class="manager-actions">
-            <button class="pill quiet" data-act="saved-rename" data-name="${name}"${off}>${ICON_RENAME} Rename</button>
-            <button class="pill quiet danger" data-act="saved-delete" data-name="${name}"${off}>${ICON_TRASH} Delete</button>
-          </div>
-          ${this._managerOverflow(`Actions for ${name}`, `
-            <button class="pill quiet" data-act="saved-rename" data-name="${name}" data-compact${off}>Rename</button>
-            <button class="pill quiet danger" data-act="saved-delete" data-name="${name}" data-compact${off}>Delete</button>`)}
+          <button class="pill quiet" data-act="saved-rename" data-name="${name}" aria-label="Rename ${name}"${off}>${ICON_RENAME}<span class="wide-only"> Rename</span></button>
+          <button class="pill quiet danger" data-act="saved-delete" data-name="${name}" aria-label="Delete ${name}"${off}>${ICON_TRASH}<span class="wide-only"> Delete</span></button>
         </div>`;
     }).join("");
     const empty = this._saved === null
       ? (this._savedError ? "" : `<div class="muted">Loading…</div>`)
       : `<div class="muted">No saved rotations yet.</div>`;
     return `<div class="saved">
-        <div class="saved-head"><h2>Saved rotations</h2>
-          <button class="pill" data-act="saved-save"><span aria-hidden="true">+</span> Save as…</button></div>
-        <p class="manager-hint">Apply a saved rule to this frame.</p>
+        <div class="saved-head">
+          <div><h2>Saved rotations</h2>
+            <p class="manager-hint">${hint}</p></div>
+          <div class="saved-actions">${update}
+            <button class="pill" data-act="${manager ? "saved-save" : "rot-save"}"><span aria-hidden="true">+</span> ${kind === "edited" ? "Save as new…" : "Save as…"}</button></div></div>
         ${this._savedDialogHtml()}
         ${this._savedNotesHtml()}
         ${rows || empty}
@@ -3710,7 +3746,7 @@ class FrameCuratorCard extends HTMLElement {
           .sized .psize { order: 4; flex: 1 1 auto; height: 44px; }
           .sized .psize button { flex: 1 1 0; min-width: 44px; }
           .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
-          .panel.window > .sized ~ .gallery-edit { margin-block: 12px 0; padding: 12px; }
+          .panel.window > .sized ~ :is(.manager-pane, .gallery-edit) { margin-block: 12px 0; padding: 12px; }
           .sized ~ .scroll { padding-top: 12px; }
         }
         .gallery-edit { flex: 0 1 auto; max-height: 42%; overflow: auto; margin-bottom: 10px; padding: 10px 12px;
@@ -3728,7 +3764,7 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-draft .ruleline b { min-width: 0; }
         .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
-        .panel.window.builder {
+        .panel.window {
           --rotation-padding: 22px;
           --rotation-surface: var(--card-background-color);
           --rotation-muted: var(--secondary-background-color);
@@ -3736,28 +3772,28 @@ class FrameCuratorCard extends HTMLElement {
           --rotation-red: var(--error-color, #d34539);
           --rotation-blue-tint: var(--rotation-muted);
           --rotation-red-tint: var(--rotation-muted);
-          padding: 16px var(--rotation-padding) 20px; font-size: 14px;
         }
+        .panel.window.builder { padding: 16px var(--rotation-padding) 20px; font-size: 14px; }
         @supports (color: color-mix(in srgb, red, blue)) {
-          .panel.window.builder {
+          .panel.window {
             --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
             --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
             --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
             --rotation-red-tint: color-mix(in srgb, var(--rotation-red) 10%, var(--rotation-surface));
           }
         }
-        .builder h2, .builder h3, .builder h4, .builder p { margin: 0; }
-        .builder h2, .builder .settings-head { font-size: 19px; line-height: 1.2; font-weight: 700; }
+        :is(.builder, .manager-pane) :is(h2, h3, h4, p) { margin: 0; }
+        :is(.builder, .manager-pane) h2, .builder .settings-head { font-size: 19px; line-height: 1.2; font-weight: 700; }
         .builder h3 { font-size: 15px; line-height: 1.2; }
         .builder h4 { font-size: 13px; }
-        .builder .pill { min-height: 40px; padding: 0 10px; border-radius: 8px; font: inherit;
+        :is(.builder, .manager-pane) .pill { min-height: 40px; padding: 0 10px; border-radius: 8px; font: inherit;
           font-weight: 650; font-size: 13px; color: var(--rotation-blue); }
-        .builder .quiet { border-color: transparent; color: inherit; }
-        .builder .danger { color: var(--rotation-red); }
-        .builder .quiet svg { width: 14px; height: 14px; margin-inline-end: 3px; vertical-align: -2px;
+        :is(.builder, .manager-pane) .quiet { border-color: transparent; color: inherit; }
+        :is(.builder, .manager-pane) .danger { color: var(--rotation-red); }
+        :is(.builder, .manager-pane) .quiet svg { width: 14px; height: 14px; margin-inline-end: 3px; vertical-align: -2px;
           fill: none; stroke: currentColor; stroke-width: 1.7; }
-        .builder .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
-        .builder :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
+        :is(.builder, .manager-pane) .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
+        :is(.builder, .manager-pane) :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
         .builder :is(.compact-only, .compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
         .manager-head strong { font-size: 21px; }
@@ -3896,13 +3932,27 @@ class FrameCuratorCard extends HTMLElement {
         .setting-trim { display: flex; justify-content: flex-end; padding-top: 6px; }
         .manager-pane .row { justify-content: flex-start; flex-wrap: wrap; margin-bottom: 0; }
         .now-playing .row { margin-block: 0; }
-        .saved-head { justify-content: space-between; }
-        .saved > .manager-hint { margin-block: 0 10px; }
+        .panel.window > .manager-pane { flex: none; box-sizing: border-box; max-height: 60%; overflow: auto; margin-bottom: 10px; }
+        .saved-head { flex-wrap: wrap; gap: 12px 8px; margin-bottom: 12px; }
+        .saved-head > :first-child { flex: 999 1 150px; }
+        /* A long name gives way in "Update NAME"; "Save as new…" is never cut. */
+        .saved-actions { flex: 1 1 auto; display: flex; gap: 8px; min-width: 0; }
+        .saved-actions .pill { flex: 1 0 auto; }
+        .saved-actions .on { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .srow { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--divider-color); }
         .saved-description { flex: 1; min-width: 0; }
         .saved-description > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .saved-status { font-size: 13px; color: var(--secondary-text-color); }
-        .applied-check { color: var(--success-color, #297d53); }
+        .saved-sign { margin-inline-end: 6px; vertical-align: -1px; fill: none; stroke: var(--success-color, #297d53); stroke-width: 2; }
+        .saved-sign.edited { stroke: var(--warning-color, #c77700); fill: var(--warning-color, #c77700); }
+        .saved-sign.none { stroke: var(--secondary-text-color); }
+        .sdialog { border: 1px solid var(--primary-color); border-radius: 8px; padding: 8px; margin: 4px 0 6px; }
+        .sdialog .sd-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .sdialog input.saved-name { flex: 1; min-width: 140px; font: inherit; padding: 4px 6px;
+          border: 1px solid var(--divider-color); border-radius: 6px;
+          background: var(--card-background-color); color: var(--primary-text-color); }
+        .sdialog .row { justify-content: flex-start; flex-wrap: wrap; margin: 6px 0 0; }
+        .saved .warn, .saved .ok { margin: 4px 0; }
         .saved-apply { flex: none; }
         .saved-apply svg { width: 16px; height: 16px; vertical-align: -3px; margin-inline-end: 4px; }
         .manager-overflow { flex: none; position: relative; }
@@ -3916,9 +3966,9 @@ class FrameCuratorCard extends HTMLElement {
         .manager-menu .pill { text-align: start; }
         @media (max-width: 900px) {
           .panel.window.builder { --rotation-padding: 22px; width: min(100%, calc(100vw - 48px)); padding: 0; }
-          .builder :is(.wide-only, .manager-disclosures, .manager-actions) { display: none; }
+          :is(.builder, .manager-pane) :is(.wide-only, .manager-disclosures, .manager-actions) { display: none; }
           .builder :is(.compact-only, .manager-overflow) { display: block; }
-          .builder .pill { min-height: 44px; }
+          :is(.builder, .manager-pane) .pill { min-height: 44px; }
           .manager-head { display: grid; grid-template-columns: 36px 36px 1fr 36px 36px;
             padding: 6px var(--rotation-padding); min-height: 44px; gap: 8px; }
           .manager-head strong { text-align: center; font-size: 20px; }
@@ -3936,7 +3986,7 @@ class FrameCuratorCard extends HTMLElement {
             background: var(--rotation-surface); color: var(--rotation-blue); }
           .bgrid.scroll { padding: 10px var(--rotation-padding); }
           .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
-          .manager-pane { margin: 0; padding: 0; border: 0; }
+          .builder .manager-pane { margin: 0; padding: 0; border: 0; }
           .manager-group { margin-bottom: 12px; }
           .manager-group-head { margin-bottom: 10px; }
           .group-tabs { gap: 4px; }
@@ -3974,8 +4024,17 @@ class FrameCuratorCard extends HTMLElement {
           .settings-section[data-setting-section="Cache"] { grid-column: 1 / -1; }
           .setting-trim .pill { width: 100%; }
           .saved-head { min-height: 44px; }
-          .srow { padding: 12px 0; gap: 4px; }
-          .builder .saved-apply { width: 44px; background: var(--rotation-blue-tint); border-color: transparent; }
+          .srow { padding: 8px 0; gap: 4px; }
+          .srow:last-child { padding-bottom: 0; }
+          .srow .pill { flex: none; width: 44px; padding: 0; }
+          .manager-pane .srow .quiet { border-color: var(--divider-color); }
+          .srow .quiet svg { width: 20px; height: 20px; margin: 0; vertical-align: middle; }
+          .sdialog { padding: 12px; margin: 0 0 12px; }
+          .sdialog .sd-label { gap: 8px; }
+          .sdialog input.saved-name { min-height: 44px; padding: 0 12px; flex-basis: 100%; box-sizing: border-box; }
+          .sdialog .row { margin-top: 12px; gap: 8px; }
+          .sdialog .pill { flex: 1 1 0; }
+          :is(.builder, .manager-pane) .saved-apply { width: 44px; background: var(--rotation-blue-tint); border-color: transparent; }
           .saved-apply svg { margin: 0; width: 22px; height: 22px; }
         }
         @media (max-width: 600px) {
@@ -3993,13 +4052,6 @@ class FrameCuratorCard extends HTMLElement {
         .panel-head.rothead strong { flex: 1 1 16em; }
         .rot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
         .rot-notes { flex: 0 0 auto; margin-bottom: 8px; }
-        .sdialog { border: 1px solid var(--primary-color); border-radius: 8px; padding: 8px; margin: 4px 0 6px; }
-        .sdialog .sd-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-        .sdialog input.saved-name { flex: 1; min-width: 140px; font: inherit; padding: 4px 6px;
-          border: 1px solid var(--divider-color); border-radius: 6px;
-          background: var(--card-background-color); color: var(--primary-text-color); }
-        .sdialog .row { justify-content: flex-start; flex-wrap: wrap; margin: 6px 0 0; }
-        .saved .warn, .saved .ok { margin: 4px 0; }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
         ${this._titleHtml()}<div class="head">
@@ -4736,15 +4788,14 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _managerStatusHtml(rotation) {
-    // Prefer the frame's linked name among matching rules, but a link is not
-    // necessary for a match. An old link cannot override the applied rule.
-    const key = rotation.changed ? rotation.edited : rotation.applied;
-    const matches = (this._saved || []).filter((item) => this._rotationKey(item.rule) === key);
-    const linked = this._frameSaved()?.id;
-    const match = (linked && matches.find((item) => item.id === linked)) || matches[0];
-    if (rotation.changed) return match ? `Edits match ${this._esc(match.name)}` : "";
-    if (match) return `Current rotation · Saved as ${this._esc(match.name)}`;
+    if (rotation.changed) {
+      const match = this._savedMatch(rotation.edited);
+      return match ? `Edits match ${this._esc(match.name)}` : "";
+    }
     if (this._saved === null) return "";
+    const { kind, name } = this._savedState(rotation.applied);
+    if (kind === "saved") return `Current rotation · Saved as ${this._esc(name)}`;
+    if (kind === "edited") return `Current rotation · ${this._esc(name)}, edited`;
     return `Current rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
   }
 
