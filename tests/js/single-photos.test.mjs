@@ -231,17 +231,6 @@ test("a name and a file name with special characters is escaped in the section",
 });
 
 // A guard: it passes before this task too. It fails if this task changes what the photo shows.
-test("part 1: the opened photo keeps its chip rows and its warning below the rule, and has no section", async () => {
-  const { c } = await card(`snow, +#${pid(5)}, -#${pid(5)}`);
-  act(c, "all");
-  c._openTile("p0.jpg");
-  const page = c._lightboxHtml();
-  assert.match(page, /<div class="exrow inc"><span class="rl-label">Included:<\/span> <button class="pidchip" data-act="open-pid" data-pid="a0000005"/);
-  assert.match(page, /<div class="exrow exc"><span class="rl-label">Excluded:<\/span> <button class="pidchip" data-act="open-pid" data-pid="a0000005"/);
-  assert.match(page, /<div class="warn exboth" style="margin:4px 0">#a0000005 is both included and excluded; the exclusion wins\.<\/div>/);
-  assert.doesNotMatch(page, /class="singles/);
-});
-
 const css = (c) => html(c).match(/<style>([\s\S]*?)<\/style>/)[1];
 
 test("the section's styles: a gap between its rows, one column on a phone, and buttons of 44 px", async () => {

@@ -2177,24 +2177,6 @@ class FrameCuratorCard extends HTMLElement {
     return count;
   }
 
-  _groupLabel(group, index) {
-    const inc = [...group.inc];
-    const first = inc.length ? inc[0] : group.fav ? "favorites" : "empty";
-    const extra = (inc.length > 1 ? inc.length - 1 : 0)
-      + group.exc.size
-      + (group.fav && inc.length ? 1 : 0)
-      + (group.favExc ? 1 : 0);
-    return `${index + 1} ${first}${extra ? `+${extra}` : ""}`;
-  }
-
-  _ruleLine(label = "Current rotation:") {
-    const count = this._previewCount();
-    const tail = count === 0
-      ? `<span class="warn">no matches</span>`
-      : `<span class="c">${count} photos</span>`;
-    return `<div class="ruleline"><span class="rl-label">${label}</span> <b>${this._esc(this._ruleText())}</b>${tail}</div>${this._exceptionRowsHtml()}`;
-  }
-
   // The photos that the rotation includes or excludes one by one. They belong
   // to the whole rotation, so they stand below the group box. A photo whose
   // removal is not applied yet stays, with Undo: nobody finds it again by hand.
@@ -4592,6 +4574,8 @@ class FrameCuratorCard extends HTMLElement {
     if (preview) preview.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // Another photo can select another group.
+    if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
     this._shownEntry = this._nav.cur;
     this._shownPhotoId = this._lightbox?.id;
   }
@@ -4619,13 +4603,16 @@ class FrameCuratorCard extends HTMLElement {
   // An edit repaints the shared editor and its bar: never the photos, the
   // header or the card. `applyOnly`: only the buttons and the message changed.
   _patchRotationEditor(applyOnly = false) {
-    const parts = this._shownEntry === this._nav.cur ? this._editorParts() : null;
+    const shown = this._shownEntry === this._nav.cur && (!this._lightbox || this._shownPhotoId === this._lightbox.id);
+    const parts = shown ? this._editorParts() : null;
     const root = this.shadowRoot;
     const node = parts && root.querySelector(".rotation-edit");
     const bar = node && root.querySelector(".rotation-bar");
     if (!bar) return false;
-    root.querySelector("#manager-rotation").hidden = !parts.open;
-    root.querySelector('[data-act="gallery-expand"]').setAttribute("aria-expanded", String(parts.open));
+    if (!this._lightbox) {
+      root.querySelector("#manager-rotation").hidden = !parts.open;
+      root.querySelector('[data-act="gallery-expand"]').setAttribute("aria-expanded", String(parts.open));
+    }
     // Keep the feedback's live region mounted so a rejected Apply is announced.
     if (applyOnly && parts.open && this._patchManagerApply()) return true;
     const active = root.activeElement?.closest?.(".builder button[data-act]");
@@ -5014,14 +5001,6 @@ class FrameCuratorCard extends HTMLElement {
     this._backOrClose();
   }
 
-  _groupControlsHtml({ light = false } = {}) {
-    return `<div class="groups${light ? " light-groups" : ""}">
-      ${this._groups.map((g, i) => `<button class="gchip ${i === this._group ? "on" : ""}" data-act="g-select" data-i="${i}" aria-pressed="${i === this._group}">${this._esc(this._groupLabel(g, i))}</button>`).join("")}
-      <button class="gchip add" data-act="g-add" title="Add a group">+ Group</button>
-      ${this._groups.length > 1 ? `<button class="gchip del" data-act="g-del" title="Remove this group">× Group ${this._group + 1}</button>` : ""}
-    </div>`;
-  }
-
   _draftFeedback() {
     if (this._applyError) return { message: this._applyError, tone: "warn" };
     return { message: this._applyOk, tone: "ok" };
@@ -5069,9 +5048,10 @@ class FrameCuratorCard extends HTMLElement {
       <div class="taglist">${rows}</div>`;
   }
 
-  // The shared editor of the open tag gallery: one source for the full render
+  // The shared editor of the open tag gallery or photo: one source for the full render
   // and for the repaint. Null where no editor shows.
   _editorParts() {
+    if (this._lightbox) return this._photoEditorParts();
     if (this._viewKind() !== "tag") return null;
     const open = this._galleryExpanded();
     if (!open) return { open, changed: false, editor: "", after: "", afterKey: "", draft: "" };
@@ -5095,6 +5075,45 @@ class FrameCuratorCard extends HTMLElement {
         extra: this._ownGroup(tag) === -1 ? `<button class="pill" data-act="gallery-add"><span aria-hidden="true">＋</span><span>Add</span> <span class="tag-name">${this._esc(tag)}</span> <span>as a new group</span></button>` : "",
         rows: this._tagRowHtml(tag, `<span class="c">${items.length}</span>`, group.inc.has(tag), group.exc.has(tag), { here: true }) }),
       ...this._afterApply(changed, next),
+      draft: this._rotationDraftHtml({ changed, before }),
+    };
+  }
+
+  // The same below an opened photo: why it plays or not, and its tags.
+  _photoEditorParts() {
+    const item = this._lightbox;
+    if (item.missing) return null;
+    const group = this._cur();
+    const { changed } = this._rotationComparison();
+    const applied = this._appliedRule();
+    const data = [this._index, this._favRev, item, item.tags];
+    const now = this._kept("now", [...data, applied], () => this._membership(this._parseRule(applied), item));
+    // Kept without an edit too: the marks of the group tabs need it.
+    const next = this._kept("next", [...data, this._items],
+      () => this._membership({ groups: this._groups, include: this._pidInc, exclude: this._pidExc }, item));
+    const before = this._kept("before", [this._index, this._favRev, applied], () => this._previewCount(this._parseRule(applied)));
+    const current = this._nowFact(before, { text: this._membershipText(now), in: now.in });
+    const pid = item.pid ? String(item.pid).toLowerCase() : "";
+    const included = this._pidInc.has(pid);
+    const excluded = this._pidExc.has(pid);
+    const note = (tag) => {
+      const mark = (map, sign, no) => {
+        const list = [...map].filter(([, tags]) => tags.includes(tag.toLowerCase())).map(([index]) => index + 1);
+        return list.length ? `<span class="match${no}">${sign} group ${list.join(", ")}</span>` : "";
+      };
+      return mark(next.groups, "✓", "") + mark(next.blocked, "✕", " no");
+    };
+    const row = (tag, inc, exc, options) => this._tagRowHtml(tag, note(tag), inc, exc, options);
+    return {
+      open: true,
+      changed,
+      editor: this._rotationEditorHtml({ now: current.text, isIn: current.in, changed, marks: next, noun: "photo", title: "Tags of this photo",
+        extra: pid ? `<div class="this-photo" role="group" aria-label="This photo"><span>This photo</span>
+          <button class="pill${included ? " on" : ""}" data-act="pic-include" title="Always include this picture in the rotation">${included ? "✓ Included" : "＋ Include"}</button>
+          <button class="pill${excluded ? " on" : ""}" data-act="pic-exclude" title="Always keep this picture out of the rotation">${excluded ? "✓ Excluded" : "− Exclude"}</button></div>` : "",
+        rows: row("favorites", group.fav, group.favExc, { favorite: true })
+          + item.tags.map((tag) => row(tag, group.inc.has(tag), group.exc.has(tag))).join("") }),
+      ...this._afterApply(changed, { text: this._membershipText(next), in: next.in }),
       draft: this._rotationDraftHtml({ changed, before }),
     };
   }
@@ -5313,18 +5332,11 @@ class FrameCuratorCard extends HTMLElement {
   _lightboxHtml() {
     if (!this._lightbox) return "";
     const item = this._lightbox;
-    const cur = this._cur();
     const picture = item.missing
       ? `<div class="missing gone">${this._esc(item.id)} is no longer in the library.</div>`
       : this._cropHtml(item, this._lbNavHtml());
-    // 3.4.0: the picture's #id, and Include / Exclude for the draft.
+    const parts = this._editorParts();
     const pid = item.pid ? String(item.pid).toLowerCase() : "";
-    const included = pid && this._pidInc.has(pid);
-    const excluded = pid && this._pidExc.has(pid);
-    const exceptionButtons = pid
-      ? `<button class="pill${included ? " on" : ""}" data-act="pic-include" title="Always include this picture in the rotation">${included ? "✓ Included" : "＋ Include"}</button>
-          <button class="pill${excluded ? " on" : ""}" data-act="pic-exclude" title="Always keep this picture out of the rotation">${excluded ? "✓ Excluded" : "− Exclude"}</button>`
-      : "";
     const id = this._esc(item.id);
     const queued = this._inPlaylist(item.id);
     const action = (act, icon, label, extra = "") => `<button${extra} data-act="${act}" data-id="${id}" title="${label}" aria-label="${label}">${icon}<span class="long">${label}</span></button>`;
@@ -5338,24 +5350,7 @@ class FrameCuratorCard extends HTMLElement {
       ${form ? this._disclosurePane("tags", "Edit tags", true, form) : ""}
       <div class="scroll">
         ${picture}
-        ${item.missing ? "" : `<div class="row">
-          ${exceptionButtons}
-        </div>
-        ${this._groupControlsHtml({ light: true })}
-        <div class="tags">
-          <span class="tchip ${cur.fav ? "inc" : ""} ${cur.favExc ? "exc" : ""}">favorites<button class="tb" data-act="fav-inc" title="Only favorites in this group">+</button><button class="tb" data-act="fav-exc" title="Exclude favorites from this group">−</button></span>
-          ${item.tags.map((t) => {
-            const group = this._cur();
-            const inc = group.inc.has(t);
-            const exc = group.exc.has(t);
-            const tag = this._esc(t);
-            return `<span class="tchip ${inc ? "inc" : ""} ${exc ? "exc" : ""}"><button class="tlabel" data-act="open-tag" data-tag="${tag}" title="Show all art tagged ${tag}">${tag}</button><button class="tb" data-act="b-inc" data-tag="${tag}" title="Require this tag">+</button><button class="tb" data-act="b-exc" data-tag="${tag}" title="Exclude this tag">−</button></span>`;
-          }).join("")}
-        </div>
-        ${this._ruleLine()}
-        ${this._applyError ? `<div class="warn" style="margin:6px 0">${this._esc(this._applyError)}</div>` : ""}
-        ${!this._applyError && this._applyOk ? `<div class="ok" style="margin:6px 0">${this._esc(this._applyOk)}</div>` : ""}
-        <div class="row"><button class="pill" data-act="apply" ${this._applying ? "disabled" : ""}>${this._applying ? "Applying…" : "Apply to rotation"}</button></div>`}
+        ${parts ? `<div class="builder rotation-edit photo-rotation">${parts.editor}</div>${this._rotationBarHtml(parts)}` : ""}
       </div>`;
   }
 
@@ -5896,6 +5891,7 @@ class FrameCuratorCard extends HTMLElement {
     if (cur && cur.kind === "picture") cur.id = id;
     this._lightbox = item;
     this._cropDrag = null;
+    delete cur?.removeGroup;
     this._applyOk = "";
     this._applyError = "";
     this._scroll.light = 0;
@@ -6026,7 +6022,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".photo-tag-editor")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".group-strip") || target.closest(".photo-tag-editor")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
@@ -6213,7 +6209,7 @@ class FrameCuratorCard extends HTMLElement {
       if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
         // The same draft as the tag buttons: toggled here, applied with Apply.
         this._editPid(this._lightbox.pid, act === "pic-include" ? "inc" : "exc");
-        this._render();
+        this._renderDraftControls();
         return;
       }
       if ((act === "pl-previous" || act === "pl-next") && this._asleepFlash()) return;
@@ -6361,7 +6357,7 @@ class FrameCuratorCard extends HTMLElement {
         this._revealManagerTab(true);
         return;
       }
-      if (!this._lightbox && ["g-del", "g-confirm", "g-cancel"].includes(act)) {
+      if (["g-del", "g-confirm", "g-cancel"].includes(act)) {
         const entry = this._nav.cur;
         if (act === "g-confirm" && this._managerRemovalPending()) this._delGroup();
         if (act === "g-del" && this._groups.length > 1) entry.removeGroup = { items: this._items, group: this._group };
@@ -6370,11 +6366,6 @@ class FrameCuratorCard extends HTMLElement {
         if (this._managerRemovalPending()) {
           this.shadowRoot.querySelector('[data-act="g-cancel"]')?.focus({ preventScroll: true });
         }
-        return;
-      }
-      if (act === "g-del") {
-        this._delGroup();
-        this._renderDraftControls();
         return;
       }
       if (act === "apply") { this._applyBuilder(); return; }

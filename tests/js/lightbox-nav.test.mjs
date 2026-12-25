@@ -217,6 +217,22 @@ test("a swipe while the page is zoomed does not step", async () => {
   assert.equal(shown(c), "b.jpg");
 });
 
+test("a swipe on the group tabs moves the tabs and does not step", async () => {
+  const c = await card();
+  act(c, "all");
+  tileClick(c, "b.jpg");
+  const strip = inPopup();
+  const closest = strip.closest;
+  strip.closest = (s) => (s === ".group-strip" ? strip : closest(s));
+  touch(c, "touchstart", [[300, 200]], strip);
+  touch(c, "touchend", [[150, 200]], strip);
+  assert.equal(shown(c), "b.jpg");
+  const img = inPopup();
+  touch(c, "touchstart", [[300, 200]], img);
+  touch(c, "touchend", [[150, 200]], img);
+  assert.equal(shown(c), "c.jpg", "a swipe on the photo still steps");
+});
+
 test("the nav buttons sit in a stage around the image", async () => {
   const c = await card();
   act(c, "all");

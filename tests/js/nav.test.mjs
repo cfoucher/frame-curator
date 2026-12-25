@@ -539,7 +539,7 @@ test("a picture's tag pill text opens that tag's grid; its + and − still edit 
   act(c, "all");
   tileClick(c, "b.jpg");
   const html = c._lightboxHtml();
-  assert.match(html, /<span class="tchip[^"]*"><button class="tlabel" data-act="open-tag" data-tag="winter"[^>]*>winter<\/button><button class="tb" data-act="b-inc" data-tag="winter"/);
+  assert.match(html, /data-library-tag="winter">\s*<button class="bt" data-act="open-tag" data-tag="winter"><span class="tag-name">winter<\/span>[\s\S]*?<button class="b [^"]*" data-act="b-inc" data-tag="winter"/);
   act(c, "open-tag", { tag: "winter" });
   assert.deepEqual(c._nav.cur, { kind: "grid", view: "winter", visible: 60, scrollTop: 0 });
   assert.equal(c._view, "winter");

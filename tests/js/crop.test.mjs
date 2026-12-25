@@ -327,7 +327,8 @@ test("read-only on a client library and outside Smart fit", async () => {
     const { c } = await card(options);
     const html = open(c, "candy.jpg");
     assert.match(html, /class="cropwin ro"/, "the window is shown");
-    assert.doesNotMatch(html, /crop-save|crop-whole|crop-reset|crop-start|tabindex/);
+    const crop = c._cropHtml(c._lightbox, c._lbNavHtml());
+    assert.doesNotMatch(crop, /crop-save|crop-whole|crop-reset|crop-start|tabindex/);
     // No drag either.
     const win = { style: {}, classList: { contains: () => true } };
     win.closest = (s) => (s === ".cropwin" ? win : null);
