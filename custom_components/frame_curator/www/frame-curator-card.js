@@ -3802,7 +3802,7 @@ class FrameCuratorCard extends HTMLElement {
         .grid.ps-l { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
         .grid.ps-l .tile, .grid.ps-l .tile img.hi { background: #111; }
         .grid.ps-l .tile img { aspect-ratio: 16 / 9; object-fit: contain; }
-        .grid.ps-l .missing { aspect-ratio: 16 / 9; background: var(--secondary-background-color); }
+        .grid.ps-l .missing { box-sizing: border-box; aspect-ratio: 16 / 9; background: var(--secondary-background-color); }
         @media (max-width: 401px) {
           .grid.ps-s { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }

@@ -480,6 +480,7 @@ test("numbers, a name without a photo, and the empty cases", async () => {
   assert.doesNotMatch(second, /<button/);
   tileClick(c, "gone.jpg");
   assert.equal(c._lightbox, null);
+  assert.match(css(c), /\.grid\.ps-l \.missing \{[^}]*box-sizing: border-box/, "the padding is part of the 16:9 shape");
 
   const { card: empty } = await open({ frame: { playlist: [] } });
   assert.match(body(empty), /Nothing here yet\./);
