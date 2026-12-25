@@ -57,14 +57,18 @@ test("the control sits before the sort menu in All art, Favorites and tag views"
   }
 });
 
-test("Current rotation has no control and keeps its tiles, whatever was chosen", async () => {
+test("Current rotation has the control and follows the chosen size", async () => {
   const { c } = await card();
   act(c, "all");
   choose(c, "l");
   act(c, "rotation");
-  assert.doesNotMatch(html(c), /psize/);
-  assert.equal(grid(c), "grid");
-  assert.deepEqual(large(c), []);
+  const text = html(c);
+  const control = text.indexOf('<span class="psize" role="group" aria-label="Preview size">');
+  assert.ok(control > text.lastIndexOf('class="gallery-split"'));
+  assert.doesNotMatch(text, /<select class="sort"/);
+  assert.equal(grid(c), "grid ps-l");
+  assert.deepEqual(pressed(c), ["Large"]);
+  assert.equal(large(c).length, 2);
 });
 
 test("nothing chosen: today's grid, with the matching button highlighted", async () => {

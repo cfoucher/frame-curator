@@ -51,48 +51,58 @@ function act(c, name, dataset = {}) {
 }
 
 const html = (c) => c.shadowRoot.innerHTML;
-const head = (c) => (html(c).match(/<div class="panel-head whead rothead">[\s\S]*?<\/div>/) || [""])[0];
+const head = (c) => (html(c).match(/<div class="panel-head whead gallery-head sized">[\s\S]*?<\/div>/) || [""])[0];
+const box = (c) => (html(c).match(/<section id="manager-saved"[\s\S]*?<!-- \/saved -->/) || [""])[0];
 const ws = (hass, op) => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/saved_rotations/${op}`);
 
 async function openRotation(options) {
   const mounted = await card(options);
   act(mounted.card, "rotation");
   await flush();
+  mounted.card._render(); // no nodes here: draw the saved list that arrived
   return mounted;
 }
 
-test("a saved, unedited rotation: the name, and Delete", async () => {
+test("a saved, unedited rotation: the button says Saved, the box offers Save as…", async () => {
   const { card: c } = await openRotation();
   const h = head(c);
-  assert.match(h, /Current rotation · Xmas<\/strong>/);
-  assert.match(h, /data-act="rot-delete"[^>]*>Delete &quot;Xmas&quot;</);
-  assert.doesNotMatch(h, /rot-update|rot-save/);
+  assert.match(h, /<strong>Current rotation<\/strong>/);
+  assert.match(h, /aria-expanded="false"><span class="saved-label">.*<span>Saved: Xmas<\/span>/);
   assert.match(h, /data-act="pl-next"/);
+  assert.doesNotMatch(h, /rot-update|rot-save|rot-delete|, edited/);
+  const b = box(c);
+  assert.match(b, /Plays the saved rotation <b>Xmas<\/b>\./);
+  assert.match(b, /data-act="rot-save"[^>]*>.*Save as…</);
+  assert.match(b, /data-act="saved-delete" data-name="Xmas" aria-label="Delete Xmas"/);
+  assert.doesNotMatch(b, /rot-update|Save as new/);
 });
 
-test("an edited rotation: Update, Save as new…, Delete", async () => {
-  const { card: c } = await openRotation({ saved: { ...XMAS, edited: true } });
-  const h = head(c);
-  assert.match(h, /Current rotation · Xmas \(edited\)<\/strong>/);
-  assert.match(h, /data-act="rot-update"[^>]*>Update &quot;Xmas&quot;</);
-  assert.match(h, /data-act="rot-save-new"[^>]*>Save as new…</);
-  assert.match(h, /data-act="rot-delete"[^>]*>Delete &quot;Xmas&quot;</);
-  assert.ok(h.indexOf("rot-update") < h.indexOf("rot-save-new") && h.indexOf("rot-save-new") < h.indexOf("rot-delete"));
+test("an edited rotation: the button says edited, the box offers Update and Save as new…", async () => {
+  const { card: c } = await openRotation({ saved: { ...XMAS, edited: true }, rule: "winter, sea" });
+  assert.match(head(c), /<span>Xmas<\/span><i>, edited<\/i>/);
+  const b = box(c);
+  assert.match(b, /Plays <b>Xmas<\/b> with unsaved changes\./);
+  assert.match(b, /data-act="rot-update"[^>]*>Update Xmas</);
+  assert.match(b, /data-act="rot-save"[^>]*>.*Save as new…</);
+  assert.match(b, /Edited on this frame/);
+  assert.ok(b.indexOf("rot-update") < b.indexOf('data-act="rot-save"'));
 });
 
-test("an unsaved rule: Save as… only", async () => {
-  const { card: c } = await openRotation({ saved: null });
-  const h = head(c);
-  assert.match(h, /Current rotation · Unsaved rule<\/strong>/);
-  assert.match(h, /data-act="rot-save"[^>]*>Save as…</);
-  assert.doesNotMatch(h, /rot-update|rot-delete|rot-save-new/);
+test("a rotation that is not saved: Save as… only", async () => {
+  const { card: c } = await openRotation({ saved: null, rule: "sea" });
+  assert.match(head(c), /<span>Not saved<\/span>/);
+  const b = box(c);
+  assert.match(b, /This rotation is not saved\./);
+  assert.match(b, /data-act="rot-save"[^>]*>.*Save as…</);
+  assert.doesNotMatch(b, /rot-update|Save as new/);
 });
 
 test("a saved name is escaped in the header", async () => {
-  const { card: c } = await openRotation({ saved: { id: "x", name: `<b>"x"`, edited: true } });
+  const { card: c } = await openRotation({ saved: { id: "x", name: `<b>"x"`, edited: true }, rule: "winter, sea" });
   const h = head(c);
   assert.doesNotMatch(h, /<b>"x"/);
-  assert.match(h, /Update &quot;&lt;b&gt;&quot;x&quot;&quot;</);
+  assert.match(h, /<span>&lt;b&gt;&quot;x&quot;<\/span><i>, edited<\/i>/);
+  assert.match(box(c), /Update &lt;b&gt;&quot;x&quot;</);
 });
 
 test("Switch to sends saved_link with the saved id; Apply sends keep", async () => {
@@ -299,17 +309,17 @@ function patchableDom(c) {
   const nodes = {
     ".panel.viewer .grid": {},
     ".panel.viewer .panel-head .count": { textContent: "" },
-    ".panel.viewer .rothead > strong": { textContent: "Current rotation · Xmas" },
-    ".panel.viewer .rothead .rot-actions": { innerHTML: "old buttons" },
+    ".panel.viewer .whead .saved-label": { innerHTML: "old" },
+    ...(c._nowText() ? { ".panel.viewer .now-link": { textContent: "" } } : {}),
   };
   c.shadowRoot.querySelector = (s) => nodes[s] || null;
   c.shadowRoot.querySelectorAll = (s) => (s === ".panel.viewer .grid .tile" ? tiles : []);
-  return { title: nodes[".panel.viewer .rothead > strong"], actions: nodes[".panel.viewer .rothead .rot-actions"] };
+  return { label: nodes[".panel.viewer .whead .saved-label"] };
 }
 
 test("a rename, edit or delete elsewhere updates the header on the in-place patch path", async () => {
   const { card: c } = await openRotation();
-  const { title, actions } = patchableDom(c);
+  const { label } = patchableDom(c);
   let renders = 0;
   const render = c._render.bind(c);
   c._render = () => { renders += 1; render(); };
@@ -317,33 +327,30 @@ test("a rename, edit or delete elsewhere updates the header on the in-place patc
   c._index.frame.saved = { id: "id-xmas", name: "Renamed", edited: false };
   c._update();
   assert.equal(renders, 0, "the patch path was taken");
-  assert.equal(title.textContent, "Current rotation · Renamed");
-  assert.match(actions.innerHTML, /Delete &quot;Renamed&quot;/);
+  assert.match(label.innerHTML, /<span>Saved: Renamed<\/span>/);
 
   c._index.frame.saved = { id: "id-xmas", name: "Renamed", edited: true };
+  c._index.frame.rule = "winter, sea";
   c._update();
-  assert.equal(title.textContent, "Current rotation · Renamed (edited)");
-  assert.match(actions.innerHTML, /data-act="rot-update"/);
+  assert.match(label.innerHTML, /<span>Renamed<\/span><i>, edited<\/i>/);
 
   c._index.frame.saved = null;
   c._update();
   assert.equal(renders, 0);
-  assert.equal(title.textContent, "Current rotation · Unsaved rule");
-  assert.match(actions.innerHTML, /data-act="rot-save"/);
-  assert.doesNotMatch(actions.innerHTML, /rot-delete/);
+  assert.match(label.innerHTML, /<span>Not saved<\/span>/);
 });
 
 test("an unchanged header is not rewritten by a patch", async () => {
   const { card: c } = await openRotation();
-  const { actions } = patchableDom(c);
+  const { label } = patchableDom(c);
   c._update(); // first patch writes the current header
   const node = { innerHTML: "" };
   let writes = 0;
-  Object.defineProperty(node, "innerHTML", { get: () => actions.innerHTML, set: (v) => { writes += 1; actions.innerHTML = v; } });
+  Object.defineProperty(node, "innerHTML", { get: () => label.innerHTML, set: (v) => { writes += 1; label.innerHTML = v; } });
   const query = c.shadowRoot.querySelector;
-  c.shadowRoot.querySelector = (s) => (s === ".panel.viewer .rothead .rot-actions" ? node : query(s));
+  c.shadowRoot.querySelector = (s) => (s === ".panel.viewer .whead .saved-label" ? node : query(s));
   c._update();
-  assert.equal(writes, 0, "the buttons (and their focus) are left alone");
+  assert.equal(writes, 0, "the label (and the focus on its button) is left alone");
 });
 
 test("Save as… from the header saves the frame's applied rule with entry_id", async () => {

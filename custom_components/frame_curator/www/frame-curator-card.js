@@ -620,16 +620,14 @@ class FrameCuratorCard extends HTMLElement {
     if (tiles.length !== ids.length) return false;
     const parts = tiles.map((el) => [el, el.querySelector(".thead"), el.querySelector(".tfoot")]);
     if (parts.some(([, head, foot]) => !head || !foot)) return false;
-    const rotation = this._view === FrameCuratorCard.ROTATION_VIEW;
-    if (rotation && !this._patchRotationHead(root)) return false;
-    const frame = this._index.frame || {};
-    const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
     const items = this._viewItems();
+    // A photo that left the library, or came back, needs another tile.
+    if (tiles.some((el, i) => !!el.dataset.foot?.startsWith("missing") !== !!items[i].missing)) return false;
+    if (this._view === FrameCuratorCard.ROTATION_VIEW && !this._patchRotationHead(root)) return false;
     const context = this._tileContext();
     parts.forEach(([el, head, foot], i) => {
       const item = items[i];
-      const current = i === cursor;
-      const nextHead = rotation ? this._ptileHeadInner(i, current) : this._tileHeadInner(item, context);
+      const nextHead = this._tileHeadInner(item, context);
       if (head.innerHTML !== nextHead) head.innerHTML = nextHead;
       const tv = context.onTv.has(item.id);
       const footState = this._tileFootState(item, tv);
@@ -639,7 +637,6 @@ class FrameCuratorCard extends HTMLElement {
         el.dataset.foot = footState;
         this._restoreControl(foot, focus);
       }
-      if (rotation && el.classList) el.classList.toggle("current", current);
       this._patchThumb(el, item);
     });
     const total = this._pageTotal();
@@ -653,27 +650,19 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  // 3.5.0: the Current rotation header (title and saved-rotation buttons)
-  // follows the linked rotation's id, name and edited flag, which a rename,
-  // update or delete on another dashboard changes without changing the
-  // tiles. Written only when it changed, so a focused button stays put.
-  // False when the header's nodes are not there (then a full render).
+  // The state button's label and "now N" follow changes made elsewhere without
+  // a full render, so the focus and an open box stay.
   _patchRotationHead(root) {
-    const key = this._rotationHeadKey();
-    if (key === this._rotHeadKey) return true;
-    const title = root.querySelector(".panel.viewer .rothead > strong");
-    const actions = root.querySelector(".panel.viewer .rothead .rot-actions");
-    if (!title || !actions) return false;
-    const state = this._rotationState();
-    title.textContent = `${this._viewTitle()} · ${state.label}`;
-    actions.innerHTML = state.buttons;
-    this._rotHeadKey = key;
+    if (this._rotationHeadKey() === this._rotHeadKey) return true;
+    const label = root.querySelector(".panel.viewer .whead .saved-label");
+    const now = root.querySelector(".panel.viewer .now-link");
+    if (!label || !now !== !this._nowText()) return false;
+    this._paintSavedPanel();
     return true;
   }
 
   _rotationHeadKey() {
-    const state = this._rotationState();
-    return `${this._viewTitle()}\n${state.label}\n${state.buttons}`;
+    return this._savedLabelHtml() + this._nowText();
   }
 
   // 2.1.1: thumbnail URLs are signed for 12 h (index.py SIGN_EXPIRY). A view
@@ -696,13 +685,17 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _countText() {
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
-      const playlist = this._playlist();
-      const frame = (this._index && this._index.frame) || {};
-      const cursor = Number.isInteger(frame.cursor) ? frame.cursor : -1;
-      return `${playlist.length} artworks${cursor >= 0 && cursor < playlist.length ? ` · now ${cursor + 1}` : ""}`;
-    }
     return `${this._viewItems().length} artworks`;
+  }
+
+  _nowText() {
+    const now = this._view === FrameCuratorCard.ROTATION_VIEW ? this._playlist().indexOf(this._currentName()) : -1;
+    return now < 0 ? "" : `now\u00a0${now + 1}`;
+  }
+
+  _nowHtml() {
+    const now = this._nowText();
+    return now && `<span class="now-at"><span class="muted long">· </span><button class="now-link" data-act="show-current" title="Show the current photo">${now}</button></span>`;
   }
 
   // The builder's current group (a read-only view of the draft text).
@@ -1134,7 +1127,7 @@ class FrameCuratorCard extends HTMLElement {
       this._lightbox = photo || { ...this._lightbox, missing: true };
     }
     const saved = this._frameSaved();
-    if (this._builder && (previousRule !== rule || previousSaved?.id !== saved?.id
+    if (this._savedHost() && (previousRule !== rule || previousSaved?.id !== saved?.id
         || previousSaved?.name !== saved?.name || previousSaved?.edited !== saved?.edited)) {
       this._loadSaved({ afterPending: true });
     }
@@ -1196,7 +1189,8 @@ class FrameCuratorCard extends HTMLElement {
   // Favorites default to newest; tag views to name order, their old order.
 
   _viewKind(view = this._view) {
-    if (!view || view === FrameCuratorCard.ROTATION_VIEW) return null;
+    if (!view) return null;
+    if (view === FrameCuratorCard.ROTATION_VIEW) return "rotation";
     if (view === FrameCuratorCard.ALL_VIEW) return "all";
     if (view === FrameCuratorCard.FAV_VIEW) return "fav";
     return "tag";
@@ -1218,7 +1212,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _sortFor(view = this._view) {
     const kind = this._viewKind(view);
-    if (!kind) return null;
+    if (!kind || kind === "rotation") return null;
     const saved = this._sortPrefs()[kind];
     if (FrameCuratorCard.SORTS.some(([value]) => value === saved)) return saved;
     return kind === "tag" ? "name" : "newest";
@@ -1226,7 +1220,7 @@ class FrameCuratorCard extends HTMLElement {
 
   _setSort(value) {
     const kind = this._viewKind();
-    if (!kind || !FrameCuratorCard.SORTS.some(([v]) => v === value)) return;
+    if (!this._sortFor() || !FrameCuratorCard.SORTS.some(([v]) => v === value)) return;
     const prefs = this._sortPrefs();
     prefs[kind] = value;
     try {
@@ -1295,8 +1289,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // ---- preview size ----
-  // Small, Medium or Large tiles in the library views; Current rotation has
-  // no choice. One choice per user on this device, for every frame and view.
+  // Small, Medium or Large tiles. One choice per user on this device, for
+  // every frame and view.
   // Until one is made, the grid keeps its default tile size.
 
   _previewKey() {
@@ -2264,7 +2258,7 @@ class FrameCuratorCard extends HTMLElement {
       if (!afterPending) return this._savedLoad;
       // A request that left before a rule change may carry the old list.
       return this._savedLoad.then(() => {
-        if (scope === this._frameScope && this._builder) return this._loadSaved();
+        if (scope === this._frameScope && this._savedHost()) return this._loadSaved();
       });
     }
     const seq = this._savedRequest();
@@ -2279,7 +2273,7 @@ class FrameCuratorCard extends HTMLElement {
       } finally {
         if (scope === this._frameScope) this._savedLoad = null;
       }
-      if (scope === this._frameScope && this._builder) this._paintSavedPanel();
+      if (scope === this._frameScope && this._savedHost()) this._paintSavedPanel();
     })();
     return this._savedLoad;
   }
@@ -2298,24 +2292,68 @@ class FrameCuratorCard extends HTMLElement {
     this._saved = list;
   }
 
-  // A refresh on Back must not replace the window or the manager's other controls.
+  // The windows with the Saved rotations box.
+  _savedHost() {
+    return !!this._builder || this._view === FrameCuratorCard.ROTATION_VIEW;
+  }
+
+  // The box, and in Current rotation the state button and "now N". A refresh on
+  // Back must not replace the window, the photos or the manager's other controls.
   _paintSavedPanel() {
-    const panel = this.shadowRoot.querySelector("#manager-saved");
+    const root = this.shadowRoot;
+    if (!this._builder) {
+      const label = root.querySelector(".panel.viewer .whead .saved-label");
+      const now = root.querySelector(".panel.viewer .now-link");
+      if (label) label.innerHTML = this._savedLabelHtml();
+      if (now) now.textContent = this._nowText();
+      this._rotHeadKey = this._rotationHeadKey();
+    }
+    const panel = root.querySelector("#manager-saved");
     if (!panel) {
-      this._render();
+      if (this._builder) this._render();
       return;
     }
     const caret = this._savedFieldFocus();
     const focus = this._focusIn(panel);
-    const rotation = this._rotationComparison();
+    const rotation = this._savedComparison();
     panel.innerHTML = this._savedHtml(rotation);
-    const status = this.shadowRoot.querySelector(".manager-status");
+    const status = root.querySelector(".manager-status");
     if (status) {
       const text = this._managerStatusHtml(rotation);
       if (status.innerHTML !== text) status.innerHTML = text;
     }
     if (focus && !caret && !this._savedFocus) this._restoreControl(panel, focus);
     this._restoreSavedFocus(caret);
+    if (focus && !panel.contains(root.activeElement)) this._focusSavedButton();
+  }
+
+  // Current rotation has no draft, and it follows the index in every part: the
+  // rule entity can be older.
+  _savedComparison() {
+    if (this._builder) return this._rotationComparison();
+    const key = this._indexRuleKey();
+    return { applied: key, edited: key };
+  }
+
+  // The button that opens the box takes the focus of a control that is gone.
+  _focusSavedButton() {
+    [...this.shadowRoot.querySelectorAll('.panel.window button[data-pane="saved"]')]
+      .find((el) => this._tabStop(el))?.focus({ preventScroll: true });
+  }
+
+  // After a change of the box: Current rotation keeps its photos, which can be
+  // thousands of tiles.
+  _renderSaved() {
+    const panel = this._builder ? null : this.shadowRoot.querySelector("#manager-saved");
+    const button = panel && this.shadowRoot.querySelector('.panel.viewer [data-pane="saved"]');
+    if (!button) {
+      this._render();
+      return;
+    }
+    const open = this._nav.cur.pane === "saved";
+    button.setAttribute("aria-expanded", String(open));
+    panel.hidden = !open;
+    this._paintSavedPanel();
   }
 
   _savedNotes() {
@@ -2332,17 +2370,17 @@ class FrameCuratorCard extends HTMLElement {
     if (this._savedActionPending() && (dialog.kind === "rename" || dialog.kind === "delete")) return;
     this._savedNotes();
     this._savedDialog = { name: "", value: "", rule: "", error: "", busy: false, ...dialog };
-    if (this._builder) this._nav.cur.pane = "saved";
+    if (this._savedHost()) this._nav.cur.pane = "saved";
     // The name field, or the confirmation's primary button, takes the focus,
     // so Enter confirms and Escape cancels from the keyboard.
     this._savedFocus = true;
-    this._render();
+    this._renderSaved();
   }
 
   _cancelSavedDialog() {
     if (!this._savedDialog) return false;
     this._savedDialog = null;
-    this._render();
+    this._renderSaved();
     return true;
   }
 
@@ -2382,7 +2420,7 @@ class FrameCuratorCard extends HTMLElement {
     // A name may belong to another rotation by now. Never fall back to it.
     if ((dialog.kind === "rename" || dialog.kind === "delete") && !dialog.savedId) {
       this._savedDialog = null;
-      this._render();
+      this._renderSaved();
       this._loadSaved();
       return;
     }
@@ -2391,7 +2429,7 @@ class FrameCuratorCard extends HTMLElement {
       const name = String(dialog.value || "").trim();
       if (name.length < 1 || name.length > SAVED_NAME_MAX) {
         dialog.error = this._savedErrorText({ code: "name_invalid" });
-        this._render();
+        this._renderSaved();
         return;
       }
       request = dialog.kind === "save"
@@ -2406,7 +2444,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     dialog.busy = true;
     dialog.error = "";
-    this._render();
+    this._renderSaved();
     const seq = this._savedRequest();
     let list;
     try {
@@ -2422,6 +2460,7 @@ class FrameCuratorCard extends HTMLElement {
       } else if ((dialog.kind === "save" || dialog.kind === "rename")
           && (code === "name_exists" || code === "name_invalid")) {
         dialog.error = this._savedErrorText(err);
+        this._savedFocus = !!this._windowNode()?.contains(this.shadowRoot.activeElement);
       } else {
         this._savedDialog = null;
         this._savedError = this._savedErrorText(err);
@@ -2430,7 +2469,7 @@ class FrameCuratorCard extends HTMLElement {
           this._reloadLink();
         }
       }
-      this._render();
+      this._renderSaved();
       return;
     }
     if (this._savedDialog === dialog) this._savedDialog = null;
@@ -2439,7 +2478,7 @@ class FrameCuratorCard extends HTMLElement {
     const rotations = reply ? reply.rotations : list;
     if (Array.isArray(rotations)) this._takeSaved(seq, rotations);
     if (scope !== this._frameScope) {
-      if (this._builder) this._paintSavedPanel();
+      if (this._savedHost()) this._paintSavedPanel();
       return;
     }
     const done = {
@@ -2449,7 +2488,7 @@ class FrameCuratorCard extends HTMLElement {
       delete: `Deleted ${dialog.name}`,
     }[dialog.kind];
     this._savedOk = done + this._followText(reply);
-    this._render();
+    this._renderSaved();
     this._flashFollow(reply, this._savedOk);
     // The frame's link (and a rename or delete's label) comes from the index.
     this._reloadLink();
@@ -2478,7 +2517,7 @@ class FrameCuratorCard extends HTMLElement {
     if (lines.length) {
       this._savedError = lines.join("\n");
       this._savedOk = "";
-      this._render();
+      this._renderSaved();
       this._flasher(lines.join("; "), 6000);
     } else if (ok) {
       this._flasher(ok, 4000);
@@ -2488,7 +2527,7 @@ class FrameCuratorCard extends HTMLElement {
   async _reloadLink() {
     if (this._detached) return;
     await this._load();
-    this._render();
+    this._renderSaved();
   }
 
   // The saved rotation the pinned frame follows: {id, name, edited} or null.
@@ -2506,7 +2545,7 @@ class FrameCuratorCard extends HTMLElement {
     this._savedDialog = null;
     this._savedNotes();
     this._savedBusy = true;
-    this._render();
+    this._renderSaved();
     const seq = this._savedRequest();
     let reply;
     try {
@@ -2515,18 +2554,18 @@ class FrameCuratorCard extends HTMLElement {
       if (scope !== this._frameScope) return;
       this._savedBusy = false;
       this._savedError = this._savedErrorText(err);
-      this._render();
+      this._renderSaved();
       if (err && (err.code === "not_found" || err.code === "not_linked")) this._reloadLink();
       return;
     }
     if (reply && Array.isArray(reply.rotations)) this._takeSaved(seq, reply.rotations);
     if (scope !== this._frameScope) {
-      if (this._builder) this._paintSavedPanel();
+      if (this._savedHost()) this._paintSavedPanel();
       return;
     }
     this._savedBusy = false;
     this._savedOk = `Updated ${saved.name}${this._followText(reply)}`;
-    this._render();
+    this._renderSaved();
     this._flashFollow(reply, this._savedOk);
     this._reloadLink();
   }
@@ -2541,7 +2580,7 @@ class FrameCuratorCard extends HTMLElement {
       this._savedDialog = null;
       this._savedNotes();
       this._savedError = "Nothing to save: The rotation rule is empty.";
-      this._render();
+      this._renderSaved();
       return;
     }
     this._openSavedDialog({ kind: "save", rule: frame.rule });
@@ -2565,7 +2604,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!item || !item.id) {
       if (this._savedDialog) {
         this._savedDialog = null;
-        this._render();
+        this._renderSaved();
       }
       this._loadSaved();
       return;
@@ -2581,13 +2620,13 @@ class FrameCuratorCard extends HTMLElement {
     this._savedNotes();
     if (!this._hass || !this._frame) {
       this._savedError = "Not connected to Home Assistant";
-      this._render();
+      this._renderSaved();
       return;
     }
     const request = { rule: item.rule, echoed: false, ruleUpdates: 0, sawExternalRule: false, switching: true };
     const draftAtSwitch = this._items;
     this._applying = request;
-    this._render();
+    this._renderSaved();
     let error = null;
     let count = null;
     try {
@@ -2605,7 +2644,7 @@ class FrameCuratorCard extends HTMLElement {
     if (error) {
       this._applying = false;
       this._savedError = error;
-      this._render();
+      this._renderSaved();
       this._flasher(error, 4000);
       this._loadSaved({ afterPending: true });
       return;
@@ -2632,7 +2671,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _savedDialogVisible() {
-    return !!this._savedDialog && (!this._builder || this._nav.cur?.pane === "saved");
+    return !!this._savedDialog && this._nav.cur?.pane === "saved";
   }
 
   // Keys in the dialog: Enter confirms in the name field, Escape cancels
@@ -2733,6 +2772,13 @@ class FrameCuratorCard extends HTMLElement {
     if (match) return { kind: "saved", name: linked && match.id === linked.id ? linked.name : match.name };
     if (linked) return { kind: "edited", name: linked.name };
     return { kind: this._saved ? "none" : "unknown", name: "" };
+  }
+
+  _savedLabelHtml() {
+    const { kind, name } = this._savedState();
+    // Only the name gives way to "…": the state stays readable.
+    const text = { saved: `Saved: ${name}`, edited: name, none: "Not saved", unknown: "Saved rotations" }[kind];
+    return `${this._savedSignHtml(kind)}<span>${this._esc(text)}</span>${kind === "edited" ? "<i>, edited</i>" : ""}`;
   }
 
   _savedSignHtml(kind) {
@@ -3068,44 +3114,50 @@ class FrameCuratorCard extends HTMLElement {
     return this._viewKind() === "tag" && !!this._nav.cur?.galleryOpen;
   }
 
-  // The window's contents for a grid view (3.4.0: inside the one window).
-  _gridHtml() {
-    if (this._view !== FrameCuratorCard.ROTATION_VIEW) {
-      const items = this._viewItems();
-      const tagGrid = this._viewKind() === "tag";
-      const open = this._galleryExpanded();
-      const split = tagGrid ? `<span class="gallery-split">
+  // What a view adds to the shared gallery: `state` beside its title, `actions`
+  // before the size control, and a `panel` between the header and the photos.
+  _viewExtras() {
+    const kind = this._viewKind();
+    if (kind === "rotation") {
+      const open = this._nav.cur?.pane === "saved";
+      return {
+        state: `<span class="playing">${this._nowHtml()}${this._disclosureButton("saved", `<span class="saved-label">${this._savedLabelHtml()}</span>`, open)}</span>`,
+        actions: `<span class="gallery-split">
+            <button data-act="pl-previous" title="Previous" aria-label="Previous">${FrameCuratorCard.ICON_PREVIOUS}<span class="long">Previous</span></button>
+            <button data-act="pl-next" title="Next" aria-label="Next"><span class="long">Next</span>${FrameCuratorCard.ICON_NEXT}</button>
+          </span>
+          <span class="gallery-split"><button data-act="pl-shuffle" title="Shuffle, keeping the current item first" aria-label="Shuffle">${FrameCuratorCard.ICON_SHUFFLE}<span class="long">Shuffle</span></button></span>`,
+        panel: `<p class="sr">With a keyboard, open a photo for Play next and Move to end.</p>
+        ${this._disclosurePane("saved", "Saved rotations", open, this._savedHtml(this._savedComparison()))}`,
+      };
+    }
+    if (kind !== "tag") return { state: "", actions: "", panel: "" };
+    const open = this._galleryExpanded();
+    return {
+      state: "",
+      actions: `<span class="gallery-split">
           <button data-act="gallery-add" ${this._applying ? "disabled" : ""}>＋ Add to rotation</button>
           <button data-act="gallery-expand" aria-label="Edit rotation groups" aria-expanded="${open}" aria-controls="gallery-draft">${FrameCuratorCard.ICON_CARET}</button>
-        </span>` : "";
-      const title = this._esc(this._viewTitle());
-      return `${this._windowHead(`<span class="heading" title="${title}"><strong>${title}</strong>
-            <span class="muted count">${items.length} artworks</span></span>
-          ${split}
+        </span>`,
+      panel: `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
+          <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(this._pageTotal()) : ""}</div>
+          ${this._draftFeedbackHtml(open)}
+        </section>`,
+    };
+  }
+
+  // The window's contents for every grid view (3.4.0: inside the one window).
+  _gridHtml() {
+    const { state, actions, panel } = this._viewExtras();
+    const title = this._esc(this._viewTitle());
+    return `${this._windowHead(`<span class="heading" title="${title}"><strong>${title}</strong>
+            <span class="muted count">${this._countText()}</span></span>
+          ${state}
+          ${actions}
           ${this._previewSizeHtml()}
           ${this._sortHtml()}`, "gallery-head sized")}
-        ${tagGrid ? `<section id="gallery-draft" class="gallery-edit" aria-label="Edit rotation"${open ? "" : " hidden"}>
-          <div class="gallery-draft-fields">${open ? this._galleryDraftHtml(items.length) : ""}</div>
-          ${this._draftFeedbackHtml(open)}
-        </section>` : ""}
-        <div class="scroll">${this._grid(items, this._visible)}</div>`;
-    }
-    const total = this._pageTotal();
-    const body = total
-      ? `<p class="muted reorder-hint">Drag a tile, or its ⠿ handle on touch, to reorder. With a keyboard, open a photo for Play next and Move to end.</p>
-        <div class="grid">${this._pageTilesHtml(0, this._visible)}</div>
-        ${this._pageEndHtml(Math.min(this._visible, total), total)}`
-      : this._index?.items.length === 0 ? this._emptyLibraryHtml() : `<div class="muted pad">Nothing here yet.</div>`;
-    const state = this._rotationState();
-    const notes = `${this._savedDialogHtml()}${this._savedNotesHtml()}`;
-    return `${this._windowHead(`<strong>${this._esc(`${this._viewTitle()} · ${state.label}`)}</strong>
-          <span class="muted count">${this._esc(this._countText())}</span>
-          <span class="rot-actions">${state.buttons}</span>
-          <button class="pill small" data-act="pl-previous" title="Previous">⏮ Previous</button>
-          <button class="pill small" data-act="pl-next" title="Next">Next ⏭</button>
-          <button class="pill small" data-act="pl-shuffle" title="Shuffle, keeping the current item first">⤮ Shuffle</button>`, "rothead")}
-        ${notes ? `<div class="saved rot-notes">${notes}</div>` : ""}
-        <div class="scroll">${body}</div>`;
+        ${panel}
+        <div class="scroll">${this._grid()}</div>`;
   }
 
   _dragTile(event) {
@@ -3212,7 +3264,8 @@ class FrameCuratorCard extends HTMLElement {
   // What the tiles of the open view share, read once per pass. `positions`
   // (name to place in the play order) is there when tiles can be moved.
   _tileContext() {
-    return { onTv: this._onTvSet(), size: this._previewSize(), current: this._currentName(), positions: null };
+    const positions = this._viewKind() === "rotation" ? new Map(this._playlist().map((name, i) => [name, i])) : null;
+    return { onTv: this._onTvSet(), size: this._previewSize(), current: this._currentName(), positions };
   }
 
   _tile(item, context) {
@@ -3235,13 +3288,14 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _grid(items, cap) {
+  _grid() {
     if (this._index?.items.length === 0) return this._emptyLibraryHtml();
-    if (!items.length) return `<div class="muted pad">Nothing here yet.</div>`;
+    const total = this._pageTotal();
+    if (!total) return `<div class="muted pad">Nothing here yet.</div>`;
     const choice = this._previewChoice();
     return `
-      <div class="grid${choice ? ` ps-${choice}` : ""}">${this._pageTilesHtml(0, cap)}</div>
-      ${this._pageEndHtml(Math.min(cap, items.length), items.length)}`;
+      <div class="grid${choice ? ` ps-${choice}` : ""}">${this._pageTilesHtml(0, this._visible)}</div>
+      ${this._pageEndHtml(Math.min(this._visible, total), total)}`;
   }
 
   _emptyLibraryHtml() {
@@ -3287,13 +3341,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _pageTilesHtml(from, to) {
-    const items = this._viewItems().slice(from, to);
     const context = this._tileContext();
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) {
-      const cursor = this._index?.frame?.cursor;
-      return items.map((item, i) => this._playlistTile(item.id, from + i, item, from + i === cursor, context.onTv.has(item.id))).join("");
-    }
-    return items.map((item) => this._tile(item, context)).join("");
+    return this._viewItems().slice(from, to).map((item) => this._tile(item, context)).join("");
   }
 
   _loadNextPage() {
@@ -3701,11 +3750,26 @@ class FrameCuratorCard extends HTMLElement {
         .b.exc { background: #b3261e; color: #fff; border-color: #b3261e; }
         .gallery-head { flex-wrap: wrap; }
         .heading { flex: 100 1 0; display: flex; align-items: baseline; gap: 0 8px; min-width: 0; }
+        .heading:has(+ .playing) { flex: 0 1 auto; }
         .heading strong { flex: 0 1 auto; }
         .heading .count { flex: none; }
+        .playing { flex: 100 1 0; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
+        .playing .pill { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 300px; height: var(--fab-header-h); padding: 0 12px; }
+        .saved-label { display: flex; align-items: center; min-width: 0; white-space: nowrap; }
+        .saved-label > * { flex: none; font-style: normal; }
+        .saved-label > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        /* The line of the title's size keeps "now 8" on the baseline of the count. */
+        .now-at { flex: none; font-size: 14px; margin-inline-end: 4px; }
+        .now-at > * { font-size: 12px; }
+        .now-at > .muted { margin-inline: -4px 2px; }
+        .now-link { position: relative; padding: 0; border: 0; background: none; color: var(--rotation-blue); font-family: inherit; text-decoration: underline; cursor: pointer; }
+        .now-link::after { content: ""; position: absolute; inset: 50% -8px auto; height: 44px; translate: 0 -50%; }
+        .now-link:focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 3px; border-radius: 2px; }
+        .sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
         .whead .close { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; }
         .caret { flex: none; vertical-align: middle; }
         .pill > .caret { margin-inline-start: 6px; }
+        .playing .caret { margin: 0; }
         [aria-expanded="true"] > .caret { rotate: 180deg; }
         .gallery-split { display: inline-flex; }
         .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
@@ -3725,6 +3789,7 @@ class FrameCuratorCard extends HTMLElement {
         .grid.ps-l { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
         .grid.ps-l .tile, .grid.ps-l .tile img.hi { background: #111; }
         .grid.ps-l .tile img { aspect-ratio: 16 / 9; object-fit: contain; }
+        .grid.ps-l .missing { aspect-ratio: 16 / 9; background: var(--secondary-background-color); }
         @media (max-width: 401px) {
           .grid.ps-s { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }
@@ -3735,7 +3800,11 @@ class FrameCuratorCard extends HTMLElement {
              the edges of the photos. The window's controls are 36 px high and the
              others 44 px; all have a tap area of 44 px or more. */
           .panel-head.sized { gap: 12px 8px; margin: 0; padding: 0 0 12px; }
-          .heading { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; }
+          .heading, .heading:has(+ .playing) { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; }
+          .playing { order: 2; flex: 1 0 100%; justify-content: space-between; }
+          .playing > :only-child { margin-inline-start: auto; }
+          .playing .pill { height: 44px; }
+          .sized .long { display: none; }
           .sized :is(.navb, .close, .psize button) { position: relative; }
           .sized :is(.navb, .close, .psize button)::after { content: ""; position: absolute; inset: -5px; }
           .sized .psize button::after { inset-inline: 0; }
@@ -3888,7 +3957,7 @@ class FrameCuratorCard extends HTMLElement {
         .ptile .missing { cursor: grab; }
         .tile:has(.badge.now)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--primary-color); border-radius: inherit; pointer-events: none; }
         .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
-        .ptile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+        .tile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }
         .ptile .handle { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
           background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 26px; text-align: center;
@@ -4639,7 +4708,7 @@ class FrameCuratorCard extends HTMLElement {
     // fetched again each time the builder opens.
     this._savedDialog = null;
     this._savedNotes();
-    if (this._builder) this._loadSaved();
+    if (this._savedHost()) this._loadSaved();
     // Load the shared draft only in views that show its controls.
     if (this._builder || kind === "picture" || this._galleryExpanded()) this._ensureSelection();
   }
@@ -5902,14 +5971,19 @@ class FrameCuratorCard extends HTMLElement {
         this._openBuilder();
         return;
       }
-      if ((act === "manager-panel" || act === "manager-section") && this._builder) {
+      if ((act === "manager-panel" || act === "manager-section") && this._savedHost()) {
         const pane = button.dataset.pane;
         const entry = this._nav.cur;
         const previous = entry.pane;
         entry.pane = pane === "groups" || (act === "manager-panel" && previous === pane) ? null : pane;
         entry.removeGroup = null;
         if (entry.pane === "saved" && this._savedDialog) this._savedFocus = true;
-        this._render();
+        if (entry.pane === "saved" && !this._builder) {
+          // The list can have changed on another dashboard.
+          this._savedNotes();
+          this._loadSaved();
+        }
+        this._renderSaved();
         if (previous !== entry.pane && (act === "manager-section" || entry.pane)) {
           const scroll = this.shadowRoot.querySelector(".bgrid.scroll");
           if (scroll) scroll.scrollTop = 0;

@@ -227,3 +227,409 @@ test("the box has its look outside Manage rotation", async () => {
   assert.match(css(c), /\.builder \.manager-pane \{ margin: 0; padding: 0; border: 0; \}/);
   assert.doesNotMatch(css(c), /\.applied-check/);
 });
+
+// ---- Current rotation ----
+
+const head = (c) => (body(c).match(/<div class="panel-head whead gallery-head sized">[\s\S]*?<\/div>/) || [""])[0];
+const numbers = (c) => [...body(c).matchAll(/<span class="pos">(\d+)<\/span>/g)].map((m) => Number(m[1]));
+const ws = (hass, op) => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/saved_rotations/${op}`);
+const EDITED = { saved: { ...XMAS, edited: true }, rule: "winter, sea" };
+
+function tileClick(c, id) {
+  c._onClick({
+    target: {
+      closest: (s) => (s === ".tile" ? { dataset: { id } } : null),
+      classList: { contains: () => false },
+      dataset: {},
+    },
+  });
+}
+
+function countRenders(c) {
+  const seen = { n: 0 };
+  const render = c._render.bind(c);
+  c._render = (...args) => { seen.n += 1; render(...args); };
+  return seen;
+}
+
+// The nodes of the open Current rotation view, so that `_update()` patches in
+// place. `nodes` and `lists` add or replace selectors.
+function patchable(c, nodes = {}, lists = {}) {
+  const tiles = c._viewItems().map((item) => ({
+    dataset: { foot: item.missing ? "missing:" : "photo:" },
+    querySelector: (s) => (s === ".thead" || s === ".tfoot" ? { innerHTML: "" } : null),
+    classList: { toggle() {} },
+  }));
+  const all = {
+    ".panel.viewer .grid": {},
+    ".panel.viewer .panel-head .count": { textContent: "" },
+    ".panel.viewer .whead .saved-label": { innerHTML: "old" },
+    ...(c._nowText() ? { ".panel.viewer .now-link": { textContent: "" } } : {}),
+    ".status": { textContent: "" },
+    ...nodes,
+  };
+  c.shadowRoot.querySelector = (s) => all[s] || null;
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.viewer .grid .tile" ? tiles : lists[s] || []);
+  return { nodes: all, label: all[".panel.viewer .whead .saved-label"], now: all[".panel.viewer .now-link"] };
+}
+
+const STATE_BUTTONS = '.panel.window button[data-pane="saved"]';
+
+// The open box as a node whose repaint drops the focus, as a browser does,
+// and the state button, which takes a focus that has no other place.
+function fakeBox(c) {
+  const f = { focused: null, next: [], attrs: {}, inside: { tagName: "BUTTON", dataset: { act: "saved-switch", name: "Beach" } } };
+  f.button = (dataset) => ({
+    tagName: "BUTTON", dataset, tabIndex: 0, getClientRects: () => [1],
+    focus() { f.focused = this; c.shadowRoot.activeElement = this; },
+  });
+  f.stateButton = f.button({ act: "manager-panel", pane: "saved" });
+  let text = "";
+  f.panel = {
+    hidden: true,
+    scrollTop: 0,
+    contains: (el) => !!el && (el === f.inside || f.next.includes(el)),
+    querySelectorAll: () => f.next,
+    get innerHTML() { return text; },
+    set innerHTML(value) { text = value; c.shadowRoot.activeElement = null; },
+  };
+  return f;
+}
+
+test("Current rotation is a gallery with sizes and without a sort menu", async () => {
+  const { card: c } = await open();
+  const parts = ["<strong>Current rotation</strong>", 'class="muted count">4 artworks<', 'class="playing"', 'class="gallery-split"', 'data-act="pl-shuffle"', 'class="psize"'];
+  const at = parts.map((part) => head(c).indexOf(part));
+  assert.ok(at.every((i, n) => i > (at[n - 1] ?? -1)), `in this order: ${at}`);
+  assert.doesNotMatch(body(c), /<select class="sort"|rothead|reorder-hint|rot-actions|rot-notes/);
+  assert.doesNotMatch(box(c), /manager-overflow/);
+  assert.equal(c._sortFor(), null);
+  act(c, "preview-size", { size: "l" });
+  assert.match(body(c), /<div class="grid ps-l">/);
+  assert.equal(body(c).match(/class="hi"/g).length, 3);
+  assert.equal(body(c).match(/draggable="true"/g).length, 4);
+});
+
+test("Previous and Next are joined, Shuffle stands alone, all drawn", async () => {
+  const { card: c } = await open();
+  assert.match(head(c), /<span class="gallery-split">\s*<button data-act="pl-previous" title="Previous" aria-label="Previous"><svg[^>]*>.*?<\/svg><span class="long">Previous<\/span><\/button>\s*<button data-act="pl-next" title="Next" aria-label="Next"><span class="long">Next<\/span><svg[^>]*>.*?<\/svg><\/button>\s*<\/span>\s*<span class="gallery-split"><button data-act="pl-shuffle" title="Shuffle, keeping the current item first" aria-label="Shuffle"><svg[^>]*>.*?<\/svg><span class="long">Shuffle<\/span><\/button><\/span>/);
+  assert.doesNotMatch(head(c), /⏮|⏭|⤮/);
+  assert.match(css(c), /\.gallery-split button:not\(:first-child\) \{ border-inline-start: 1px solid var\(--text-primary-color\); \}/);
+  assert.match(css(c), /\.gallery-split button \{[^}]*min-width: 44px/);
+});
+
+test("the state button says what is saved and opens the box", async () => {
+  const label = async (options) => head((await open(options)).card);
+  const { card: c } = await open();
+  assert.match(head(c), /<button class="pill" data-act="manager-panel" data-pane="saved" aria-controls="manager-saved" aria-expanded="false"><span class="saved-label">.*<\/span><svg class="caret"/);
+  assert.match(head(c), /<svg class="saved-sign saved"[^>]*>.*<\/svg><span>Saved: Xmas<\/span>/);
+  assert.match(await label({ saved: null, rule: "Winter" }), /<svg class="saved-sign saved"[^>]*>.*<\/svg><span>Saved: Xmas<\/span>/);
+  assert.match(await label(EDITED), /saved-sign edited.*<span>Xmas<\/span><i>, edited<\/i>/);
+  assert.match(await label({ saved: null, rule: "snow" }), /saved-sign none.*<span>Not saved<\/span>/);
+  assert.match(body(c), /<section id="manager-saved" class="manager-pane" aria-label="Saved rotations" hidden>/);
+  act(c, "manager-panel", { pane: "saved" });
+  assert.match(head(c), /data-pane="saved"[^>]*aria-expanded="true"/);
+  assert.match(body(c), /<section id="manager-saved" class="manager-pane" aria-label="Saved rotations">/);
+  assert.equal(c._nav.cur.pane, "saved");
+  assert.doesNotMatch(box(c), /Matches edits|Apply a saved rule/);
+  act(c, "manager-panel", { pane: "saved" });
+  assert.match(body(c), /aria-label="Saved rotations" hidden>/);
+});
+
+test("the view reads the list once, each opening of the box once more, and nothing calls a service", async () => {
+  const { card: c, hass, h } = await open();
+  const reads = async (action, dataset, count) => {
+    act(c, action, dataset);
+    await flush();
+    assert.equal(ws(hass, "list").length, count, `${action} ${JSON.stringify(dataset)}`);
+    assert.deepEqual(h, []);
+  };
+  assert.equal(ws(hass, "list").length, 1);
+  await reads("preview-size", { size: "s" }, 1);
+  await reads("preview-size", { size: "l" }, 1);
+  await reads("manager-panel", { pane: "saved" }, 2);
+  await reads("manager-panel", { pane: "saved" }, 2);
+  c._savedOk = "old message";
+  await reads("manager-panel", { pane: "saved" }, 3);
+  assert.doesNotMatch(box(c), /old message/);
+});
+
+test("a late or failed saved list shows no wrong state", async () => {
+  const late = async (options) => {
+    let answer;
+    const waiting = new Promise((resolve) => { answer = () => resolve(structuredClone(LIST)); });
+    return { ...(await open({ ...options, reply: { list: () => waiting } })), answer };
+  };
+  const { card: c, answer } = await late();
+  assert.match(head(c), /<span>Saved: Xmas<\/span>/);
+  const renders = countRenders(c);
+  answer();
+  await flush();
+  assert.equal(renders.n, 0, "the arrival writes into the window, it does not draw the photos again");
+  assert.equal(c._rotHeadKey, c._rotationHeadKey());
+
+  const { card: unlinked } = await late({ saved: null });
+  assert.match(head(unlinked), /<span class="saved-label"><span>Saved rotations<\/span><\/span>/);
+  assert.doesNotMatch(head(unlinked), /saved-sign/);
+  const { card: edited } = await late(EDITED);
+  assert.match(head(edited), /<span>Xmas<\/span><i>, edited<\/i>/);
+
+  const { card: failed } = await open({ saved: null, fail: { list: { code: "not_loaded", message: "x" } } });
+  assert.match(head(failed), /<span>Saved rotations<\/span>/);
+  assert.match(box(failed), /class="warn">The Art Library is not ready yet/);
+});
+
+test('a change elsewhere patches the button, "now" and the open box, and keeps the focus', async () => {
+  const { card: c } = await open();
+  act(c, "manager-panel", { pane: "saved" });
+  await flush();
+  const f = fakeBox(c);
+  const { label, now } = patchable(c, { "#manager-saved": f.panel }, { [STATE_BUTTONS]: [f.stateButton] });
+  const renders = countRenders(c);
+
+  c.shadowRoot.activeElement = f.inside;
+  f.next = [f.button({ act: "saved-switch", name: "Beach" })];
+  c._index.frame.saved = { ...XMAS, name: "Renamed" };
+  c._index.frame.cursor = 3;
+  c._update();
+  assert.equal(renders.n, 0);
+  assert.match(label.innerHTML, /Saved: Renamed/);
+  assert.equal(now.textContent, "now\u00a04");
+  assert.match(f.panel.innerHTML, /Plays the saved rotation <b>Renamed<\/b>/);
+  assert.equal(f.focused, f.next[0], "the same button in the new row");
+
+  let writes = 0;
+  const text = label.innerHTML;
+  Object.defineProperty(label, "innerHTML", { configurable: true, get: () => text, set: () => { writes += 1; } });
+  c._update();
+  assert.equal(writes, 0);
+  Object.defineProperty(label, "innerHTML", { configurable: true, writable: true, value: text });
+
+  // The focused row is renamed, then deleted, on another dashboard.
+  for (const [next, list] of [
+    [[f.button({ act: "saved-switch", name: "Shore" })], [LIST[0], { ...LIST[1], name: "Shore" }]],
+    [[], [LIST[0]]],
+  ]) {
+    f.focused = null;
+    f.next = next;
+    c.shadowRoot.activeElement = f.inside;
+    c._saved = list;
+    c._paintSavedPanel();
+    assert.equal(f.focused, f.stateButton);
+  }
+
+  // A repaint of the box brings the number up to date too.
+  c._index.frame.cursor = 0;
+  c._paintSavedPanel();
+  assert.equal(now.textContent, "now\u00a01");
+
+  // The index is newer than the rule entity: button and box both follow it.
+  c._saved = structuredClone(LIST);
+  c._index.frame.saved = { id: "id-b", name: "Beach", edited: false };
+  c._index.frame.rule = "sea";
+  assert.equal(c._appliedRule(), "winter", "the entity still has the old rule");
+  c._update();
+  assert.equal(renders.n, 0);
+  assert.match(label.innerHTML, /Saved: Beach/);
+  assert.match(f.panel.innerHTML, /Plays the saved rotation <b>Beach<\/b>/);
+  assert.doesNotMatch(f.panel.innerHTML, /<b>Xmas<\/b>/);
+});
+
+test("a change elsewhere keeps a typed name", async () => {
+  const { card: c } = await open();
+  act(c, "rot-save");
+  c._onSavedInput({ target: { value: "Co", classList: { contains: (name) => name === "saved-name" } } });
+  c._index.frame.cursor = 3;
+  c._update();
+  assert.match(box(c), /class="saved-name"[^>]*value="Co"/);
+});
+
+test("the open box survives Back and a fresh view starts closed", async () => {
+  const { card: c } = await open();
+  act(c, "manager-panel", { pane: "saved" });
+  tileClick(c, "a.jpg");
+  act(c, "nav-back");
+  assert.equal(c._nav.cur.pane, "saved");
+  assert.doesNotMatch(body(c), /aria-label="Saved rotations" hidden/);
+  act(c, "close");
+  act(c, "rotation");
+  assert.match(body(c), /aria-label="Saved rotations" hidden/);
+});
+
+test("questions and messages show in the box", async () => {
+  const { card: c, h } = await open();
+  act(c, "rot-save");
+  assert.equal(c._nav.cur.pane, "saved");
+  assert.match(box(c), /class="sdialog"[\s\S]*Save the current rotation as/);
+  act(c, "saved-cancel");
+  act(c, "saved-delete", { name: "Beach" });
+  assert.match(box(c), /Delete the saved rotation “Beach”\?/);
+  act(c, "saved-cancel");
+  act(c, "saved-switch", { name: "Beach" });
+  await flush();
+  assert.match(box(c), /class="ok">Switched to Beach/);
+  assert.deepEqual(h.filter((call) => call.service === "set_rule").map((call) => call.data.saved_link), ["id-b"]);
+});
+
+test("numbers, a name without a photo, and the empty cases", async () => {
+  const { card: c } = await open();
+  assert.deepEqual(numbers(c), [1, 2, 3, 4]);
+  const second = body(c).split('<div class="tile ptile"')[2];
+  assert.match(second, /data-pos="1"/);
+  assert.match(second, /<div class="missing">gone\.jpg<\/div>/);
+  assert.doesNotMatch(second, /<button/);
+  tileClick(c, "gone.jpg");
+  assert.equal(c._lightbox, null);
+
+  const { card: empty } = await open({ frame: { playlist: [] } });
+  assert.match(body(empty), /Nothing here yet\./);
+  assert.match(head(empty), /0 artworks</);
+  assert.doesNotMatch(head(empty), /now-link/);
+  const { card: library } = await open({ frame: { playlist: [] }, items: [] });
+  assert.match(body(library), /No artworks yet/);
+  for (const cursor of [9, null]) {
+    const { card: idle } = await open({ frame: { cursor } });
+    assert.doesNotMatch(body(idle), /now-link|badge now/, `cursor ${cursor}`);
+  }
+});
+
+test('the phone header of Current rotation has three rows, and "now" is underlined text', async () => {
+  const { card: c } = await open();
+  const style = css(c);
+  const phone = style.split("@media (max-width: 600px) {")[1];
+  assert.match(phone, /\.playing \{ order: 2; flex: 1 0 100%; justify-content: space-between; \}/);
+  assert.match(phone, /\.playing \.pill \{ height: 44px; \}/);
+  assert.match(style, /\.now-link \{[^}]*padding: 0; border: 0; background: none;[^}]*text-decoration: underline/);
+  assert.match(style, /\.now-link::after \{[^}]*height: 44px/);
+  assert.match(style, /\.now-link:focus-visible \{[^}]*outline: 2px solid/);
+  assert.match(style, /\.saved-label > span \{[^}]*text-overflow: ellipsis/);
+  assert.match(style, /\.playing \.pill \{[^}]*max-width: 300px/);
+  // `.now` alone would also hit the Now badge.
+  assert.equal((style.match(/\.now\b(?!-)/g) || []).length, (style.match(/\.badge\.now\b(?!-)/g) || []).length);
+});
+
+test("a photo that leaves the library, or comes back, gets its other tile", async () => {
+  const { card: c } = await open();
+  patchable(c);
+  const renders = countRenders(c);
+  c._update();
+  assert.equal(renders.n, 0);
+  const items = c._index.items;
+  c._index = { ...c._index, items: items.filter((item) => item.id !== "b.jpg") };
+  c._update();
+  assert.equal(renders.n, 1);
+  assert.match(body(c), /<div class="missing">b\.jpg<\/div>/);
+  patchable(c);
+  c._index = { ...c._index, items };
+  c._update();
+  assert.equal(renders.n, 2);
+  assert.match(body(c), /data-id="b\.jpg"[^>]*>\s*<img/);
+});
+
+test("opening, closing, a question and its answer repaint the box and leave the photos", async () => {
+  const fail = { save: { code: "not_loaded", message: "x" }, rename: { code: "name_exists", message: "x" } };
+  const { card: c, hass } = await open({ fail });
+  const f = fakeBox(c);
+  const toggle = { setAttribute(name, value) { f.attrs[name] = value; } };
+  const { nodes } = patchable(c, {
+    "#manager-saved": f.panel,
+    '.panel.viewer [data-pane="saved"]': toggle,
+    ".panel.window": { contains: (el) => !!el, querySelector: () => null },
+  }, { [STATE_BUTTONS]: [f.stateButton] });
+  const renders = countRenders(c);
+  const step = async (action, dataset) => {
+    act(c, action, dataset);
+    await flush();
+    assert.equal(renders.n, 0, action);
+  };
+
+  await step("manager-panel", { pane: "saved" });
+  assert.equal(f.panel.hidden, false);
+  assert.equal(f.attrs["aria-expanded"], "true");
+  assert.match(f.panel.innerHTML, /<h2>Saved rotations<\/h2>/);
+  await step("saved-delete", { name: "Beach" });
+  assert.match(f.panel.innerHTML, /Delete the saved rotation “Beach”\?/);
+  await step("saved-cancel");
+  assert.doesNotMatch(f.panel.innerHTML, /sdialog/);
+
+  await step("rot-save");
+  c._savedDialog.value = "Cosy";
+  await step("saved-ok");
+  assert.match(f.panel.innerHTML, /class="warn">The Art Library is not ready yet/);
+
+  // The OK button goes with its question: the state button takes the focus.
+  await step("saved-delete", { name: "Beach" });
+  f.inside = { tagName: "BUTTON", dataset: { act: "saved-ok" } };
+  c.shadowRoot.activeElement = f.inside;
+  await step("saved-ok");
+  assert.deepEqual(ws(hass, "delete").map((m) => m.saved_id), ["id-b"]);
+  assert.match(f.panel.innerHTML, /class="ok">Deleted Beach/);
+  assert.equal(f.focused, f.stateButton);
+
+  // A taken or an invalid name keeps the question, with the focus in its field.
+  const field = { value: "Taken", focus() { f.focused = this; c.shadowRoot.activeElement = this; }, setSelectionRange() {} };
+  for (const code of ["name_exists", "name_invalid"]) {
+    fail.rename.code = code;
+    await step("saved-rename", { name: "Xmas" });
+    c._savedDialog.value = "Taken";
+    c.shadowRoot.activeElement = f.inside;
+    f.focused = null;
+    act(c, "saved-ok");
+    nodes[".saved-name"] = field;
+    await flush();
+    assert.equal(renders.n, 0, code);
+    assert.equal(c._savedDialog.kind, "rename");
+    assert.match(f.panel.innerHTML, /class="sdialog"[\s\S]*class="warn"/);
+    assert.equal(f.focused, field, code);
+    delete nodes[".saved-name"];
+    await step("saved-cancel");
+  }
+
+  const reads = ws(hass, "list").length;
+  await step("manager-panel", { pane: "saved" });
+  assert.equal(f.panel.hidden, true);
+  assert.equal(f.attrs["aria-expanded"], "false");
+  assert.equal(ws(hass, "list").length, reads);
+});
+
+test("Manage rotation still renders in full", async () => {
+  const { card: c, hass } = await open({ view: "builder" });
+  const f = fakeBox(c);
+  patchable(c, { "#manager-saved": f.panel, '.panel.viewer [data-pane="saved"]': { setAttribute() {} } });
+  const renders = countRenders(c);
+  const reads = ws(hass, "list").length;
+  act(c, "manager-panel", { pane: "saved" });
+  assert.equal(renders.n, 1);
+  act(c, "saved-delete", { name: "Beach" });
+  assert.equal(renders.n, 2);
+  act(c, "saved-cancel");
+  assert.equal(renders.n, 3);
+  await flush();
+  assert.equal(ws(hass, "list").length, reads);
+});
+
+test("a change of the saved list on another dashboard shows when the box opens", async () => {
+  // No link: the rule equals Xmas, so its delete does not change this frame's index.
+  const { card: c, hass, list } = await open({ saved: null });
+  assert.match(head(c), /Saved: Xmas/);
+  list.splice(0, 1);
+  c._update();
+  assert.match(head(c), /Saved: Xmas/);
+  assert.equal(ws(hass, "list").length, 1);
+  act(c, "manager-panel", { pane: "saved" });
+  await flush();
+  assert.equal(ws(hass, "list").length, 2);
+  assert.deepEqual(c._savedState(), { kind: "none", name: "" });
+  c._render();
+  assert.match(head(c), /<span>Not saved<\/span>/);
+  assert.doesNotMatch(box(c), /data-name="Xmas"/);
+
+  // With a link the index says so, and the list is read again at once.
+  const linked = await open();
+  linked.list.splice(0, 1);
+  linked.data.frame.saved = null;
+  await linked.card._load();
+  await flush();
+  assert.equal(ws(linked.hass, "list").length, 2);
+  assert.equal(linked.card._savedState().kind, "none");
+});
