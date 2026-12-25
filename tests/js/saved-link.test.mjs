@@ -181,7 +181,7 @@ test("Update that the backend refuses says why", async () => {
 
 test("Delete from the header asks first, then deletes by id (never by name) and refreshes", async () => {
   const { card: c, hass } = await openRotation();
-  act(c, "rot-delete");
+  act(c, "saved-delete", { name: "Xmas" });
   assert.equal(ws(hass, "delete").length, 0);
   assert.match(html(c), /Delete the saved rotation “Xmas”\?/);
   const before = hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
@@ -229,17 +229,6 @@ test("a builder row without an id can't be deleted: the list is reloaded, nothin
   assert.equal(ws(hass, "delete").length, 0);
 });
 
-test("a header Delete without an id asks nothing and refreshes the frame", async () => {
-  const { card: c, hass } = await openRotation({ saved: { name: "Xmas", edited: false } });
-  const index = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
-  const before = index();
-  act(c, "rot-delete");
-  await flush();
-  assert.equal(c._savedDialog, null);
-  assert.ok(index() > before);
-  assert.equal(ws(hass, "delete").length, 0);
-});
-
 test("a delete confirmation without an id never sends a name", async () => {
   const { card: c, hass } = await card();
   act(c, "builder");
@@ -255,7 +244,7 @@ test("every delete the card sends carries saved_id and no name", async () => {
   const { card: c, hass } = await openRotation({
     list: [{ id: "id-xmas", name: "Xmas", rule: "winter" }, { id: "id-b", name: "Beach", rule: "sea" }],
   });
-  act(c, "rot-delete");
+  act(c, "saved-delete", { name: "Xmas" });
   act(c, "saved-ok");
   await flush();
   act(c, "builder");
@@ -273,7 +262,7 @@ test("every delete the card sends carries saved_id and no name", async () => {
 
 test("a header Delete of a rotation that is gone says so and refreshes the frame and the list", async () => {
   const { card: c, hass } = await openRotation({ fail: { delete: { code: "not_found", message: "x" } } });
-  act(c, "rot-delete");
+  act(c, "saved-delete", { name: "Xmas" });
   const index = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
   const before = index();
   const lists = ws(hass, "list").length;
@@ -370,7 +359,7 @@ test("Save as… from the header saves the frame's applied rule with entry_id", 
 test("Save as new… from the header saves the frame's rule, not the draft", async () => {
   const { card: c, hass } = await openRotation({ saved: { ...XMAS, edited: true }, rule: "sea" });
   c._ensureSelection();
-  act(c, "rot-save-new");
+  act(c, "rot-save");
   c._onSavedInput({ target: { value: "Other", classList: { contains: (x) => x === "saved-name" } } });
   act(c, "saved-ok");
   await flush();

@@ -826,3 +826,17 @@ test("a failed Apply moves nothing", async () => {
   assert.deepEqual(at, [120, 900, 900]);
   assert.match(text, /boom/);
 });
+
+test("no second tile function, no dead action and no CSS of the old view is left", async () => {
+  const { card: c } = await open();
+  const proto = Object.getPrototypeOf(c);
+  for (const name of ["_playlistTile", "_ptileHeadInner", "_libHeadInner", "_tileFoot", "_rotationState", "_startDeleteLinked"]) {
+    assert.equal(typeof proto[name], "undefined", name);
+  }
+  assert.doesNotMatch(proto._onClick.toString(), /rot-delete|rot-save-new/);
+  assert.doesNotMatch(html(c), /rot-delete|rot-save-new/);
+  assert.equal(typeof proto._reloadLink, "function");
+  assert.equal(proto._tileFootInner.length, 2);
+  assert.doesNotMatch(css(c), /\.ptile\.current|\.reorder-hint|\.rothead|\.rot-actions|\.rot-notes/);
+  assert.match(css(c), /\.ptile \.missing \{ cursor: grab; \}/);
+});

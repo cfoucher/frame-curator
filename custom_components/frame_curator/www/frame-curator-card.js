@@ -1187,6 +1187,7 @@ class FrameCuratorCard extends HTMLElement {
   // ---- sort (2.1.0) ----
   // Remembered per view kind (all / fav / tag) and per frame. All and
   // Favorites default to newest; tag views to name order, their old order.
+  // Current rotation has none: it is always in play order.
 
   _viewKind(view = this._view) {
     if (!view) return null;
@@ -2601,17 +2602,6 @@ class FrameCuratorCard extends HTMLElement {
     this._openSavedDialog({ kind: "save", rule: frame.rule });
   }
 
-  _startDeleteLinked() {
-    const saved = this._frameSaved();
-    if (!saved) return;
-    // Deletes go by id only; without one, read the frame's state again.
-    if (!saved.id) {
-      this._reloadLink();
-      return;
-    }
-    this._openSavedDialog({ kind: "delete", name: saved.name, savedId: saved.id });
-  }
-
   // Capture the row's id before showing Rename or Delete. If it has no id,
   // read the list again instead.
   _startSavedRowDialog(kind, name) {
@@ -2747,22 +2737,6 @@ class FrameCuratorCard extends HTMLElement {
       return `<div class="warn">${String(this._savedError).split("\n").map((l) => this._esc(l)).join("<br>")}</div>`;
     }
     return this._savedOk ? `<div class="ok">${this._esc(this._savedOk)}</div>` : "";
-  }
-
-  // The Current rotation header: the state label's text, and the buttons.
-  _rotationState() {
-    const saved = this._frameSaved();
-    if (!saved) return { label: "Unsaved rule", buttons: `<button class="pill small" data-act="rot-save">Save as…</button>` };
-    const name = this._esc(saved.name);
-    const off = this._savedActionPending() ? " disabled" : "";
-    const del = `<button class="pill small" data-act="rot-delete"${off}>Delete &quot;${name}&quot;</button>`;
-    if (!saved.edited) return { label: saved.name, buttons: del };
-    return {
-      label: `${saved.name} (edited)`,
-      buttons: `<button class="pill small" data-act="rot-update"${off}>Update &quot;${name}&quot;</button>
-          <button class="pill small" data-act="rot-save-new"${off}>Save as new…</button>
-          ${del}`,
-    };
   }
 
   // A rule cut to `max` characters plus "…" (a saved row's tooltip).
@@ -3053,18 +3027,11 @@ class FrameCuratorCard extends HTMLElement {
       });
   }
 
-  // ---- playlist view ----
-
   // One status chip per tile: on the TV wins over cached on Home Assistant.
   _statusChip(item, onTv) {
     if (onTv) return `<span class="badge tv" title="Uploaded to the TV">Cached TV</span>`;
     if (item.cached) return `<span class="badge cached" title="Cached on Home Assistant">Cached HA</span>`;
     return "";
-  }
-
-  // Bottom row of a tile: ♡ (left), status chip, ▣ (right).
-  _tileFoot(item, onTv) {
-    return `<div class="tfoot">${this._tileFootInner(item, onTv)}</div>`;
   }
 
   _tileFootState(item, onTv) {
@@ -3084,14 +3051,7 @@ class FrameCuratorCard extends HTMLElement {
         ${positions ? `<span class="handle" title="Drag to reorder">⠿</span>` : ""}`;
   }
 
-  _ptileHeadInner(pos, current) {
-    return `
-        <span class="pos">${Number(pos) + 1}</span>
-        <span class="tmid">${current ? `<span class="badge now">Now</span>` : ""}</span>
-        <span class="handle" title="Drag to reorder">⠿</span>
-      `;
-  }
-
+  // Bottom row of a tile: ♡ (left), status chip, ▣ (right).
   _tileFootInner(item, onTv) {
     const id = this._esc(item.id);
     const chip = `<span class="tmid">${this._statusChip(item, onTv)}</span>`;
@@ -3111,19 +3071,6 @@ class FrameCuratorCard extends HTMLElement {
   _onTvSet() {
     const frame = this._index && this._index.frame ? this._index.frame : {};
     return new Set(frame.on_tv || []);
-  }
-
-  _playlistTile(name, pos, item, current, onTv) {
-    const n = this._esc(name);
-    const picture = !item.missing
-      ? `<img class="thumb" loading="lazy" draggable="false"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
-      ${this._openPhotoButton(item)}`
-      : `<div class="missing">${n}</div>`;
-    return `<div class="tile ptile${current ? " current" : ""}" data-id="${n}" data-pos="${pos}" data-name="${n}" draggable="true" data-foot="${this._tileFootState(item, onTv)}">
-      ${picture}
-      <div class="thead">${this._ptileHeadInner(pos, current)}</div>
-      ${this._tileFoot(item, onTv)}
-    </div>`;
   }
 
   _galleryExpanded() {
@@ -3300,7 +3247,7 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="tile${positions ? " ptile" : ""}" data-id="${id}"${move} data-foot="${this._tileFootState(item, tv)}">
       ${picture}
       <div class="thead">${this._tileHeadInner(item, context)}</div>
-      ${this._tileFoot(item, tv)}
+      <div class="tfoot">${this._tileFootInner(item, tv)}</div>
     </div>`;
   }
 
@@ -3992,7 +3939,6 @@ class FrameCuratorCard extends HTMLElement {
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
         .ptile .missing { cursor: grab; }
         .tile:has(.badge.now)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--primary-color); border-radius: inherit; pointer-events: none; }
-        .ptile.current { outline: 3px solid var(--primary-color); outline-offset: -3px; }
         .tile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }
         .ptile .handle { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
@@ -4009,7 +3955,6 @@ class FrameCuratorCard extends HTMLElement {
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
-        .reorder-hint { margin: 0 2px 8px; }
         .sgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 16px; margin-top: 14px; }
         .settings-section { min-width: 0; padding: 9px 12px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .settings-section h3 { margin-bottom: 4px; }
@@ -4152,11 +4097,6 @@ class FrameCuratorCard extends HTMLElement {
           .bgrid.scroll { padding-top: 10px; }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
         }
-        /* 3.5.0: the Current rotation header's buttons wrap below the title on narrow cards. */
-        .panel-head.rothead { flex-wrap: wrap; }
-        .panel-head.rothead strong { flex: 1 1 16em; }
-        .rot-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-        .rot-notes { flex: 0 0 auto; margin-bottom: 8px; }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
         ${this._titleHtml()}<div class="head">
@@ -6112,8 +6052,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "saved-cancel") { this._cancelSavedDialog(); return; }
       if (act === "saved-switch") { this._switchSaved(button.dataset.name); return; }
       if (act === "rot-update") { this._updateSaved(); return; }
-      if (act === "rot-save" || act === "rot-save-new") { this._startSaveFrameRule(); return; }
-      if (act === "rot-delete") { this._startDeleteLinked(); return; }
+      if (act === "rot-save") { this._startSaveFrameRule(); return; }
       if (act === "saved-rename") { this._startSavedRowDialog("rename", button.dataset.name); return; }
       if (act === "saved-delete") { this._startSavedRowDialog("delete", button.dataset.name); return; }
       if (act === "clear") {
