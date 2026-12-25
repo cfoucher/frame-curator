@@ -303,6 +303,49 @@ async def test_corrupt_store_skips_unreadable_entries(hass, http, hass_storage, 
         assert await ws.ok("list") == [{"name": "ok", "rule": "sea"}]
         assert "skipped unreadable entries" in caplog.text
         assert "dropped on the next change" in caplog.text
+        assert "new ids" not in caplog.text, "no id was repaired"
+    finally:
+        await _unload(hass, entry)
+
+
+@pytest.mark.parametrize(
+    "rotations",
+    [
+        pytest.param([{"id": "a" * 32, "name": "Has", "rule": "x"}, {"name": "Other", "rule": "y"}], id="no-id"),
+        pytest.param(
+            [{"id": "a" * 32, "name": "Has", "rule": "x"}, {"id": "a" * 32, "name": "Other", "rule": "y"}],
+            id="duplicate-id",
+        ),
+    ],
+)
+async def test_a_repaired_id_is_not_reported_as_a_dropped_entry(hass, http, hass_storage, caplog, rotations):
+    hass_storage[STORE_KEY] = {"version": 2, "key": STORE_KEY, "data": {"rotations": rotations}}
+    entry = await _setup(hass, _client_entry())
+    try:
+        saved = entry.runtime_data.saved_rotations
+        assert _noid(saved.list()) == [{"name": "Has", "rule": "x"}, {"name": "Other", "rule": "y"}]
+        assert "new ids" in caplog.text
+        assert "dropped" not in caplog.text
+        assert "skipped" not in caplog.text
+        # The next change keeps the entry, as the warning says.
+        await saved.async_save("Third", "z")
+        assert [item["name"] for item in _stored(hass_storage)] == ["Has", "Other", "Third"]
+    finally:
+        await _unload(hass, entry)
+
+
+@pytest.mark.parametrize("extra", [{}, {"unexpected": 1}], ids=["bad-row", "bad-row-and-key"])
+async def test_dropped_entries_and_repaired_ids_are_both_reported(hass, http, hass_storage, caplog, extra):
+    hass_storage[STORE_KEY] = {
+        "version": 2,
+        "key": STORE_KEY,
+        "data": {"rotations": [{"name": "Idless", "rule": "x"}, "junk"], **extra},
+    }
+    entry = await _setup(hass, _client_entry())
+    try:
+        assert _noid(entry.runtime_data.saved_rotations.list()) == [{"name": "Idless", "rule": "x"}]
+        assert "dropped on the next change" in caplog.text
+        assert "new ids" in caplog.text
     finally:
         await _unload(hass, entry)
 
@@ -390,6 +433,8 @@ async def test_changes_run_one_at_a_time_and_a_failed_one_leaves_no_trace(hass, 
     import asyncio
 
     saved = client.runtime_data.saved_rotations
+    lock = _signal_lock(saved, "_lock")
+    writing = asyncio.Event()
     gate = asyncio.Event()
     calls: list[int] = []
     from homeassistant.helpers.storage import Store
@@ -400,16 +445,16 @@ async def test_changes_run_one_at_a_time_and_a_failed_one_leaves_no_trace(hass, 
     async def _write(self, *args, **kwargs):
         calls.append(len(calls))
         if len(calls) == 1:
+            writing.set()
             await gate.wait()
             raise WriteError("disk full")
         return await real(self, *args, **kwargs)
 
     with patch.object(Store, "_async_write_data", _write):
         first = asyncio.ensure_future(saved.async_save("A", "sea"))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        await asyncio.wait_for(writing.wait(), 5)
         second = asyncio.ensure_future(saved.async_save("B", "hill"))
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(lock.waiting.wait(), 5)
         assert len(calls) == 1, "the second change waits for the first write"
         gate.set()
         with pytest.raises(saved_rotations.SavedRotationError) as err:
@@ -1666,37 +1711,79 @@ async def test_duplicate_id_repair_respects_later_ids_and_is_stable_across_loads
         assert re.fullmatch(r"[0-9a-f]{32}", first[name])
 
 
-async def test_an_unexpected_error_in_a_change_nobody_waits_for_is_logged(hass, client, caplog):
-    import asyncio
+def _logged(caplog, message: str) -> list[str]:
+    """The loggers of the records whose exception says ``message``, one per record."""
+    return [
+        record.name for record in caplog.records
+        if record.exc_info and record.exc_info[1] is not None and message in str(record.exc_info[1])
+    ]
 
-    saved = client.runtime_data.saved_rotations
+
+async def _cancelled_change(hass, saved, error: Exception) -> None:
+    """Run a change that raises ``error`` after its caller was cancelled, to the end."""
     started = asyncio.Event()
+    release = asyncio.Event()
+    change = None
 
-    async def boom(_saved):
+    async def operation(_saved):
+        nonlocal change
+        change = asyncio.current_task()
         started.set()
-        await asyncio.sleep(0)
-        raise RuntimeError("kaboom")
+        await release.wait()
+        raise error
 
-    caller = asyncio.ensure_future(saved_rotations._to_completion(hass, saved, boom))
+    caller = asyncio.ensure_future(saved_rotations._to_completion(hass, saved, operation))
     await asyncio.wait_for(started.wait(), 5)
     caller.cancel()  # the dashboard went away
-    for _ in range(50):
-        if "kaboom" in caplog.text:
-            break
-        await asyncio.sleep(0.01)
-    assert "kaboom" in caplog.text
-    assert "Saved rotations: a change failed" in caplog.text
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert not change.done(), "the change goes on without its caller"
+    release.set()
+    await asyncio.wait((change,), timeout=5)
+    await asyncio.sleep(0)  # the task's done callbacks run
     assert not saved.follow_lock.locked()
 
-    caplog.clear()
 
-    async def refused(_saved):
-        raise saved_rotations.SavedRotationError("not_found", "gone")
+async def test_an_unexpected_error_in_a_change_nobody_waits_for_is_logged_once(hass, client, caplog):
+    await _cancelled_change(hass, client.runtime_data.saved_rotations, RuntimeError("kaboom"))
+    assert _logged(caplog, "kaboom") == [saved_rotations.__name__]
+    assert "Saved rotations: a change failed" in caplog.text
 
-    with pytest.raises(saved_rotations.SavedRotationError):
-        await saved_rotations._to_completion(hass, saved, refused)
+
+async def test_a_refused_change_nobody_waits_for_is_not_logged(hass, client, caplog):
+    refused = saved_rotations.SavedRotationError("not_found", "gone")
+    await _cancelled_change(hass, client.runtime_data.saved_rotations, refused)
+    assert _logged(caplog, "gone") == []
+
+
+async def test_an_unexpected_error_in_a_change_is_logged_once_by_its_websocket_handler(hass, client, ws, caplog):
+    saved = client.runtime_data.saved_rotations
+    with patch.object(saved, "async_save_item", side_effect=RuntimeError("kaboom")):
+        assert await ws.error("save", name="New", rule="sea") == "unknown_error"
+    await hass.async_block_till_done()
+    assert len(_logged(caplog, "kaboom")) == 1
+    assert "Saved rotations: a change failed" not in caplog.text
+    assert not saved.follow_lock.locked()
+
+
+async def test_a_change_that_failed_as_its_caller_was_cancelled_is_logged_once(hass, client, caplog):
+    # The change ends first, but the caller is cancelled before it reads the result.
+    saved = client.runtime_data.saved_rotations
+    started = asyncio.Event()
+    caller = None
+
+    async def operation(_saved):
+        started.set()
+        await asyncio.sleep(0)
+        asyncio.current_task().add_done_callback(lambda _task: caller.cancel())
+        raise RuntimeError("kaboom")
+
+    caller = asyncio.ensure_future(saved_rotations._to_completion(hass, saved, operation))
+    await asyncio.wait_for(started.wait(), 5)
+    with pytest.raises(asyncio.CancelledError):
+        await caller
     await asyncio.sleep(0)
-    assert "a change failed" not in caplog.text
+    assert _logged(caplog, "kaboom") == [saved_rotations.__name__]
 
 
 # -- Astra review, round 3 ----------------------------------------------------
