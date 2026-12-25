@@ -4734,7 +4734,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._savedMarkup = null;
     apply.textContent = this._applying ? "Applying…" : "Apply to rotation";
-    const { message, tone } = this._draftFeedback(true);
+    const { message, tone } = this._draftFeedback();
     feedback.className = `draft-feedback ${tone}`;
     if (feedback.textContent !== message) feedback.textContent = message;
     return true;
@@ -5018,14 +5018,13 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _draftFeedback(visible) {
-    if (!visible) return { message: "", tone: "" };
+  _draftFeedback() {
     if (this._applyError) return { message: this._applyError, tone: "warn" };
     return { message: this._applyOk, tone: "ok" };
   }
 
-  _draftFeedbackHtml(visible = true) {
-    const { message, tone } = this._draftFeedback(visible);
+  _draftFeedbackHtml() {
+    const { message, tone } = this._draftFeedback();
     return `<div class="draft-feedback ${tone}" role="status">${this._esc(message)}</div>`;
   }
 
@@ -5404,6 +5403,7 @@ class FrameCuratorCard extends HTMLElement {
       const tags = reply.response.tags.map(ruleTag);
       if (changes) {
         this._lightbox.tags = tags;
+        this._keptFacts = null; // no key sees tags that change in place
         this._photoTags = null;
         this._focusPhotoTagField('[data-act="photo-tag-edit"]');
       } else {

@@ -22,12 +22,13 @@ smoke checks and historical release notes.
   the editor opens.
 - **Manage rotation** and a tag view show the photos that are included or
   excluded one by one in a new section, **Single photos**, below the groups,
-  with the picture and the ID of each photo. **×** takes a photo out: until
-  you apply, it stays at its place as "removed", with **Undo**. A photo that
-  is not applied yet says "not applied". The newest photo comes first, and a
-  long row shows its first photos and **Show all**. The rule line opens only
-  the text of the rule now, and the warning that a photo "is both included
-  and excluded" stands in the section.
+  with the picture and the ID of each photo. **×** takes a photo out. A photo
+  of the applied rule stays at its place as "removed", with **Undo**, until
+  you apply. A photo that is not applied yet says "not applied", and **×**
+  takes it away at once. The newest photo comes first, and a long row shows
+  its first photos and **Show all**. The rule line opens only the text of the
+  rule now, and the warning that a photo "is both included and excluded"
+  stands in the section.
 - If **Apply to rotation** would refuse an edit, the "After Apply" line says
   why, for example "No photo matches this rule". If the applied rule matches no
   photo while the TV still plays the earlier photos, the first line says "The

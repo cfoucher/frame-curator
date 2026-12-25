@@ -361,6 +361,7 @@ function editorWindow(c) {
   w.edit = Object.assign(slot(opened.editor, (markup) => {
     if (c.shadowRoot.activeElement === w.menu) c.shadowRoot.activeElement = null;
     w.singles = singles(markup);
+    w.strip.scrollLeft = 0;     // new group tabs start at their left end
   }), { querySelector: (s) => ({ ".group-strip": w.strip, ".manager-overflow summary": w.menu, ".singles": w.singles })[s] || null });
   w.menu = { focused: 0, matches: (s) => s === ".rotation-edit summary", closest: () => null, focus() { w.menu.focused += 1; c.shadowRoot.activeElement = w.menu; } };
   w.after = slot(opened.after);
@@ -476,7 +477,7 @@ test("the feedback line stays one node: an edit, a refused edit and a rejected A
   assert.equal(w.full, 0);
 });
 
-test("a repaint of the whole window keeps the scroll position of the group tabs in a tag gallery", async () => {
+test("a repaint keeps the scroll position of the group tabs in a tag gallery", async () => {
   const { c } = await gallery();
   const w = editorWindow(c);
   act(c, "gallery-expand");
@@ -484,7 +485,9 @@ test("a repaint of the whole window keeps the scroll position of the group tabs 
   c._captureScrolls();
   w.strip.scrollLeft = 0;      // as after the window's markup was written again
   c._afterWindow();
-  assert.equal(w.strip.scrollLeft, 702);
+  assert.equal(w.strip.scrollLeft, 702, "the whole window");
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(w.strip.scrollLeft, 702, "an edit");
 });
 
 test("a repaint keeps the scroll position of the opened rule text in a tag gallery", async () => {
@@ -555,6 +558,35 @@ test("the tag sentence is computed once per change of the rule, the draft or the
   assert.equal(await during(() => act(c, "fav", { id: "c.jpg" })), 2 * N, "a favorite can change a group");
   hass.states[ruleId] = { state: "summer", attributes: { full_rule: "summer" } };
   assert.equal(await during(() => { c.hass = hass; }), N, "a new applied rule: Now; the draft follows it");
+});
+
+test("saved photo tags change the counts and both lines at once, before the library refresh", async () => {
+  const { c, hass } = await gallery();
+  const count = () => c._rotationDraftHtml().match(/class="summary-count">([^<]*)</)[1];
+  act(c, "gallery-expand");
+  act(c, "b-exc", { tag: "summer" });   // an edit, so both lines show
+  const before = c._editorParts();
+  assert.match(before.editor, /2 of 3 photos in the rotation/);
+  assert.match(before.after, /2 of 3 photos in the rotation/);
+  assert.match(before.draft, /class="summary-count">2 → 2 photos</);
+  const index = c._index;
+  const photo = index.items.find((item) => item.id === "a.jpg");
+  hass.callService = async (domain, service, data) => ({ response: { name: data.name, tags: data.remove ? ["snow"] : ["snow", "winter"] } });
+  c._openLightbox(photo);
+  act(c, "photo-tag-edit");
+  await flush();
+  act(c, "photo-tag-remove", { tag: "winter" });
+  act(c, "photo-tag-save");
+  await flush();
+  assert.deepEqual([...photo.tags], ["snow"]);
+  assert.equal(c._index, index, "no refresh yet");
+  assert.equal(count(), "1 photos", "the bar of Manage rotation");
+  act(c, "nav-back");
+  const parts = c._editorParts();
+  assert.match(parts.editor, /1 of 3 photos in the rotation/, "now");
+  assert.match(parts.after, /1 of 3 photos in the rotation/, "after Apply");
+  assert.match(parts.draft, /class="summary-count">1 → 1 photos</);
+  c.disconnectedCallback();
 });
 
 test("opening the editor goes to the top of the page, closing it shows the same photos again", async () => {
