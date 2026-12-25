@@ -3900,7 +3900,7 @@ class FrameCuratorCard extends HTMLElement {
           .sized ~ .scroll { padding-top: 12px; }
           /* The photo: name over ID and position, then the actions. */
           .photo-head .photo-title { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; gap: 0 8px; }
-          .photo-head .photo-title strong { flex: 1 0 100%; }
+          .photo-head .photo-title strong { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; }
           .photo-head .gallery-split button { flex-basis: 0; }
           .photo-head .pill { order: 4; min-width: 44px; padding: 0 12px; font-size: 14px; }
           .photo-head .solo .long { display: inline; }
