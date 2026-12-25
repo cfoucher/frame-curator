@@ -2298,7 +2298,7 @@ class FrameCuratorCard extends HTMLElement {
   // Back must not replace the window, the photos or the manager's other controls.
   _paintSavedPanel() {
     const root = this.shadowRoot;
-    if (!this._builder) {
+    if (!this._builder && this._rotationHeadKey() !== this._rotHeadKey) {
       const label = root.querySelector(".panel.viewer .whead .saved-label");
       const now = root.querySelector(".panel.viewer .now-link");
       if (label) label.innerHTML = this._savedLabelHtml();
@@ -2313,7 +2313,8 @@ class FrameCuratorCard extends HTMLElement {
     const caret = this._savedFieldFocus();
     const focus = this._focusIn(panel);
     const rotation = this._savedComparison();
-    panel.innerHTML = this._savedHtml(rotation);
+    // A press on a button is lost if the button is replaced before the release.
+    if (this._savedMarkup !== this._savedHtml(rotation)) panel.innerHTML = this._savedMarkup;
     const status = root.querySelector(".manager-status");
     if (status) {
       const text = this._managerStatusHtml(rotation);
@@ -2363,6 +2364,12 @@ class FrameCuratorCard extends HTMLElement {
   _savedNotes() {
     this._savedError = "";
     this._savedOk = "";
+  }
+
+  _savedFailed(err) {
+    this._savedError = this._savedErrorText(err);
+    // A closed box cannot show it.
+    if (this._nav.cur?.pane !== "saved") this._flasher(this._savedError, 4000);
   }
 
   _savedActionPending() {
@@ -2473,7 +2480,7 @@ class FrameCuratorCard extends HTMLElement {
         this._savedFocus = !!this._windowNode()?.contains(this.shadowRoot.activeElement);
       } else {
         this._savedDialog = null;
-        this._savedError = this._savedErrorText(err);
+        this._savedFailed(err);
         if (code === "not_found") {
           this._loadSaved();
           this._reloadLink();
@@ -2563,7 +2570,7 @@ class FrameCuratorCard extends HTMLElement {
     } catch (err) {
       if (scope !== this._frameScope) return;
       this._savedBusy = false;
-      this._savedError = this._savedErrorText(err);
+      this._savedFailed(err);
       this._renderSaved(0);
       if (err && (err.code === "not_found" || err.code === "not_linked")) this._reloadLink();
       return;
@@ -2775,6 +2782,7 @@ class FrameCuratorCard extends HTMLElement {
 
   // The box of Manage rotation and of Current rotation. Only the first has a
   // draft: its Save as… takes the edits, and Update waits until there are none.
+  // Every caller writes the result, so `_savedMarkup` is what the box shows.
   _savedHtml(rotation) {
     const list = this._saved || [];
     const off = this._savedActionPending() ? " disabled" : "";
@@ -2811,7 +2819,7 @@ class FrameCuratorCard extends HTMLElement {
     const empty = this._saved === null
       ? (this._savedError ? "" : `<div class="muted">Loading…</div>`)
       : `<div class="muted">No saved rotations yet.</div>`;
-    return `<div class="saved">
+    this._savedMarkup = `<div class="saved">
         <div class="saved-head">
           <div><h2>Saved rotations</h2>
             <p class="manager-hint">${hint}</p></div>
@@ -2821,6 +2829,7 @@ class FrameCuratorCard extends HTMLElement {
         ${this._savedNotesHtml()}
         ${rows || empty}
       </div><!-- /saved -->`;
+    return this._savedMarkup;
   }
 
   // After a render: the dialog's name field keeps (or, just opened, gets)
@@ -3282,9 +3291,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _grid() {
-    if (this._index?.items.length === 0) return this._emptyLibraryHtml();
     const total = this._pageTotal();
-    if (!total) return `<div class="muted pad">Nothing here yet.</div>`;
+    if (!total) return this._index?.items.length === 0 ? this._emptyLibraryHtml() : `<div class="muted pad">Nothing here yet.</div>`;
     const choice = this._previewChoice();
     return `
       <div class="grid${choice ? ` ps-${choice}` : ""}">${this._pageTilesHtml(0, this._visible)}</div>
@@ -4524,6 +4532,7 @@ class FrameCuratorCard extends HTMLElement {
     for (const button of this.shadowRoot.querySelectorAll('#manager-saved [data-act="saved-switch"]')) {
       button.disabled = pending || this._savedBusy;
     }
+    this._savedMarkup = null;
     apply.textContent = this._applying ? "Applying…" : "Apply to rotation";
     const { message, tone } = this._draftFeedback(true);
     feedback.className = `draft-feedback ${tone}`;

@@ -35,6 +35,8 @@ smoke checks and historical release notes.
 - **Apply to frame** shows the new rotation from its first photo.
 - When you cancel a question about a saved rotation, the list returns to its old
   position.
+- A press on a button in the Saved rotations box also counts when the saved list
+  arrives in the same moment.
 
 No action is needed.
 

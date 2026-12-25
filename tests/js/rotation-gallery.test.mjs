@@ -284,7 +284,7 @@ function fakeBox(c) {
     focus() { f.focused = this; c.shadowRoot.activeElement = this; },
   });
   f.stateButton = f.button({ act: "manager-panel", pane: "saved" });
-  let text = "";
+  let text = c._savedMarkup; // from the last render
   f.panel = {
     hidden: true,
     scrollTop: 0,
@@ -1001,4 +1001,89 @@ test("the page loader still appends movable tiles during the drag", async () => 
   c.shadowRoot.querySelectorAll = () => [];
   assert.equal(c._loadNextPage(), true);
   assert.match(added, /<div class="tile ptile" data-id="p060\.jpg" data-pos="60"/);
+});
+
+// ---- answers that arrive late ----
+
+test("a failed action says so also when the box was closed before the answer", async () => {
+  const run = async (op, close, start) => {
+    let answer;
+    const waiting = new Promise((resolve, reject) => { answer = () => reject({ code: "not_loaded", message: "x" }); });
+    const { card: c } = await open({ ...EDITED, reply: { [op]: () => waiting } });
+    act(c, "manager-panel", { pane: "saved" });
+    start(c);
+    if (close) act(c, "manager-panel", { pane: "saved" });
+    answer();
+    await flush();
+    return { status: c._status || "", text: box(c) };
+  };
+  const ask = (action, dataset, value) => (c) => {
+    act(c, action, dataset);
+    if (value) c._savedDialog.value = value;
+    act(c, "saved-ok");
+  };
+  for (const [op, start] of Object.entries({
+    update: (c) => act(c, "rot-update"),
+    save: ask("rot-save", {}, "Cosy"),
+    rename: ask("saved-rename", { name: "Beach" }, "Shore"),
+    delete: ask("saved-delete", { name: "Beach" }),
+  })) {
+    const closed = await run(op, true, start);
+    assert.match(closed.status, /The Art Library is not ready yet/, op);
+    const shown = await run(op, false, start);
+    assert.match(shown.text, /class="warn">The Art Library is not ready yet/, op);
+    assert.equal(shown.status, "", `${op}: the open box says it already`);
+  }
+});
+
+test("a repaint without a change leaves the buttons, so a press on one is not lost", async () => {
+  const { card: c, list } = await open();
+  const f = fakeBox(c);
+  let writes = 0;
+  const count = (node) => {
+    let text = "";
+    Object.defineProperty(node, "innerHTML", { configurable: true, get: () => text, set: (value) => { text = value; writes += 1; } });
+    return node;
+  };
+  patchable(c, { "#manager-saved": count(f.panel), ".panel.viewer .whead .saved-label": count({}) });
+  await c._loadSaved();
+  assert.equal(writes, 0, "the reply has the list that is on the screen");
+  list[1].name = "Shore";
+  await c._loadSaved();
+  assert.equal(writes, 1, "the box, not the label");
+  assert.match(f.panel.innerHTML, /Shore/);
+});
+
+test("the box is written again after Apply in Manage rotation changed its buttons", async () => {
+  const { card: c } = await open({ view: "builder" });
+  const f = fakeBox(c);
+  const control = () => ({ querySelector: () => null });
+  const draft = { querySelector: control };
+  const apply = { disabled: false };
+  c.shadowRoot.querySelector = (s) => ({ "#manager-saved": f.panel, ".builder .rotation-draft": draft })[s] || null;
+  c.shadowRoot.querySelectorAll = (s) => (s.includes("saved-switch") ? [apply] : []);
+  c._applying = true;
+  assert.equal(c._patchManagerApply(), true);
+  assert.equal(apply.disabled, true);
+  c._applying = false;
+  f.panel.innerHTML = "with a disabled button";
+  c._paintSavedPanel();
+  assert.match(f.panel.innerHTML, /<h2>Saved rotations<\/h2>/, "the disabled button must not stay");
+});
+
+test("names and titles are escaped in the box and in the gallery header", async () => {
+  const name = `<b>"x"`;
+  const { card: c } = await open({ saved: { ...XMAS, name } });
+  assert.match(box(c), /Plays the saved rotation <b>&lt;b&gt;&quot;x&quot;<\/b>\./);
+  assert.doesNotMatch(body(c), /<b>"x"/);
+  const { card: gallery } = await open({ view: "tag", dataset: { tag: name } });
+  assert.match(head(gallery), /<span class="heading" title="&lt;b&gt;&quot;x&quot;"><strong>&lt;b&gt;&quot;x&quot;<\/strong>/);
+});
+
+test("the names of a playlist stay visible when the library is empty", async () => {
+  const { card: c } = await open({ items: [] });
+  const view = body(c).slice(body(c).indexOf('class="panel-head'));
+  assert.match(head(c), /4 artworks</);
+  assert.equal(view.match(/<div class="missing">/g)?.length, 4);
+  assert.doesNotMatch(view, /No artworks yet/);
 });
