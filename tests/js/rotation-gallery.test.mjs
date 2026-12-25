@@ -633,3 +633,63 @@ test("a change of the saved list on another dashboard shows when the box opens",
   assert.equal(ws(linked.hass, "list").length, 2);
   assert.equal(linked.card._savedState().kind, "none");
 });
+
+// ---- "now N" ----
+
+const names = (n) => Array.from({ length: n }, (_, i) => `p${String(i).padStart(3, "0")}.jpg`);
+const photos = (n) => names(n).map((id) => ({ id, title: id, tags: ["sea"], thumb: `/thumb/${id}?authSig=1` }));
+
+async function openLong(options = {}) {
+  const opened = await open({
+    items: photos(300), frame: { playlist: names(300), cursor: 100 },
+    globals: { window: { getComputedStyle: () => ({ rowGap: "8px" }) } }, ...options,
+  });
+  const c = opened.card;
+  const focus = [];
+  const scroll = { scrollTop: 500, getBoundingClientRect: () => ({ top: 100, height: 600 }) };
+  const tile = {
+    dataset: { id: "p100.jpg" }, parentNode: {},
+    getBoundingClientRect: () => ({ top: 2000, height: 120 }),
+    closest: (s) => (s === ".scroll" ? scroll : null),
+    querySelector: (s) => (s === ".tile-open" ? { focus: (options) => focus.push(options) } : null),
+  };
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.viewer .tile" ? [tile] : []);
+  return { ...opened, c, scroll, focus };
+}
+
+test('"now N" loads the photo\'s page and the next one, and stops with a whole row at the top', async () => {
+  const { c, h, scroll } = await openLong();
+  assert.equal(c._visible, 120, "the view opens with the pages up to the current photo");
+  act(c, "show-current");
+  assert.equal(c._visible, 180);
+  assert.equal(scroll.scrollTop, 2136);
+  assert.equal(c._scroll.view, 2136);
+  act(c, "show-current");
+  assert.equal(c._visible, 180);
+  assert.deepEqual(h, []);
+});
+
+test("the focus goes to the photo only from the keyboard", async () => {
+  const { c, focus } = await openLong();
+  const click = (detail) => c._onClick({
+    detail,
+    target: {
+      closest: (s) => (s === "button[data-act]" ? { dataset: { act: "show-current" } } : null),
+      classList: { contains: () => false },
+      dataset: {},
+    },
+  });
+  click(1);
+  assert.deepEqual(focus, []);
+  click(0);
+  assert.deepEqual(focus, [{ preventScroll: true }]);
+});
+
+test('without a current photo "now" does nothing', async () => {
+  const { card: c } = await open({ frame: { cursor: null } });
+  const visible = c._visible;
+  assert.doesNotThrow(() => act(c, "show-current"));
+  assert.equal(c._visible, visible);
+  const { card: all } = await open({ view: "all" });
+  assert.doesNotMatch(body(all), /now-link/);
+});

@@ -3366,6 +3366,26 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
+  // Scroll to the current photo: a whole row at the top, the photo near the
+  // middle. The page after the photo's page fills the window below it.
+  _showCurrent(keyboard) {
+    const id = this._currentName();
+    if (id === null) return;
+    this._ensureLoaded(id);
+    if (this._playlist().indexOf(id) >= this._visible - this._config.page_size) this._loadNextPage();
+    const tile = [...this.shadowRoot.querySelectorAll(".panel.viewer .tile")].find((el) => el.dataset.id === id);
+    const scroll = tile?.closest(".scroll");
+    if (!scroll) return;
+    const box = scroll.getBoundingClientRect();
+    const { top, height } = tile.getBoundingClientRect();
+    const gap = parseFloat(window.getComputedStyle(tile.parentNode).rowGap) || 0;
+    const row = height + gap;
+    const above = Math.round((box.height - height) / 2 / row) * row;
+    scroll.scrollTop = Math.ceil(scroll.scrollTop + top - box.top - gap - above);
+    this._scroll.view = scroll.scrollTop;
+    if (keyboard) tile.querySelector(".tile-open")?.focus({ preventScroll: true });
+  }
+
   // The popup stepped to `id`: load the pages up to it, so the grid holds
   // every item the popup has reached. 3.4.0: the picture replaced the grid
   // in the window, so the grid it came from (the entry Back returns to)
@@ -5938,6 +5958,7 @@ class FrameCuratorCard extends HTMLElement {
       if ((act === "pl-previous" || act === "pl-next") && this._asleepFlash()) return;
       if (act === "pl-previous") { this._playlistAction("playlist_previous", {}, "Previous", "Previous"); return; }
       if (act === "pl-next") { this._playlistAction("playlist_next", {}, "Next", "Next"); return; }
+      if (act === "show-current") { this._showCurrent(event.detail === 0); return; }
       if (act === "pl-shuffle") { this._playlistAction("playlist_shuffle", {}, "Shuffle", "Shuffled"); return; }
       if (act === "pl-play-next" || act === "pl-to-end") {
         const name = button.dataset.id;
