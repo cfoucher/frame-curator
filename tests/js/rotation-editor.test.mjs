@@ -1091,3 +1091,11 @@ test("below a photo, x and Undo of a single photo and Exclude repaint the editor
   same(c, w);
   assert.equal(paints, 0, "the photo element is left alone");
 });
+
+test("the photo's styles: stacked editor, sticky bar, centered tag box, and no rule of the old controls", async () => {
+  const { c } = await card();
+  const style = css(c);
+  for (const rule of [".photo-rotation {", ".light .rotation-bar.changed { position: sticky; bottom: 0;", ".this-photo {", ".photo-tag-editor { text-align: center;",
+    ".edit-tags {", ".edit-fields {", ".edit-end {", ".photo-head .photo-title {", ".manager-pane .pill.primary {", ".photo-head .solo .long { display: inline; }"]) assert.ok(style.includes(rule), rule);
+  assert.doesNotMatch(style, /\.gchip|\.tchip|\.tlabel|\.tb\b|\.light-groups|\.ruleline|\.groups \{|\n\s*\.tags \{|78vh|:has\(\.gallery-split \+/);
+});

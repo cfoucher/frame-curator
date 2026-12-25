@@ -3755,7 +3755,9 @@ class FrameCuratorCard extends HTMLElement {
         /* 3.4.0: one window for every view, one size: the picture view's
            width and a fixed height, so it never resizes between views. */
         .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
-        .panel.window.light .scroll { text-align: center; }
+        /* The photo leaves room for its note and the sentence below it. */
+        .panel.window.light .scroll { text-align: center; container-type: size; --photo-h: max(180px, 100cqh - 84px); }
+        .panel.window.light .scroll:has(.croprow) { --photo-h: max(180px, 100cqh - 132px); }
         .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
           padding: 4px 2px 8px; border-bottom: 1px solid var(--divider-color); z-index: 2; }
         .panel-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3769,9 +3771,9 @@ class FrameCuratorCard extends HTMLElement {
         .close { border: 0; background: transparent; color: var(--primary-text-color); font-size: 18px;
           cursor: pointer; padding: 4px 8px; border-radius: 8px; }
         .close:hover { background: var(--secondary-background-color); }
-        .big { max-width: 100%; max-height: 78vh; border-radius: 8px; cursor: default; object-fit: contain; }
+        .big { max-width: 100%; max-height: var(--photo-h); border-radius: 8px; cursor: default; object-fit: contain; }
         /* 2.0.4 smart crop: the 16:9 window over the photo; outside it is dimmed. */
-        .cropbox { position: relative; margin: 0 auto; width: min(100%, calc(78vh * var(--crop-ratio))); aspect-ratio: var(--crop-ratio); overflow: hidden; border-radius: 8px; }
+        .cropbox { position: relative; margin: 0 auto; width: min(100%, calc(var(--photo-h) * var(--crop-ratio))); aspect-ratio: var(--crop-ratio); overflow: hidden; border-radius: 8px; }
         .cropbox .big { display: block; width: 100%; height: 100%; max-height: none; border-radius: 0; object-fit: fill; }
         .cropwin { position: absolute; box-sizing: border-box; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.5); cursor: grab; touch-action: pinch-zoom; }
         .cropwin:focus-visible { outline: 3px solid var(--primary-color); }
@@ -3791,43 +3793,22 @@ class FrameCuratorCard extends HTMLElement {
         .pill.small { padding: 5px 10px; font-size: 12px; }
         .pill.on { border-color: var(--primary-color); color: var(--primary-color); }
         .pill[disabled] { opacity: 0.55; cursor: default; }
-        .tags { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
-        .photo-tag-editor { margin-block: 10px; padding: 12px; border-radius: 8px;
-          border: 1px solid var(--divider-color); }
-        .photo-tag-editor .row { flex-wrap: wrap; }
-        .photo-tag-editor .pill, .photo-tag-editor input { min-height: 44px; }
+        .photo-tag-editor { text-align: center; font-size: 14px; }
+        .edit-tags { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-height: 192px; overflow: auto; margin-bottom: 12px; }
+        .edit-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; max-width: 380px; margin: 0 auto; }
+        .edit-fields > :is(label, .edit-end) { grid-column: 1 / -1; }
+        .edit-end { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
         .photo-tag-editor .pill { max-width: 100%; overflow-wrap: anywhere; }
         .photo-tag-editor input { box-sizing: border-box; width: 100%; min-width: 0; padding: 6px;
           border: 1px solid var(--divider-color); border-radius: 4px;
           background: var(--card-background-color); color: var(--primary-text-color); font: inherit; }
         .photo-tag-editor :focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-        .tchip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--divider-color);
-          border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 12px; color: var(--secondary-text-color); }
-        .tchip.inc { border-color: var(--primary-color); color: var(--primary-color); }
-        .tchip.exc { border-color: var(--error-color); color: var(--error-color); }
-        .tlabel { border: 0; padding: 0 4px 0 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-        .tlabel:hover { text-decoration: underline; }
         .missing.gone { aspect-ratio: auto; padding: 48px 12px; font-size: 14px; }
-        .tb { width: 20px; height: 20px; border: 0; border-radius: 50%; cursor: pointer;
-          background: var(--secondary-background-color); color: var(--primary-text-color); line-height: 1; }
         .status { flex: 0 0 auto; font-size: 12px; color: var(--primary-color); }
         .status:not(:empty) { min-height: 16px; margin-top: 8px; }
         .warn { color: var(--error-color); }
         .ok { color: var(--success-color, #43a047); }
-        .ruleline { display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-          gap: 6px; font-size: 13px; margin: 10px 0 4px; color: var(--primary-text-color); }
-        .ruleline .rl-label { color: var(--secondary-text-color); }
-        .ruleline .c { color: var(--secondary-text-color); font-size: 12px; }
-        .ruleline .warn { font-size: 12px; }
         .exboth { color: var(--error-color); font-size: 12px; text-align: center; }
-        .whead .pid { color: var(--secondary-text-color); font: 12px monospace; margin-left: 6px; }
-        .groups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
-        .light-groups { justify-content: center; margin: 10px 0 6px; }
-        .gchip { border: 1px solid var(--divider-color); background: var(--card-background-color);
-          color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
-        .gchip.on { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
-        .gchip.add { border-style: dashed; }
-        .gchip.del { color: var(--error-color); border-color: var(--error-color); }
         .favtoggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;
           font-size: 12px; color: var(--secondary-text-color); }
         .favtoggle .bt { margin-right: 2px; }
@@ -3871,6 +3852,13 @@ class FrameCuratorCard extends HTMLElement {
         .gallery-split button:last-child { border-start-end-radius: 999px; border-end-end-radius: 999px; }
         .gallery-split button:not(:first-child) { border-inline-start: 1px solid var(--text-primary-color); }
         .gallery-split button:disabled { opacity: .55; cursor: default; }
+        .pid { color: var(--secondary-text-color); font: 12px monospace; }
+        .photo-head .photo-title { flex: 1 1 10ch; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+        .photo-head .photo-title strong { flex: 0 1 auto; }
+        .photo-title .lbpos { margin: 0; }
+        .photo-head svg { flex: none; }
+        [data-act="fav"] svg path { fill: none; }
+        .faved svg path { fill: currentColor; }
         .tile img.hi { position: absolute; inset: 0; height: 100%; opacity: 0; transition: opacity .15s; }
         .tile img.hi.in { opacity: 1; }
         .psize { flex: 0 0 auto; display: inline-flex; box-sizing: border-box; height: var(--fab-header-h); padding: 3px; border: 1px solid var(--divider-color); border-radius: 999px; }
@@ -3910,6 +3898,13 @@ class FrameCuratorCard extends HTMLElement {
           .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
           .panel.window > .sized ~ .manager-pane { margin-block: 12px 0; padding: 12px; }
           .sized ~ .scroll { padding-top: 12px; }
+          /* The photo: name over ID and position, then the actions. */
+          .photo-head .photo-title { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; gap: 0 8px; }
+          .photo-head .photo-title strong { flex: 1 0 100%; }
+          .photo-head .gallery-split button { flex-basis: 0; }
+          .photo-head .pill { order: 4; min-width: 44px; padding: 0 12px; font-size: 14px; }
+          .photo-head .solo .long { display: inline; }
+          .croprow .pill { min-height: 44px; padding: 0 16px; }
         }
         .rotation-draft .row { flex-wrap: wrap; justify-content: flex-start; }
         .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
@@ -3918,6 +3913,11 @@ class FrameCuratorCard extends HTMLElement {
         .rotation-bar.changed { border-top: 1px solid var(--divider-color); padding-top: 8px; }
         .rotation-bar.changed .rotation-draft { border-top: 0; padding-top: 4px; }
         .rotation-bar.changed .summary-count { color: inherit; font-weight: 700; }
+        /* Below a photo the bar scrolls with the page until there is an edit. */
+        .light .rotation-bar { margin-top: 18px; }
+        .light .rotation-bar.changed { position: sticky; bottom: 0; z-index: 2; background: var(--card-background-color); }
+        .photo-rotation { --rotation-padding: 0px; margin-top: 12px; font-size: 14px; text-align: start; }
+        .manager-pane .pill.primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         .after-apply:empty { display: none; }
         .scroll > #manager-rotation { margin-bottom: 12px; }
         .scroll:has(> #manager-rotation) { overflow-anchor: none; }
@@ -3934,6 +3934,9 @@ class FrameCuratorCard extends HTMLElement {
         .membership:has(> .pill) .member { flex: 0 1 auto; }
         .membership > .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; box-sizing: border-box; white-space: nowrap; }
         .membership > .pill > .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .this-photo { display: flex; align-items: center; gap: 8px; }
+        .this-photo .pill { line-height: 1; }
+        .builder .this-photo .on { border: 2px solid currentColor; }
         .match { flex: none; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--member-green); white-space: nowrap; }
         .match.no { color: var(--rotation-red); }
         .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
@@ -4097,13 +4100,11 @@ class FrameCuratorCard extends HTMLElement {
           background: rgba(0,0,0,.55); color: #fff; font-size: 15px; line-height: 26px; text-align: center;
           cursor: grab; touch-action: none; user-select: none; }
         @media (pointer: coarse) {
-          .ov, .tb, .ptile .handle { position: relative; }
-          .ov::after, .tb::after, .ptile .handle::after { content: ""; position: absolute; }
+          .ov, .ptile .handle { position: relative; }
+          .ov::after, .ptile .handle::after { content: ""; position: absolute; }
           .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
           .ov.tv::after { inset-inline: -14px -4px; }
           .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
-          /* Keep the neighboring tag buttons' hit areas separate. */
-          .tb::after { inset: -12px -1px; }
           .term-chip, .manager-summary, .manager-head .close { position: relative; }
           .term-chip::after, .manager-summary::after, .manager-head .close::after { content: ""; position: absolute; }
           .term-chip::after { inset: -8px -3px; }
@@ -4198,6 +4199,7 @@ class FrameCuratorCard extends HTMLElement {
           .singles { margin-bottom: 12px; }
           .singles-head h2 { font-size: 19px; }
           .membership > .pill { flex: 1 0 100%; min-height: 44px; }
+          .light .rotation-bar { margin-top: 12px; }
           .group-tab .match { padding: 0 3px; }
           .manager-group-head { margin-bottom: 10px; }
           .group-tabs { gap: 4px; }
@@ -4257,6 +4259,12 @@ class FrameCuratorCard extends HTMLElement {
             padding: 8px var(--rotation-padding) 10px; }
           .bgrid.scroll { padding-top: 10px; }
           .scroll > #manager-rotation { padding: 12px; }
+          .panel.window.light { padding-bottom: 0; }
+          .light > .scroll { padding-bottom: 12px; }
+          .panel.window.light .scroll { --photo-h: max(56.25cqw, 100cqh - 84px); }
+          .panel.window.light .scroll:has(.croprow) { --photo-h: max(56.25cqw, 100cqh - 132px); }
+          .light .rotation-bar.changed { bottom: -12px; margin-bottom: -12px; padding-bottom: 12px; }
+          .this-photo { flex: 1 0 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
           .singles-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
           .singles-row h3 { min-height: 0; display: flex; }
