@@ -3916,7 +3916,8 @@ class FrameCuratorCard extends HTMLElement {
         /* Below a photo the bar scrolls with the page until there is an edit. */
         .light .rotation-bar { margin-top: 18px; }
         /* Sticky inside .photo-editor only, so the bar cannot cover the photo or its crop buttons. */
-        .light .rotation-bar.changed { position: sticky; bottom: 0; z-index: 2; background: var(--card-background-color); }
+        .light .rotation-bar.changed { position: sticky; bottom: 0; padding-bottom: var(--bar-lift, 0px); z-index: 2; background: var(--card-background-color);
+          box-shadow: 0 2px var(--card-background-color); /* no line of the page below it at a fractional height */ }
         .photo-rotation { --rotation-padding: 0px; margin-top: 12px; font-size: 14px; text-align: start; }
         .manager-pane .pill.primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         .after-apply:empty { display: none; }
@@ -4266,7 +4267,7 @@ class FrameCuratorCard extends HTMLElement {
           .light > .scroll { padding-bottom: 12px; }
           .panel.window.light .scroll { --photo-h: max(56.25cqw, 100cqh - 84px); }
           .panel.window.light .scroll:has(.croprow) { --photo-h: max(56.25cqw, 100cqh - 132px); }
-          .light .rotation-bar.changed { bottom: -12px; margin-bottom: -12px; padding-bottom: 12px; }
+          .light .rotation-bar.changed { bottom: -12px; margin-bottom: -12px; padding-bottom: calc(12px + var(--bar-lift, 0px)); }
           .this-photo { flex: 1 0 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
           .singles-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -5126,7 +5127,8 @@ class FrameCuratorCard extends HTMLElement {
   // What will be, the photos before and after, Discard and Apply. The first
   // child is a live region: it stays mounted and only its content changes.
   _rotationBarHtml({ open, changed, after, afterKey, draft }) {
-    return `<div class="builder rotation-bar${changed ? " changed" : ""}"${open ? "" : " hidden"}>
+    const lift = this._lightbox && Number(this._nav.cur?.barLift);
+    return `<div class="builder rotation-bar${changed ? " changed" : ""}"${lift ? ` style="--bar-lift: ${lift}px"` : ""}${open ? "" : " hidden"}>
         <div class="after-apply" role="status" data-key="${this._esc(afterKey)}">${after}</div>
         <div class="bar-draft">${draft}</div>
       </div>`;
@@ -6153,6 +6155,34 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _onClick(event) {
+    const bar = this._lightbox && this.shadowRoot.querySelector(".photo-editor > .rotation-bar:not(.changed)");
+    this._handleClick(event);
+    if (bar?.isConnected && bar.classList.contains("changed")) this._showNewBar(bar, event);
+  }
+
+  // The first edit below a photo makes the bar appear. Scroll just enough for
+  // the Include row to stand above it, at once and without an animation. A
+  // second click at the same place must not hit Discard or Apply: if one of
+  // them would come there, the bar keeps that place empty below its buttons.
+  _showNewBar(bar, event) {
+    const page = bar.closest(".scroll");
+    const row = page.querySelector(".membership");
+    const lift = (px) => {
+      this._nav.cur.barLift = px;
+      bar.style.setProperty("--bar-lift", `${px}px`);
+      page.scrollTop += Math.max(0, row.getBoundingClientRect().bottom + bar.offsetHeight - page.getBoundingClientRect().bottom);
+    };
+    lift(0);
+    if (!event.detail) return; // pressed with a key
+    const { clientX: x, clientY: y } = event;
+    const near = 12;
+    const hit = [...bar.querySelectorAll('[data-act="discard-draft"], [data-act="apply"]')]
+      .map((button) => button.getBoundingClientRect())
+      .find((box) => x > box.left - near && x < box.right + near && y > box.top - near && y < box.bottom + near);
+    if (hit) lift(Math.ceil(hit.bottom - y + near));
+  }
+
+  _handleClick(event) {
     const press = this._backdropPress;
     const backdropClick = press?.released && press.overlay === event.target;
     this._backdropPress = null;
@@ -6188,7 +6218,9 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "open-pid") {
         // `id` is the item's library name; the chip carries the short pid.
         const item = this._pidItem(String(button.dataset.pid || "").toLowerCase());
-        if (item) this._go({ kind: "picture", id: item.id, list: [item.id] });
+        if (!item) return;
+        this._selectPhotoGroup(item);
+        this._go({ kind: "picture", id: item.id, list: [item.id] });
         return;
       }
       if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
@@ -6392,11 +6424,16 @@ class FrameCuratorCard extends HTMLElement {
   _openTile(id) {
     const item = this._index?.items.find((photo) => photo.id === id);
     if (!item) return;
+    this._selectPhotoGroup(item);
+    this._openLightbox(item, this._lbOrder());
+  }
+
+  // The first group that has the photo, else the first that keeps it out.
+  _selectPhotoGroup(item) {
     this._ensureSelection();
     const found = this._membership({ groups: this._groups, include: this._pidInc, exclude: this._pidExc }, item);
     const hit = [...found.groups.keys(), ...found.blocked.keys()][0];
     if (hit !== undefined) this._group = hit;
-    this._openLightbox(item, this._lbOrder());
   }
 
   getCardSize() {

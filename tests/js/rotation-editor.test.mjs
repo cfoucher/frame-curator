@@ -1106,10 +1106,135 @@ test("below a photo, x and Undo of a single photo and Exclude repaint the editor
   assert.equal(paints, 0, "the photo element is left alone");
 });
 
+// The window of an opened photo with measures, as on a 600 px high page: the
+// bar is 75 px high with Discard and Apply at its bottom, and `row` is where
+// the Include row ends in the page.
+function measured(c, { row = 588, scrollTop = 0 } = {}) {
+  const w = editorWindow(c);
+  const page = { scrollTop, getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
+    querySelector: (s) => (s === ".membership" ? { getBoundingClientRect: () => ({ top: row - 52 - page.scrollTop, bottom: row - page.scrollTop }) } : null) };
+  const lift = () => parseFloat(style["--bar-lift"] ?? "0");
+  const style = { setProperty(name, value) { style[name] = value; } };
+  const box = (left, right) => ({ getBoundingClientRect: () => ({ left, right, top: 560 - lift(), bottom: 600 - lift() }) });
+  const buttons = { discard: box(1212, 1325), apply: box(1333, 1449) };
+  Object.assign(w.bar, { isConnected: true, style, closest: (s) => (s === ".scroll" ? page : null), querySelectorAll: () => Object.values(buttons) });
+  w.bar.classList.contains = (name) => name === "changed" && w.shown().changed;
+  Object.defineProperty(w.bar, "offsetHeight", { get: () => 75 + lift() });
+  const find = c.shadowRoot.querySelector;
+  c.shadowRoot.querySelector = (s) => (s === ".photo-editor > .rotation-bar:not(.changed)" ? (w.shown().changed ? null : w.bar) : find(s));
+  // No place: pressed with a key. The browser then sends the middle of the button.
+  const click = (name, at, dataset = {}) => c._onClick({ detail: at ? 1 : 0, clientX: at?.[0] ?? 1321, clientY: at?.[1] ?? 568,
+    target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: name, ...dataset } } : null), classList: { contains: () => false }, dataset: {} } });
+  const over = ([x, y]) => Object.keys(buttons).find((name) => { const b = buttons[name].getBoundingClientRect(); return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; });
+  return { w, page, click, over, lift, clear: () => 600 - 75 - lift() - (row - page.scrollTop) };
+}
+
+test("the first edit below a photo scrolls just enough for the sentence, its buttons and Apply", async () => {
+  for (const [how, at] of [["with a key", null], ["with a click beside Discard and Apply", [400, 570]]]) {
+    const { c } = await photo("c.jpg");
+    const m = measured(c);
+    m.click("pic-include", at);
+    assert.equal(m.page.scrollTop, 63, how);
+    assert.equal(m.clear(), 0, "the row ends where the bar starts");
+    assert.equal(m.lift(), 0, "no empty place without need");
+  }
+  const { c } = await photo("c.jpg");
+  const m = measured(c, { row: 300, scrollTop: 20 });
+  m.click("pic-include", null);
+  assert.equal(m.page.scrollTop, 20, "no scroll if the row stands above the bar already");
+});
+
+test("a second click at the same place never hits Discard or Apply when the bar appears below a photo", async () => {
+  for (const act of ["pic-include", "pic-exclude"]) for (const x of [1282, 1321, 1329, 1360, 1376, 1445]) for (const y of [549, 560, 568, 580, 599]) {
+    const { c } = await photo("c.jpg");
+    const m = measured(c);
+    m.click(act, [x, y]);
+    for (const [dx, dy] of [[0, 0], [-8, 0], [8, 0], [0, -8], [0, 8]]) assert.equal(m.over([x + dx, Math.min(599, y + dy)]), undefined, `${act} at ${x}, ${y}`);
+    assert.equal(m.clear(), 0, "the row still stands above the higher bar");
+  }
+  // A tag's + low in the window, on a phone: no scroll, the buttons stand higher.
+  const { c } = await photo("c.jpg");
+  const m = measured(c, { row: 200 });
+  m.click("b-inc", [1400, 580], { tag: "snow" });
+  assert.equal(m.page.scrollTop, 0);
+  assert.equal(m.over([1400, 580]), undefined);
+});
+
+test("only the first edit scrolls: no later edit, no refresh and no photo opened with edits", async () => {
+  const { c } = await photo("c.jpg");
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  assert.equal(m.page.scrollTop, 107);
+  m.page.scrollTop = 5;                               // the user looks at the photo again
+  m.click("pic-exclude", [1400, 460]);
+  m.click("g-add", [1400, 568]);
+  assert.equal(m.page.scrollTop, 5, "later edits");
+  assert.equal(m.lift(), 44, "Discard and Apply keep their place");
+  c._patchRotationEditor();
+  assert.equal(m.page.scrollTop, 5, "a refresh");
+  assert.match(c._lightboxHtml(), /<div class="builder rotation-bar changed" style="--bar-lift: 44px">/, "a new window keeps the place of the buttons too");
+  m.click("discard-draft", null);
+  m.click("pic-include", null);
+  assert.equal(m.page.scrollTop, 63, "the bar appears again, now with a key");
+  assert.equal(m.lift(), 0);
+
+  c._openTile("a.jpg");
+  const next = measured(c);
+  assert.equal(next.w.shown().changed, true, "opened with an edit");
+  next.click("pic-include", [1400, 568]);
+  assert.equal(next.page.scrollTop, 0);
+  assert.doesNotMatch(c._lightboxHtml(), /--bar-lift/);
+});
+
+test("an edit in the view of a tag scrolls nothing", async () => {
+  const { c } = await gallery();
+  act(c, "gallery-expand");
+  act(c, "b-inc", { tag: "snow" });
+  assert.equal(c._nav.cur.barLift, undefined);
+  assert.doesNotMatch(html(c).slice(html(c).indexOf('data-panel="window"')), /--bar-lift/);
+});
+
+test("a photo opened from Single photos selects its group, as from the grid", async () => {
+  const { c } = await card("winter, snow+mountains, -#dddddddd, +#bbbbbbbb");
+  act(c, "builder");
+  assert.equal(c._group, 0);
+  act(c, "open-pid", { pid: "bbbbbbbb" });
+  assert.equal(c._lightbox.id, "b.jpg");
+  assert.equal(c._group, 1, "group 2 has the photo");
+  act(c, "nav-back");
+  act(c, "open-pid", { pid: "dddddddd" });
+  assert.equal(c._group, 1, "no group has d: the selection stays");
+  const blocked = (await card("winter, snow-mountains, +#bbbbbbbb")).c;
+  act(blocked, "builder");
+  act(blocked, "open-pid", { pid: "bbbbbbbb" });
+  assert.equal(blocked._group, 1, "group 2 keeps the photo out");
+});
+
+test("the photo's name is escaped in the header", async () => {
+  const { c } = await card();
+  c._index.items[0].name = '<img src=x onerror="x()"> & "a"';
+  act(c, "all");
+  c._openTile("a.jpg");
+  assert.match(win(c), /<strong class="ttl">&lt;img src=x onerror=&quot;x\(\)&quot;&gt; &amp; &quot;a&quot;<\/strong>/);
+  assert.doesNotMatch(win(c), /<img src=x/);
+});
+
+test("the photo leaves room for the note, and more for the crop buttons, on a desktop and a phone", async () => {
+  const style = css((await card()).c);
+  const room = (selector) => [...style.matchAll(new RegExp(`\\n *\\.panel\\.window\\.light \\.scroll${selector} \\{[^}]*--photo-h: max\\((180px|56\\.25cqw), 100cqh - (\\d+)px\\); \\}`, "g"))].map((m) => [m[1], Number(m[2])]);
+  const plain = room("");
+  const crop = room(":has\\(\\.croprow\\)");
+  assert.deepEqual(plain.map(([least]) => least), ["180px", "56.25cqw"]);
+  assert.deepEqual(crop.map(([least]) => least), ["180px", "56.25cqw"]);
+  crop.forEach(([, px], i) => assert.ok(px - plain[i][1] >= 48, `${px} px: a row of buttons and its margin`));
+});
+
 test("the photo's styles: stacked editor, sticky bar, centered tag box, and no rule of the old controls", async () => {
   const { c } = await card();
   const style = css(c);
-  for (const rule of [".photo-rotation {", ".light .rotation-bar.changed { position: sticky; bottom: 0;", ".this-photo {", ".photo-tag-editor { text-align: center;",
+  for (const rule of [".photo-rotation {", ".light .rotation-bar.changed { position: sticky; bottom: 0; padding-bottom: var(--bar-lift, 0px);",
+    "margin-bottom: -12px; padding-bottom: calc(12px + var(--bar-lift, 0px)); }", ".this-photo {", ".photo-tag-editor { text-align: center;",
     ".edit-tags {", ".edit-fields {", ".edit-end {", ".photo-head .photo-title {", ".manager-pane .pill.primary {", ".photo-head .solo .long { display: inline; }"]) assert.ok(style.includes(rule), rule);
   const phone = style.slice(style.indexOf(".photo-head .photo-title strong { flex: 0 1 auto; }")).split("@media (max-width: 600px)")[1];
   assert.match(phone, /\.photo-head \.photo-title strong \{ flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; \}/, "a long name wraps on a phone; on a desktop it is cut");

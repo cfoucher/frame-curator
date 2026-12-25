@@ -20,7 +20,8 @@ smoke checks and historical release notes.
   the group tabs moves the tabs and does not step to another photo. The
   **Single photos** section shows below the photo too. The opened photo comes
   first there, marked "this photo", and its **×** is the same switch as
-  **Include** and **Exclude**.
+  **Include** and **Exclude**. The first edit scrolls just enough to show **Apply
+  to rotation**, and a second click at the same place cannot hit it.
 - On a touch screen, the back and forward buttons and the section buttons of
   **Manage rotation** have a larger touch area.
 
