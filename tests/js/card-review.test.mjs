@@ -509,7 +509,7 @@ test("C8: a quota failure removes the stale cache", async () => {
 test("R2-C1: coarse pointer controls enlarge their hit areas without changing the layout", async () => {
   const { card } = await mountCard(hassFor());
   const coarse = card.shadowRoot.innerHTML.split("@media (pointer: coarse)")[1].split(".missing {")[0];
-  for (const selector of [".ov", ".ptile .handle", ".term-chip", ".manager-summary", ".manager-head .close"]) assert.ok(coarse.includes(`${selector}::after`));
+  for (const selector of [".ov", ".ptile .handle", ".term-chip", ".manager-summary", ".manager-head .close", ".manager-head .navb", ".manager-sections button"]) assert.ok(coarse.includes(`${selector}::after`));
   assert.doesNotMatch(coarse, /(?:width|height): 44px|\.tmid/);
 });
 

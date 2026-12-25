@@ -4105,11 +4105,13 @@ class FrameCuratorCard extends HTMLElement {
           .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
           .ov.tv::after { inset-inline: -14px -4px; }
           .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
-          .term-chip, .manager-summary, .manager-head .close { position: relative; }
-          .term-chip::after, .manager-summary::after, .manager-head .close::after { content: ""; position: absolute; }
+          .term-chip, .manager-summary, .manager-head :is(.close, .navb), .manager-sections button { position: relative; }
+          .term-chip::after, .manager-summary::after, .manager-head .close::after, .manager-head .navb::after, .manager-sections button::after { content: ""; position: absolute; }
           .term-chip::after { inset: -8px -3px; }
           .manager-summary::after { inset: -6px 0; }
           .manager-head .close::after { inset: -3px -6px; }
+          .manager-head .navb::after { inset: -5px; }
+          .manager-sections button::after { inset: -5px 0; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
