@@ -127,6 +127,12 @@ function act(c, name, dataset = {}) {
   });
 }
 
+// The new group button stands in the open editor: open it first.
+function addTag(c) {
+  if (!c._galleryExpanded()) act(c, "gallery-expand");
+  act(c, "gallery-add");
+}
+
 // Typing in the dialog's name field.
 function type(c, value) {
   c._onSavedInput({ target: { value, classList: { contains: (cls) => cls === "saved-name" } } });
@@ -449,7 +455,7 @@ test("a new Save after gallery edits requires its own Replace confirmation", asy
   act(c, "saved-ok");
   await flush();
   act(c, "open-tag", { tag: "sea" });
-  act(c, "gallery-add");
+  addTag(c);
   act(c, "nav-back");
   assert.doesNotMatch(section(c), />Replace</);
   act(c, "saved-save");
@@ -1219,7 +1225,7 @@ test("Rename and Delete are disabled while a Switch to runs", async () => {
   assert.equal(c._savedDialog.kind, "delete");
 });
 
-test("after a long-rule Switch to, the exception rows and the count are right", async () => {
+test("after a long-rule Switch to, the single photos and the count are right", async () => {
   const stale = (prefix, base) => Array.from({ length: 14 }, (_, i) => `${prefix}#${(base + i).toString(16)}`);
   // In the builder's own order (includes, then excludes, each sorted), so the
   // draft reads back unchanged.
@@ -1229,14 +1235,17 @@ test("after a long-rule Switch to, the exception rows and the count are right", 
   act(c, "saved-switch", { name: "Long" });
   await flush();
   const out = html(c);
-  const included = (out.match(/<div class="exrow inc">[\s\S]*?<\/div>/) || [""])[0];
-  const excluded = (out.match(/<div class="exrow exc">[\s\S]*?<\/div>/) || [""])[0];
-  assert.equal((included.match(/class="pidchip/g) || []).length, 15);
-  assert.equal((excluded.match(/class="pidchip/g) || []).length, 15);
-  assert.match(included, /data-pid="aaaaaaaa"/);
-  assert.match(excluded, /data-pid="cccccccc"/);
-  assert.equal((included.match(/pidchip missing/g) || []).length, 14);
-  assert.equal((excluded.match(/pidchip missing/g) || []).length, 14);
+  const section = (out.match(/<section class="singles"[^>]*>[\s\S]*?<\/section>/) || [""])[0];
+  const [, included = "", excluded = ""] = section.split(/<div class="singles-row (?:inc|exc)">/);
+  for (const [row, known] of [[included, "aaaaaaaa"], [excluded, "cccccccc"]]) {
+    assert.match(row, /<span class="c">15<\/span>/);
+    // Closed: five photos, and the rest behind Show all.
+    assert.equal((row.match(/<div class="single[ "]/g) || []).length, 5);
+    assert.match(row, /aria-expanded="false">Show all 15<\/button>/);
+    // The last photo of the rule comes first: it is the one that is in the library.
+    assert.match(row, new RegExp(`^(?:(?!<div class="single[ "])[\\s\\S])*<div class="single[^>]*><button class="single-open" data-act="open-pid" data-pid="${known}"`));
+    assert.equal((row.match(/<small>not in library/g) || []).length, 4);
+  }
   // winter (b, c) + a - c = a, b.
   assert.match(out, /class="manager-summary"[\s\S]*?<span class="summary-count">2 photos<\/span>/);
   assert.equal(c._previewCount(), 2);

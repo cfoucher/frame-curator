@@ -681,9 +681,9 @@ Select a condition chip to remove that tag, or use **Clear tags** to clear the g
 
 Open **Saved rotations**, **Playback**, or **Frame settings** from the toolbar. On phones and tablets, use **Groups**, **Saved**, **Playback**, and **Frame**. Playback shows the current picture and position, with **Previous**, **Next**, and **Shuffle**. Frame settings groups controls under **Rotation**, **Display**, and **Cache**, with **Trim TV now** under Cache.
 
-**A tag gallery.** **Add to rotation** adds the tag as a separate OR group. It selects an equivalent group if one exists, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
+**A tag gallery.** **Edit rotation** opens and closes the rotation groups above the photos. It never changes the rule. They are the groups of **Manage rotation**: select a group, then use **+** or **−** to require or exclude the tag in it. If the tag has a group of its own (a group that requires this tag and nothing else), that group is selected when the groups open. Otherwise **Add _tag_ as a new group** shows beside the first line. It adds the tag as a separate OR group, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
 
-Use the arrow beside **Add to rotation** to show or hide the group controls and rule preview. Use **+** or **−** to require or exclude the tag in the selected group. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
+A line says how many photos of the tag play and through which groups, and with unapplied edits a second line says what **Apply to rotation** will change. **Remove group** asks first. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
 
 **A picture.** Select a photo to open it:
 
@@ -693,7 +693,7 @@ Use the arrow beside **Add to rotation** to show or hide the group controls and 
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
 
-Expand the rule in Manage rotation to show **Included** and **Excluded** rows of `#id` chips with a small thumbnail. The picture view shows these rows below the rule. Select a chip to open that picture. A faded, struck-through chip means the picture is no longer in the library.
+**Single photos.** When the rule includes or excludes pictures one by one (see [Picture exceptions](#picture-exceptions)), Manage rotation and the editor of a tag gallery show a **Single photos** section below the groups. It has an **Included** and an **Excluded** row, each with its count. Every picture shows with a thumbnail and its `#id`, the newest first. Select a picture to open it. **×** takes a picture out of its row. A picture of the applied rule stays in place as *removed*, with **Undo**, until you apply. A picture that you added and did not apply yet says *not applied*, and **×** takes it away at once. A picture that is no longer in the library shows **?** and *not in library*. A long row shows its first pictures and **Show all**. A picture that is both included and excluded gets a warning in this section. The rule line at the bottom opens only the text of the rule. The picture view shows **Included** and **Excluded** rows of `#id` chips below its rule; select a chip to open that picture. A faded, struck-through chip means the picture is no longer in the library.
 
 #### Saved rotations
 

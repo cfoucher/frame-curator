@@ -192,6 +192,12 @@ const button = (c, act, extra = {}) => click(c, "button[data-act]", { act, ...ex
 const tile = (c, id) => click(c, ".tile", { id });
 const gridIds = (c) => [...c.shadowRoot.innerHTML.matchAll(/<div class="tile" data-id="([^"]+)"/g)].map((match) => match[1]);
 
+// The new group button stands in the open editor: open it first.
+function addTag(c) {
+  if (!c._galleryExpanded()) button(c, "gallery-expand");
+  button(c, "gallery-add");
+}
+
 test("gallery opens the native tag grid with fresh history and leaves the draft intact", async () => {
   const hass = hassFor();
   const { win, made: [c] } = await cards(hass, [{}]);
@@ -358,7 +364,7 @@ for (const failure of ["unavailable", "for the wrong entry", "rejected without a
     const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
     const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
     button(c, "tag", { tag: "collection-name" });
-    button(c, "gallery-add");
+    addTag(c);
     tile(c, "a.jpg");
     const previous = c._nav.cur;
     const index = c._index;
@@ -391,15 +397,17 @@ test("gallery treats ordinary tag names like all, fav and rotation as tags", asy
   }
 });
 
-test("Add to rotation preserves the draft and opens the group controls", async () => {
+test("Adding a tag as a new group preserves the draft", async () => {
   const hass = hassFor();
   const { win, made: [c] } = await cards(hass, [{}]);
   win.fire(gallery("collection-name"));
   await flush();
   const entry = c._nav.cur;
-  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-add"[^>]*>[^<]*Add to rotation/);
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="gallery-add"/, "the closed editor has no new group button");
 
   c._loadDraft("winter+snow, -#deadbeef");
+  button(c, "gallery-expand");
+  assert.match(c.shadowRoot.innerHTML, /data-act="gallery-add"><span aria-hidden="true">＋<\/span><span>Add<\/span> <span class="tag-name">collection-name<\/span> <span>as a new group<\/span>/);
   button(c, "gallery-add");
   assert.equal(c._draftText(), "winter+snow, -#deadbeef, collection-name");
   assert.deepEqual(hass.calls.services, []);
@@ -409,10 +417,12 @@ test("Add to rotation preserves the draft and opens the group controls", async (
   assert.match(c.shadowRoot.innerHTML, /2 photos/);
   assert.match(c.shadowRoot.innerHTML, /data-act="fav" data-id="a.jpg"/);
   assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="fav-(inc|exc)"/);
+  assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="gallery-add"/, "the tag has its own group now");
 
   button(c, "g-select", { i: "0" });
-  button(c, "gallery-add");
-  assert.equal(c._group, 1, "repeated Add selects the equivalent group");
+  button(c, "gallery-expand");
+  button(c, "gallery-expand");
+  assert.equal(c._group, 1, "opening the editor selects the tag's own group");
   assert.equal(c._draftText(), "winter+snow, -#deadbeef, collection-name");
 });
 
@@ -440,7 +450,7 @@ test("expanding a cold gallery loads the current draft and keeps the gallery in 
   assert.deepEqual(hass.calls.services, []);
 });
 
-test("only ordinary tag grids offer Add to rotation, including the literal tag all", async () => {
+test("only ordinary tag grids offer the rotation editor, including the literal tag all", async () => {
   const hass = hassFor();
   const { made: [c] } = await cards(hass, [{}]);
   for (const act of ["all", "favs", "rotation"]) {
@@ -448,7 +458,7 @@ test("only ordinary tag grids offer Add to rotation, including the literal tag a
     assert.doesNotMatch(c.shadowRoot.innerHTML, /data-act="gallery-(add|expand)"/);
   }
   button(c, "tag", { tag: "all" });
-  button(c, "gallery-add");
+  addTag(c);
   assert.equal(c._draftText(), "winter, all");
   assert.equal(c._previewCount(), 1);
   assert.deepEqual(gridIds(c), ["a.jpg"]);
@@ -461,7 +471,7 @@ test("Discard all edits restores the applied rule, including edits from other vi
   button(c, "builder");
   c._loadDraft("snow, +#deadbeef");
   button(c, "open-tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "discard-draft");
   assert.equal(c._draftText(), "winter");
   assert.equal(c._group, 0);
@@ -485,7 +495,7 @@ test("Apply submits the draft with the saved link intact and stays in the galler
   };
   const { made: [c] } = await cards(hass, [{}]);
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "apply");
   await flush();
 
@@ -526,14 +536,14 @@ test("a frame reset starts a cold draft and a collapsed gallery for the new fram
   };
   const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   assert.equal(c._draftText(), "winter, collection-name");
 
   c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
   await flush();
   button(c, "tag", { tag: "collection-name" });
   assert.match(c.shadowRoot.innerHTML, /data-act="gallery-expand"[^>]*aria-expanded="false"/);
-  button(c, "gallery-add");
+  addTag(c);
   assert.equal(c._draftText(), "rotation, collection-name");
   assert.deepEqual(hass.calls.services, []);
 });
@@ -543,7 +553,7 @@ test("a pending gallery Apply cannot leak feedback across a frame reset", async 
   const hass = hassFor({ frames: [FRAME_A, FRAME_B], service: () => promise });
   const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "apply");
   button(c, "apply");
   assert.equal(hass.calls.services.length, 1);
@@ -551,7 +561,7 @@ test("a pending gallery Apply cannot leak feedback across a frame reset", async 
   c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
   await flush();
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   resolve({ response: { error: "Old frame error" } });
   await flush();
 
@@ -572,7 +582,7 @@ for (const refresh of ["same entry", "same entry after not_found", "replacement 
     const { win, made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
     button(c, "builder");
     button(c, "open-tag", { tag: "collection-name" });
-    button(c, "gallery-add");
+    addTag(c);
     assert.equal(c._draftText(), "winter, collection-name");
     assert.equal(c._nav.back[0].kind, "builder");
 
@@ -639,7 +649,7 @@ test("a pending gallery Apply cannot block or report on a replacement entry", as
   const hass = hassFor({ frames, service: ({ data }) => data.rule === "rotation" ? newApply.promise : oldApply.promise });
   const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "apply");
   assert.equal(hass.calls.services.length, 1);
 
@@ -702,7 +712,7 @@ for (const [name, discard] of [
     hass.states[ruleId] = { state: "winter", attributes: { full_rule: "winter" } };
     const { made: [c] } = await cards(hass, [{}]);
     button(c, "tag", { tag: "collection-name" });
-    button(c, "gallery-add");
+    addTag(c);
 
     let unavailable = true;
     const callWS = hass.callWS;
@@ -767,7 +777,7 @@ for (const [outcome, response, feedback] of [
       },
     });
     button(c, "tag", { tag: "collection-name" });
-    button(c, "gallery-add");
+    addTag(c);
     button(c, "apply");
     await flush();
     assert.equal(c._status, feedback);
@@ -798,13 +808,14 @@ test("a successful photo Apply preserves a newer gallery draft after collapse an
   };
   const { made: [c] } = await cards(hass, [{}]);
   button(c, "tag", { tag: "summer" });
-  button(c, "gallery-add");
+  addTag(c);
   tile(c, "a.jpg");
   button(c, "apply");
   assert.equal(hass.calls.services[0].data.rule, "winter, summer");
 
   button(c, "nav-back");
   button(c, "g-del");
+  button(c, "g-confirm");
   assert.equal(c._draftText(), "winter");
   hass.states[ruleId] = ruleState("winter, summer");
   c.hass = hass;
@@ -839,31 +850,32 @@ test("Discard uses the confirmed index while the rule entity lags after Apply", 
   };
   const { made: [c] } = await cards(hass, [{ frame: FRAME_A.media_player }]);
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "apply");
   await flush();
   assert.equal(c._index.frame.rule, "winter, collection-name");
   assert.equal(hass.states[ruleA].state, "winter");
 
   button(c, "g-del");
+  button(c, "g-confirm");
   button(c, "discard-draft");
   assert.equal(c._draftText(), "winter, collection-name");
 
   hass.states[ruleA] = ruleState("all");
   c.hass = hass;
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "discard-draft");
   assert.equal(c._draftText(), "all", "a later entity update wins even while the index still shows the Apply");
   hass.states[ruleA] = ruleState("winter");
   c.hass = hass;
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "discard-draft");
   assert.equal(c._draftText(), "winter", "a later external return to the old rule does not revive the fallback");
 
   c.setConfig({ type: "custom:frame-curator-card", frame: FRAME_B.media_player });
   await flush();
   button(c, "tag", { tag: "collection-name" });
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "discard-draft");
   assert.equal(c._draftText(), "rotation");
   assert.equal(hass.calls.services.length, 1, "discard never writes either frame");
@@ -898,6 +910,7 @@ async function twoApplies(initialRule, globals) {
   await flush();
   button(c, "g-select", { i: "1" });
   button(c, "g-del");
+  button(c, "g-confirm");
   button(c, "apply");
   await flush();
   assert.deepEqual(hass.calls.services.map(({ data }) => data.rule), ["winter, summer", "winter"]);
@@ -922,7 +935,7 @@ for (const [label, initial, updates] of [
   test(`two Apply echoes ${label} preserve the newer draft and let Discard restore the confirmed rule`, async () => {
     const { c, hass, emit, changeIndex } = await twoApplies(initial);
     for (const rule of updates) {
-      button(c, "gallery-add");
+      addTag(c);
       emit(rule);
       assert.equal(c._draftText(), "winter, collection-name", `echo ${rule} did not replace newer edits`);
       button(c, "discard-draft");
@@ -952,7 +965,7 @@ for (const [label, first, late] of [
     assert.equal(c._draftText(), "snow");
 
     button(c, "tag", { tag: "summer" });
-    button(c, "gallery-add");
+    addTag(c);
     assert.equal(c._draftText(), "snow, summer");
     emit(late);
     assert.equal(c._draftText(), "snow, summer", "the late echo leaves newer edits intact");
@@ -975,7 +988,7 @@ test("the index can confirm an external edit matching a still-expected Apply ech
   emit("winter, summer");
   await c._load();
   assert.equal(c._draftText(), "winter, summer");
-  button(c, "gallery-add");
+  addTag(c);
   button(c, "discard-draft");
   assert.equal(c._draftText(), "winter, summer");
 });
@@ -1395,7 +1408,7 @@ for (const timing of ["before the held read finishes", "after the held read fini
     const clock = refreshClock();
     const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
     button(c, "tag", { tag: "collection-name" });
-    button(c, "gallery-add");
+    addTag(c);
     tile(c, "a.jpg");
     const held = delayNextWS(hass, "frame_curator/index");
     const loading = c._load();

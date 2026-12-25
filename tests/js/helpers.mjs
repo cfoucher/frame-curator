@@ -281,3 +281,41 @@ export async function mountCard(hass, config = {}, options = {}) {
   await flush();
   return { card, ...loaded };
 }
+
+// A fake DOM for the open viewer: tiles parsed from the last full render.
+export function viewDom(c) {
+  const dom = {
+    status: { textContent: "" },
+    scroll: { scrollTop: 4321 },
+    grid: { added: "", insertAdjacentHTML(_w, html) { this.added += html; } },
+    end: { innerHTML: "" },
+    count: { textContent: "" },
+    tiles: [],
+  };
+  const parse = () => {
+    const markup = /<div class="(tile[^"]*)" data-id="([^"]+)"[^>]*data-foot="([^"]+)"[^>]*>[\s\S]*?<div class="thead">([\s\S]*?)<\/div>\s*<div class="tfoot">([\s\S]*?)<\/div>/g;
+    dom.tiles = [...c.shadowRoot.innerHTML.matchAll(markup)].map(([, cls, id, footState, headHtml, footHtml]) => {
+      const head = { innerHTML: headHtml };
+      const foot = { innerHTML: footHtml };
+      const classes = new Set(cls.split(" "));
+      return {
+        dataset: { id, foot: footState },
+        classes,
+        classList: { toggle: (k, on) => (on ? classes.add(k) : classes.delete(k)), contains: (k) => classes.has(k) },
+        querySelector: (s) => (s === ".thead" ? head : s === ".tfoot" ? foot : null),
+        head,
+        foot,
+      };
+    });
+  };
+  const map = {
+    ".status": dom.status,
+    ".panel.viewer .scroll": dom.scroll,
+    ".panel.viewer .grid": dom.grid,
+    ".panel.viewer .pageend": dom.end,
+    ".panel.viewer .panel-head .count": dom.count,
+  };
+  c.shadowRoot.querySelector = (s) => map[s] || null;
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.viewer .grid .tile" ? dom.tiles : []);
+  return { dom, parse };
+}
