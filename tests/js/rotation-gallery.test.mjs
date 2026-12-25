@@ -158,7 +158,6 @@ test("one set of phone rules for every gallery header", async () => {
     /\.sized \.gallery-split button \{[^}]*min-height: 44px/,
     /\.sized \.psize \{[^}]*height: 44px/,
     /\.sized \.sort \{[^}]*height: 44px/,
-    /\.sized \.gallery-split:has\(\[aria-expanded\]\) \{ flex-basis: 100%; \}/,
     /\.sized ~ \.scroll \{ padding-top: 12px; \}/,
   ]) assert.match(phone, rule);
   assert.doesNotMatch(css(c), /gallery-expand|\.plain\b/);

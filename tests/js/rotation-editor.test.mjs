@@ -623,3 +623,51 @@ test("after Apply a focus on the window itself moves on: to the selected tab, or
   c._focusAfterApply(true);
   assert.equal(c.shadowRoot.activeElement, other, "a control that the user chose keeps the focus");
 });
+
+const css = (c) => html(c).match(/<style>([\s\S]*?)<\/style>/)[1];
+
+test("the editor outside Manage rotation has its styles, and the old tag panel has none left", async () => {
+  const { c } = await card();
+  const style = css(c);
+  for (const rule of [".rotation-bar {", ".rotation-bar.changed {", ".scroll > .manager-pane {", ".scroll:has(> .manager-pane) { overflow-anchor: none; }",
+    ".membership {", ".member-mark {", ".match {", ".builder .rotation-draft {", ".manager-summary > .caret {"]) assert.ok(style.includes(rule), rule);
+  assert.doesNotMatch(style, /\.gallery-edit|\.gallery-tag|\.gallery-draft|\.summary-arrow|\.photo-apply|\.builder > \.rotation-draft|\.gallery-split:has\(\[aria-expanded\]\)/);
+  assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stays in the part that the rule line opens");
+  for (const rule of [".gchip", ".tchip", ".tb {", ".light-groups", ".ruleline", ".exrow {", ".pidchip {", ".exboth {"]) assert.ok(style.includes(rule), `${rule} stays for the photo until part 2`);
+});
+
+test("the Edit rotation button has the header's height, and on a phone it fills its row at 44 px", async () => {
+  const { c } = await card();
+  const style = css(c);
+  for (const rule of [".sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }",
+    ".sized > .pill > .caret { margin: 0; }"]) assert.ok(style.includes(rule), rule);
+  assert.match(style, /@media \(max-width: 600px\) \{(?:(?!@media)[\s\S])*?\.sized > \.pill \{ order: 3; flex: 1 1 auto; height: 44px; \}/, "the phone rule stands in a phone block");
+  const coarse = style.split("@media (pointer: coarse)")[1].split(".missing {")[0];
+  assert.doesNotMatch(coarse, /\.sized > \.pill/, "and not in the part where R2-C1 forbids a 44 px size");
+});
+
+test("the new group button stands beside the sentence, gets a row of its own on a phone, and only its tag name is cut", async () => {
+  const { c } = await card();
+  const style = css(c);
+  for (const rule of [".membership:has(> .pill) .member { flex: 0 1 auto; }",
+    ".membership > .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; box-sizing: border-box; white-space: nowrap; }",
+    ".membership > .pill > .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }"]) assert.ok(style.includes(rule), rule);
+  assert.match(style, /\.builder \.manager-pane \{ margin: 0; padding: 0; border: 0; \}(?:(?!@media)[\s\S])*?\.membership > \.pill \{ flex: 1 0 100%; min-height: 44px; \}/, "in the phone block: a row of its own, 44 px high");
+  assert.match(style, /\.sized > \.pill \{ order: 3; flex: 1 1 auto; height: 44px; \}\s*\.sized > \[data-pane="rotation"\] \{ flex-basis: 100%; \}/, "on a phone Edit rotation fills its header row");
+  const coarse = style.split("@media (pointer: coarse)")[1].split(".missing {")[0];
+  assert.doesNotMatch(coarse, /\.membership > \.pill|\.sized > \[data-pane/, "and neither rule stands in the part that R2-C1 reads");
+});
+
+test("on a phone the + of the group tabs stays at the right edge", async () => {
+  const { c } = await card();
+  assert.match(css(c), /\.builder \.group-add \{[^}]*position: sticky; inset-inline-end: 0; margin-inline-start: auto;/);
+});
+
+test("the selected tab scrolls clear of the + at the end of the strip", async () => {
+  const { c } = await card();
+  const strip = { scrollLeft: 0, getBoundingClientRect: () => ({ left: 0, right: 300 }), querySelector: (s) => (s === ".group-add" ? { offsetWidth: 44 } : null) };
+  const tab = { closest: () => strip, getBoundingClientRect: () => ({ left: 220, right: 290 }), focus() {} };
+  c.shadowRoot.querySelector = (s) => (s === '.group-tab[aria-selected="true"]' ? tab : null);
+  c._revealManagerTab();
+  assert.equal(strip.scrollLeft, 290 - (300 - 44 - 8));
+});

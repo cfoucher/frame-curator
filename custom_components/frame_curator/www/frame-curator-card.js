@@ -3860,6 +3860,8 @@ class FrameCuratorCard extends HTMLElement {
         .pill > .caret { margin-inline-start: 6px; }
         .playing .caret { margin: 0; }
         [aria-expanded="true"] > .caret { rotate: 180deg; }
+        .sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+        .sized > .pill > .caret { margin: 0; }
         .gallery-split { display: inline-flex; }
         .gallery-split button, .rotation-draft .primary { background: var(--primary-color); color: var(--text-primary-color); }
         .gallery-split button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
@@ -3899,28 +3901,41 @@ class FrameCuratorCard extends HTMLElement {
           .sized .psize button::after { inset-inline: 0; }
           .sized .close { order: 1; justify-content: end; width: 36px; height: 36px; padding: 0; }
           .sized .gallery-split { order: 3; flex: 1 1 auto; }
-          .sized .gallery-split:has([aria-expanded]) { flex-basis: 100%; }
           .sized .gallery-split button { flex: 1 1 auto; min-height: 44px; }
+          .sized > .pill { order: 3; flex: 1 1 auto; height: 44px; }
+          .sized > [data-pane="rotation"] { flex-basis: 100%; }
           .sized .psize { order: 4; flex: 1 1 auto; height: 44px; }
           .sized .psize button { flex: 1 1 0; min-width: 44px; }
           .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
-          .panel.window > .sized ~ :is(.manager-pane, .gallery-edit) { margin-block: 12px 0; padding: 12px; }
+          .panel.window > .sized ~ .manager-pane { margin-block: 12px 0; padding: 12px; }
           .sized ~ .scroll { padding-top: 12px; }
         }
-        .gallery-edit { flex: 0 1 auto; max-height: 42%; overflow: auto; margin-bottom: 10px; padding: 10px 12px;
-          border: 1px solid var(--divider-color); border-radius: 10px; background: var(--secondary-background-color); }
-        .gallery-edit .groups { margin-block: 6px; }
-        .gallery-edit .gchip { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
-        .gallery-edit .row, .rotation-draft .row { flex-wrap: wrap; justify-content: flex-start; }
-        .gallery-tag { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 0;
-          border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
-        .gallery-tag .label { min-width: 0; padding-inline-start: 10px; overflow-wrap: anywhere; }
-        .gallery-tag .c { margin-inline: 6px; font-variant-numeric: tabular-nums; }
-        .gallery-tag .b { flex: none; width: 40px; height: 40px; border: 0; border-inline-start: 1px solid var(--divider-color); border-radius: 0; font-size: 18px; }
-        .gallery-tag .b:last-child { border-radius: 0 9px 9px 0; }
-        .rotation-draft .ruleline { margin-top: 0; justify-content: flex-start; overflow-wrap: anywhere; }
-        .rotation-draft .ruleline b { min-width: 0; }
+        .rotation-draft .row { flex-wrap: wrap; justify-content: flex-start; }
         .rotation-draft { border-top: 1px solid var(--divider-color); padding-top: 8px; }
+        /* The rotation editor in a tag view: it scrolls with the photos, its bar stays below them. */
+        .rotation-bar { flex: none; --rotation-padding: 0px; min-width: 0; font-size: 14px; text-align: start; }
+        .rotation-bar.changed { border-top: 1px solid var(--divider-color); padding-top: 8px; }
+        .rotation-bar.changed .rotation-draft { border-top: 0; padding-top: 4px; }
+        .rotation-bar.changed .summary-count { color: inherit; font-weight: 700; }
+        .after-apply:empty { display: none; }
+        .scroll > .manager-pane { margin-bottom: 12px; }
+        .scroll:has(> .manager-pane) { overflow-anchor: none; }
+        .rotation-edit > .taglist { margin: 0; }
+        .builder { --member-green: color-mix(in srgb, #2e7d32 75%, var(--primary-text-color)); }
+        .membership { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 18px; }
+        .member { display: flex; align-items: center; gap: 8px; font-size: 15px; line-height: 1.3; }
+        .membership .member { flex: 1 1 300px; }
+        .member > :last-child { min-width: 0; overflow-wrap: anywhere; }
+        .member-when { margin-inline-end: 2px; padding: 1px 6px; border: 1px solid var(--divider-color); border-radius: 6px; font-size: 13px; }
+        .member-when.next { border: 1px dashed currentColor; color: var(--rotation-blue); }
+        .member-mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 2px solid currentColor; box-sizing: border-box; font-size: 12px; font-weight: 700; }
+        .member.in .member-mark { background: var(--member-green); border-color: var(--member-green); color: var(--rotation-surface); }
+        .membership:has(> .pill) .member { flex: 0 1 auto; }
+        .membership > .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; box-sizing: border-box; white-space: nowrap; }
+        .membership > .pill > .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .match { flex: none; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--member-green); white-space: nowrap; }
+        .match.no { color: var(--rotation-red); }
+        .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
         .panel.window {
           --rotation-padding: 22px;
@@ -4025,7 +4040,7 @@ class FrameCuratorCard extends HTMLElement {
         .taglist .b.exc { background: var(--rotation-red-tint); color: var(--rotation-red); font-weight: 700; }
         .taglist .b:last-child { border-radius: 0 9px 9px 0; }
         .builder .taglist button:focus-visible { outline-offset: -3px; }
-        .builder > .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+        .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
           align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
         .manager-summary { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 0;
           min-width: 0; min-height: 28px; color: inherit; background: transparent; font: inherit;
@@ -4058,6 +4073,11 @@ class FrameCuratorCard extends HTMLElement {
           .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
           /* Keep the neighboring tag buttons' hit areas separate. */
           .tb::after { inset: -12px -1px; }
+          .term-chip, .manager-summary, .manager-head .close { position: relative; }
+          .term-chip::after, .manager-summary::after, .manager-head .close::after { content: ""; position: absolute; }
+          .term-chip::after { inset: -8px 0; }
+          .manager-summary::after { inset: -6px 0; }
+          .manager-head .close::after { inset: -3px -6px; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
@@ -4143,7 +4163,9 @@ class FrameCuratorCard extends HTMLElement {
           .bgrid.scroll { padding: 10px var(--rotation-padding); }
           .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
           .builder .manager-pane { margin: 0; padding: 0; border: 0; }
-          .manager-group { margin-bottom: 12px; }
+          .manager-group, .membership { margin-bottom: 12px; }
+          .membership > .pill { flex: 1 0 100%; min-height: 44px; }
+          .group-tab .match { padding: 0 3px; }
           .manager-group-head { margin-bottom: 10px; }
           .group-tabs { gap: 4px; }
           .group-tab { padding: 3px 9px 6px; min-height: 46px; text-align: center; }
@@ -4152,9 +4174,9 @@ class FrameCuratorCard extends HTMLElement {
           .compact-counts span { padding: 0 4px; border-radius: 5px; line-height: 1.2; }
           .compact-counts span:first-child { color: var(--rotation-blue); background: var(--rotation-blue-tint); }
           .compact-counts span:last-child { color: var(--rotation-red); background: var(--rotation-red-tint); }
-          .builder .group-add { display: block; flex: none; min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
+          .builder .group-add { display: block; flex: none; position: sticky; inset-inline-end: 0; margin-inline-start: auto; box-shadow: -8px 0 0 var(--rotation-surface); min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
           .group-conditions { margin-top: 8px; }
-          .conditions-head { padding: 0 6px 0 10px; }
+          .conditions-head { padding: 0 0 0 10px; }
           .condition-columns { grid-template-columns: minmax(0, 1fr); }
           .condition-columns > div { padding: 5px 10px 6px; }
           .term-chip { min-height: 28px; }
@@ -4167,7 +4189,7 @@ class FrameCuratorCard extends HTMLElement {
           .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
           .taglist .b { width: 44px; }
           .taglist .b span:first-child { font-size: 22px; line-height: 1; }
-          .builder > .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
+          .builder .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
             padding: 4px var(--rotation-padding) max(8px, env(safe-area-inset-bottom)); }
           .manager-summary { min-height: 32px; padding: 2px 0; }
           .manager-summary .rl-label { font-weight: 650; }
@@ -4201,6 +4223,7 @@ class FrameCuratorCard extends HTMLElement {
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
           .bgrid.scroll { padding-top: 10px; }
+          .scroll > .manager-pane { padding: 12px; }
           .taglist, .sgrid { grid-template-columns: minmax(0, 1fr); }
         }
       </style>
@@ -4661,7 +4684,9 @@ class FrameCuratorCard extends HTMLElement {
     const bounds = strip.getBoundingClientRect();
     const selected = tab.getBoundingClientRect();
     if (selected.left < bounds.left) strip.scrollLeft += selected.left - bounds.left;
-    else if (selected.right > bounds.right) strip.scrollLeft += selected.right - bounds.right;
+    // "+" stays at the end of the strip, over the tabs.
+    const end = bounds.right - (strip.querySelector?.(".group-add")?.offsetWidth || -8) - 8;
+    if (selected.left >= bounds.left && selected.right > end) strip.scrollLeft += selected.right - end;
   }
 
   _managerRemovalPending() {
