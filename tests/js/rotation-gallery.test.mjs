@@ -121,7 +121,7 @@ test("the drop-down button and its box have one form", async () => {
 test("every gallery frames the current photo above the sharp preview and shortens badges on narrow tiles", async () => {
   const { card: c } = await open({ view: "all" });
   const style = css(c);
-  assert.match(style, /\.tile:has\(\.badge\.now\)::after[^{]*\{[^}]*content: ""[^}]*position: absolute[^}]*inset: 0[^}]*border: 3px solid var\(--primary-color\)[^}]*border-radius: inherit[^}]*pointer-events: none/);
+  assert.match(style, /\.tile:is\(:has\(\.badge\.now\), \.drop\)::after \{[^}]*content: ""[^}]*position: absolute[^}]*inset: 0[^}]*border: 3px solid var\(--primary-color\)[^}]*border-radius: inherit[^}]*pointer-events: none/);
   // The frame is the tile's last layer, so it lies above the 960 px image.
   assert.doesNotMatch(style.match(/\.tile img\.hi \{[^}]*\}/)[0], /z-index/);
   assert.match(style, /\.tfoot \{[^}]*container-type: inline-size/);
@@ -696,8 +696,8 @@ test('without a current photo "now" does nothing', async () => {
 
 // ---- a question gives the list and the focus back ----
 
-// The box, its buttons and the window around it as nodes. `f.inBox` and
-// `f.inWindow` are the buttons that the next lookup finds.
+// The box and the window around it as nodes. `f.buttons` are the buttons that
+// the next lookup finds.
 async function openQuestion(options = {}) {
   const opened = await open(options);
   const c = opened.card;
@@ -708,14 +708,13 @@ async function openQuestion(options = {}) {
     dataset, disabled: false, tabIndex: 0, getClientRects: () => [1],
     focus() { f.focused = this; },
   });
-  f.pane = { scrollTop: 640, querySelectorAll: (s) => (s === "button[data-act]" ? f.inBox : []) };
+  f.pane = { scrollTop: 640 };
   f.manager = { scrollTop: 300 };
   f.other = f.button({ act: "saved-switch", name: "Beach" });
   f.opener = f.button({ act: "saved-rename", name: "Beach" });
-  f.inBox = [f.other, f.opener];
-  f.inWindow = f.inBox;
+  f.buttons = [f.other, f.opener];
   c.shadowRoot.querySelector = (s) => (s === "#manager-saved" ? f.pane : s === ".bgrid.scroll" && c._builder ? f.manager : null);
-  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.window button[data-act]" ? f.inWindow : s === STATE_BUTTONS ? f.state : []);
+  c.shadowRoot.querySelectorAll = (s) => (s === ".panel.window button[data-act]" ? f.buttons : s === STATE_BUTTONS ? f.state : []);
   return { ...opened, c, f };
 }
 
@@ -731,7 +730,7 @@ test("Cancel puts the list back and the focus on the button that asked", async (
 
   // Another row's button while a question is open.
   const del = f.button({ act: "saved-delete", name: "Xmas" });
-  f.inBox.push(del);
+  f.buttons.push(del);
   act(c, "saved-rename", { name: "Beach" });
   f.pane.scrollTop = 200;
   act(c, "saved-delete", { name: "Xmas" });
@@ -764,7 +763,7 @@ test("Escape does the same, also after a live change meanwhile", async () => {
 test("when the row is gone the focus goes to the button of the box", async () => {
   const { c, f } = await openQuestion();
   act(c, "saved-rename", { name: "Beach" });
-  f.inBox = f.inWindow = [f.other];
+  f.buttons = [f.other];
   f.state = [f.button({ act: "manager-panel", pane: "saved" })];
   act(c, "saved-cancel");
   assert.equal(f.focused, f.state[0]);
@@ -774,8 +773,7 @@ test("when the row is gone the focus goes to the button of the box", async () =>
   const m = manager.f;
   const statusSave = m.button({ act: "saved-save" });
   const boxSave = m.button({ act: "saved-save" });
-  m.inBox = [m.other, boxSave];
-  m.inWindow = [statusSave, m.other, boxSave];
+  m.buttons = [statusSave, m.other, boxSave];
   act(manager.c, "saved-save");
   assert.equal(m.manager.scrollTop, 0);
   manager.c._savedDialog.value = "Xmas";
@@ -839,4 +837,167 @@ test("no second tile function, no dead action and no CSS of the old view is left
   assert.equal(proto._tileFootInner.length, 2);
   assert.doesNotMatch(css(c), /\.ptile\.current|\.reorder-hint|\.rothead|\.rot-actions|\.rot-notes/);
   assert.match(css(c), /\.ptile \.missing \{ cursor: grab; \}/);
+});
+
+// ---- moving a photo with a finger ----
+
+// A touch drag of the first tile. The card's 16 ms timers wait in `t.timers`
+// until `t.step()`; `t.under` is the tile below the finger.
+async function touchDrag(options = {}) {
+  const timers = [];
+  const opened = await open({
+    ...options,
+    globals: {
+      setTimeout(fn, ms) {
+        if (ms !== 16) return setTimeout(fn, ms);
+        const timer = { fn, ms };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimeout(timer) {
+        const i = timers.indexOf(timer);
+        if (i >= 0) timers.splice(i, 1); else clearTimeout(timer);
+      },
+    },
+  });
+  const c = opened.card;
+  const root = c.shadowRoot;
+  const tile = (pos) => {
+    const classes = new Set();
+    return {
+      dataset: { pos: String(pos), name: c._playlist()[pos] }, isConnected: true, classes,
+      classList: { add: (name) => classes.add(name), remove: (name) => classes.delete(name) },
+    };
+  };
+  const t = { timers, under: null, scroll: { scrollTop: 100, getBoundingClientRect: () => ({ top: 100, bottom: 700 }) } };
+  t.tiles = c._playlist().map((name, pos) => tile(pos));
+  root.querySelector = (s) => (s === ".panel.viewer .scroll" ? t.scroll : null);
+  root.elementFromPoint = () => ({ closest: (s) => (s === ".ptile" ? t.under : null) });
+  const send = (type, clientY, extra = {}) =>
+    root.dispatch(type, { target: null, pointerType: "touch", clientX: 50, clientY, preventDefault() {}, ...extra });
+  t.start = () => send("pointerdown", 400, {
+    target: { closest: (s) => (s === ".ptile" ? t.tiles[0] : s === ".handle" ? {} : null) },
+  });
+  t.move = (y, extra) => send("pointermove", y, extra);
+  t.end = (type = "pointerup") => send(type, 400);
+  t.step = () => timers.shift().fn();
+  t.start();
+  return { ...opened, c, t };
+}
+
+test("a finger near an edge scrolls the list, in the middle it does not", async () => {
+  const { t } = await touchDrag();
+  const at = [690, 110, 400, 1000].map((y) => {
+    t.move(y);
+    t.step();
+    return t.scroll.scrollTop;
+  });
+  assert.deepEqual(at, [113.5, 100, 100, 116], "below the list it is as fast as at its edge");
+});
+
+test("the tile under the finger is framed, one at a time, and the frame goes at the drop", async () => {
+  const { t, hass } = await touchDrag();
+  const [, first, second] = t.tiles;
+  const framed = () => t.tiles.filter((tile) => tile.classes.has("drop"));
+  t.under = first;
+  t.move(400);
+  t.step();
+  assert.deepEqual(framed(), [first]);
+  t.under = second;
+  t.step();
+  assert.deepEqual(framed(), [second]);
+  t.end();
+  await flush();
+  assert.deepEqual(framed(), []);
+  assert.deepEqual(hass.calls.services.filter((call) => call.service === "playlist_move").map((call) => call.data),
+    [{ name: "c.jpg", index: 2 }]);
+});
+
+test("scrolling stops when the drag ends, is canceled, the tile is gone or the card detaches", async () => {
+  const ends = {
+    drop: ({ t }) => t.end(),
+    cancel: ({ t }) => t.end("pointercancel"),
+    gone: ({ c, t }) => { c._drag.tile.isConnected = false; t.step(); },
+    detach: ({ c }) => c.disconnectedCallback(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const drag = await touchDrag();
+    const { c, t } = drag;
+    t.move(690);
+    const late = t.timers[0].fn;
+    end(drag);
+    assert.equal(c._drag, null, name);
+    late();
+    assert.equal(t.scroll.scrollTop, 100, name);
+    assert.deepEqual(t.timers, [], name);
+  }
+});
+
+test("one timer per drag; a mouse sets none", async () => {
+  const { c, t } = await touchDrag();
+  const mouse = { pointerType: "mouse" };
+  t.move(690, mouse);
+  assert.equal(t.timers.length, 0);
+  assert.deepEqual([c._drag.x, c._drag.y], [undefined, undefined]);
+  for (let i = 0; i < 3; i += 1) t.move(400);
+  assert.equal(t.timers.length, 1);
+  t.move(690, mouse);
+  assert.equal(c._drag.y, 400);
+  t.step();
+  assert.equal(t.scroll.scrollTop, 100);
+  t.end("pointercancel");
+
+  c.shadowRoot.dispatch("dragstart", {
+    target: { closest: (s) => (s === ".ptile" ? t.tiles[0] : null) },
+    dataTransfer: { setData() {} }, preventDefault() {},
+  });
+  assert.equal(c._drag.name, "c.jpg");
+  t.move(690, mouse);
+  assert.equal(t.timers.length, 0);
+});
+
+test("a live update waits for the drop; a lost release frees the card after a minute", async () => {
+  const { c, t } = await touchDrag();
+  t.move(400);
+  const before = html(c);
+  c._index.frame.on_tv = ["b.jpg"];
+  c._update();
+  c._render();
+  assert.equal(html(c), before);
+  t.end();
+  assert.notEqual(html(c), before);
+
+  // Only a moving finger or a scrolling list keeps the drag alive.
+  t.start();
+  const age = () => Date.now() - c._drag.at;
+  c._drag.at = 1;
+  t.move(690);
+  assert.ok(age() < 1000);
+  c._drag.at = 1;
+  t.step();
+  assert.ok(age() < 1000);
+  c._drag.at = 1;
+  c._drag.y = 400;
+  t.step();
+  assert.equal(c._drag.at, 1);
+  t.scroll = { ...t.scroll, get scrollTop() { return 900; }, set scrollTop(value) {} };
+  c._drag.y = 690;
+  t.under = t.tiles[1];
+  t.step();
+  assert.equal(c._drag.at, 1, "the end of the list");
+  assert.equal(c._holdRender(), false);
+  assert.equal(c._drag, null);
+  t.step();
+  assert.deepEqual(t.timers, []);
+  assert.equal(t.under.classes.size, 0);
+});
+
+test("the page loader still appends movable tiles during the drag", async () => {
+  const { c } = await touchDrag({ items: photos(130), frame: { playlist: names(130), cursor: 0 } });
+  let added = "";
+  const nodes = { ".panel.viewer .grid": { insertAdjacentHTML: (where, text) => { added += text; } }, ".panel.viewer .pageend": {} };
+  c.shadowRoot.querySelector = (s) => nodes[s] || null;
+  c.shadowRoot.querySelectorAll = () => [];
+  assert.equal(c._loadNextPage(), true);
+  assert.match(added, /<div class="tile ptile" data-id="p060\.jpg" data-pos="60"/);
 });

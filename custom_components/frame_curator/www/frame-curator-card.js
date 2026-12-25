@@ -385,6 +385,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (this._drag?.pointer) this._endDrag();
     this._detached = true;
     this._detachEpoch += 1;
     this._lastOpenAction = null;
@@ -691,11 +692,6 @@ class FrameCuratorCard extends HTMLElement {
   _nowText() {
     const now = this._view === FrameCuratorCard.ROTATION_VIEW ? this._playlist().indexOf(this._currentName()) : -1;
     return now < 0 ? "" : `now\u00a0${now + 1}`;
-  }
-
-  _nowHtml() {
-    const now = this._nowText();
-    return now && `<span class="now-at"><span class="muted long">· </span><button class="now-link" data-act="show-current" title="Show the current photo">${now}</button></span>`;
   }
 
   // The builder's current group (a read-only view of the draft text).
@@ -2390,11 +2386,9 @@ class FrameCuratorCard extends HTMLElement {
     const from = this._savedDialog.from;
     this._savedDialog = null;
     this._renderSaved(from?.top);
-    // The box first: Manage rotation has a second "Save as…" in its status line.
-    const root = this.shadowRoot;
-    const opener = from && [...(root.querySelector("#manager-saved")?.querySelectorAll("button[data-act]") || []),
-      ...root.querySelectorAll(".panel.window button[data-act]")]
-      .find((el) => el.dataset.act === from.act && el.dataset.name === from.name && !el.disabled);
+    // The last one: Manage rotation has another "Save as…" in the status line above the box.
+    const opener = from && [...this.shadowRoot.querySelectorAll(".panel.window button[data-act]")]
+      .findLast((el) => el.dataset.act === from.act && el.dataset.name === from.name && !el.disabled);
     if (opener) opener.focus({ preventScroll: true });
     else this._focusSavedButton();
     return true;
@@ -2843,8 +2837,6 @@ class FrameCuratorCard extends HTMLElement {
     const fresh = this._savedFocus;
     this._savedFocus = false;
     if (!caret && !fresh) return;
-    const box = fresh && this._savedBox();
-    if (box) box.scrollTop = 0;
     const input = this.shadowRoot.querySelector(".saved-name");
     if (!input) {
       const ok = this.shadowRoot.querySelector('.sdialog button[data-act="saved-ok"]');
@@ -3083,8 +3075,10 @@ class FrameCuratorCard extends HTMLElement {
     const kind = this._viewKind();
     if (kind === "rotation") {
       const open = this._nav.cur?.pane === "saved";
+      const now = this._nowText();
+      const link = now && `<span class="now-at"><span class="muted long">· </span><button class="now-link" data-act="show-current" title="Show the current photo">${now}</button></span>`;
       return {
-        state: `<span class="playing">${this._nowHtml()}${this._disclosureButton("saved", `<span class="saved-label">${this._savedLabelHtml()}</span>`, open)}</span>`,
+        state: `<span class="playing">${link}${this._disclosureButton("saved", `<span class="saved-label">${this._savedLabelHtml()}</span>`, open)}</span>`,
         actions: `<span class="gallery-split">
             <button data-act="pl-previous" title="Previous" aria-label="Previous">${FrameCuratorCard.ICON_PREVIOUS}<span class="long">Previous</span></button>
             <button data-act="pl-next" title="Next" aria-label="Next"><span class="long">Next</span>${FrameCuratorCard.ICON_NEXT}</button>
@@ -3158,6 +3152,8 @@ class FrameCuratorCard extends HTMLElement {
 
   // Ends any drag and runs a render that was held back while it was active.
   _endDrag() {
+    clearTimeout(this._drag?.timer);
+    this._drag?.over?.classList.remove("drop");
     this._drag = null;
     if (this._renderHeld) {
       this._renderHeld = false;
@@ -3196,16 +3192,50 @@ class FrameCuratorCard extends HTMLElement {
     if (!target || !target.closest || !target.closest(".handle")) return;
     const tile = target.closest(".ptile");
     if (!tile) return;
-    this._drag = { name: tile.dataset.name, pointer: true, at: Date.now() };
+    this._drag = { name: tile.dataset.name, pointer: true, at: Date.now(), tile };
     if (event.preventDefault) event.preventDefault();
+  }
+
+  _tileAt(x, y) {
+    return this.shadowRoot?.elementFromPoint?.(x, y)?.closest?.(".ptile") || null;
+  }
+
+  _onPointerMove(event) {
+    if (event.pointerType === "mouse") return;
+    const drag = this._drag;
+    if (!drag?.pointer) return;
+    Object.assign(drag, { x: event.clientX, y: event.clientY, at: Date.now() });
+    drag.timer ??= setTimeout(() => this._dragStep(drag), 16);
+  }
+
+  // While the finger holds a tile: scroll when it is within 64 px of an edge
+  // of the list, the nearer the faster, and frame the tile under it.
+  _dragStep(drag) {
+    const scroll = this.shadowRoot.querySelector(".panel.viewer .scroll");
+    if (this._drag === drag && (!scroll || drag.tile.isConnected === false)) this._endDrag();
+    if (this._drag !== drag) {
+      drag.over?.classList.remove("drop");
+      return;
+    }
+    const { top, bottom } = scroll.getBoundingClientRect();
+    const depth = (px) => Math.max(0, Math.min(64, px + 64));
+    const before = scroll.scrollTop;
+    scroll.scrollTop += (depth(drag.y - bottom) - depth(top - drag.y)) / 4;
+    // A list that stands still must not keep a lost drag alive (_holdRender).
+    if (scroll.scrollTop !== before) drag.at = Date.now();
+    const over = this._tileAt(drag.x, drag.y);
+    if (over !== drag.over) {
+      drag.over?.classList.remove("drop");
+      over?.classList.add("drop");
+      drag.over = over;
+    }
+    drag.timer = setTimeout(() => this._dragStep(drag), 16);
   }
 
   _onPointerUp(event) {
     const drag = this._drag;
     if (!drag || !drag.pointer) return;
-    const root = this.shadowRoot;
-    const el = root && root.elementFromPoint ? root.elementFromPoint(event.clientX, event.clientY) : null;
-    const tile = el && el.closest ? el.closest(".ptile") : null;
+    const tile = this._tileAt(event.clientX, event.clientY);
     this._endDrag();
     if (!tile) return;
     if (event.preventDefault) event.preventDefault();
@@ -3938,7 +3968,7 @@ class FrameCuratorCard extends HTMLElement {
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
         .ptile .missing { cursor: grab; }
-        .tile:has(.badge.now)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--primary-color); border-radius: inherit; pointer-events: none; }
+        .tile:is(:has(.badge.now), .drop)::after { content: ""; position: absolute; inset: 0; border: 3px solid var(--primary-color); border-radius: inherit; pointer-events: none; }
         .tile .pos { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
           background: rgba(0,0,0,.55); color: #fff; font-size: 11px; }
         .ptile .handle { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 50%;
@@ -4154,6 +4184,7 @@ class FrameCuratorCard extends HTMLElement {
         if (!this._onCropPointerDown(event)) this._onPointerDown(event);
       });
       root.addEventListener("pointermove", (event) => this._onCropPointerMove(event));
+      root.addEventListener("pointermove", (event) => this._onPointerMove(event));
       root.addEventListener("pointerup", (event) => {
         const press = this._backdropPress;
         if (press && event.pointerId === press.pointerId && event.target === press.overlay) {
