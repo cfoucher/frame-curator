@@ -80,7 +80,7 @@ test("playlist view shows play order and current marker", async () => {
   const html = card.shadowRoot.innerHTML;
   const tiles = [...html.matchAll(/<div class="tile ptile([^"]*)" data-id="([^"]+)" data-pos="(\d+)"/g)];
   assert.deepEqual(tiles.map((m) => [m[2], m[3]]), [["c.jpg", "0"], ["a.jpg", "1"], ["b.jpg", "2"]]);
-  assert.deepEqual(tiles.map((m) => m[1].includes("current")), [false, true, false]);
+  assert.deepEqual(tiles.map((m) => m[1]), ["", "", ""]);
   // One status chip: a.jpg is on the TV (Cached TV wins over cached), c.jpg
   // is cached on HA only, b.jpg is neither. Now marks the current item only.
   const tileHtml = Object.fromEntries(

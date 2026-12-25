@@ -5,6 +5,41 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Added
+
+- **now N** in the header of Current rotation goes to the current photo.
+- When you move a photo with a finger, the list scrolls near its top and bottom
+  edge, and the tile under the finger has a frame.
+- Manage rotation has **Update** for an edited saved rotation, and its status
+  line says **Current rotation · *name*, edited**.
+
+### Changed
+
+- Current rotation is a normal view: **S**, **M** and **L** set the preview size,
+  and the count is beside the title. It is always in play order. Previous and
+  Next are joined.
+- One button in its header shows `Saved: name`, `name, edited` or `Not saved`.
+  It opens the Saved rotations box with Update, Save as and the actions of each
+  row. To delete the current rotation, use Delete in its row there.
+- Every view frames the current photo, shows the count beside its name, and shows
+  *TV* and *HA* on narrow tiles.
+- On phones, the rows of every view header start and end at the edges of the
+  photos. Rename and Delete of a saved rotation are icons in its row.
+
+### Fixed
+
+- Manage rotation and Current rotation agree on whether a rotation is saved. A
+  rule that equals a saved one also counts as saved without a link.
+- **Apply to frame** shows the new rotation from its first photo.
+- When you cancel a question about a saved rotation, the list returns to its old
+  position.
+- A press on a button in the Saved rotations box also counts when the saved list
+  arrives in the same moment.
+
+No action is needed.
+
 ## 4.4.0 (2026-12-24)
 
 ### Added
