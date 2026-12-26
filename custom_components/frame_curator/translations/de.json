@@ -454,6 +454,11 @@
         "name": "Kunstvorschau"
       }
     },
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"

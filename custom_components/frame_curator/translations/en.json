@@ -451,6 +451,11 @@
         "name": "Art preview"
       }
     },
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"
