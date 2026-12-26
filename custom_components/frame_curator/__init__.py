@@ -1677,11 +1677,13 @@ async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear library cache Repairs even if setup never completed."""
+    """Clear library Repairs even if setup never completed."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_delete_cache_issue
+        from .source_health import async_clear_source_issues
 
         async_delete_cache_issue(hass)
+        async_clear_source_issues(hass)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
