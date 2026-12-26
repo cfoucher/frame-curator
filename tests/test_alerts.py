@@ -535,3 +535,65 @@ def test_a_problem_that_moves_to_another_group_is_new_there():
     (msg,) = run(engine, later + timedelta(minutes=60), seen(group="storage"))
 
     assert msg.group == "storage"
+
+
+# --- a clock that is behind at boot (no battery), corrected a little later ---
+
+BEHIND = START - timedelta(days=30)
+
+
+def utc_stamp(at):
+    return at.astimezone(ZoneInfo("UTC")).isoformat()
+
+
+def test_a_start_with_a_clock_behind_does_not_change_the_saved_times():
+    engine = sent_engine()
+    saved = json.loads(json.dumps(engine.state))
+
+    assert run(engine, BEHIND, seen(after=0), started=None) == []
+    assert run(engine, BEHIND + timedelta(minutes=5), seen(after=0), started=BEHIND) == []
+    assert engine.state == saved
+
+    assert run(engine, START + timedelta(hours=2), seen(after=0), started=BEHIND) == []  # no reminder
+    assert engine.state == saved
+
+
+def test_a_start_with_a_clock_behind_does_not_forget_an_inactive_problem():
+    engine = sent_engine()
+    run(engine, BEHIND, seen(active=False), started=None)
+    run(engine, BEHIND + timedelta(minutes=5), seen(active=False), started=BEHIND)
+
+    run(engine, START + timedelta(hours=2), seen(active=False), started=BEHIND)
+
+    assert engine.state["problems"][KEY]["told"]  # raised again later, it is not new
+    assert engine.state["groups"]["downloads"]["sent_at"]
+
+
+def test_a_problem_first_seen_with_a_clock_behind_still_waits():
+    engine = AlertEngine()
+    run(engine, BEHIND, seen(), started=BEHIND)
+    real = START + timedelta(hours=2)
+
+    assert run(engine, real, seen(), started=BEHIND) == []
+    assert engine.state["problems"][KEY]["first_seen"] == utc_stamp(real)
+    assert len(run(engine, real + timedelta(minutes=60), seen(), started=BEHIND)) == 1
+
+
+def test_a_problem_first_seen_with_a_clock_behind_is_not_taken_for_an_old_one():
+    engine = sent_engine()
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    run(engine, BEHIND, both, started=BEHIND)
+    assert not engine.state["problems"][B_KEY]["told"]
+
+    (msg,) = run(engine, START + timedelta(days=2), both, started=BEHIND)
+
+    assert (msg.kind, msg.title) == ("problem", "B")
+
+
+def test_a_problem_first_seen_in_a_normal_start_keeps_its_time():
+    engine = AlertEngine()
+    run(engine, START, seen(), started=START)
+    run(engine, START + timedelta(minutes=20), seen(), started=START)
+
+    assert engine.state["problems"][KEY]["first_seen"] == utc_stamp(START)
+    assert len(run(engine, START + timedelta(minutes=60), seen(), started=START)) == 1

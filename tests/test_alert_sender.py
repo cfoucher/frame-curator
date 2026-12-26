@@ -3,6 +3,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1634,3 +1635,40 @@ async def test_a_clock_set_back_does_not_stop_the_tries(hass, clock, start):
     await sender.async_scan()
 
     assert len(phone.calls) == 4
+
+
+async def test_a_restart_with_a_clock_behind_sends_nothing_again(hass, hass_storage, clock, start):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    before = deepcopy(await stored(hass, hass_storage))
+    real = clock.now + timedelta(minutes=10)
+
+    clock.forward(days=-30)
+    sender = await restart(hass, sender, start)
+    sender.started_at = None  # Home Assistant is still starting
+    await sender.async_scan()
+    sender.started_at = clock.now
+    await scan_after(sender, clock, minutes=5)
+    clock.now = real  # the clock is corrected
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+    assert await stored(hass, hass_storage) == before
+
+
+async def test_a_phone_that_comes_back_is_tried_at_once(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+    assert len(phone.calls) == 2
+
+    hass.services.async_remove("notify", "phone_example")
+    await scan_after(sender, clock, minutes=5)
+    back = Phone(hass)
+    await scan_after(sender, clock, minutes=5)
+
+    assert len(back.calls) == 1

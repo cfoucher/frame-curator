@@ -197,6 +197,7 @@ class AlertEngine:
         self.state: dict = state or {}
         self.state.setdefault("problems", {})
         self.state.setdefault("groups", {})
+        self._early: set[str] = set()  # problems first seen during the startup grace
 
     def step(
         self,
@@ -216,13 +217,16 @@ class AlertEngine:
         now = now.astimezone(UTC)
         started = started_at.astimezone(UTC) if started_at else None
         grace = started is None or now - started < STARTUP_GRACE
-        self._bring_back(now)
+        # Until the grace is over the clock may be behind (no battery, not yet
+        # synchronised): change no saved time and start no count before that.
         if not grace:
+            self._bring_back(now)
+            self._count_early_ones_anew(now)
             self._expire(now)
-        self._record_active(now, seen)
+        self._record_active(now, seen, grace)
         ended = self._update_missing(now, started, grace, seen, owner)
         self._update_groups(now, ended)
-        return self._due(now, is_quiet(local_now) or grace or not can_send)
+        return self._due(now, grace, is_quiet(local_now) or not can_send)
 
     def delivered(self, group: str, kind: str, now: datetime) -> None:
         """Note that the message of this kind for the group was sent."""
@@ -287,6 +291,18 @@ class AlertEngine:
                 group[name] = clamp(group[name])
             group["ended_keys"] = {k: clamp(t) for k, t in group["ended_keys"].items()}
 
+    def _count_early_ones_anew(self, now: datetime) -> None:
+        """Restart the wait of a problem whose first time cannot be right.
+
+        It was first seen during a start, but longer ago than a start lasts: the
+        clock was behind then and has been corrected.
+        """
+        for key in self._early:
+            record = self.state["problems"].get(key)
+            if record and now - _time(record["first_seen"]) > 2 * STARTUP_GRACE:
+                record["first_seen"] = now.isoformat()
+        self._early.clear()
+
     def _expire(self, now: datetime) -> None:
         """Drop an old unsent "Solved" and old memory of ended problems."""
         groups = self.state["groups"]
@@ -299,16 +315,19 @@ class AlertEngine:
                     k: t for k, t in group["ended_keys"].items() if now - _time(t) < ENDED_FORGET
                 }
 
-    def _record_active(self, now: datetime, seen: Mapping[str, Seen]) -> None:
+    def _record_active(self, now: datetime, seen: Mapping[str, Seen], grace: bool) -> None:
         """Create or update the records of the active Repairs."""
         problems = self.state["problems"]
         arrived: dict[str, list[str]] = {}
         for key, item in seen.items():
             if not item.active:
                 continue
-            record = problems.setdefault(key, {"first_seen": now.isoformat(), "told": False})
-            if record.get("group", item.group) != item.group:  # new to its group
+            record = problems.get(key)
+            if record is None or record["group"] != item.group:  # new, or new to its group
+                record = problems.setdefault(key, {})
                 record.update(first_seen=now.isoformat(), told=False)
+                if grace:
+                    self._early.add(key)
             record.update(
                 group=item.group,
                 after_minutes=item.after_minutes,
@@ -359,10 +378,11 @@ class AlertEngine:
                 continue
             record["present"] = False
             if item is not None:
-                record["inactive_since"] = record["inactive_since"] or now.isoformat()
                 record["absent_since"] = None
-                if not grace and now - max(_time(record["inactive_since"]), started) >= INACTIVE_FORGET:
-                    del problems[key]
+                if not grace:
+                    record["inactive_since"] = record["inactive_since"] or now.isoformat()
+                    if now - max(_time(record["inactive_since"]), started) >= INACTIVE_FORGET:
+                        del problems[key]
                 continue
             status = owner(key)
             # Time while Home Assistant was starting does not count as absence.
@@ -393,7 +413,7 @@ class AlertEngine:
             else:
                 del groups[name]
 
-    def _due(self, now: datetime, hold: bool) -> list[Outgoing]:
+    def _due(self, now: datetime, grace: bool, hold: bool) -> list[Outgoing]:
         """Mark same-cause problems as told; return messages unless ``hold``."""
         messages: list[Outgoing] = []
         for name, group in sorted(self.state["groups"].items()):
@@ -407,12 +427,12 @@ class AlertEngine:
             )
             sent_at = _time(group["sent_at"]) if group["sent_at"] else None
             ripe = [(k, r) for k, r in records if not r["told"] and _ripe_at(r) <= now]
-            if sent_at:
+            if sent_at and not grace:
                 for _, record in ripe:
                     if _ripe_at(record) < sent_at + SAME_CAUSE:
                         record["told"] = True
                 ripe = [(k, r) for k, r in ripe if not r["told"]]
-            if hold:
+            if grace or hold:
                 continue
             if group["ended_at"]:
                 body = f'This problem is over: "{group["title"]}". You do not need to do anything.'

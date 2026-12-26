@@ -194,6 +194,7 @@ class AlertSender:
         self._retry: dict[tuple[str, str], tuple[Outgoing, int, datetime]] = {}
         self._unsent: dict[str, _Unsent] = {}  # group -> nobody got its message
         self._chosen: list = []
+        self._available: list = []
         self._logged: set[tuple[str, Outgoing]] = set()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
@@ -316,9 +317,10 @@ class AlertSender:
         library = roles.library_entry(self.hass)
         chosen = _chosen_actions(library)
         available = [action for action in chosen if self._exists(action)]
-        if chosen != self._chosen:  # other phones: try them at once
-            self._chosen = chosen
+        # Other phones, or one that is back: try them at once.
+        if chosen != self._chosen or any(action not in self._available for action in available):
             self._unsent.clear()
+        self._chosen, self._available = chosen, available
         now = self._now()
         local_now = dt_util.as_local(now)
         self._not_started.check(  # first: a Repair it raises is read below
