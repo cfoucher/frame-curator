@@ -1,0 +1,490 @@
+"""Send problem messages to phones: the Home Assistant side of ``alerts``.
+
+The sender reads the Repairs registry, gives ``AlertEngine`` what it sees and
+calls the chosen ``notify`` actions with the messages that are due. It looks
+again at every registry change and every 5 minutes, and keeps the engine's
+state in a Store so that a restart sends nothing twice.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from copy import deepcopy
+from datetime import datetime, timedelta
+from functools import partial
+
+from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntry, ConfigEntryState
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import translation
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from . import roles
+from .alerts import (
+    ALERT_DOMAINS_KEY,
+    FIXED_BODY,
+    STARTUP_GRACE,
+    AlertEngine,
+    Outgoing,
+    Owner,
+    Seen,
+    first_paragraph,
+    is_quiet,
+    load_state,
+    parse_mark,
+)
+from .const import CONF_NOTIFY_ACTIONS, CONF_ROLE, DOMAIN, ROLE_CLIENT
+
+_LOGGER = logging.getLogger(__name__)
+
+ALERT_SENDER_KEY = "alert_sender"  # hass.data[DOMAIN][ALERT_SENDER_KEY]
+SIGNAL_ALERTS_UPDATED = f"{DOMAIN}_alerts_updated"
+STORE_KEY = f"{DOMAIN}.alerts"
+STORE_VERSION = 1
+SAVE_DELAY_SECONDS = 10
+SCAN_INTERVAL = timedelta(minutes=5)
+NOTIFY_TIMEOUT_SECONDS = 30
+RETRY_LIMIT = 12
+ISSUE_NOTIFY_ACTION_MISSING = "notify_action_missing"
+CLIENT_GROUPS = frozenset({"key_refused", "update_needed", "tv", "setup"})
+REAUTH_TITLE = "The TV needs to be approved again"
+REAUTH_BODY = (
+    "Frame Curator can no longer control {name}. Open Settings > System > Repairs, "
+    "select the Frame Curator entry and follow the steps. You may need to confirm on the TV with its remote."
+)
+TEST_TITLE = "Frame Curator test message"
+TEST_BODY = (
+    "This phone will get a message when Frame Curator needs your attention. You do not need to do anything."
+)
+# (issue_id, translation_key) -> group. Watched in the main home only.
+OWN_REPAIRS: dict[tuple[str, str], str] = {
+    ("import_hold", "import_hold"): "import_hold",
+    ("overlapping_folders", "overlapping_folders"): "overlapping_folders",
+    ("bulk_delete_blocked", "bulk_delete_blocked"): "bulk_delete_blocked",
+    ("export_shrank", "export_shrank"): "export_shrank",
+    ("export_unreadable", "export_unreadable"): "export_unreadable",
+    ("library_unreadable", "library_unreadable"): "storage",
+    ("cache_not_writable", "cache_not_writable"): "storage",
+    ("export_failed", "export_failed"): "storage",
+}
+
+_AFTER_MINUTES = 60  # for the Repairs that carry no mark
+_HA_DOMAIN = "homeassistant"
+_REAUTH_PREFIX = f"config_entry_reauth_{DOMAIN}_"
+_REPAIRS_URL = "/config/repairs"
+_TEST_TAG = "frame_curator_test"
+
+
+class _Placeholders(dict):
+    """Leave a placeholder without a value as it is."""
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def _fill(text: str, placeholders: dict[str, str] | None) -> str:
+    try:
+        return text.format_map(_Placeholders(placeholders or {}))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return text  # braces that are not placeholders
+
+
+def _marked_texts(issue: ir.IssueEntry, texts: dict[str, str]) -> tuple[str, str]:
+    """Title and first paragraph of a Repair, from its integration's texts."""
+    prefix = f"component.{issue.domain}.issues.{issue.translation_key}."
+    title = texts.get(f"{prefix}title")
+    if title is None:
+        return issue.issue_id, FIXED_BODY
+    body = first_paragraph(texts.get(f"{prefix}description", ""))
+    placeholders = issue.translation_placeholders
+    return _fill(title, placeholders), _fill(body, placeholders) or FIXED_BODY
+
+
+def _notify_data(title: str, body: str, tag: str) -> dict:
+    return {
+        "title": title,
+        "message": body,
+        "data": {"tag": tag, "url": _REPAIRS_URL, "clickAction": _REPAIRS_URL},
+    }
+
+
+def _chosen_actions(library: ConfigEntry | None) -> list:
+    """The notify actions chosen on the library entry, as stored."""
+    stored = library.options.get(CONF_NOTIFY_ACTIONS) if library else None
+    if stored is None:
+        return []
+    chosen: list = []
+    for value in stored if isinstance(stored, list) else [stored]:
+        if value not in chosen:
+            chosen.append(value)
+    return chosen
+
+
+def _entry_state(entry: ConfigEntry | None) -> Owner:
+    if entry is None or entry.disabled_by or entry.source == SOURCE_IGNORE:
+        return "gone"
+    return "loaded" if entry.state is ConfigEntryState.LOADED else "not_loaded"
+
+
+def _unpack(data: object) -> tuple[dict, set[str], dict[str, str]] | None:
+    """Engine state, companion domains and owners from the Store, or None."""
+    state = load_state(data)
+    if state is None:
+        return None
+    domains, owners = data.get("domains", []), data.get("owners", {})
+    if not isinstance(domains, list) or not all(isinstance(d, str) for d in domains):
+        return None
+    if not isinstance(owners, dict) or not all(isinstance(o, str) for o in owners.values()):
+        return None
+    return state, set(domains), dict(owners)
+
+
+class AlertSender:
+    """Watch the Repairs and send the messages that are due."""
+
+    def __init__(self, hass: HomeAssistant, *, now: Callable[[], datetime] = dt_util.utcnow) -> None:
+        self.hass = hass
+        self.started_at: datetime | None = None  # when Home Assistant had started
+        self._now = now
+        self._store: Store[dict] = Store(hass, STORE_VERSION, STORE_KEY)
+        self._engine = AlertEngine()
+        self._domains: set[str] = set()  # companions, remembered across restarts
+        self._owners: dict[str, str] = {}  # problem key -> companion entry id
+        # (group, action) -> (message, tries): others got it, this phone did not.
+        self._retry: dict[tuple[str, str], tuple[Outgoing, int]] = {}
+        self._logged: set[tuple[str, Outgoing]] = set()
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task | None = None
+        self._scan_wanted = False
+        self._stopped = False
+        self._unsubs: list[CALLBACK_TYPE] = []
+
+    async def async_start(self) -> None:
+        """Load the saved state and start watching. Sends nothing itself."""
+        await self._async_load()
+        self._unsubs = [
+            self.hass.bus.async_listen(ir.EVENT_REPAIRS_ISSUE_REGISTRY_UPDATED, self._schedule_scan),
+            async_track_time_interval(
+                self.hass, self._schedule_scan, SCAN_INTERVAL, cancel_on_shutdown=True
+            ),
+            async_at_started(self.hass, self._on_started),
+        ]
+        # The saved problems count as open only after a first look.
+        self._schedule_scan()
+
+    @callback
+    def async_stop(self) -> None:
+        """Stop watching and drop a running scan."""
+        self._stopped = True
+        while self._unsubs:
+            self._unsubs.pop()()
+        if self._task:
+            self._task.cancel()
+
+    def problems(self) -> list[dict]:
+        """The open problems, oldest first."""
+        return self._engine.active_problems()
+
+    async def async_scan(self) -> None:
+        """Look at the Repairs once and send what is due. Errors are logged."""
+        async with self._lock:
+            try:
+                await self._async_evaluate()
+            except Exception:  # noqa: BLE001 - the next scan must still run
+                _LOGGER.exception("Could not check the problems for phone messages")
+            finally:
+                self._save()
+                async_dispatcher_send(self.hass, SIGNAL_ALERTS_UPDATED)
+
+    async def async_send_test(self, actions: list[str]) -> list[str]:
+        """Send the test message. Return the actions that failed."""
+        data = _notify_data(TEST_TITLE, TEST_BODY, _TEST_TAG)
+        failed = []
+        for action in actions:
+            if not self._exists(action):
+                failed.append(action)
+                continue
+            try:
+                await self._send(action, data)
+            except Exception as err:  # noqa: BLE001 - reported to the caller
+                _LOGGER.warning("Could not send a test message with %s (%s)", action, type(err).__name__)
+                failed.append(action)
+        return failed
+
+    # --- triggers -----------------------------------------------------------
+
+    @callback
+    def _schedule_scan(self, _trigger: object = None) -> None:
+        """Ask for a scan. Requests during a scan lead to one more, not a queue."""
+        # Home Assistant cancels the running task when it stops; start no other.
+        if self._stopped or self.hass.is_stopping:
+            return
+        self._scan_wanted = True
+        if self._task is None or self._task.done():
+            self._task = self.hass.async_create_background_task(
+                self._async_run_scans(), f"{DOMAIN} problem messages", eager_start=False
+            )
+
+    async def _async_run_scans(self) -> None:
+        while self._scan_wanted:
+            self._scan_wanted = False
+            await self.async_scan()
+
+    @callback
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        self.started_at = self._now()
+        self._schedule_scan()
+
+    # --- saved state --------------------------------------------------------
+
+    async def _async_load(self) -> None:
+        try:
+            data = await self._store.async_load()
+            if data is None:
+                return
+            saved = _unpack(data)
+        except Exception:  # noqa: BLE001 - messages must not stop the integration
+            _LOGGER.debug("The saved state cannot be read", exc_info=True)
+            saved = None
+        if saved is None:
+            _LOGGER.warning("Starting with an empty state for problem messages: the saved one cannot be used")
+            return
+        state, self._domains, self._owners = saved
+        self._engine = AlertEngine(state)
+
+    def _save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY_SECONDS)
+
+    @callback
+    def _data_to_save(self) -> dict:
+        return deepcopy({"domains": sorted(self._domains), "owners": self._owners, **self._engine.state})
+
+    # --- one scan -----------------------------------------------------------
+
+    async def _async_evaluate(self) -> None:
+        accepted = self._accepted_domains()
+        texts = await self._async_load_texts(accepted)
+        # No await from here to the messages: the registry is read in one go.
+        library = roles.library_entry(self.hass)
+        chosen = _chosen_actions(library)
+        available = [action for action in chosen if self._exists(action)]
+        now = self._now()
+        local_now = dt_util.as_local(now)
+        messages: list[Outgoing] = []
+        if library is None:
+            self._engine.clear()
+            self._owners.clear()
+            self._retry.clear()
+        else:
+            client = library.data.get(CONF_ROLE) == ROLE_CLIENT
+            if client:  # no "Solved" for what only the main home watches
+                self._engine.restrict(CLIENT_GROUPS)
+            seen = self._read_registry(accepted, texts, client)
+            self._note_owners(seen)
+            messages = self._engine.step(
+                now=now,
+                local_now=local_now,
+                started_at=self.started_at,
+                seen=seen,
+                owner=partial(self._owner, library=library),
+                can_send=bool(available),
+            )
+            self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
+            self._prune_retries(chosen, client)
+        self._domains = {
+            domain
+            for domain in accepted - {DOMAIN}
+            if self.hass.config_entries.async_entries(domain, include_ignore=False)
+        }
+        self._check_missing(chosen, available, now)
+        waiting = dict(self._retry)  # not the ones this scan adds
+        for message in messages:
+            await self._async_deliver(message, available, now)
+        if not is_quiet(local_now):
+            await self._async_retry(waiting)
+
+    def _accepted_domains(self) -> set[str]:
+        """Frame Curator, the registered companions and the remembered ones."""
+        live = self.hass.data.get(ALERT_DOMAINS_KEY, set())
+        return {DOMAIN} | {domain for domain in live if isinstance(domain, str)} | self._domains
+
+    async def _async_load_texts(self, domains: set[str]) -> dict[str, str]:
+        texts: dict[str, str] = {}
+        for domain in sorted(domains):
+            try:
+                texts.update(
+                    await translation.async_get_translations(
+                        self.hass, self.hass.config.language, "issues", {domain}
+                    )
+                )
+            except Exception:  # noqa: BLE001 - the fixed text is better than none
+                _LOGGER.warning("Could not load the Repair texts of %s", domain, exc_info=True)
+        return texts
+
+    def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
+        """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
+        known = self._engine.state["problems"]
+        seen: dict[str, Seen] = {}
+        for (domain, issue_id), issue in ir.async_get(self.hass).issues.items():
+            key = f"{domain}|{issue_id}"
+            if not issue.active:
+                # It has no data, so no group: keep it, or it would look ended.
+                if key in known:
+                    seen[key] = Seen(key, False, None, None, "", "", False)
+                continue
+            item = self._read_issue(key, issue, accepted, texts, client)
+            if item and (not client or item.group in CLIENT_GROUPS):
+                seen[key] = item
+        return seen
+
+    def _read_issue(
+        self, key: str, issue: ir.IssueEntry, accepted: set[str], texts: dict[str, str], client: bool
+    ) -> Seen | None:
+        """What an active Repair means for the phone, or None."""
+        ignored = issue.dismissed_version is not None
+        if issue.domain == _HA_DOMAIN:
+            if not (entry := self._reauth_entry(issue.issue_id)):
+                return None
+            body = REAUTH_BODY.format(name=entry.title)
+            return Seen(key, True, "tv", _AFTER_MINUTES, REAUTH_TITLE, body, ignored)
+        if issue.domain not in accepted:
+            return None
+        if mark := parse_mark(issue.data):
+            after, group = mark
+            title, body = _marked_texts(issue, texts)
+            return Seen(key, True, group, after, title, body, ignored)
+        if client or issue.domain != DOMAIN:
+            return None
+        if not (group := OWN_REPAIRS.get((issue.issue_id, issue.translation_key))):
+            return None
+        title, _ = _marked_texts(issue, texts)
+        return Seen(key, True, group, _AFTER_MINUTES, title, FIXED_BODY, ignored)
+
+    def _reauth_entry(self, issue_id: str) -> ConfigEntry | None:
+        """The Frame Curator entry that a reauthentication Repair is for."""
+        if not issue_id.startswith(_REAUTH_PREFIX):
+            return None
+        entry = self.hass.config_entries.async_get_entry(issue_id.removeprefix(_REAUTH_PREFIX))
+        if entry is None or entry.domain != DOMAIN or entry.source == SOURCE_IGNORE:
+            return None
+        return entry
+
+    def _note_owners(self, seen: dict[str, Seen]) -> None:
+        """Remember the companion entry that a problem's id ends with."""
+        for key, item in seen.items():
+            domain, issue_id = key.split("|", 1)
+            if not item.active or domain in (DOMAIN, _HA_DOMAIN) or key in self._owners:
+                continue
+            for entry in self.hass.config_entries.async_entries(domain, include_ignore=False):
+                if issue_id.endswith(f"_{entry.entry_id}"):
+                    self._owners[key] = entry.entry_id
+
+    def _owner(self, key: str, library: ConfigEntry) -> Owner:
+        """Whether whoever raised a Repair that is now absent could raise it."""
+        domain, issue_id = key.split("|", 1)
+        if domain == _HA_DOMAIN:
+            return _entry_state(self._reauth_entry(issue_id))
+        if domain == DOMAIN:
+            return _entry_state(library)
+        if entry_id := self._owners.get(key):
+            return _entry_state(self.hass.config_entries.async_get_entry(entry_id))
+        entries = self.hass.config_entries.async_entries(domain, include_ignore=False, include_disabled=False)
+        if not entries:
+            return "gone"
+        loaded = any(entry.state is ConfigEntryState.LOADED for entry in entries)
+        return "loaded" if loaded else "not_loaded"
+
+    def _check_missing(self, chosen: list, available: list, now: datetime) -> None:
+        """Raise or clear the Repair for chosen phones that do not exist."""
+        missing = [str(action) for action in chosen if action not in available]
+        if not missing:
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_NOTIFY_ACTION_MISSING)
+        elif self.started_at is not None and now - self.started_at >= STARTUP_GRACE:
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                ISSUE_NOTIFY_ACTION_MISSING,
+                is_fixable=False,
+                is_persistent=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_NOTIFY_ACTION_MISSING,
+                translation_placeholders={"actions": ", ".join(missing)},
+            )
+
+    # --- phones -------------------------------------------------------------
+
+    def _exists(self, action: object) -> bool:
+        """Whether ``action`` names a notify action that exists now."""
+        if not isinstance(action, str) or not action.startswith("notify."):
+            return False
+        return self.hass.services.has_service("notify", action.removeprefix("notify."))
+
+    async def _send(self, action: str, data: dict) -> None:
+        async with asyncio.timeout(NOTIFY_TIMEOUT_SECONDS):
+            await self.hass.services.async_call(
+                "notify", action.removeprefix("notify."), data, blocking=True
+            )
+
+    async def _async_try(self, action: str, message: Outgoing) -> bool:
+        try:
+            await self._send(action, _notify_data(message.title, message.body, message.tag))
+        except Exception as err:  # noqa: BLE001 - one phone must not stop the others
+            if (action, message) not in self._logged:
+                self._logged.add((action, message))
+                # The type only: the text of an error can carry a token or a URL.
+                _LOGGER.warning("Could not send a message with %s (%s)", action, type(err).__name__)
+            return False
+        self._logged.discard((action, message))
+        return True
+
+    async def _async_deliver(self, message: Outgoing, actions: list[str], now: datetime) -> None:
+        """Send one message to every phone and note it when the first has it."""
+        failed, sent = [], False
+        for action in actions:
+            self._retry.pop((message.group, action), None)  # a newer message replaces it
+            if not await self._async_try(action, message):
+                failed.append(action)
+            elif not sent:  # note it now: the next phone may take long
+                sent = True
+                self._engine.delivered(message.group, message.kind, now)
+                self._save()
+        if sent:  # else the engine returns the message again
+            for action in failed:
+                self._retry[message.group, action] = (message, 0)
+
+    def _prune_retries(self, chosen: list, client: bool) -> None:
+        """Forget waiting messages that nobody should get any more."""
+        groups = self._engine.state["groups"]
+        for (group, action), (message, _) in list(self._retry.items()):
+            if (
+                action not in chosen
+                or (client and group not in CLIENT_GROUPS)
+                or (message.kind != "solved" and group not in groups)
+            ):
+                del self._retry[group, action]
+
+    async def _async_retry(self, waiting: dict[tuple[str, str], tuple[Outgoing, int]]) -> None:
+        """Try again for the phones that did not get what others got."""
+        for key, item in waiting.items():
+            _, action = key
+            if self._retry.get(key) is not item or not self._exists(action):
+                continue  # replaced by a newer message, or the phone is away
+            message, tries = item
+            if await self._async_try(action, message) or tries + 1 >= RETRY_LIMIT:
+                del self._retry[key]
+            else:
+                self._retry[key] = (message, tries + 1)
+
+
+async def async_setup_alert_sender(hass: HomeAssistant) -> AlertSender:
+    """Start the sender for this Home Assistant."""
+    sender = AlertSender(hass)
+    await sender.async_start()
+    hass.data.setdefault(DOMAIN, {})[ALERT_SENDER_KEY] = sender
+    return sender

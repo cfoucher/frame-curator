@@ -1,0 +1,1308 @@
+"""The sender of problem messages: registry scan, texts, saved state, phones."""
+import asyncio
+import dataclasses
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STARTED
+from homeassistant.core import CoreState, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.storage import get_internal_store_manager
+from homeassistant.util import dt as dt_util
+
+from custom_components.frame_curator import alert_sender, async_setup
+from custom_components.frame_curator.alert_sender import (
+    ALERT_SENDER_KEY,
+    ISSUE_NOTIFY_ACTION_MISSING,
+    OWN_REPAIRS,
+    REAUTH_TITLE,
+    SIGNAL_ALERTS_UPDATED,
+    STORE_KEY,
+    TEST_BODY,
+    TEST_TITLE,
+    AlertSender,
+    async_setup_alert_sender,
+)
+from custom_components.frame_curator.alerts import ALERT_DOMAINS_KEY, FIXED_BODY, AlertEngine, Seen, load_state
+from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, DOMAIN
+from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
+
+OTHER = "companion_example"
+PHONE = "notify.phone_example"
+SECOND = "notify.second_example"
+GONE = "notify.gone_example"
+ZONE = ZoneInfo("Europe/Berlin")
+STRINGS = Path(__file__).parents[1] / "custom_components" / "frame_curator" / "strings.json"
+
+
+def title_of(translation_key: str) -> str:
+    return json.loads(STRINGS.read_text(encoding="utf-8"))["issues"][translation_key]["title"]
+
+
+class Clock:
+    """A wall clock a test sets and moves; starts at 09:00 local time."""
+
+    def __init__(self):
+        self.at("2026-05-04T09:00")
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def at(self, local: str) -> None:
+        self.now = datetime.fromisoformat(local).replace(tzinfo=ZONE).astimezone(UTC)
+
+    def forward(self, **kwargs) -> None:
+        self.now += timedelta(**kwargs)
+
+
+class Phone:
+    """A notify action that records its calls and can fail or hang."""
+
+    def __init__(self, hass, name="phone_example"):
+        self.calls: list[dict] = []
+        self.failures = 0  # how many of the next calls raise
+        self.hang = False
+        self.on_call = None
+        hass.services.async_register("notify", name, self._handle)
+
+    async def _handle(self, call):
+        self.calls.append(dict(call.data))
+        if self.on_call:
+            self.on_call()
+        if self.hang:
+            await asyncio.Event().wait()
+        if self.failures:
+            self.failures -= 1
+            raise HomeAssistantError("secret-token-in-error-text")
+
+    @property
+    def tags(self):
+        return [call["data"]["tag"] for call in self.calls]
+
+
+@pytest.fixture
+async def clock(hass):
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    return Clock()
+
+
+@pytest.fixture
+async def senders(hass):
+    """The senders a test made, stopped at its end."""
+    made: list[AlertSender] = []
+    yield made
+    for sender in made:
+        sender.async_stop()
+    # Entries have no real integration behind them: do not unload them.
+    for entry in hass.config_entries.async_entries():
+        if entry.state is not ConfigEntryState.NOT_LOADED:
+            entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.fixture
+def start(hass, clock, senders):
+    """Start a sender whose start time is past the grace.
+
+    Without ``triggers`` the sender scans only when the test calls
+    ``async_scan``, so one call is exactly one scan.
+    """
+
+    async def _start(*, triggers: bool = False) -> AlertSender:
+        sender = AlertSender(hass, now=clock)
+        if not triggers:
+            sender._schedule_scan = callback(lambda *_: None)
+        senders.append(sender)
+        await sender.async_start()
+        started(sender, clock)
+        await settle(hass)
+        return sender
+
+    return _start
+
+
+def started(sender, clock) -> None:
+    sender.started_at = clock.now - timedelta(minutes=16)
+
+
+async def settle(hass) -> None:
+    await asyncio.wait_for(hass.async_block_till_done(wait_background_tasks=True), 10)
+
+
+async def flush(hass) -> None:
+    """Write the delayed save of the Store, as Home Assistant does at a stop."""
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await settle(hass)
+
+
+async def restart(hass, sender, start) -> AlertSender:
+    await flush(hass)
+    sender.async_stop()
+    hass.data.pop(ALERT_DOMAINS_KEY, None)
+    return await start()
+
+
+async def stored(hass, hass_storage) -> dict:
+    await flush(hass)
+    return hass_storage[STORE_KEY]["data"]
+
+
+def entry(hass, domain=DOMAIN, *, state=ConfigEntryState.LOADED, **kwargs) -> MockConfigEntry:
+    mock = MockConfigEntry(domain=domain, **kwargs)
+    mock.add_to_hass(hass)
+    mock.mock_state(hass, state)
+    return mock
+
+
+def library(hass, role="primary", actions=(PHONE,)) -> MockConfigEntry:
+    return entry(hass, data={"kind": "library", "role": role}, options={CONF_NOTIFY_ACTIONS: list(actions)})
+
+
+def companion(hass, *, registered=True, state=ConfigEntryState.LOADED) -> MockConfigEntry:
+    mock = entry(hass, OTHER, state=state)
+    if registered:
+        hass.data.setdefault(ALERT_DOMAINS_KEY, set()).add(OTHER)
+    return mock
+
+
+def mark(hass, domain, issue_id, group, after=0, **kwargs) -> None:
+    ir.async_create_issue(
+        hass,
+        domain,
+        issue_id,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=issue_id,
+        data={"frame_curator_alert": 1, "after_minutes": after, "group": group},
+        **kwargs,
+    )
+
+
+def repair(hass, issue_id, translation_key=None, domain=DOMAIN, placeholders=None) -> None:
+    """A Repair without a mark, as the integration raises its own."""
+    ir.async_create_issue(
+        hass,
+        domain,
+        issue_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=translation_key or issue_id,
+        translation_placeholders=placeholders,
+    )
+
+
+def delete(hass, issue_id, domain=DOMAIN) -> None:
+    ir.async_delete_issue(hass, domain, issue_id)
+
+
+def missing_issue(hass):
+    return ir.async_get(hass).async_get_issue(DOMAIN, ISSUE_NOTIFY_ACTION_MISSING)
+
+
+async def scan_after(sender, clock, **kwargs) -> None:
+    clock.forward(**kwargs)
+    await sender.async_scan()
+
+
+# --- which Repairs count ----------------------------------------------------
+
+
+async def test_unknown_domain_is_ignored(hass, hass_storage, start):
+    library(hass)
+    companion(hass, registered=False)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    await sender.async_scan()
+
+    assert phone.calls == []
+    data = await stored(hass, hass_storage)
+    assert data["problems"] == {}
+    assert data["domains"] == []
+
+
+async def test_registered_domain_is_sent(hass, start):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert phone.calls == [
+        {
+            "title": "downloads_failed",
+            "message": FIXED_BODY,
+            "data": {"tag": "frame_curator_downloads", "url": "/config/repairs", "clickAction": "/config/repairs"},
+        }
+    ]
+    assert sender.problems()[0]["group"] == "downloads"
+
+
+@pytest.mark.parametrize("role", ["primary", "client"])
+async def test_own_domain_mark_is_sent_in_both_roles(hass, start, role):
+    library(hass, role)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+
+    await sender.async_scan()
+
+    assert phone.tags == ["frame_curator_key_refused"]
+
+
+async def test_saved_domain_survives_restart(hass, start):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    sender = await restart(hass, sender, start)  # nothing registers this time
+    mark(hass, OTHER, "publish_failed", "publish")
+    await sender.async_scan()
+
+    assert phone.tags == ["frame_curator_downloads", "frame_curator_publish"]
+
+
+async def test_saved_domain_without_config_entry_is_forgotten(hass, hass_storage, start):
+    library(hass)
+    other = companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    assert (await stored(hass, hass_storage))["domains"] == [OTHER]
+
+    await hass.config_entries.async_remove(other.entry_id)
+    await sender.async_scan()
+    assert (await stored(hass, hass_storage))["domains"] == []
+
+    sender = await restart(hass, sender, start)
+    mark(hass, OTHER, "publish_failed", "publish")
+    await sender.async_scan()
+    assert phone.tags == ["frame_curator_downloads"]
+
+
+async def test_own_repairs_watched_on_primary_after_60_minutes(hass, clock, start):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    repair(hass, "import_hold", placeholders={"details": "Imports wait."})
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=59)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=1)
+    assert [(c["title"], c["message"]) for c in phone.calls] == [(title_of("import_hold"), FIXED_BODY)]
+
+
+def test_own_repair_table_matches_the_contract():
+    assert OWN_REPAIRS == {
+        ("import_hold", "import_hold"): "import_hold",
+        ("overlapping_folders", "overlapping_folders"): "overlapping_folders",
+        ("bulk_delete_blocked", "bulk_delete_blocked"): "bulk_delete_blocked",
+        ("export_shrank", "export_shrank"): "export_shrank",
+        ("export_unreadable", "export_unreadable"): "export_unreadable",
+        ("library_unreadable", "library_unreadable"): "storage",
+        ("cache_not_writable", "cache_not_writable"): "storage",
+        ("export_failed", "export_failed"): "storage",
+    }
+
+
+async def test_storage_repairs_share_one_message(hass, clock, start):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    repair(hass, "library_unreadable", placeholders={"path": "/x", "reason": "y"})
+    repair(hass, "export_failed", placeholders={"path": "/x", "error": "y"})
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+    await sender.async_scan()
+
+    assert phone.tags == ["frame_curator_storage"]
+
+
+async def test_own_repairs_not_watched_on_client(hass, clock, start):
+    library(hass, "client")
+    phone = Phone(hass)
+    sender = await start()
+    repair(hass, "cache_not_writable", placeholders={"path": "/x"})
+
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=2)
+
+    assert phone.calls == []
+    assert sender.problems() == []
+
+
+async def test_purge_repair_is_never_sent(hass, clock, start):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    repair(hass, "bulk_delete_blocked", "bulk_delete_blocked_purge")
+
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=2)
+
+    assert phone.calls == []
+    assert sender.problems() == []
+
+
+def tv_entry(hass, **kwargs) -> MockConfigEntry:
+    kwargs.setdefault("title", "Living room")
+    return entry(hass, data={"kind": "frame"}, **kwargs)
+
+
+def reauth_id(entry_id: str) -> str:
+    return f"config_entry_reauth_{DOMAIN}_{entry_id}"
+
+
+def reauth(hass, issue_id: str) -> None:
+    repair(hass, issue_id, "config_entry_reauth", domain="homeassistant")
+
+
+async def test_reauth_repair_matched_exactly(hass, clock, start):
+    library(hass, "client")
+    frame = tv_entry(hass)
+    phone = Phone(hass)
+    sender = await start()
+    reauth(hass, reauth_id(frame.entry_id))
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+
+    assert len(phone.calls) == 1
+    assert phone.calls[0]["title"] == REAUTH_TITLE
+    assert "Living room" in phone.calls[0]["message"]
+    assert phone.tags == ["frame_curator_tv"]
+
+
+async def test_reauth_of_unknown_entry_or_other_domain_ignored(hass, clock, start):
+    library(hass, "client")
+    tv_entry(hass)
+    other = companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    reauth(hass, reauth_id("nope"))
+    reauth(hass, f"config_entry_reauth_{OTHER}_{other.entry_id}")
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+
+    assert phone.calls == []
+    assert sender.problems() == []
+
+
+async def test_reauth_solved_only_when_that_tv_entry_is_loaded_again(hass, clock, start):
+    library(hass)
+    frame = tv_entry(hass)
+    phone = Phone(hass)
+    sender = await start()
+    reauth(hass, reauth_id(frame.entry_id))
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+
+    delete(hass, reauth_id(frame.entry_id), "homeassistant")
+    frame.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+    assert len(phone.calls) == 1
+
+    frame.mock_state(hass, ConfigEntryState.LOADED)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert [c["title"] for c in phone.calls] == [REAUTH_TITLE, "Solved"]
+
+
+async def test_client_gets_only_client_groups(hass, start):
+    library(hass, "client")
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    for group in ("downloads", "publish", "update_needed"):
+        mark(hass, OTHER, f"{group}_failed", group)
+
+    await sender.async_scan()
+
+    assert phone.tags == ["frame_curator_update_needed"]
+    assert [p["group"] for p in sender.problems()] == ["update_needed"]
+
+
+# --- texts ------------------------------------------------------------------
+
+
+def translations(monkeypatch, issue_id, title, description):
+    prefix = f"component.{OTHER}.issues.{issue_id}"
+    texts = {f"{prefix}.title": title, f"{prefix}.description": description}
+    monkeypatch.setattr(alert_sender.translation, "async_get_translations", AsyncMock(return_value=texts))
+
+
+async def test_marked_repair_uses_title_and_first_paragraph(hass, start, monkeypatch):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    translations(monkeypatch, "share_broken", "Sharing stopped", "Do {what}.\n\nDetails.")
+    sender = await start()
+    mark(hass, OTHER, "share_broken", "publish", translation_placeholders={"what": "this"})
+
+    await sender.async_scan()
+
+    assert [(c["title"], c["message"]) for c in phone.calls] == [("Sharing stopped", "Do this.")]
+
+
+@pytest.mark.parametrize(
+    ("description", "message"),
+    [
+        ("Do {what} for {who}.", "Do this for {who}."),
+        ("A { stray brace about {what}.", "A { stray brace about {what}."),
+        ("See {what.name} and {0}.", "See {what.name} and {0}."),
+    ],
+)
+async def test_placeholders_that_cannot_be_filled_stay(hass, start, monkeypatch, description, message):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    translations(monkeypatch, "share_broken", "Sharing {what}", description)
+    sender = await start()
+    mark(hass, OTHER, "share_broken", "publish", translation_placeholders={"what": "this"})
+
+    await sender.async_scan()
+
+    assert [(c["title"], c["message"]) for c in phone.calls] == [("Sharing this", message)]
+
+
+async def test_translation_failure_falls_back_to_the_fixed_text(hass, start, monkeypatch, caplog):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    monkeypatch.setattr(
+        alert_sender.translation, "async_get_translations", AsyncMock(side_effect=RuntimeError("broken file"))
+    )
+    sender = await start()
+    mark(hass, OTHER, "share_broken", "publish")
+
+    await sender.async_scan()
+
+    assert [(c["title"], c["message"]) for c in phone.calls] == [("share_broken", FIXED_BODY)]
+    assert "Could not load the Repair texts" in caplog.text
+
+
+# --- phones -----------------------------------------------------------------
+
+
+async def test_no_phone_chosen_sends_nothing(hass, start):
+    library(hass, actions=())
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert phone.calls == []
+    assert len(sender.problems()) == 1
+    assert missing_issue(hass) is None
+
+
+async def test_chosen_phones_are_read_at_every_scan(hass, start):
+    lib = library(hass, actions=())
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    hass.config_entries.async_update_entry(lib, options={CONF_NOTIFY_ACTIONS: [PHONE]})
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+
+
+async def test_failed_send_is_retried_and_others_not_repeated(hass, hass_storage, start):
+    library(hass, actions=(PHONE, SECOND))
+    companion(hass)
+    phone, second = Phone(hass), Phone(hass, "second_example")
+    second.failures = 1
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    assert (len(phone.calls), len(second.calls)) == (1, 1)
+    await sender.async_scan()
+    assert (len(phone.calls), len(second.calls)) == (1, 2)
+    assert second.calls[1] == second.calls[0]
+    await sender.async_scan()
+    assert (len(phone.calls), len(second.calls)) == (1, 2)
+
+
+async def test_send_errors_are_logged_once_without_their_text(hass, start, caplog):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    phone.failures = 99
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    for _ in range(3):
+        await sender.async_scan()
+
+    warnings = [r for r in caplog.records if r.name == alert_sender.__name__ and r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert PHONE in warnings[0].getMessage()
+    assert "secret-token" not in caplog.text
+
+
+async def test_only_phone_is_missing_then_comes_back(hass, hass_storage, start):
+    library(hass)
+    companion(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"] is None
+
+    phone = Phone(hass)
+    await sender.async_scan()
+    await sender.async_scan()
+    assert len(phone.calls) == 1
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"]
+
+
+@pytest.mark.parametrize("how", ["unticked", "owner_removed"])
+async def test_retry_dropped_when_the_phone_is_unticked_or_the_problem_forgotten(hass, start, how):
+    lib = library(hass, actions=(PHONE, SECOND))
+    other = companion(hass)
+    phone, second = Phone(hass), Phone(hass, "second_example")
+    second.failures = 99
+    sender = await start()
+    issue_id = f"share_example_{other.entry_id}"
+    mark(hass, OTHER, issue_id, "publish")
+    await sender.async_scan()
+    assert len(second.calls) == 1
+
+    if how == "unticked":
+        hass.config_entries.async_update_entry(lib, options={CONF_NOTIFY_ACTIONS: [PHONE]})
+    else:
+        await hass.config_entries.async_remove(other.entry_id)
+        delete(hass, issue_id, OTHER)
+    await sender.async_scan()
+    await sender.async_scan()
+
+    assert (len(phone.calls), len(second.calls)) == (1, 1)
+
+
+async def test_retry_stops_after_12_tries_and_on_a_newer_message(hass, clock, start):
+    library(hass, actions=(PHONE, SECOND))
+    companion(hass)
+    phone, second = Phone(hass), Phone(hass, "second_example")
+    second.failures = 999
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    for _ in range(30):
+        await sender.async_scan()
+    assert (len(phone.calls), len(second.calls)) == (1, 13)
+
+    mark(hass, OTHER, "publish_failed", "publish")
+    await sender.async_scan()
+    await sender.async_scan()  # the problem message for "publish" waits for the second phone
+    delete(hass, "publish_failed", OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert phone.calls[-1]["title"] == "Solved"
+
+    second.calls.clear()
+    await sender.async_scan()
+    await sender.async_scan()
+    assert [c["title"] for c in second.calls] == ["Solved", "Solved"]
+
+
+async def test_retry_waits_for_the_end_of_quiet_hours(hass, clock, start):
+    library(hass, actions=(PHONE, SECOND))
+    companion(hass)
+    Phone(hass)
+    second = Phone(hass, "second_example")
+    second.failures = 1
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    clock.at("2026-05-04T23:00")
+    await sender.async_scan()
+    assert len(second.calls) == 1
+
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+    assert len(second.calls) == 2
+
+
+async def test_missing_action_raises_repair_and_others_still_send(hass, start):
+    library(hass, actions=(PHONE, GONE))
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+    issue = missing_issue(hass)
+    assert issue.translation_placeholders == {"actions": GONE}
+    assert issue.translation_key == ISSUE_NOTIFY_ACTION_MISSING
+    assert (issue.is_fixable, issue.is_persistent, issue.data) == (False, False, None)
+    assert issue.severity == ir.IssueSeverity.WARNING
+
+    Phone(hass, "gone_example")
+    await sender.async_scan()
+    assert missing_issue(hass) is None
+
+
+async def test_stored_actions_that_are_not_notify_actions_count_as_missing(hass, start):
+    library(hass, actions=(PHONE, 5, "light.example", None, {"a": 1}, "notify."))
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+    assert missing_issue(hass).translation_placeholders == {"actions": "5, light.example, None, {'a': 1}, notify."}
+
+
+@pytest.mark.parametrize("value", [None, 7, "light.example"])
+async def test_an_option_that_is_not_a_list_does_not_raise(hass, start, value):
+    entry(hass, data={"kind": "library", "role": "primary"}, options={CONF_NOTIFY_ACTIONS: value})
+    companion(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert len(sender.problems()) == 1
+    assert (missing_issue(hass) is None) == (value is None)
+
+
+async def test_nothing_before_startup_grace(hass, clock, start):
+    library(hass, actions=(PHONE, GONE))
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.started_at = clock.now - timedelta(minutes=5)
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+
+    assert phone.calls == []
+    assert missing_issue(hass) is None
+    assert len(sender.problems()) == 1
+
+
+async def test_hanging_phone_counts_as_failed(hass, hass_storage, start, monkeypatch):
+    monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    phone.hang = True
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await asyncio.wait_for(sender.async_scan(), 5)
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"] is None
+
+    phone.hang = False
+    await sender.async_scan()
+    assert len(phone.calls) == 2
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"]
+
+
+async def test_delivery_is_recorded_before_the_next_phone_answers(hass, start, monkeypatch):
+    monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+    library(hass, actions=(PHONE, SECOND))
+    companion(hass)
+    Phone(hass)
+    second = Phone(hass, "second_example")
+    second.hang = True
+    sender = await start()
+    seen = []
+    second.on_call = lambda: seen.append(sender._engine.state["groups"]["downloads"]["sent_at"])
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await asyncio.wait_for(sender.async_scan(), 5)
+
+    assert seen[0] is not None
+
+
+async def test_a_later_error_does_not_lose_what_was_sent(hass, hass_storage, start, monkeypatch, caplog):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    delivered = sender._engine.delivered
+
+    def fail_for_publish(group, kind, now):
+        if group == "publish":
+            raise RuntimeError("unexpected")
+        delivered(group, kind, now)
+
+    monkeypatch.setattr(sender._engine, "delivered", fail_for_publish)
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    mark(hass, OTHER, "publish_failed", "publish")
+
+    await sender.async_scan()
+
+    assert "Could not check the problems" in caplog.text
+    assert len(phone.calls) == 2
+    groups = (await stored(hass, hass_storage))["groups"]
+    assert groups["downloads"]["sent_at"]
+    assert groups["publish"]["sent_at"] is None
+
+
+async def test_send_test_message(hass, clock, start):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    clock.at("2026-05-04T23:00")
+
+    failed = await sender.async_send_test([PHONE, GONE])
+
+    assert failed == [GONE]
+    assert [(c["title"], c["message"]) for c in phone.calls] == [(TEST_TITLE, TEST_BODY)]
+
+
+async def test_send_test_message_reports_a_failing_phone(hass, start):
+    phone = Phone(hass)
+    phone.failures = 1
+    sender = await start()
+
+    assert await sender.async_send_test([PHONE, "light.example"]) == [PHONE, "light.example"]
+
+
+# --- the end of a problem ---------------------------------------------------
+
+
+async def send_import_hold(hass, clock, sender) -> None:
+    repair(hass, "import_hold", placeholders={"details": "Imports wait."})
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+
+
+async def test_client_restart_with_inactive_repair_sends_no_solved(hass, hass_storage, clock, start):
+    library(hass, "client")
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    await sender.async_scan()
+
+    # As the registry loads a Repair that is not persistent: inactive, no data.
+    registry = ir.async_get(hass)
+    key = (DOMAIN, "key_refused")
+    registry.issues[key] = dataclasses.replace(registry.issues[key], active=False, data=None, translation_key=None)
+    sender = await restart(hass, sender, start)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+    assert f"{DOMAIN}|key_refused" in (await stored(hass, hass_storage))["problems"]
+
+
+async def _import_hold_is_solved(hass, clock, start, tv_state):
+    library(hass)
+    tv_entry(hass, **tv_state)
+    phone = Phone(hass)
+    sender = await start()
+    await send_import_hold(hass, clock, sender)
+
+    delete(hass, "import_hold")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+
+    assert [c["title"] for c in phone.calls] == [title_of("import_hold"), "Solved"]
+
+
+async def test_ignored_tv_entry_does_not_block_solved(hass, clock, start):
+    await _import_hold_is_solved(
+        hass, clock, start, {"source": "ignore", "state": ConfigEntryState.NOT_LOADED}
+    )
+
+
+async def test_tv_entry_in_retry_does_not_block_solved(hass, clock, start):
+    await _import_hold_is_solved(hass, clock, start, {"state": ConfigEntryState.SETUP_RETRY})
+
+
+async def test_role_change_to_client_sends_no_solved(hass, hass_storage, clock, start):
+    lib = library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    repair(hass, "export_failed", placeholders={"path": "/x", "error": "y"})
+    await send_import_hold(hass, clock, sender)
+    assert len(phone.calls) == 2
+
+    delete(hass, "export_failed")
+    clock.at("2026-05-04T22:30")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)  # "Solved" now waits for 08:00
+    hass.config_entries.async_update_entry(lib, data={"kind": "library", "role": "client"})
+    await sender.async_scan()
+    clock.at("2026-05-05T09:00")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 2
+    data = await stored(hass, hass_storage)
+    assert (data["problems"], data["groups"]) == ({}, {})
+
+
+async def test_role_change_to_client_drops_a_waiting_retry(hass, clock, start):
+    lib = library(hass, actions=(PHONE, SECOND))
+    Phone(hass)
+    second = Phone(hass, "second_example")
+    sender = await start()
+    await send_import_hold(hass, clock, sender)
+    delete(hass, "import_hold")
+    second.failures = 99
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)  # "Solved" failed on the second phone
+    calls = len(second.calls)
+
+    hass.config_entries.async_update_entry(lib, data={"kind": "library", "role": "client"})
+    await sender.async_scan()
+
+    assert len(second.calls) == calls
+
+
+async def companion_pair(hass, clock, start):
+    """Two companion entries and a sent problem of the first one."""
+    library(hass)
+    first, other = companion(hass), companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    issue_id = f"share_example_{first.entry_id}"
+    mark(hass, OTHER, issue_id, "publish")
+    await sender.async_scan()
+    assert len(phone.calls) == 1
+    return sender, phone, first, other, issue_id
+
+
+async def test_removed_companion_entry_sends_no_solved(hass, clock, start):
+    sender, phone, first, _other, issue_id = await companion_pair(hass, clock, start)
+
+    await hass.config_entries.async_remove(first.entry_id)
+    delete(hass, issue_id, OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+    assert sender.problems() == []
+
+
+async def test_saved_owner_survives_restart(hass, hass_storage, clock, start):
+    sender, phone, first, _other, issue_id = await companion_pair(hass, clock, start)
+    assert (await stored(hass, hass_storage))["owners"] == {f"{OTHER}|{issue_id}": first.entry_id}
+
+    sender = await restart(hass, sender, start)
+    await hass.config_entries.async_remove(first.entry_id)
+    delete(hass, issue_id, OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+    assert (await stored(hass, hass_storage))["owners"] == {}
+
+
+async def test_companion_problem_without_a_named_entry_waits_for_a_loaded_one(hass, clock, start):
+    library(hass)
+    other = companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "share_broken", "publish")
+    await sender.async_scan()
+
+    delete(hass, "share_broken", OTHER)
+    other.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+    assert len(phone.calls) == 1
+
+    other.mock_state(hass, ConfigEntryState.LOADED)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert [c["title"] for c in phone.calls] == ["share_broken", "Solved"]
+
+
+async def test_an_ignored_companion_entry_does_not_count(hass, hass_storage, clock, start):
+    library(hass)
+    other = companion(hass)
+    entry(hass, OTHER, source="ignore", state=ConfigEntryState.NOT_LOADED)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "share_broken", "publish")
+    await sender.async_scan()
+
+    await hass.config_entries.async_remove(other.entry_id)
+    delete(hass, "share_broken", OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+    data = await stored(hass, hass_storage)
+    assert (data["problems"], data["groups"], data["domains"]) == ({}, {}, [])
+
+
+async def test_reauth_of_an_ignored_entry_is_ignored(hass, clock, start):
+    library(hass)
+    ignored = tv_entry(hass, source="ignore", state=ConfigEntryState.NOT_LOADED)
+    phone = Phone(hass)
+    sender = await start()
+    reauth(hass, reauth_id(ignored.entry_id))
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+
+    assert phone.calls == []
+    assert sender.problems() == []
+
+
+async def test_no_library_entry_clears_the_state(hass, hass_storage, start):
+    lib = library(hass)
+    other = companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, f"share_example_{other.entry_id}", "publish")
+    await sender.async_scan()
+
+    await hass.config_entries.async_remove(lib.entry_id)
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+    data = await stored(hass, hass_storage)
+    assert (data["problems"], data["groups"], data["owners"]) == ({}, {}, {})
+
+
+# --- saved state ------------------------------------------------------------
+
+
+async def test_sent_group_not_resent_after_restart(hass, clock, start):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    sender = await restart(hass, sender, start)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+
+
+def stored_file(data, version=1) -> dict:
+    return {"version": version, "minor_version": 1, "key": STORE_KEY, "data": data}
+
+
+RECORD = {
+    "first_seen": "2026-05-01T00:00:00+00:00",
+    "told": False,
+    "group": "downloads",
+    "after_minutes": 0,
+    "title": "t",
+    "body": "b",
+    "ignored": False,
+    "present": True,
+    "inactive_since": None,
+    "absent_since": None,
+}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        stored_file(["not", "a", "dict"]),
+        stored_file({"problems": [], "groups": {}}),
+        stored_file({"problems": {"a|b": {"group": 1}}, "groups": {}}),
+        stored_file({"problems": {"a|b": {**RECORD, "first_seen": "yesterday"}}, "groups": {}}),
+        stored_file({"problems": {"a|b": {**RECORD, "first_seen": "2026-05-01T00:00:00"}}, "groups": {}}),
+        stored_file({"problems": {}, "groups": {"downloads": {"sent_at": 5}}}),
+        stored_file({"problems": {}, "groups": {}, "domains": 3}),
+        stored_file({"problems": {}, "groups": {}, "owners": ["x"]}),
+        stored_file({"problems": {}, "groups": {}}, version=99),
+        {"data": {}},
+    ],
+)
+async def test_unusable_stored_state_starts_empty(hass, hass_storage, start, caplog, content):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    hass_storage[STORE_KEY] = content
+    get_internal_store_manager(hass).async_invalidate(STORE_KEY)  # written behind HA's back
+
+    sender = await start()
+    assert "Starting with an empty state for problem messages" in caplog.text
+    assert sender.problems() == []
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+
+
+async def test_every_state_the_engine_writes_loads_again(hass):
+    engine = AlertEngine()
+    at = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
+    seen = {"a|b": Seen("a|b", True, "g", 0, "t", "x", False)}
+
+    def step(minutes, items):
+        now = at + timedelta(minutes=minutes)
+        return engine.step(
+            now=now, local_now=now, started_at=at - timedelta(hours=1), seen=items,
+            owner=lambda _key: "loaded", can_send=True,
+        )
+
+    def loads():
+        assert load_state(json.loads(json.dumps(engine.state))) == engine.state
+
+    step(0, seen)
+    loads()  # a message is pending
+    engine.delivered("g", "problem", at)
+    step(10, {"a|b": Seen("a|b", False, None, None, "", "", False)})
+    loads()  # the Repair is inactive
+    step(20, {})
+    loads()  # the Repair is absent
+    step(40, {})
+    loads()  # "Solved" is due
+    assert engine.state["groups"]["g"]["ended_keys"]
+
+
+# --- triggers, start and stop -----------------------------------------------
+
+
+def count_scans(sender, monkeypatch) -> list:
+    scans: list = []
+    scan = sender.async_scan
+
+    async def counted():
+        scans.append(1)
+        await scan()
+
+    monkeypatch.setattr(sender, "async_scan", counted)
+    return scans
+
+
+async def test_registry_event_triggers_a_scan(hass, start):
+    library(hass)
+    phone = Phone(hass)
+    await start(triggers=True)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+
+    await settle(hass)
+
+    assert phone.tags == ["frame_curator_key_refused"]
+
+
+async def test_five_minute_timer_triggers_a_scan(hass, clock, start):
+    library(hass)
+    phone = Phone(hass)
+    await start(triggers=True)
+    mark(hass, DOMAIN, "key_refused", "key_refused", after=3)
+    await settle(hass)
+    assert phone.calls == []
+
+    clock.forward(minutes=5)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
+    await settle(hass)
+
+    assert len(phone.calls) == 1
+
+
+async def test_start_scans_and_scans_again_when_ha_has_started(hass, clock, senders, monkeypatch):
+    library(hass)
+    phone = Phone(hass)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    hass.set_state(CoreState.starting)
+    sender = AlertSender(hass, now=clock)
+    senders.append(sender)
+    scans = count_scans(sender, monkeypatch)
+
+    await sender.async_start()
+    await settle(hass)
+    assert (len(scans), sender.started_at) == (1, None)
+    assert len(sender.problems()) == 1  # recorded at once, nothing sent
+
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await settle(hass)
+
+    assert (len(scans), sender.started_at) == (2, clock.now)
+    assert phone.calls == []
+
+
+async def test_many_events_lead_to_one_follow_up_scan(hass, start, monkeypatch):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start(triggers=True)
+    scans = count_scans(sender, monkeypatch)
+    sent, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(action, data):
+        sent.set()
+        await release.wait()
+
+    monkeypatch.setattr(sender, "_send", slow)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    await asyncio.wait_for(sent.wait(), 5)
+    for number in range(10):
+        mark(hass, DOMAIN, f"other_{number}", "key_refused")
+    release.set()
+    await settle(hass)
+
+    assert len(scans) == 2
+    assert phone.calls == []
+
+
+async def test_events_at_once_lead_to_one_scan(hass, start, monkeypatch):
+    library(hass)
+    Phone(hass)
+    sender = await start(triggers=True)
+    scans = count_scans(sender, monkeypatch)
+
+    for number in range(10):
+        mark(hass, DOMAIN, f"other_{number}", "key_refused", after=60)
+    await settle(hass)
+
+    assert len(scans) == 1
+
+
+async def test_the_missing_action_repair_does_not_loop(hass, start, monkeypatch):
+    library(hass, actions=(GONE,))
+    sender = await start(triggers=True)
+    scans = count_scans(sender, monkeypatch)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+
+    await settle(hass)
+
+    assert missing_issue(hass) is not None
+    assert len(scans) <= 2
+
+
+async def test_a_failed_scan_is_logged_and_the_next_one_works(hass, start, monkeypatch, caplog):
+    library(hass)
+    phone = Phone(hass)
+    sender = await start(triggers=True)
+    step, broken = sender._engine.step, [True]
+
+    def fail_once(**kwargs):
+        if broken.pop() if broken else False:
+            raise RuntimeError("unexpected")
+        return step(**kwargs)
+
+    monkeypatch.setattr(sender._engine, "step", fail_once)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    await settle(hass)
+    assert "Could not check the problems" in caplog.text
+    assert phone.calls == []
+
+    mark(hass, DOMAIN, "other", "key_refused")
+    await settle(hass)
+    assert len(phone.calls) == 1
+
+
+async def test_every_scan_signals_an_update(hass, start):
+    sender = await start()
+    updates = []
+    async_dispatcher_connect(hass, SIGNAL_ALERTS_UPDATED, callback(lambda: updates.append(1)))
+
+    await sender.async_scan()
+    await hass.async_block_till_done()
+
+    assert updates == [1]
+
+
+@pytest.mark.parametrize("how", ["async_stop", "ha_stopping"])
+async def test_a_stopped_sender_does_not_scan(hass, start, monkeypatch, how):
+    library(hass)
+    sender = await start(triggers=True)
+    scans = count_scans(sender, monkeypatch)
+
+    if how == "async_stop":
+        sender.async_stop()
+    else:
+        hass.set_state(CoreState.stopping)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=5))
+    await settle(hass)
+
+    assert scans == []
+
+
+async def test_stopping_cancels_a_running_scan(hass, start, monkeypatch):
+    library(hass)
+    sender = await start(triggers=True)
+    sending = asyncio.Event()
+
+    async def hang(action, data):
+        sending.set()
+        await asyncio.Event().wait()
+
+    Phone(hass)
+    monkeypatch.setattr(sender, "_send", hang)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    await asyncio.wait_for(sending.wait(), 5)
+
+    sender.async_stop()
+
+    await settle(hass)
+
+
+async def test_no_scan_outlives_home_assistant(hass, start, monkeypatch):
+    library(hass)
+    sender = await start(triggers=True)
+    sending = asyncio.Event()
+
+    async def hang(action, data):
+        sending.set()
+        await asyncio.Event().wait()
+
+    Phone(hass)
+    monkeypatch.setattr(sender, "_send", hang)
+    mark(hass, DOMAIN, "key_refused", "key_refused")
+    await asyncio.wait_for(sending.wait(), 5)
+
+    await asyncio.wait_for(hass.async_stop(force=True), 10)
+
+    assert sender._task.done()
+
+
+async def test_setup_alert_sender_does_not_wait_for_a_scan(hass, senders, monkeypatch):
+    async def never(self):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(AlertSender, "async_scan", never)
+
+    sender = await asyncio.wait_for(async_setup_alert_sender(hass), 5)
+    senders.append(sender)
+
+    assert hass.data[DOMAIN][ALERT_SENDER_KEY] is sender
+
+
+async def test_integration_setup_starts_the_sender(hass, senders):
+    hass.http = MagicMock(async_register_static_paths=AsyncMock())
+    assert await async_setup(hass, {})
+
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    senders.append(sender)
+    assert isinstance(sender, AlertSender)

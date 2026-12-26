@@ -94,6 +94,68 @@ def _time(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def _is_stamp(value: object) -> bool:
+    """A time as the state stores it: ISO, with a time zone."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return _time(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _optional_stamp(value: object) -> bool:
+    return value is None or _is_stamp(value)
+
+
+def _is_text(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_flag(value: object) -> bool:
+    return isinstance(value, bool)
+
+
+_PROBLEM_FIELDS: dict[str, Callable[[object], bool]] = {
+    "first_seen": _is_stamp,
+    "told": _is_flag,
+    "group": _is_text,
+    "after_minutes": lambda v: _is_int(v) and 0 <= v <= MAX_AFTER_MINUTES,
+    "title": _is_text,
+    "body": _is_text,
+    "ignored": _is_flag,
+    "present": _is_flag,
+    "inactive_since": _optional_stamp,
+    "absent_since": _optional_stamp,
+}
+_GROUP_FIELDS: dict[str, Callable[[object], bool]] = {
+    "sent_at": _optional_stamp,
+    "reminded_at": _optional_stamp,
+    "title": _is_text,
+    "body": _is_text,
+    "pending": lambda v: isinstance(v, list) and all(_is_text(k) for k in v),
+    "ended_at": _optional_stamp,
+    "ended_keys": lambda v: isinstance(v, dict) and all(_is_stamp(t) for t in v.values()),
+}
+
+
+def _fits(record: object, fields: dict[str, Callable[[object], bool]]) -> bool:
+    return isinstance(record, dict) and all(k in record and check(record[k]) for k, check in fields.items())
+
+
+def load_state(data: object) -> dict | None:
+    """The engine state in stored ``data``, or None when it cannot be used."""
+    if not isinstance(data, dict):
+        return None
+    state = {}
+    for name, fields in (("problems", _PROBLEM_FIELDS), ("groups", _GROUP_FIELDS)):
+        records = data.get(name)
+        if not isinstance(records, dict) or not all(_fits(r, fields) for r in records.values()):
+            return None
+        state[name] = records
+    return state
+
+
 def _ripe_at(record: dict) -> datetime:
     return _time(record["first_seen"]) + timedelta(minutes=record["after_minutes"])
 

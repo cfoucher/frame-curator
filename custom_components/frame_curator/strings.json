@@ -358,6 +358,10 @@
     "library_restore_target_deprecated": {
       "title": "Restore library from export: rename target to check_db",
       "description": "An automation or script called Restore library from export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
+    },
+    "notify_action_missing": {
+      "title": "A phone chosen for Frame Curator messages is gone",
+      "description": "Frame Curator can no longer send messages to {actions}. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Notifications and choose the phone again."
     }
   },
   "entity": {

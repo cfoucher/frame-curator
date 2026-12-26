@@ -25,6 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
 from . import migration, roles
+from .alert_sender import async_setup_alert_sender
 from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
 from .const import (
@@ -82,6 +83,8 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     # The card index commands and the local thumbnail and image views.
     async_setup_index(hass)
     _register_domain_actions(hass)
+    # Problem messages to phones; it loads its state and sends nothing here.
+    await async_setup_alert_sender(hass)
     # The dashboard card ships with the integration.
     await async_register_frontend(hass)
     return True
