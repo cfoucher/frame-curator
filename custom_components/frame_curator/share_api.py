@@ -31,7 +31,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import DOMAIN, MIN_CLIENT_HEADER, MIN_CLIENT_VERSION
 from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type, same_file_version
 from .library_db import changes_since, current_epoch, library_schema, max_revision
 from .library_guard import async_run_library_job
@@ -136,6 +136,14 @@ def _etag_matches(header: str | None, etag: str) -> bool:
         return False
     tags = {tag.strip() for tag in header.split(",")}
     return etag in tags or "*" in tags
+
+
+def library_headers(etag: str | None) -> dict[str, str]:
+    """The headers of a ``/library`` reply, 200 or 304."""
+    headers = {MIN_CLIENT_HEADER: MIN_CLIENT_VERSION}
+    if etag is not None:
+        headers[hdrs.ETAG] = etag
+    return headers
 
 
 def _not_found() -> web.Response:
@@ -278,8 +286,8 @@ class ShareLibraryView(_ShareView):
         def _reply(result):
             etag, body = result
             if body is None:
-                return web.Response(status=HTTPStatus.NOT_MODIFIED, headers={hdrs.ETAG: etag})
-            return self.json(body, headers={hdrs.ETAG: etag})
+                return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=library_headers(etag))
+            return self.json(body, headers=library_headers(etag))
 
         try:
             if context.enrolled:
@@ -380,7 +388,7 @@ class ShareLibraryView(_ShareView):
             _, confirmed, etag, body = result
             _check_authority()
             cache.keep_confirmed(confirmed, staged)
-            headers = {hdrs.ETAG: etag} if etag else {}
+            headers = library_headers(etag)
             if body is None:
                 return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=headers)
             return self.json(body, headers=headers)

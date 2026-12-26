@@ -383,6 +383,14 @@
     "entry_not_started": {
       "title": "{name} ist nicht gestartet",
       "description": "{name} läuft seit mehr als einer Stunde nicht. Starte Home Assistant neu. Wenn diese Meldung wiederkommt, öffne Einstellungen > Geräte & Dienste, wähle {name} und lies den dort gezeigten Fehler."
+    },
+    "source_key_refused": {
+      "title": "Der Frame-Curator-Schlüssel dieses Hauses wird nicht mehr akzeptiert",
+      "description": "Es kommt keine neue Kunst an. Bitte die Person, die das Haupthaus betreut, um einen neuen Frame-Curator-Schlüssel und trage ihn unter Frame Curator > Konfigurieren > URL und Schlüssel des Primärsystems ein.\n\nDer ganze Weg ist Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator library > Konfigurieren > URL und Schlüssel des Primärsystems. Bilder, die schon hier sind, bleiben."
+    },
+    "source_update_needed": {
+      "title": "Frame Curator ist zu alt, um neue Kunst zu empfangen",
+      "description": "Das Haupthaus braucht Frame Curator {version} oder neuer. Öffne Einstellungen > System > Updates, installiere das Frame-Curator-Update in diesem Haus und starte Home Assistant neu.\n\nBis dahin kommt vielleicht keine neue Kunst an. Bilder, die schon hier sind, bleiben."
     }
   },
   "entity": {

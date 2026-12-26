@@ -380,6 +380,14 @@
     "entry_not_started": {
       "title": "{name} did not start",
       "description": "{name} has not been running for more than an hour. Restart Home Assistant. If this message comes back, open Settings > Devices & services, select {name} and read the error shown there."
+    },
+    "source_key_refused": {
+      "title": "The Frame Curator key of this home is no longer accepted",
+      "description": "New art cannot arrive. Ask the person who runs the main home for a new Frame Curator key and enter it in Frame Curator > Configure > Primary URL and key.\n\nThe full path is Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Primary URL and key. Pictures that are already here stay."
+    },
+    "source_update_needed": {
+      "title": "Frame Curator is too old to receive new art",
+      "description": "The main home needs Frame Curator {version} or newer. Open Settings > System > Updates, install the Frame Curator update in this home and restart Home Assistant.\n\nUntil then, new art may not arrive. Pictures that are already here stay."
     }
   },
   "entity": {

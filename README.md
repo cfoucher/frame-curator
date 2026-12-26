@@ -266,7 +266,11 @@ On a **client**:
 |---|---|
 | A TV needs to be approved again | after 1 hour |
 | The library or a TV did not start | after 1 hour |
+| The key of this home is no longer accepted, so new art cannot arrive: get a new key from the person who runs the primary, and enter it under **Configure → Primary URL and key** | after 1 hour |
+| Frame Curator here is too old to receive new art: install its update in this home under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
+
+The hour for a refused key starts only after two syncs were refused, so with a long sync interval the message comes much later than 1 hour after the key stopped working.
 
 Other Repairs are not sent to the phone.
 
@@ -627,7 +631,7 @@ A client reads the primary's library with a **client key**. Keys are managed in 
 
 The share API accepts only these keys, as `Authorization: Bearer <key>`. Home Assistant login tokens are not accepted there, and a client key is valid for nothing else in Home Assistant. Image names are checked against the library before any file is opened.
 
-The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (an AVIF preview with a long edge of 420 px, or 960 px with `?width=960`). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
+The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (an AVIF preview with a long edge of 420 px, or 960 px with `?width=960`). Tags, descriptions, smart-crop boxes and manual crops travel with the library table. Each `library` reply, changed or not, also has the header `X-Frame-Curator-Min-Client`: the lowest Frame Curator version that a client must run.
 
 ---
 
@@ -676,6 +680,8 @@ server {
 Keep the URI part in `proxy_pass`. With it, nginx forwards the normalised path
 with the location prefix replaced by that URI, so a request using `..` or
 encoded segments cannot reach any Home Assistant route outside the share API.
+nginx also passes the `X-Frame-Curator-Min-Client` response header on; behind a
+proxy that removes it, a client cannot tell that it is too old.
 
 Home Assistant rejects proxied requests unless it trusts the proxy. Add these settings to the `http:` block in the primary's `configuration.yaml` (or create the block). Substitute the proxy's address, then restart Home Assistant:
 
@@ -1444,7 +1450,7 @@ The library entry has one device, *Frame Curator library*:
 | Entity | Description |
 |---|---|
 | `sensor.frame_curator_library_images` | **Images.** The number of images in the library (unit `images`), from the last library sync. Unknown until the first sync has run. If the library device has an area, the ID starts with the area name (see [Entity IDs and areas](#-entities)). |
-| `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`. |
+| `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`, `error_code`. `error_code` is empty after a run with no error. Else it is `key_refused` (the source refused the key), `source` (the library could not be read), `file` (a picture could not be downloaded), `cache` (old artwork could not be cleared from the frame cache) or `internal` (the sync itself failed; see the logs). |
 | `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, disabled by default, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
 | `binary_sensor.frame_curator_library_problem` | **Problem.** On while there is an open problem that counts for phone messages. Attribute: `problems` (`group`, `title`, `since`). See [Phone notifications](#-phone-notifications). |
 

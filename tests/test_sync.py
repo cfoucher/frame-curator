@@ -589,6 +589,95 @@ async def test_404_continues_downloads(hass, tmp_path):
     assert status.pending == 1
 
 
+async def test_401_on_library_sets_key_refused(hass, tmp_path):
+    client = FakeClient([SourceError("library source returned HTTP 401", 401)])
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+
+    status = await sync.run()
+
+    assert status.error_code == "key_refused"
+    assert status.last_error == "library source returned HTTP 401"
+
+
+@pytest.mark.parametrize("status_code", [403, 404, 503, None])
+async def test_403_404_503_and_timeout_are_source(hass, tmp_path, status_code):
+    client = FakeClient([SourceError("x", status_code)])
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+
+    status = await sync.run()
+
+    assert status.error_code == "source"
+
+
+async def test_401_on_a_file_sets_key_refused(hass, tmp_path):
+    sync, _cache, _client = _three_file_sync(hass, tmp_path, {"a.jpg": SourceError("x", 401)})
+
+    status = await sync.run()
+
+    assert status.error_code == "key_refused"
+
+
+async def test_other_file_error_is_file(hass, tmp_path):
+    gone = SourceError("x", 404, file_specific=True)
+    sync, _cache, _client = _three_file_sync(hass, tmp_path, {"a.jpg": gone})
+
+    status = await sync.run()
+
+    assert status.error_code == "file"
+
+
+@pytest.mark.parametrize("failure", [SourceError("x", 503), OSError("disk full")])
+async def test_a_later_file_error_keeps_key_refused(hass, tmp_path, failure):
+    # A 401 ends the downloads, so the refusal comes second here.
+    sync, _cache, _client = _three_file_sync(
+        hass, tmp_path, {"a.jpg": OSError("disk full"), "b.jpg": SourceError("x", 401)},
+    )
+    assert (await sync.run()).error_code == "key_refused"
+
+    root = tmp_path / "second"
+    root.mkdir()
+    sync, _cache, client = _three_file_sync(hass, root, {"a.jpg": failure})
+    assert (await sync.run()).error_code == "file"
+    assert client.downloads[0] == "a.jpg"
+
+
+async def test_clean_run_has_no_code(hass, tmp_path):
+    sync, _cache, _client = _three_file_sync(hass, tmp_path, {})
+
+    status = await sync.run()
+
+    assert status.last_error is None
+    assert status.error_code is None
+
+
+async def test_an_unexpected_failure_is_internal(hass, tmp_path):
+    client = FakeClient([RuntimeError("boom")])
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+
+    status = await sync.run()
+
+    assert status.error_code == "internal"
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [(None, "cache"), (SourceError("x", 401), "key_refused"), (SourceError("x", 503), "source")],
+)
+async def test_stale_artwork_is_cache_only_without_another_reason(hass, tmp_path, monkeypatch, response, code):
+    client = FakeClient([response])
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+    # A file that could not be cleared, and still cannot.
+    sync._failed_invalidations = {"a.jpg"}
+    monkeypatch.setattr(
+        "custom_components.frame_curator.sync._retry_invalidations", lambda _path, _cache, retry: retry,
+    )
+
+    status = await sync.run()
+
+    assert "Cannot clear stale artwork a.jpg" in status.last_error
+    assert status.error_code == code
+
+
 @pytest.mark.parametrize("first_chunk", [b"", b"partial"])
 async def test_image_read_timeout_stops_sync_only_before_body(
     hass, tmp_path, aioclient_mock, monkeypatch, first_chunk,
@@ -817,3 +906,17 @@ async def test_watcher_tolerates_missing_db(hass, tmp_path):
     await hass.async_block_till_done(wait_background_tasks=True)
     assert calls == []
     unsub()
+
+
+@pytest.mark.parametrize(
+    "response", [None, SourceError("x", 503), RuntimeError("boom")], ids=["answered", "source-down", "internal"],
+)
+async def test_status_carries_source_min_client(hass, tmp_path, response):
+    client = FakeClient([response, None])
+    client.min_client_version = "4.9.0"
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+
+    assert (await sync.run()).source_min_client == "4.9.0"
+
+    client.min_client_version = None
+    assert (await sync.run()).source_min_client is None

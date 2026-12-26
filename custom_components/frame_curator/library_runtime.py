@@ -26,6 +26,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
+from homeassistant.loader import async_get_integration
 
 from .async_settlement import async_settle
 from .cache import CACHE_DIR, FrameCache
@@ -77,7 +78,8 @@ from .share_api import SHARE_CONTEXT_KEY, ShareContext
 from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_client import ShareClient
 from .share_digest_cache import LibraryDigestCache
-from .sync import FrameSyncView, LibrarySync, RevisionWatcher
+from .source_health import SourceHealth, async_clear_source_issues
+from .sync import SIGNAL_SYNC_STATUS, FrameSyncView, LibrarySync, RevisionWatcher
 from .thumbs import PREVIEW_EDGES, async_backfill, previews_allowed
 from .verified_artwork import SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, VerifiedArtwork
 from .windows import needed_set
@@ -315,6 +317,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryError(f"Unknown library role: {role!r}")
     if role == ROLE_CLIENT:
         ir.async_delete_issue(hass, DOMAIN, ISSUE_OVERLAPPING_FOLDERS)
+    else:
+        async_clear_source_issues(hass)  # the role may have changed
     options = entry.options
     enrolled = ENROLLMENT_OPTION in options
     if enrolled and role != ROLE_PRIMARY:
@@ -392,6 +396,10 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         validate_replica=frame_storage.validate_replica if frame_storage is not None else None,
         defer_start=storage is not None,
     )
+    if role == ROLE_CLIENT:
+        integration = await async_get_integration(hass, DOMAIN)
+        health = SourceHealth(hass, own_version=str(integration.version))
+        entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_SYNC_STATUS, health.observe))
 
     primary: PrimaryState | None = None
     last_seen: LastSeen | None = None

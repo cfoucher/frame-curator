@@ -25,6 +25,10 @@ CONF_SOURCE_KEY = "source_key"
 # Primary: the loopback key the library entry creates and never shows.
 CONF_INTERNAL_KEY = "internal_key"
 INTERNAL_KEY_NAME = "This Home Assistant"
+# Primary: the lowest client version it supports, sent with every library reply.
+# Raise it only in a release that breaks older clients.
+MIN_CLIENT_VERSION = "4.8.0"
+MIN_CLIENT_HEADER = "X-Frame-Curator-Min-Client"
 CONF_CACHE_CAP_GB = "cache_cap_gb"
 DEFAULT_CACHE_CAP_GB = 4
 DEFAULT_THUMB_CAP_MB = 400
