@@ -634,7 +634,6 @@ async def test_old_style_client_is_unaffected(primary_setup, hass_client_no_auth
     assert (unchanged.status, await unchanged.read(), unchanged.headers["ETag"]) == (304, b"", etag)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The release commit raises the manifest version")
 def test_min_client_version_is_not_above_this_release():
     from custom_components.frame_curator.const import MIN_CLIENT_VERSION
 

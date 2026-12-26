@@ -77,6 +77,9 @@ test setup. Keep a copy of the test library and its export before you start.
    without usable tags skips the image and resets the provider failure count.
    Check that a success also resets the count. Check that three consecutive
    provider failures stop the run, while HTTP 401, 403, and 429 stop it at once.
+8. Notifications: in the library's **Configure → Notifications**, choose a
+   phone and send the test message. Confirm that it arrives, and check that the
+   library device has the **Problem** sensor.
 
 ### Additional 4.2.0 smoke checks
 

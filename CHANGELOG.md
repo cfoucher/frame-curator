@@ -5,6 +5,36 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## 4.8.0 (2026-12-26)
+
+### Added
+
+- Frame Curator can send a message to your phone when something fails that you
+  can fix. On the primary these are, for example, paused imports, storage
+  problems, a TV that needs to be approved again, and a TV or library that did
+  not start.
+- A client sends a message when a TV needs to be approved again or did not
+  start, when the primary no longer accepts the key of this home, or when
+  Frame Curator here is too old to receive new art.
+- A message goes out when a problem has lasted 1 hour, and not between 22:00
+  and 08:00. Similar problems share one message. One reminder follows after 7
+  days, and **Solved** when the problem is gone.
+- A new **Problem** sensor on the library device is on while one of these
+  problems is open, also when no phone is chosen.
+- Another integration can mark its own Repairs for the phone (see the README).
+
+### Changed
+
+- The **Library sync** sensor has a new `error_code` attribute that says why the
+  last sync failed.
+- The share API states the lowest client version that the primary supports.
+
+To get messages, choose a phone in each Home Assistant: open **Settings →
+Devices & services → Frame Curator**, select **Configure** on the **Frame
+Curator library** entry, then **Notifications**, tick your phone, switch on
+**Send a test message now** and select **Submit**. Until you choose a phone, no
+message is sent.
+
 ## 4.7.0 (2026-12-25)
 
 ### Changed
