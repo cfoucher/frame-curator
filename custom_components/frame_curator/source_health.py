@@ -6,6 +6,8 @@ phone. An unload leaves them: a reload is not the end of a problem.
 
 from __future__ import annotations
 
+from awesomeversion import AwesomeVersion
+from awesomeversion.exceptions import AwesomeVersionException
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 
@@ -29,7 +31,7 @@ class SourceHealth:
 
     @callback
     def observe(self, status: SyncStatus) -> None:
-        """Raise or clear the Repair. Another outcome says nothing about the key."""
+        """Raise or clear the Repairs. Another outcome says nothing about them."""
         if status.error_code == "key_refused":
             self._refused += 1
             if self._refused >= KEY_REFUSED_TRIES:
@@ -47,6 +49,33 @@ class SourceHealth:
             self._refused = 0
             # Also when this load never raised it: one from before a restart must go.
             ir.async_delete_issue(self.hass, DOMAIN, ISSUE_SOURCE_KEY_REFUSED)
+            self._check_version(status.source_min_client)
+
+    @callback
+    def _check_version(self, minimum: str | None) -> None:
+        """Raise or clear the Repair about this box's age, from an answered request."""
+        if not self._older_than(minimum):
+            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_SOURCE_UPDATE_NEEDED)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            ISSUE_SOURCE_UPDATE_NEEDED,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=ISSUE_SOURCE_UPDATE_NEEDED,
+            translation_placeholders={"version": minimum},
+            data={ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": 60, "group": "update_needed"},
+        )
+
+    def _older_than(self, minimum: str | None) -> bool:
+        if minimum is None:
+            return False
+        try:
+            return AwesomeVersion(self._own_version) < AwesomeVersion(minimum)
+        except AwesomeVersionException:
+            return False  # a version that cannot be compared says nothing
 
 
 @callback

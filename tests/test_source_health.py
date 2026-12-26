@@ -1,4 +1,4 @@
-"""Repairs on a client about its source: the key is refused."""
+"""Repairs on a client about its source: the key is refused, or this box is too old."""
 import asyncio
 import dataclasses
 
@@ -35,8 +35,16 @@ MESSAGE = (
 MARK = {"frame_curator_alert": 1, "after_minutes": 60, "group": "key_refused"}
 
 
-def status(code=None) -> SyncStatus:
-    return SyncStatus(None, 0, 0, 0, None, error_code=code)
+UPDATE_TITLE = "Frame Curator is too old to receive new art"
+UPDATE_MESSAGE = (
+    "The main home needs Frame Curator 4.9.0 or newer. Open Settings > System > Updates, "
+    "install the Frame Curator update and restart Home Assistant."
+)
+UPDATE_MARK = {"frame_curator_alert": 1, "after_minutes": 60, "group": "update_needed"}
+
+
+def status(code=None, minimum=None) -> SyncStatus:
+    return SyncStatus(None, 0, 0, 0, None, error_code=code, source_min_client=minimum)
 
 
 def health(hass) -> SourceHealth:
@@ -120,6 +128,87 @@ async def test_clear_deletes_both_source_issues(hass):
 
     assert issue(hass) is None
     assert issue(hass, ISSUE_SOURCE_UPDATE_NEEDED) is None
+
+
+# --- too old for the source -------------------------------------------------
+
+
+def update_needed(hass):
+    return issue(hass, ISSUE_SOURCE_UPDATE_NEEDED)
+
+
+@pytest.mark.parametrize("answer", [None, "file", "cache"])
+async def test_newer_minimum_raises_update_needed(hass, answer):
+    health(hass).observe(status(answer, "4.9.0"))
+
+    raised = update_needed(hass)
+    assert raised.data == UPDATE_MARK
+    assert raised.translation_key == "source_update_needed"
+    assert raised.translation_placeholders == {"version": "4.9.0"}
+    assert (raised.is_fixable, raised.is_persistent) == (False, False)
+    assert raised.severity == ir.IssueSeverity.ERROR
+
+
+@pytest.mark.parametrize("minimum", ["4.8.0", "4.7.0"])
+async def test_equal_or_lower_minimum_raises_nothing(hass, minimum):
+    source = health(hass)
+    source.observe(status(None, minimum))
+    assert update_needed(hass) is None
+
+    source.observe(status(None, "4.9.0"))
+    source.observe(status(None, minimum))
+
+    assert update_needed(hass) is None
+
+
+async def test_no_header_concludes_nothing_and_clears(hass):
+    source = health(hass)
+    source.observe(status(None, None))
+    assert update_needed(hass) is None
+
+    by_hand(hass, ISSUE_SOURCE_UPDATE_NEEDED)
+    source.observe(status(None, None))
+
+    assert update_needed(hass) is None
+
+
+@pytest.mark.parametrize("unknown", ["source", "internal", "key_refused"])
+async def test_failed_sync_keeps_update_needed(hass, unknown):
+    source = health(hass)
+    source.observe(status(unknown, "4.9.0"))
+    assert update_needed(hass) is None
+
+    source.observe(status(None, "4.9.0"))
+    for minimum in (None, "4.7.0"):
+        source.observe(status(unknown, minimum))
+
+    assert update_needed(hass).translation_placeholders == {"version": "4.9.0"}
+
+
+@pytest.mark.parametrize("own", ["None", "", "new"])
+async def test_unknown_own_version_concludes_nothing(hass, own):
+    SourceHealth(hass, own_version=own).observe(status(None, "4.9.0"))
+
+    assert update_needed(hass) is None
+
+
+@pytest.mark.parametrize(("minimum", "raised"), [("999.0.0", True), ("0.0.1", False)])
+async def test_the_header_of_a_sync_reaches_the_repair(http, hass, cache_root, aioclient_mock, minimum, raised):
+    entry = runtime_tests._client_entry()
+    aioclient_mock.get(
+        entry.options[CONF_SOURCE_URL] + runtime_tests.SHARE,
+        json={"epoch": "e", "revision": 0, "rows": [], "deleted": [], "full": True},
+        headers={"X-Frame-Curator-Min-Client": minimum},
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await synced(hass, entry)
+
+    assert entry.runtime_data.sync.status.source_min_client == minimum
+    assert (update_needed(hass) is not None) is raised
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 # --- the library entry ------------------------------------------------------
@@ -224,3 +313,19 @@ async def test_phone_message_text(hass, clock, start):
 
     assert [(c["title"], c["message"]) for c in phone.calls] == [(TITLE, MESSAGE)]
     assert phone.tags == ["frame_curator_key_refused"]
+
+
+async def test_update_message_text(hass, clock, start):
+    sender_tests.library(hass, "client")
+    phone = sender_tests.Phone(hass)
+    sender = await start()
+    health(hass).observe(status(None, "4.9.0"))
+
+    await sender.async_scan()
+    await sender_tests.scan_after(sender, clock, minutes=59)
+    assert phone.calls == []
+
+    await sender_tests.scan_after(sender, clock, minutes=1)
+
+    assert [(c["title"], c["message"]) for c in phone.calls] == [(UPDATE_TITLE, UPDATE_MESSAGE)]
+    assert phone.tags == ["frame_curator_update_needed"]
