@@ -220,3 +220,76 @@ async def test_stream_errors_raise_source_error(hass, aioclient_mock):
 async def test_download_rejects_unknown_kind(hass, aioclient_mock, tmp_path):
     with pytest.raises(ValueError):
         await _client(hass).download("library", "a.jpg", tmp_path / "p")  # type: ignore[arg-type]
+
+
+# --- the minimum client version ---------------------------------------------
+
+MIN_HEADER = "X-Frame-Curator-Min-Client"
+EMPTY = {"epoch": "e", "revision": 7, "rows": [], "deleted": [], "full": True}
+
+
+def _answer(aioclient_mock, status: int = 200, minimum: str | None = None) -> None:
+    """Script the next ``/library`` replies."""
+    headers = {"ETag": '"e-7"'}
+    if minimum is not None:
+        headers[MIN_HEADER] = minimum
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(
+        f"{PREFIX}/library", status=status, headers=headers, **({"json": EMPTY} if status == 200 else {}),
+    )
+
+
+async def _knowing(hass, aioclient_mock) -> ShareClient:
+    """A client that has read 4.9.0."""
+    client = _client(hass)
+    _answer(aioclient_mock, minimum="4.9.0")
+    await client.fetch_changes(None, None, None)
+    assert client.min_client_version == "4.9.0"
+    return client
+
+
+async def test_client_reads_header_on_200_and_304(hass, aioclient_mock):
+    for status in (200, 304):
+        client = _client(hass)
+        assert client.min_client_version is None
+        _answer(aioclient_mock, status, "4.9.0")
+
+        await client.fetch_changes(7, "e", '"e-7"')
+
+        assert client.min_client_version == "4.9.0", status
+
+
+@pytest.mark.parametrize("status", [200, 304])
+async def test_client_without_header_reads_none(hass, aioclient_mock, status):
+    client = await _knowing(hass, aioclient_mock)
+    _answer(aioclient_mock, status)
+
+    await client.fetch_changes(7, "e", '"e-7"')
+
+    assert client.min_client_version is None
+
+
+@pytest.mark.parametrize("value", ["new", "", "4.9", "v4.9.0", "4.9.0b1", "4.9.0.1"])
+async def test_client_ignores_malformed_header(hass, aioclient_mock, value):
+    client = await _knowing(hass, aioclient_mock)
+    _answer(aioclient_mock, minimum=value)
+
+    await client.fetch_changes(None, None, None)
+
+    assert client.min_client_version is None
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [{"status": 401}, {"status": 503}, {"exc": TimeoutError()}, {"json": [1, 2]}],
+    ids=["refused", "unavailable", "timeout", "bad-body"],
+)
+async def test_client_keeps_the_version_without_an_answer(hass, aioclient_mock, reply):
+    client = await _knowing(hass, aioclient_mock)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{PREFIX}/library", **reply)
+
+    with pytest.raises(SourceError):
+        await client.fetch_changes(None, None, None)
+
+    assert client.min_client_version == "4.9.0"

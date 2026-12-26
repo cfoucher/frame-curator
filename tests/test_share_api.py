@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import sqlite3
+import sys
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from awesomeversion import AwesomeVersion
 from homeassistant.setup import async_setup_component
+from PIL import Image
 
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.library_db import (
+    changes_since,
     ensure_revision_schema,
 )
 from custom_components.frame_curator.share_api import (
@@ -27,6 +33,11 @@ from custom_components.frame_curator.share_api import (
     register_share_views,
 )
 from custom_components.frame_curator.share_auth import new_key
+from custom_components.frame_curator.share_client import ShareClient
+from tests import test_primary_writer as primary_tests
+
+enrolled_fixture = primary_tests.enrolled_fixture
+enrolled_service = primary_tests.enrolled_service
 
 PREFIX = "/api/frame_curator/share/"
 KEY, CLIENT_KEY = new_key("household")
@@ -537,3 +548,95 @@ async def test_library_carries_focus_and_a_focus_change_is_a_delta(
     ).json()
     assert [row["name"] for row in delta["rows"]] == ["a.jpg"]
     assert _json.loads(delta["rows"][0]["focus"]) == focus
+
+
+# --- the minimum client version ---------------------------------------------
+
+MIN_HEADER = "X-Frame-Curator-Min-Client"
+
+
+async def test_library_200_has_min_client_header(primary_setup, hass_client_no_auth):
+    client = await hass_client_no_auth()
+
+    response = await get(client, "library", KEY)
+
+    body = await response.json()
+    assert response.status == 200
+    assert response.headers[MIN_HEADER] == "4.8.0"
+    assert response.headers["ETag"] == f'"{body["epoch"]}-{body["revision"]}"'
+
+
+async def test_library_304_has_min_client_header(primary_setup, hass_client_no_auth):
+    client = await hass_client_no_auth()
+    etag = (await get(client, "library", KEY)).headers["ETag"]
+
+    response = await get(client, "library", KEY, {"If-None-Match": etag})
+
+    assert response.status == 304
+    assert response.headers[MIN_HEADER] == "4.8.0"
+    assert response.headers["ETag"] == etag
+
+
+@pytest.mark.no_library
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux ext4 and flock")
+async def test_enrolled_library_200_and_304_have_min_client_header(hass, enrolled_service, hass_client_no_auth):
+    storage, _entry, _original, token = enrolled_service
+    client = await hass_client_no_auth()
+
+    first = await get(client, "library", token)
+    assert first.status == 200
+    assert first.headers[MIN_HEADER] == "4.8.0"
+
+    second = await get(client, "library", token, {"If-None-Match": first.headers["ETag"]})
+    assert second.status == 304
+    assert second.headers[MIN_HEADER] == "4.8.0"
+    assert second.headers["ETag"] == first.headers["ETag"]
+
+    # A digest without proof takes the ETag away; the header stays.
+    Image.new("RGB", (8, 11), "green").save(storage.library / "known.png")
+    redacted = await get(client, "library", token)
+    assert redacted.status == 200
+    assert "ETag" not in redacted.headers
+    assert redacted.headers[MIN_HEADER] == "4.8.0"
+
+
+async def _read_twice(client, key) -> None:
+    """The client reads the header from the real views, on the 200 and on the 304."""
+    source = ShareClient(client.session, str(client.make_url("")), key)
+    change = await source.fetch_changes(None, None, None)
+    assert source.min_client_version == "4.8.0"
+    source.min_client_version = None
+    assert await source.fetch_changes(change["revision"], change["epoch"], change["etag"]) is None
+    assert source.min_client_version == "4.8.0"
+
+
+async def test_client_reads_the_header_the_primary_sends(primary_setup, hass_client_no_auth):
+    await _read_twice(await hass_client_no_auth(), KEY)
+
+
+@pytest.mark.no_library
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux ext4 and flock")
+async def test_client_reads_the_header_an_enrolled_primary_sends(hass, enrolled_service, hass_client_no_auth):
+    await _read_twice(await hass_client_no_auth(), enrolled_service[-1])
+
+
+async def test_old_style_client_is_unaffected(primary_setup, hass_client_no_auth):
+    """A 4.7.0 client sends Authorization and If-None-Match, and reads status, body and ETag."""
+    with closing(sqlite3.connect(primary_setup.db_path)) as conn:
+        expected = json.loads(json.dumps(asdict(changes_since(conn, None, None))))
+    etag = f'"{expected["epoch"]}-{expected["revision"]}"'
+    client = await hass_client_no_auth()
+
+    full = await get(client, "library", KEY, {"If-None-Match": '"stale-0"'})
+    assert (full.status, await full.json(), full.headers["ETag"]) == (200, expected, etag)
+
+    unchanged = await get(client, "library", KEY, {"If-None-Match": etag})
+    assert (unchanged.status, await unchanged.read(), unchanged.headers["ETag"]) == (304, b"", etag)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The release commit raises the manifest version")
+def test_min_client_version_is_not_above_this_release():
+    from custom_components.frame_curator.const import MIN_CLIENT_VERSION
+
+    manifest = Path(__file__).parents[1] / "custom_components" / "frame_curator" / "manifest.json"
+    assert AwesomeVersion(MIN_CLIENT_VERSION) <= AwesomeVersion(json.loads(manifest.read_text())["version"])

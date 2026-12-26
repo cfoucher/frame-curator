@@ -9,7 +9,8 @@ message or a log line.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import re
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
@@ -18,6 +19,9 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import hdrs
 
+from .const import MIN_CLIENT_HEADER
+
+_VERSION = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
 SHARE_PATH = "/api/frame_curator/share"
 LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(connect=30, sock_connect=30, sock_read=30)
@@ -49,6 +53,12 @@ class DownloadTooLarge(SourceError):
     """The body exceeded the byte limit for this transfer."""
 
 
+def _min_client_version(headers: Mapping[str, str]) -> str | None:
+    """The source's minimum client version, or None when absent or malformed."""
+    value = headers.get(MIN_CLIENT_HEADER, "")
+    return value if _VERSION.fullmatch(value) else None
+
+
 def _write_chunk(handle: BinaryIO, chunk: bytes) -> None:
     """Write one chunk; runs in the executor."""
     handle.write(chunk)
@@ -72,6 +82,8 @@ class ShareClient:
         self._base = base_url.rstrip("/") + SHARE_PATH
         self._key = key
         self._verify_ssl = verify_ssl
+        # What the last answered library request said.
+        self.min_client_version: str | None = None
 
     def __repr__(self) -> str:
         return f"ShareClient({self._base!r})"
@@ -105,6 +117,7 @@ class ShareClient:
                 ssl=self._verify_ssl,
             ) as resp:
                 if resp.status == 304:
+                    self.min_client_version = _min_client_version(resp.headers)
                     return None
                 if resp.status != 200:
                     raise SourceError(
@@ -112,6 +125,7 @@ class ShareClient:
                     )
                 body = await resp.json()
                 response_etag = resp.headers.get(hdrs.ETAG)
+                minimum = _min_client_version(resp.headers)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise SourceError(
                 f"library source unreachable ({type(err).__name__})"
@@ -119,6 +133,7 @@ class ShareClient:
 
         if not isinstance(body, dict):
             raise SourceError("library source returned a non-object change set")
+        self.min_client_version = minimum
         body["etag"] = response_etag
         return body
 

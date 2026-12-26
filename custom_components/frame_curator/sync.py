@@ -82,7 +82,7 @@ class SyncStatus:
     last_error: str | None
     # None | "key_refused" | "source" | "file" | "cache" | "internal"
     error_code: str | None = None
-    source_min_client: str | None = None  # not set yet
+    source_min_client: str | None = None  # lowest client version the source supports
 
 
 class FrameSyncView(Protocol):
@@ -486,6 +486,7 @@ class LibrarySync:
             pending=pending,
             last_error=last_error,
             error_code=error_code,
+            source_min_client=getattr(self._client, "min_client_version", None),
         )
 
 
