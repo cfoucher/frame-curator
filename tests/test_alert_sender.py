@@ -832,7 +832,9 @@ async def _import_hold_is_solved(hass, clock, start, tv_state):
     await sender.async_scan()
     await scan_after(sender, clock, minutes=16)
 
-    assert [c["title"] for c in phone.calls] == [title_of("import_hold"), "Solved"]
+    # A TV that stays down also gets its own "did not start" message; not this one.
+    about_import = [c["title"] for c in phone.calls if c["data"]["tag"] == "frame_curator_import_hold"]
+    assert about_import == [title_of("import_hold"), "Solved"]
 
 
 async def test_ignored_tv_entry_does_not_block_solved(hass, clock, start):

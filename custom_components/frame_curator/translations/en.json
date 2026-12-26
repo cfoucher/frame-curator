@@ -376,6 +376,10 @@
     "notify_action_missing": {
       "title": "A phone chosen for Frame Curator messages is gone",
       "description": "Frame Curator can no longer send messages to {actions}. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Notifications and choose the phone again."
+    },
+    "entry_not_started": {
+      "title": "{name} did not start",
+      "description": "{name} has not been running for more than an hour. Restart Home Assistant. If this message comes back, open Settings > Devices & services, select {name} and read the error shown there."
     }
   },
   "entity": {

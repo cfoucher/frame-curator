@@ -40,6 +40,7 @@ from .alerts import (
     parse_mark,
 )
 from .const import CONF_NOTIFY_ACTIONS, CONF_ROLE, DOMAIN, ROLE_CLIENT
+from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, NotStarted  # noqa: F401
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,6 +156,7 @@ class AlertSender:
         self._store: Store[dict] = Store(hass, STORE_VERSION, STORE_KEY)
         self._saved: dict | None = None  # what was last loaded or handed to the Store
         self._engine = AlertEngine()
+        self._not_started = NotStarted(hass)
         self._domains: set[str] = set()  # companions, remembered across restarts
         self._owners: dict[str, str] = {}  # problem key -> companion entry id
         # (group, action) -> (message, tries): others got it, this phone did not.
@@ -276,12 +278,19 @@ class AlertSender:
     async def _async_evaluate(self) -> None:
         accepted = self._accepted_domains()
         texts = await self._async_load_texts(accepted)
+        await self._not_started.async_find_removed(accepted - {DOMAIN})
         # No await from here to the messages: the registry is read in one go.
         library = roles.library_entry(self.hass)
         chosen = _chosen_actions(library)
         available = [action for action in chosen if self._exists(action)]
         now = self._now()
         local_now = dt_util.as_local(now)
+        self._not_started.check(  # first: a Repair it raises is read below
+            accepted,
+            now=now,
+            in_grace=self.started_at is None or now - self.started_at < STARTUP_GRACE,
+            storage_open=self._storage_open(),
+        )
         messages: list[Outgoing] = []
         if library is None:
             self._engine.clear()
@@ -332,6 +341,13 @@ class AlertSender:
             except Exception:  # noqa: BLE001 - the fixed text is better than none
                 _LOGGER.warning("Could not load the Repair texts of %s", domain, exc_info=True)
         return texts
+
+    def _storage_open(self) -> bool:
+        """Whether a Repair about the library's storage is active."""
+        return any(
+            domain == DOMAIN and issue.active and OWN_REPAIRS.get((issue_id, issue.translation_key)) == "storage"
+            for (domain, issue_id), issue in ir.async_get(self.hass).issues.items()
+        )
 
     def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
         """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
@@ -397,6 +413,8 @@ class AlertSender:
         if domain == _HA_DOMAIN:
             return _entry_state(self._reauth_entry(issue_id))
         if domain == DOMAIN:
+            if issue_id.startswith(f"{ISSUE_NOT_STARTED}_"):
+                return self._not_started.owner(issue_id)
             return _entry_state(library)
         if entry_id := self._owners.get(key):
             return _entry_state(self.hass.config_entries.async_get_entry(entry_id))

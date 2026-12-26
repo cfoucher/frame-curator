@@ -379,6 +379,10 @@
     "notify_action_missing": {
       "title": "Ein für Frame-Curator-Meldungen gewähltes Telefon fehlt",
       "description": "Frame Curator kann keine Meldungen mehr an {actions} senden. Öffne Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator library > Konfigurieren > Benachrichtigungen und wähle das Telefon erneut aus."
+    },
+    "entry_not_started": {
+      "title": "{name} ist nicht gestartet",
+      "description": "{name} läuft seit mehr als einer Stunde nicht. Starte Home Assistant neu. Wenn diese Meldung wiederkommt, öffne Einstellungen > Geräte & Dienste, wähle {name} und lies den dort gezeigten Fehler."
     }
   },
   "entity": {
