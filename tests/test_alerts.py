@@ -1,9 +1,12 @@
+import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from custom_components.frame_curator.alert_sender import CLIENT_GROUPS, OWN_REPAIRS
 from custom_components.frame_curator.alerts import AlertEngine, Seen, first_paragraph, is_quiet, parse_mark
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -380,7 +383,7 @@ def test_parse_mark_limits_and_types():
 
 def test_tag_replaces_other_characters():
     (msg,) = run(AlertEngine(), START, seen(group="tv.sign:in-1", after=0))
-    assert msg.tag == "frame_curator_tv_sign_in_1"
+    assert msg.tag == "frame_curator_tv_sign_in_1_" + hashlib.sha256(b"tv.sign:in-1").hexdigest()[:8]
 
 
 def test_delivered_for_unknown_group_does_nothing():
@@ -597,3 +600,30 @@ def test_a_problem_first_seen_in_a_normal_start_keeps_its_time():
 
     assert engine.state["problems"][KEY]["first_seen"] == utc_stamp(START)
     assert len(run(engine, START + timedelta(minutes=60), seen(), started=START)) == 1
+
+
+# --- one tag for each group -------------------------------------------------
+
+
+def tag_of(group):
+    (msg,) = run(AlertEngine(), START, seen(group=group, after=0))
+    return msg.tag
+
+
+def test_our_own_groups_keep_their_tag():
+    for group in {*OWN_REPAIRS.values(), *CLIENT_GROUPS, "downloads", "a" * 50}:
+        assert tag_of(group) == f"frame_curator_{group}"
+
+
+def test_groups_that_differ_only_in_punctuation_get_their_own_tag():
+    tags = [tag_of(group) for group in ("tv.1", "tv-1", "tv:1", "tv_1")]
+
+    assert len(set(tags)) == 4
+    assert all(re.fullmatch(r"frame_curator_tv_1(_[0-9a-f]{8})?", tag) for tag in tags)
+
+
+def test_a_long_group_has_a_tag_of_64_characters_at_most():
+    tags = [tag_of(group) for group in ("a" * 63 + "b", "a" * 63 + "c", "a" * 51)]
+
+    assert [len(tag) for tag in tags] == [64, 64, 64]
+    assert len(set(tags)) == 3

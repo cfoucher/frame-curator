@@ -10,6 +10,7 @@ time is an ISO string in UTC.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ MAX_AFTER_MINUTES = 43200  # 30 days
 FIXED_BODY = "Frame Curator needs your attention. Open Settings > System > Repairs to see what to do."
 
 _GROUP = re.compile(r"[a-z0-9_:.-]{1,64}")
+_TAG_PREFIX = "frame_curator_"
+_TAG_LIMIT = 64  # the most Apple takes for such an ID
 _BODY_LIMIT = 300
 
 Owner = Literal["loaded", "not_loaded", "gone"]
@@ -176,9 +179,22 @@ def _new_group() -> dict:
     }
 
 
+def _tag(group: str) -> str:
+    """The tag of a group's messages: a new one replaces the old one on the phone.
+
+    No two groups share one. A group that fits as it is keeps its plain tag;
+    any other is cleaned, cut and told apart by a part of its hash.
+    """
+    plain = re.sub(r"[^a-z0-9_]", "_", group)
+    room = _TAG_LIMIT - len(_TAG_PREFIX)
+    if plain == group and len(group) <= room:
+        return _TAG_PREFIX + group
+    digest = hashlib.sha256(group.encode()).hexdigest()[:8]
+    return f"{_TAG_PREFIX}{plain[:room - len(digest) - 1]}_{digest}"
+
+
 def _outgoing(group: str, kind: Literal["problem", "reminder", "solved"], title: str, body: str) -> Outgoing:
-    tag = "frame_curator_" + re.sub(r"[^a-z0-9_]", "_", group)
-    return Outgoing(group, kind, title, body, tag)
+    return Outgoing(group, kind, title, body, _tag(group))
 
 
 def _combined(records: list[tuple[str, dict]]) -> tuple[str, str]:
