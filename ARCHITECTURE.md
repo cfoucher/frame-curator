@@ -389,7 +389,7 @@ or modify any WebSocket Art Mode behavior.
 
 Owns the import pipeline from the configured Inbox to the configured Library.
 Built fresh per service call. See [Process Inbox](#process-inbox).
-Its `SamsungFrameClient` gives it the library database: a loaded TV's client, or, for a call without a target while no TV is loaded, one with no host and no frame database.
+Its `SamsungFrameClient` gives it the library database. Without a target that client has no host, no frame database and no TV's writer; with a TV as target it is that TV's client (an enrolled primary uses neither).
 
 ### `ai.py`
 
@@ -837,7 +837,9 @@ the thumbnail view, and the WebSocket command. Every Frame action resolves its e
 `targets.async_resolve_action_targets()` to a loaded ConfigEntry runtime. With
 exactly one loaded Frame, a missing target selects it for backward
 compatibility; with zero or multiple loaded Frames, or an invalid/unloaded
-target, the action raises `ServiceValidationError`. Internal coordination finds
+target, the action raises `ServiceValidationError`. The library actions
+`process_inbox`, `sync_library` and `tag_untagged` declare no target, and
+without one they skip the TV. Internal coordination finds
 renamable entities through their stable registry unique IDs. `media_player.py`
 deliberately does **not** register entity-platform services for the same names
 (it would double-register and diverge); it only implements the native
