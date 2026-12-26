@@ -1672,3 +1672,86 @@ async def test_a_phone_that_comes_back_is_tried_at_once(hass, clock, start):
     await scan_after(sender, clock, minutes=5)
 
     assert len(back.calls) == 1
+
+
+# --- a disabled library -----------------------------------------------------
+
+
+def library_repair(hass, kind: str) -> None:
+    if kind == "own":
+        repair(hass, "import_hold")
+    else:
+        mark(hass, DOMAIN, "key_refused", "key_refused")
+
+
+@pytest.mark.parametrize("kind", ["own", "marked"])
+@pytest.mark.parametrize("told", [False, True])
+async def test_a_disabled_library_sends_nothing_about_itself(hass, clock, start, kind, told):
+    lib = library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    library_repair(hass, kind)
+    await sender.async_scan()
+    if told:
+        await scan_after(sender, clock, minutes=60)
+    before = len(phone.calls)
+
+    await hass.config_entries.async_set_disabled_by(lib.entry_id, ConfigEntryDisabler.USER)
+    await sender.async_scan()
+    assert sender.problems() == []
+    await scan_after(sender, clock, minutes=120)
+    await scan_after(sender, clock, days=8)
+
+    assert len(phone.calls) == before
+
+
+async def test_an_entry_that_did_not_start_keeps_its_own_rule(hass, clock, start):
+    """Its Repair belongs to the named entry, not to the (disabled) library."""
+    lib = library(hass)
+    frame = tv_entry(hass, state=ConfigEntryState.SETUP_ERROR)
+    phone = Phone(hass)
+    sender = await start()
+    await hass.config_entries.async_set_disabled_by(lib.entry_id, ConfigEntryDisabler.USER)
+    mark(hass, DOMAIN, f"entry_not_started_{frame.entry_id}", "setup")
+
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+
+
+# --- a clock that was ahead at the start ------------------------------------
+
+
+async def test_a_start_time_ahead_of_the_clock_does_not_hold_the_messages(hass, clock, start):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.started_at = clock.now  # taken from a clock that was 3 days ahead
+    clock.forward(days=-3)
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    assert (sender.started_at, len(phone.calls)) == (clock.now, 0)  # the grace starts again
+    await scan_after(sender, clock, minutes=15)
+
+    assert len(phone.calls) == 1
+
+
+# --- problems that take turns -----------------------------------------------
+
+
+async def test_problems_that_take_turns_reset_the_waits_once_each(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)  # "downloads_failed" is marked
+    began, called_at = clock.now, []
+    phone.on_call = lambda: called_at.append((clock.now - began) // timedelta(minutes=1))
+    names = ("downloads_failed", "downloads_stopped")
+
+    for number in range(24):  # two hours of 5-minute scans
+        delete(hass, names[(number + 1) % 2], OTHER)
+        mark(hass, OTHER, names[number % 2], "downloads")
+        await sender.async_scan()
+        clock.forward(minutes=5)
+
+    # each problem is tried at once when it is new; then the waits run on
+    assert called_at == [0, 5, 10, 40]

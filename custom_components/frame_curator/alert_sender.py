@@ -322,6 +322,8 @@ class AlertSender:
             self._unsent.clear()
         self._chosen, self._available = chosen, available
         now = self._now()
+        if self.started_at is not None and self.started_at > now:  # the clock was set back
+            self.started_at = now  # else the startup grace would last as long as the jump
         local_now = dt_util.as_local(now)
         self._not_started.check(  # first: a Repair it raises is read below
             accepted,
@@ -422,8 +424,11 @@ class AlertSender:
             return entry is not None and entry.disabled_by is not None
         if entry := self._owner_entry(issue.domain, issue.issue_id):
             return entry.disabled_by is not None
-        if issue.domain == DOMAIN:
-            return False
+        if issue.domain == DOMAIN:  # what names no entry belongs to the library
+            if issue.issue_id.startswith(f"{ISSUE_NOT_STARTED}_"):
+                return False  # that entry is gone: NotStarted deletes the Repair
+            library = roles.library_entry(self.hass)
+            return library is not None and library.disabled_by is not None
         entries = self.hass.config_entries.async_entries(issue.domain, include_ignore=False)
         return bool(entries) and all(e.disabled_by for e in entries)
 
@@ -577,10 +582,12 @@ class AlertSender:
         if (unsent := self._unsent.get(message.group)) is None:
             return True
         keys = self._message_keys(message)
-        if unsent.kind != message.kind or not keys <= unsent.keys:  # a different problem
+        if unsent.kind != message.kind:
             del self._unsent[message.group]
             return True
-        return _waited(now, unsent.tried_at, unsent.tries)
+        if not keys <= unsent.keys:  # a problem not tried yet: the waits start again, once for each
+            unsent.tries, unsent.tried_at = 0, None
+        return unsent.tried_at is None or _waited(now, unsent.tried_at, unsent.tries)
 
     def _message_keys(self, message: Outgoing) -> set[str]:
         """The new problems a problem message is about."""
@@ -592,7 +599,7 @@ class AlertSender:
         unsent = self._unsent.get(message.group)
         if unsent is None:
             unsent = self._unsent[message.group] = _Unsent(message.kind)
-        else:
+        elif unsent.tried_at is not None:  # None: the waits have just started again
             unsent.tries += 1
         unsent.keys |= self._message_keys(message)
         unsent.tried_at = now

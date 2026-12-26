@@ -470,3 +470,17 @@ async def test_after_a_restart_an_entry_still_down_is_not_sent_again(hass, clock
 
     assert issue_of(hass, frame).active
     assert len(phone.calls) == 1
+
+
+async def test_a_clock_set_back_does_not_delay_the_hour(hass, clock, start):
+    library(hass)
+    frame = tv(hass)
+    sender = await start()
+    sender.started_at = clock.now - timedelta(days=10)  # it has run for days
+    await sender.async_scan()
+
+    clock.forward(days=-3)
+    await sender.async_scan()
+    await helpers.scan_after(sender, clock, minutes=60)
+
+    assert issue_of(hass, frame) is not None
