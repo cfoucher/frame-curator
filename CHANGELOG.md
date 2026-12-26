@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- For a damaged list of saved rotations, the log now says separately what will
+  be dropped on the next change and which saved rotations are kept and only get
+  a new id. Before, one message said that both would be dropped.
+- An unexpected error while a rotation is saved or updated is in the log once,
+  not twice.
+
+No action is needed.
+
 ## 4.7.0 (2026-12-25)
 
 ### Changed

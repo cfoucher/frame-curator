@@ -146,22 +146,23 @@ def _write_failed() -> SavedRotationError:
     )
 
 
-def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
-    """The readable entries of stored data, and whether anything was unreadable."""
+def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool, bool]:
+    """The readable entries of stored data, whether anything was dropped, and
+    whether an entry was given a new id."""
     if data is None:
-        return {}, False  # nothing stored yet
+        return {}, False, False  # nothing stored yet
     # The one shape this module writes: {"rotations": [...]}. Anything else
     # (another key, a missing key, extra keys, other types) is damage, so the
     # first change backs the file up before replacing it.
     if not isinstance(data, dict) or set(data) != {"rotations"}:
         rotations = data.get("rotations") if isinstance(data, dict) else None
         if not isinstance(rotations, list):
-            return {}, True
-        items, _damaged = _read_items({"rotations": rotations})
-        return items, True
+            return {}, True, False
+        items, _dropped, repaired = _read_items({"rotations": rotations})
+        return items, True, repaired
     rotations = data["rotations"]
     if not isinstance(rotations, list):
-        return {}, True
+        return {}, True, False
     # Ids already stored are what frames link to, so every explicit id in the
     # file is reserved before any is handed out, including those of rows
     # dropped below: no row ever takes an id another row has (and with it
@@ -173,20 +174,20 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
     }
     readable: list[tuple[str, str, str | None]] = []  # (name, rule, explicit id)
     keys: set[str] = set()
-    damaged = False
+    dropped = False
     for item in rotations:
         name = item.get("name") if isinstance(item, dict) else None
         rule = item.get("rule") if isinstance(item, dict) else None
         if not isinstance(name, str) or not isinstance(rule, str):
-            damaged = True
+            dropped = True
             continue
         try:
             name = clean_name(name)
         except SavedRotationError:
-            damaged = True
+            dropped = True
             continue
         if _key(name) in keys:
-            damaged = True
+            dropped = True
             continue
         keys.add(_key(name))
         item_id = item.get("id")
@@ -194,8 +195,9 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
 
     # The first readable row with an id keeps it. Any other row (a duplicate
     # id, or no id) is given one, derived from its name so it is the same on
-    # every load, and the file counts as damaged: the next change backs it up
+    # every load, and the file counts as repaired: the next change backs it up
     # before it writes the new ids.
+    repaired = False
     taken: set[str] = set()
     items: dict[str, dict[str, str]] = {}
     for name, rule, explicit in readable:
@@ -207,7 +209,7 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
             while item_id in taken or item_id in reserved:
                 counter += 1
                 item_id = _v1_id(f"{name}#{counter}")
-            damaged = True
+            repaired = True
             _LOGGER.warning(
                 "Saved rotations: %r had %s; it now has its own",
                 name,
@@ -215,7 +217,7 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool]:
             )
         taken.add(item_id)
         items[_key(name)] = {"id": item_id, "name": name, "rule": rule}
-    return items, damaged
+    return items, dropped, repaired
 
 
 class SavedRotations:
@@ -284,14 +286,23 @@ class SavedRotations:
             )
             self._items, self._damaged, self._raw = {}, True, None
             return
-        self._items, self._damaged = _read_items(data)
+        self._items, dropped, repaired = _read_items(data)
+        self._damaged = dropped or repaired  # either way, back up before the next write
         self._raw = data
-        if self._damaged:
+        if dropped:
             _LOGGER.warning(
-                "Saved rotations: skipped unreadable entries (or gave entries "
-                "missing or duplicate ids new ones) in %s; they will be dropped "
-                "on the next change to the list, which first backs the file up "
-                "as %s.corrupt-<time>",
+                "Saved rotations: skipped unreadable or unexpected data in %s; it "
+                "will be dropped on the next change to the list, which first backs "
+                "the file up as %s.corrupt-<time>",
+                self._store.key,
+                self._store.key,
+            )
+        if repaired:
+            _LOGGER.warning(
+                "Saved rotations: gave entries with a missing or duplicate id new "
+                "ids in %s; the entries are kept, and the next change to the list "
+                "writes the new ids, after it backs the file up as "
+                "%s.corrupt-<time>",
                 self._store.key,
                 self._store.key,
             )
@@ -553,12 +564,21 @@ async def _to_completion(
     except BaseException:
         saved.follow_lock.release()
         raise
-    task.add_done_callback(_log_unexpected)
-    return await asyncio.shield(task)
+    try:
+        # Not asyncio.shield: once its caller is cancelled, it logs whatever
+        # the task raises, a refused change included.
+        await asyncio.wait((task,))
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_unexpected)
+        raise
+    return task.result()
 
 
 def _log_unexpected(task: asyncio.Task) -> None:
-    """Log what went wrong in a change, as nobody may be left to read it.
+    """Log what went wrong in a change whose caller is gone.
+
+    A caller that is still there gets the exception, and its websocket
+    handler logs it.
 
     A refused change (SavedRotationError, Unauthorized) is the caller's reply,
     not an error.
