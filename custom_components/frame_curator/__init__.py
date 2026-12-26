@@ -9,7 +9,7 @@ from functools import partial
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components import persistent_notification
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import (
@@ -36,6 +36,7 @@ from .const import (
     DOMAIN,
     KIND_LIBRARY,
     ROLE_CLIENT,
+    ROLE_PRIMARY,
     resolve_matte,
 )
 from .database import async_adopt_frame_database, async_prepare_entry_database
@@ -61,7 +62,7 @@ from .ip_control_actions import (
 from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
-from .targets import async_resolve_action_targets
+from .targets import async_resolve_action_targets, available_frame_targets
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -434,6 +435,31 @@ def art_mode_error(err: BaseException, enabled: bool) -> HomeAssistantError:
     return HomeAssistantError(f"Could not turn Art Mode {'on' if enabled else 'off'}: {err}")
 
 
+def _names_a_target(call: ServiceCall) -> bool:
+    """Whether the call carries a target key, with a usable value or not."""
+    return any(str(key) in call.data for key in cv.ENTITY_SERVICE_FIELDS)
+
+
+def _loaded_primary(hass: HomeAssistant, library: ConfigEntry | None):
+    """The primary library's state while its entry is loaded, else None."""
+    if library is None or library.data.get(CONF_ROLE) != ROLE_PRIMARY or library.state is not ConfigEntryState.LOADED:
+        return None
+    runtime = roles.library_runtime(hass)
+    if runtime is None or runtime.retiring:
+        return None
+    return runtime.primary
+
+
+def _library_database_client(hass: HomeAssistant, db_path: str):
+    """A client for the library's own actions while no TV is loaded: without a
+    host or a frame database it can only use the library database."""
+    from .api import SamsungFrameClient
+
+    client = SamsungFrameClient(hass, "")
+    client.set_local_db_path(db_path)
+    return client
+
+
 def _register_domain_actions(hass: HomeAssistant) -> None:
     """Register action handlers shared by every loaded Frame."""
 
@@ -645,6 +671,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         if primary_action and enrolled_writes_required(hass):
             # These actions belong to the enrolled Primary, independently of a TV.
             owners = [(library, None)]
+        elif primary_action and not _names_a_target(call) and (primary := _loaded_primary(hass, library)):
+            # These actions need no TV: without a target, any loaded one serves,
+            # and with none the library database is enough.
+            loaded = available_frame_targets(hass)[:1]
+            owners = (
+                [(loaded[0].entry, loaded[0].runtime.client)] if loaded
+                else [(library, _library_database_client(hass, primary.db_path))]
+            )
         else:
             owners = [
                 (target.entry, target.runtime.client)

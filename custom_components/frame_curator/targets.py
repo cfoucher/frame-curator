@@ -36,6 +36,11 @@ def loaded_frame_targets(hass: HomeAssistant) -> list[FrameActionTarget]:
     ]
 
 
+def available_frame_targets(hass: HomeAssistant) -> list[FrameActionTarget]:
+    """Return the loaded Frame runtimes that can take an action."""
+    return [target for target in loaded_frame_targets(hass) if _available(target.runtime)]
+
+
 def loaded_frame_target(
     hass: HomeAssistant, config_entry_id: str
 ) -> FrameActionTarget | None:
@@ -75,7 +80,7 @@ async def async_resolve_action_targets(
     """Resolve an action target or raise a clear validation error."""
     entity_ids = await async_extract_entity_ids(hass, call)
     if not entity_ids:
-        loaded = [target for target in loaded_frame_targets(hass) if _available(target.runtime)]
+        loaded = available_frame_targets(hass)
         if len(loaded) == 1:
             return loaded
         if not loaded:
