@@ -80,6 +80,9 @@ class SyncStatus:
     cached_bytes: int
     pending: int
     last_error: str | None
+    # None | "key_refused" | "source" | "file" | "cache" | "internal"
+    error_code: str | None = None
+    source_min_client: str | None = None  # not set yet
 
 
 class FrameSyncView(Protocol):
@@ -358,6 +361,7 @@ class LibrarySync:
             status = SyncStatus(
                 dt_util.utcnow(), self._status.items, self._status.cached_bytes,
                 self._status.pending, f"sync failed: {type(err).__name__}",
+                error_code="internal",
             )
         if self._failed_invalidations:
             name = min(self._failed_invalidations)
@@ -365,6 +369,7 @@ class LibrarySync:
             files = f"{name} and {others} more" if others else name
             cache_error = f"Cannot clear stale artwork {files} in frame cache {self._cache.root}"
             status.last_error = f"{cache_error}. {status.last_error}" if status.last_error else cache_error
+            status.error_code = status.error_code or "cache"
         self._status = status
         if not self._stopped:
             async_dispatcher_send(self.hass, SIGNAL_SYNC_STATUS, status)
@@ -396,7 +401,8 @@ class LibrarySync:
                 )
         except (SourceError, ValueError, KeyError, TypeError) as err:
             _LOGGER.warning("Library sync: source not applied: %s", err)
-            return await self._summary(self._needed(), str(err))
+            refused = isinstance(err, SourceError) and err.status == 401
+            return await self._summary(self._needed(), str(err), "key_refused" if refused else "source")
 
         # Step 2: tell the frames.
         if result is not None and (result.added or result.updated or result.removed):
@@ -415,6 +421,7 @@ class LibrarySync:
         remaining = self._cache.cap_bytes
         keep = []
         last_error = None
+        error_code = None
         source_down = False
         for name in needed:
             if name in cached:
@@ -443,9 +450,14 @@ class LibrarySync:
                     last_error = str(err)
                 _LOGGER.warning("Library sync: cannot fetch %s: %s", name, last_error)
                 source_down = _source_down(err)
+                if err.status == 401:
+                    error_code = "key_refused"
+                else:
+                    error_code = error_code or "file"
             except (OSError, ValueError) as err:
                 _LOGGER.warning("Library sync: cannot fetch %s: %s", name, err)
                 last_error = str(err)
+                error_code = error_code or "file"
             else:
                 self._oversize.pop(name, None)
                 keep.append(name)
@@ -454,14 +466,16 @@ class LibrarySync:
         # Step 5: evict everything outside the budgeted window.
         if frames:
             await self._job(self._cache.evict, keep)
-        return await self._summary(needed, last_error)
+        return await self._summary(needed, last_error, error_code)
 
     def _needed(self, frames: list[FrameSyncView] | None = None) -> list[str]:
         if frames is None:
             frames = self._frames()
         return needed_set([(frame.playlist(), frame.windows()) for frame in frames])
 
-    async def _summary(self, needed: list[str], last_error: str | None) -> SyncStatus:
+    async def _summary(
+        self, needed: list[str], last_error: str | None, error_code: str | None,
+    ) -> SyncStatus:
         items = await self._job(_item_count, self._replica)
         cached = await self._job(_cached_bytes, self._cache)
         pending = len(await self._job(_missing, self._cache, needed))
@@ -471,6 +485,7 @@ class LibrarySync:
             cached_bytes=cached,
             pending=pending,
             last_error=last_error,
+            error_code=error_code,
         )
 
 

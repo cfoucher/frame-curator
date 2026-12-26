@@ -400,12 +400,24 @@ async def test_sync_sensor_reports_error(hass):
         "cached_bytes": 3456,
         "pending": 2,
         "last_error": "source down",
+        "error_code": None,
     }
 
     async_dispatcher_send(hass, SIGNAL_SYNC_STATUS, SyncStatus(when, 12, 3456, 0, None))
     await hass.async_block_till_done()
     assert sync_sensor.native_value == "ok"
     sync_sensor._call_on_remove_callbacks()
+
+
+@pytest.mark.parametrize("code", ["key_refused", None])
+async def test_sensor_shows_error_code(hass, code):
+    runtime = MagicMock(spec=LibraryRuntime)
+    runtime.sync = MagicMock()
+    runtime.sync.status = SyncStatus(None, 0, 0, 0, "refused", error_code=code)
+
+    entity = sensor.LibrarySyncSensor(MockConfigEntry(domain=DOMAIN), runtime)
+
+    assert entity.extra_state_attributes["error_code"] == code
 
 
 async def test_auto_shuffle_switch(hass, frame):
