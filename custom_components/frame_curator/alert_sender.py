@@ -12,6 +12,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 
@@ -51,7 +52,11 @@ STORE_VERSION = 1
 SAVE_DELAY_SECONDS = 10
 SCAN_INTERVAL = timedelta(minutes=5)
 NOTIFY_TIMEOUT_SECONDS = 30
-RETRY_LIMIT = 12
+# How long to wait after a try that failed. Nobody got the message: the last one
+# repeats. Others got it: this phone gets the first three tries only.
+RETRY_GAPS = (timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2), timedelta(hours=24))
+PARTIAL_RETRIES = len(RETRY_GAPS) - 1
+RETRY_EARLY = timedelta(seconds=30)  # the 5-minute timer can fire a moment early
 ISSUE_NOTIFY_ACTION_MISSING = "notify_action_missing"
 CLIENT_GROUPS = frozenset({"key_refused", "update_needed", "tv", "setup"})
 REAUTH_TITLE = "The TV needs to be approved again"
@@ -133,6 +138,29 @@ def _entry_state(entry: ConfigEntry | None) -> Owner:
     return "loaded" if entry.state is ConfigEntryState.LOADED else "not_loaded"
 
 
+class NoAnswer(TimeoutError):
+    """The action did not finish in time: the message may still arrive."""
+
+
+def _waited(now: datetime, tried_at: datetime, tries: int) -> bool:
+    """Whether the gap after try number ``tries`` + 1 is over.
+
+    A clock that was set back ends the wait too: it must not last for days.
+    """
+    gap = RETRY_GAPS[min(tries, len(RETRY_GAPS) - 1)]
+    return not timedelta() <= now - tried_at < gap - RETRY_EARLY
+
+
+@dataclass
+class _Unsent:
+    """A message of a group that no phone got."""
+
+    kind: str
+    keys: set[str] = field(default_factory=set)  # every problem it was tried with
+    tries: int = 0  # waits used up
+    tried_at: datetime | None = None
+
+
 def _unpack(data: object) -> tuple[dict, set[str], dict[str, str]] | None:
     """Engine state, companion domains and owners from the Store, or None."""
     state = load_state(data)
@@ -159,8 +187,11 @@ class AlertSender:
         self._not_started = NotStarted(hass)
         self._domains: set[str] = set()  # companions, remembered across restarts
         self._owners: dict[str, str] = {}  # problem key -> companion entry id
-        # (group, action) -> (message, tries): others got it, this phone did not.
-        self._retry: dict[tuple[str, str], tuple[Outgoing, int]] = {}
+        # (group, action) -> (message, tries, time of the last try): others got
+        # it, this phone did not.
+        self._retry: dict[tuple[str, str], tuple[Outgoing, int, datetime]] = {}
+        self._unsent: dict[str, _Unsent] = {}  # group -> nobody got its message
+        self._chosen: list = []
         self._logged: set[tuple[str, Outgoing]] = set()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
@@ -283,6 +314,9 @@ class AlertSender:
         library = roles.library_entry(self.hass)
         chosen = _chosen_actions(library)
         available = [action for action in chosen if self._exists(action)]
+        if chosen != self._chosen:  # other phones: try them at once
+            self._chosen = chosen
+            self._unsent.clear()
         now = self._now()
         local_now = dt_util.as_local(now)
         self._not_started.check(  # first: a Repair it raises is read below
@@ -296,6 +330,7 @@ class AlertSender:
             self._engine.clear()
             self._owners.clear()
             self._retry.clear()
+            self._unsent.clear()
         else:
             client = library.data.get(CONF_ROLE) == ROLE_CLIENT
             if client:  # no "Solved" for what only the main home watches
@@ -312,6 +347,8 @@ class AlertSender:
             )
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
             self._prune_retries(chosen, client)
+            for group in self._unsent.keys() - self._engine.state["groups"].keys():
+                del self._unsent[group]
         self._domains = {
             domain
             for domain in accepted - {DOMAIN}
@@ -320,9 +357,10 @@ class AlertSender:
         self._check_missing(chosen, available, now)
         waiting = dict(self._retry)  # not the ones this scan adds
         for message in messages:
-            await self._async_deliver(message, available, now)
+            if self._due_again(message, now):
+                await self._async_deliver(message, available, now)
         if not is_quiet(local_now):
-            await self._async_retry(waiting)
+            await self._async_retry(waiting, now)
 
     def _accepted_domains(self) -> set[str]:
         """Frame Curator, the registered companions and the remembered ones."""
@@ -450,14 +488,28 @@ class AlertSender:
         return self.hass.services.has_service("notify", action.removeprefix("notify."))
 
     async def _send(self, action: str, data: dict) -> None:
-        async with asyncio.timeout(NOTIFY_TIMEOUT_SECONDS):
-            await self.hass.services.async_call(
-                "notify", action.removeprefix("notify."), data, blocking=True
-            )
+        """Call a notify action. ``NoAnswer`` when our own time limit ends it."""
+        limit = asyncio.timeout(NOTIFY_TIMEOUT_SECONDS)
+        try:
+            async with limit:
+                await self.hass.services.async_call(
+                    "notify", action.removeprefix("notify."), data, blocking=True
+                )
+        except Exception as err:
+            if limit.expired():
+                raise NoAnswer from err
+            raise
 
     async def _async_try(self, action: str, message: Outgoing) -> bool:
+        """Send to one phone. False only when it surely did not get the message."""
         try:
             await self._send(action, _notify_data(message.title, message.body, message.tag))
+        except NoAnswer:  # it may still arrive: never send it again
+            _LOGGER.warning(
+                "No answer from %s in %s seconds: it is not known whether the message arrived",
+                action, NOTIFY_TIMEOUT_SECONDS,
+            )
+            return True
         except Exception as err:  # noqa: BLE001 - one phone must not stop the others
             if (action, message) not in self._logged:
                 self._logged.add((action, message))
@@ -467,8 +519,33 @@ class AlertSender:
         self._logged.discard((action, message))
         return True
 
+    def _due_again(self, message: Outgoing, now: datetime) -> bool:
+        """Whether to try now a message the engine returns: it may have failed before."""
+        if (unsent := self._unsent.get(message.group)) is None:
+            return True
+        keys = self._message_keys(message)
+        if unsent.kind != message.kind or not keys <= unsent.keys:  # a different problem
+            del self._unsent[message.group]
+            return True
+        return _waited(now, unsent.tried_at, unsent.tries)
+
+    def _message_keys(self, message: Outgoing) -> set[str]:
+        """The new problems a problem message is about."""
+        if message.kind != "problem":
+            return set()
+        return set(self._engine.state["groups"][message.group]["pending"])
+
+    def _note_unsent(self, message: Outgoing, now: datetime) -> None:
+        unsent = self._unsent.get(message.group)
+        if unsent is None:
+            unsent = self._unsent[message.group] = _Unsent(message.kind)
+        else:
+            unsent.tries += 1
+        unsent.keys |= self._message_keys(message)
+        unsent.tried_at = now
+
     async def _async_deliver(self, message: Outgoing, actions: list[str], now: datetime) -> None:
-        """Send one message to every phone and note it when the first has it."""
+        """Send one message to every phone and note it when the first may have it."""
         failed, sent = [], False
         for action in actions:
             self._retry.pop((message.group, action), None)  # a newer message replaces it
@@ -478,14 +555,17 @@ class AlertSender:
                 sent = True
                 self._engine.delivered(message.group, message.kind, now)
                 self._save()
-        if sent:  # else the engine returns the message again
+        if sent:
+            self._unsent.pop(message.group, None)
             for action in failed:
-                self._retry[message.group, action] = (message, 0)
+                self._retry[message.group, action] = (message, 0, now)
+        else:  # the engine returns the message again
+            self._note_unsent(message, now)
 
     def _prune_retries(self, chosen: list, client: bool) -> None:
         """Forget waiting messages that nobody should get any more."""
         groups = self._engine.state["groups"]
-        for (group, action), (message, _) in list(self._retry.items()):
+        for (group, action), (message, _, _) in list(self._retry.items()):
             if (
                 action not in chosen
                 or (client and group not in CLIENT_GROUPS)
@@ -493,17 +573,24 @@ class AlertSender:
             ):
                 del self._retry[group, action]
 
-    async def _async_retry(self, waiting: dict[tuple[str, str], tuple[Outgoing, int]]) -> None:
+    async def _async_retry(
+        self, waiting: dict[tuple[str, str], tuple[Outgoing, int, datetime]], now: datetime
+    ) -> None:
         """Try again for the phones that did not get what others got."""
         for key, item in waiting.items():
             _, action = key
             if self._retry.get(key) is not item or not self._exists(action):
                 continue  # replaced by a newer message, or the phone is away
-            message, tries = item
-            if await self._async_try(action, message) or tries + 1 >= RETRY_LIMIT:
+            message, tries, tried_at = item
+            if not _waited(now, tried_at, tries):
+                continue
+            if await self._async_try(action, message):
                 del self._retry[key]
+            elif tries + 1 >= PARTIAL_RETRIES:
+                del self._retry[key]
+                _LOGGER.warning("Gave up sending a message with %s after %s more tries", action, PARTIAL_RETRIES)
             else:
-                self._retry[key] = (message, tries + 1)
+                self._retry[key] = (message, tries + 1, now)
 
 
 async def async_setup_alert_sender(hass: HomeAssistant) -> AlertSender:

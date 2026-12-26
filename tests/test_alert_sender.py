@@ -533,7 +533,7 @@ async def test_chosen_phones_are_read_at_every_scan(hass, start):
     assert len(phone.calls) == 1
 
 
-async def test_failed_send_is_retried_and_others_not_repeated(hass, hass_storage, start):
+async def test_failed_send_is_retried_and_others_not_repeated(hass, clock, start):
     library(hass, actions=(PHONE, SECOND))
     companion(hass)
     phone, second = Phone(hass), Phone(hass, "second_example")
@@ -543,14 +543,14 @@ async def test_failed_send_is_retried_and_others_not_repeated(hass, hass_storage
 
     await sender.async_scan()
     assert (len(phone.calls), len(second.calls)) == (1, 1)
-    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
     assert (len(phone.calls), len(second.calls)) == (1, 2)
     assert second.calls[1] == second.calls[0]
-    await sender.async_scan()
+    await scan_after(sender, clock, minutes=30)
     assert (len(phone.calls), len(second.calls)) == (1, 2)
 
 
-async def test_send_errors_are_logged_once_without_their_text(hass, start, caplog):
+async def test_send_errors_are_logged_once_without_their_text(hass, clock, start, caplog):
     library(hass)
     companion(hass)
     phone = Phone(hass)
@@ -558,8 +558,10 @@ async def test_send_errors_are_logged_once_without_their_text(hass, start, caplo
     sender = await start()
     mark(hass, OTHER, "downloads_failed", "downloads")
 
-    for _ in range(3):
-        await sender.async_scan()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+    await scan_after(sender, clock, minutes=30)
+    assert len(phone.calls) == 3
 
     warnings = [r for r in caplog.records if r.name == alert_sender.__name__ and r.levelno == logging.WARNING]
     assert len(warnings) == 1
@@ -584,7 +586,7 @@ async def test_only_phone_is_missing_then_comes_back(hass, hass_storage, start):
 
 
 @pytest.mark.parametrize("how", ["unticked", "owner_removed"])
-async def test_retry_dropped_when_the_phone_is_unticked_or_the_problem_forgotten(hass, start, how):
+async def test_retry_dropped_when_the_phone_is_unticked_or_the_problem_forgotten(hass, clock, start, how):
     lib = library(hass, actions=(PHONE, SECOND))
     other = companion(hass)
     phone, second = Phone(hass), Phone(hass, "second_example")
@@ -600,26 +602,29 @@ async def test_retry_dropped_when_the_phone_is_unticked_or_the_problem_forgotten
     else:
         await hass.config_entries.async_remove(other.entry_id)
         delete(hass, issue_id, OTHER)
-    await sender.async_scan()
-    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+    await scan_after(sender, clock, minutes=30)
 
     assert (len(phone.calls), len(second.calls)) == (1, 1)
 
 
-async def test_retry_stops_after_12_tries_and_on_a_newer_message(hass, clock, start):
+async def test_retry_stops_after_three_tries_and_on_a_newer_message(hass, clock, start, caplog):
     library(hass, actions=(PHONE, SECOND))
     companion(hass)
     phone, second = Phone(hass), Phone(hass, "second_example")
     second.failures = 999
     sender = await start()
     mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
 
-    for _ in range(30):
-        await sender.async_scan()
-    assert (len(phone.calls), len(second.calls)) == (1, 13)
+    for wait, calls in ((4, 1), (1, 2), (29, 2), (1, 3), (119, 3), (1, 4)):
+        await scan_after(sender, clock, minutes=wait)
+        assert len(second.calls) == calls
+    await scan_after(sender, clock, hours=2)
+    assert (len(phone.calls), len(second.calls)) == (1, 4)
+    assert caplog.text.count("Gave up") == 1
 
     mark(hass, OTHER, "publish_failed", "publish")
-    await sender.async_scan()
     await sender.async_scan()  # the problem message for "publish" waits for the second phone
     delete(hass, "publish_failed", OTHER)
     await sender.async_scan()
@@ -627,8 +632,8 @@ async def test_retry_stops_after_12_tries_and_on_a_newer_message(hass, clock, st
     assert phone.calls[-1]["title"] == "Solved"
 
     second.calls.clear()
-    await sender.async_scan()
-    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+    await scan_after(sender, clock, minutes=30)
     assert [c["title"] for c in second.calls] == ["Solved", "Solved"]
 
 
@@ -713,22 +718,181 @@ async def test_nothing_before_startup_grace(hass, clock, start):
     assert len(sender.problems()) == 1
 
 
-async def test_hanging_phone_counts_as_failed(hass, hass_storage, start, monkeypatch):
+async def test_hanging_phone_counts_as_sent(hass, hass_storage, clock, start, monkeypatch, caplog):
     monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
-    library(hass)
+    library(hass, actions=(PHONE, SECOND))
     companion(hass)
     phone = Phone(hass)
     phone.hang = True
+    second = Phone(hass, "second_example")
+    second.failures = 1
     sender = await start()
     mark(hass, OTHER, "downloads_failed", "downloads")
 
     await asyncio.wait_for(sender.async_scan(), 5)
-    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"] is None
-
-    phone.hang = False
-    await sender.async_scan()
-    assert len(phone.calls) == 2
     assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"]
+    assert caplog.text.count("it is not known whether the message arrived") == 1
+
+    for wait in (5, 30, 120, 24 * 60):
+        await asyncio.wait_for(scan_after(sender, clock, minutes=wait), 5)
+
+    assert len(phone.calls) == 1  # it may have arrived: never again
+    assert len(second.calls) == 2  # this one failed for sure
+
+
+async def test_a_timeout_inside_the_action_is_a_failure(hass, hass_storage, clock, start):
+    library(hass)
+    companion(hass)
+    calls = []
+
+    async def times_out(call):
+        calls.append(call)
+        raise TimeoutError
+
+    hass.services.async_register("notify", "phone_example", times_out)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"] is None
+    await scan_after(sender, clock, minutes=5)
+
+    assert len(calls) == 2
+
+
+async def test_send_test_message_reports_a_hanging_phone(hass, start, monkeypatch):
+    monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+    Phone(hass).hang = True
+    sender = await start()
+
+    assert await asyncio.wait_for(sender.async_send_test([PHONE]), 5) == [PHONE]
+
+
+# --- nobody got it ----------------------------------------------------------
+
+
+async def failing(hass, start, **phone_kwargs):
+    """A sender whose only phone raises, with one problem that is due."""
+    lib = library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    phone.failures = 10_000
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    return lib, phone, sender
+
+
+async def test_a_message_nobody_got_waits_longer_each_time(hass, clock, start):
+    """``notify.notify`` can reach phones and then raise: not every 5 minutes."""
+    _lib, phone, sender = await failing(hass, start)
+    began, called_at = clock.now, []
+    phone.on_call = lambda: called_at.append(clock.now - began)
+
+    for _ in range(12 * 48):  # two days of 5-minute scans
+        await sender.async_scan()
+        clock.forward(minutes=5)
+
+    assert called_at == [
+        timedelta(),
+        timedelta(minutes=5),
+        timedelta(minutes=35),
+        timedelta(hours=2, minutes=35),
+        timedelta(hours=26, minutes=35),
+    ]
+
+
+async def test_the_gaps_allow_for_a_timer_that_is_a_moment_early(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await sender.async_scan()
+
+    await scan_after(sender, clock, minutes=4, seconds=59)
+
+    assert len(phone.calls) == 2
+
+
+async def test_a_try_that_falls_at_night_waits_for_the_morning(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    clock.at("2026-05-04T21:58")
+    await sender.async_scan()
+
+    await scan_after(sender, clock, minutes=5)
+    await scan_after(sender, clock, hours=9, minutes=56)  # 07:59
+    assert len(phone.calls) == 1
+    await scan_after(sender, clock, minutes=1)
+
+    assert len(phone.calls) == 2
+
+
+async def waited_long(sender, clock) -> None:
+    """Three failed tries: the next one is 2 hours away."""
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+    await scan_after(sender, clock, minutes=30)
+
+
+async def test_a_new_problem_in_the_group_is_tried_at_once(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await waited_long(sender, clock)
+
+    mark(hass, OTHER, "downloads_stopped", "downloads")
+    await sender.async_scan()
+    assert len(phone.calls) == 4
+
+    await scan_after(sender, clock, minutes=5)
+    assert len(phone.calls) == 5  # the waits start again
+
+
+async def test_a_problem_that_comes_and_goes_does_not_reset_the_waits_twice(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await waited_long(sender, clock)
+
+    for _ in range(3):
+        mark(hass, OTHER, "downloads_stopped", "downloads")
+        await sender.async_scan()
+        delete(hass, "downloads_stopped", OTHER)
+        await sender.async_scan()
+
+    assert len(phone.calls) == 4  # once, when it was new
+
+
+async def test_a_changing_text_of_the_same_problem_keeps_the_waits(hass, clock, start, monkeypatch):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    phone.failures = 10_000
+    translations(monkeypatch, "share_broken", "Sharing stopped", "Tried {count} times.")
+    sender = await start()
+
+    for count in range(12):  # one hour
+        mark(hass, OTHER, "share_broken", "publish", translation_placeholders={"count": str(count)})
+        await sender.async_scan()
+        clock.forward(minutes=5)
+
+    assert [c["message"] for c in phone.calls] == ["Tried 0 times.", "Tried 1 times.", "Tried 7 times."]
+
+
+async def test_changed_phones_are_tried_at_once(hass, clock, start):
+    lib, phone, sender = await failing(hass, start)
+    second = Phone(hass, "second_example")
+    await waited_long(sender, clock)
+
+    hass.config_entries.async_update_entry(lib, options={CONF_NOTIFY_ACTIONS: [PHONE, SECOND]})
+    await sender.async_scan()
+
+    assert (len(phone.calls), len(second.calls)) == (4, 1)
+
+
+async def test_a_problem_that_ended_and_came_back_is_tried_at_once(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await waited_long(sender, clock)
+
+    delete(hass, "downloads_failed", OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)  # over: the group is gone
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    assert len(phone.calls) == 4
 
 
 async def test_delivery_is_recorded_before_the_next_phone_answers(hass, start, monkeypatch):
@@ -884,6 +1048,7 @@ async def test_role_change_to_client_drops_a_waiting_retry(hass, clock, start):
 
     hass.config_entries.async_update_entry(lib, data={"kind": "library", "role": "client"})
     await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
 
     assert len(second.calls) == calls
 

@@ -133,6 +133,8 @@ _GROUP_FIELDS: dict[str, Callable[[object], bool]] = {
     "reminded_at": _optional_stamp,
     "title": _is_text,
     "body": _is_text,
+    "pending_title": _is_text,
+    "pending_body": _is_text,
     "pending": lambda v: isinstance(v, list) and all(_is_text(k) for k in v),
     "ended_at": _optional_stamp,
     "ended_keys": lambda v: isinstance(v, dict) and all(_is_stamp(t) for t in v.values()),
@@ -166,6 +168,8 @@ def _new_group() -> dict:
         "reminded_at": None,
         "title": "",
         "body": "",
+        "pending_title": "",
+        "pending_body": "",
         "pending": [],
         "ended_at": None,
         "ended_keys": {},
@@ -230,6 +234,7 @@ class AlertEngine:
             # Nothing pending: the episode that was sent has been replaced.
             if not record["pending"]:
                 return
+            record["title"], record["body"] = record["pending_title"], record["pending_body"]
             record["sent_at"] = stamp
             record["reminded_at"] = None
             for key in record["pending"]:
@@ -393,7 +398,8 @@ class AlertEngine:
                 messages.append(_outgoing(name, "solved", "Solved", body))
             elif ripe and (sent_at is None or now - sent_at >= SAME_CAUSE):
                 title, body = _combined(ripe)
-                group.update(title=title, body=body, pending=[k for k, _ in ripe])
+                # ``title`` and ``body`` change only when this one is delivered.
+                group.update(pending_title=title, pending_body=body, pending=[k for k, _ in ripe])
                 messages.append(_outgoing(name, "problem", title, body))
             elif sent_at and not group["reminded_at"] and now - sent_at >= REMINDER_AFTER:
                 open_told = [(k, r) for k, r in records if r["told"] and not r["ignored"]]

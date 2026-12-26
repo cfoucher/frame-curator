@@ -466,3 +466,28 @@ def test_late_delivery_does_not_mark_a_new_episode_as_sent():
     run(engine, t + timedelta(minutes=30), other)
     engine.delivered("downloads", "problem", t + timedelta(minutes=30))
     assert engine.state["groups"]["downloads"]["sent_at"] is None
+
+
+def test_solved_names_only_a_problem_whose_message_was_sent():
+    engine = sent_engine()
+    later = START + timedelta(hours=25)
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    (msg,) = run(engine, later, both)
+    assert msg.title == "B"  # built, but never delivered
+
+    group = engine.state["groups"]["downloads"]
+    assert (group["title"], group["body"]) == ("Art downloads are not working", "Do X.")
+    run(engine, later + timedelta(minutes=5), {})
+    (msg,) = run(engine, later + timedelta(minutes=20), {})
+    assert msg.body == 'This problem is over: "Art downloads are not working". You do not need to do anything.'
+
+
+def test_the_title_of_a_group_is_that_of_its_last_delivered_message():
+    engine = sent_engine()
+    later = START + timedelta(hours=25)
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    run(engine, later, both)
+    engine.delivered("downloads", "problem", later)
+
+    group = engine.state["groups"]["downloads"]
+    assert (group["title"], group["body"]) == ("B", "Do Y.")
