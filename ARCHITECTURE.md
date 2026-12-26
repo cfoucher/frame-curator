@@ -443,9 +443,9 @@ platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
 - `sensor.py` — `..._playlist` (length, cursor, current, presence counts);
   on the library device, Images (the sync's item count), Library sync and
   (primary) Smart crop back-fill.
-- `binary_sensor.py` - on the library device, **Problem**: on while the
+- `binary_sensor.py` — on the library device, **Problem**: on while the
   problem messages know of an open problem.
-- `tv_entity.py` - entities that read the TV are unavailable until the TV
+- `tv_entity.py` — entities that read the TV are unavailable until the TV
   answers the startup handshake, so platform setup never waits on a sleeping
   TV.
 

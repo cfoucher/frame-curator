@@ -284,13 +284,14 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **Not at night.** From 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. Only the test message does not wait.
 - **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
 - **Similar problems share one message.** These three are each one group: the library folder, cache and export problems; all TVs that need approval; everything that did not start. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
+- **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
-- **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if you never got a message about the problem.
+- **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about.
 
 ### The Problem sensor
 
-The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open. It works also when no phone is chosen, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. The attribute `problems` lists each open problem with its group, its name and the time it was first seen.
+The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open. It works also when no phone is chosen, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
 
 ### What is not covered
 
@@ -332,8 +333,8 @@ Rules:
 - Problems with the same group share one message, also across integrations.
 - A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`.
 - The message is the title of the Repair and the first paragraph of its description (at most 300 characters), from the integration's translations, with the placeholders filled. Without a description, a general sentence is used. Without a title, the message shows the issue ID.
-- If the issue ID ends with `_<config entry id>`, the problem belongs to that entry: **Solved** waits until the entry is loaded, and removing or disabling the entry ends the problem without a message. Otherwise one loaded entry of the integration is enough.
-- A Repair that is not persistent is inactive after a restart. Raise it again within 24 hours if the problem is still there; otherwise the problem is forgotten without **Solved**.
+- If the Repair names a config entry (`config_entry_id`), or its issue ID ends with `_<config entry id>`, the problem belongs to that entry: **Solved** waits until the entry is loaded, and removing or disabling the entry ends the problem without a message. Otherwise one loaded entry of the integration is enough.
+- A Repair that is not persistent is inactive after a restart. Raise it again within 24 hours if the problem is still there; otherwise the problem is forgotten without **Solved**. The same happens when a Repair is raised again without a valid mark: **Solved** comes only when the Repair is deleted.
 - Frame Curator also reports a registered integration's config entry that has not been loaded for one hour.
 
 ---
