@@ -5,11 +5,12 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -411,6 +412,7 @@ async def test_reauth_of_unknown_entry_or_other_domain_ignored(hass, clock, star
 async def test_reauth_solved_only_when_that_tv_entry_is_loaded_again(hass, clock, start):
     library(hass)
     frame = tv_entry(hass)
+    frame.runtime_data = SimpleNamespace(client=SimpleNamespace(tv_ready=True))
     phone = Phone(hass)
     sender = await start()
     reauth(hass, reauth_id(frame.entry_id))
@@ -1515,3 +1517,85 @@ async def test_integration_setup_starts_the_sender(hass, senders):
     sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
     senders.append(sender)
     assert isinstance(sender, AlertSender)
+
+
+# --- not solved, only hidden or renamed -------------------------------------
+
+
+@pytest.mark.parametrize("change", ["other_key", "no_mark", "bad_mark"])
+async def test_an_open_problem_that_no_longer_counts_is_not_solved(hass, clock, start, change):
+    """"Purge database" raises ``bulk_delete_blocked`` again, with another key."""
+    library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    if change == "other_key":
+        repair(hass, "bulk_delete_blocked", placeholders={"count": "9"})
+    else:
+        mark(hass, DOMAIN, "bulk_delete_blocked", "bulk_delete_blocked")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=60)
+    assert len(phone.calls) == 1
+
+    if change == "other_key":
+        repair(hass, "bulk_delete_blocked", "bulk_delete_blocked_purge", placeholders={"count": "9"})
+    else:
+        delete(hass, "bulk_delete_blocked")
+        data = None if change == "no_mark" else {"frame_curator_alert": 99}
+        ir.async_create_issue(
+            hass, DOMAIN, "bulk_delete_blocked", is_fixable=False, severity=ir.IssueSeverity.WARNING,
+            translation_key="something_else", data=data,
+        )
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1
+    delete(hass, "bulk_delete_blocked")  # now it is solved
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert [c["title"] for c in phone.calls][1:] == ["Solved"]
+
+
+@pytest.mark.parametrize("owner", ["tv_reauth", "companion_named", "companion_only", "issue_entry"])
+async def test_a_disabled_entry_is_forgotten_without_a_message(hass, clock, start, owner):
+    """Home Assistant keeps the Repair of a disabled entry and only hides it."""
+    library(hass)
+    if owner == "tv_reauth":
+        mock = tv_entry(hass)
+        reauth(hass, reauth_id(mock.entry_id))
+    elif owner == "companion_named":
+        companion(hass)  # a second, enabled entry of the same integration
+        mock = companion(hass)
+        mark(hass, OTHER, f"downloads_failed_{mock.entry_id}", "downloads", after=30)
+    elif owner == "companion_only":
+        mock = companion(hass)
+        mark(hass, OTHER, "downloads_failed", "downloads", after=30)
+    else:
+        mock = companion(hass)
+        companion(hass)
+        mark(hass, OTHER, "downloads_failed", "downloads", after=30, config_entry_id=mock.entry_id)
+    phone = Phone(hass)
+    sender = await start()
+    await sender.async_scan()
+    assert len(sender.problems()) == 1
+
+    await hass.config_entries.async_set_disabled_by(mock.entry_id, ConfigEntryDisabler.USER)
+    await sender.async_scan()
+    assert sender.problems() == []
+    await scan_after(sender, clock, minutes=120)
+
+    assert phone.calls == []
+
+
+async def test_disabling_a_told_companion_sends_no_solved(hass, clock, start):
+    library(hass)
+    mock = companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    await hass.config_entries.async_set_disabled_by(mock.entry_id, ConfigEntryDisabler.USER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+
+    assert len(phone.calls) == 1

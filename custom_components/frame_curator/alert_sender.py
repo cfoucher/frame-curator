@@ -390,18 +390,47 @@ class AlertSender:
     def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
         """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
         known = self._engine.state["problems"]
+        registry = ir.async_get(self.hass)
         seen: dict[str, Seen] = {}
-        for (domain, issue_id), issue in ir.async_get(self.hass).issues.items():
+        for (domain, issue_id), issue in registry.issues.items():
+            if self._switched_off(registry, issue):
+                continue  # as if it were not there: nobody hears of it
             key = f"{domain}|{issue_id}"
-            if not issue.active:
-                # It has no data, so no group: keep it, or it would look ended.
-                if key in known:
-                    seen[key] = Seen(key, False, None, None, "", "", False)
-                continue
-            item = self._read_issue(key, issue, accepted, texts, client)
+            # An inactive Repair has no data, so nothing can be read from it.
+            item = self._read_issue(key, issue, accepted, texts, client) if issue.active else None
             if item and (not client or item.group in CLIENT_GROUPS):
                 seen[key] = item
+            elif key in known:
+                # Still there, but no longer readable (inactive, or raised again
+                # with another key or mark): keep it, or it would look ended.
+                seen[key] = Seen(key, False, None, None, "", "", False)
         return seen
+
+    def _switched_off(self, registry: ir.IssueRegistry, issue: ir.IssueEntry) -> bool:
+        """Whether the Repair belongs to a config entry that is disabled.
+
+        Home Assistant keeps such a Repair and only hides it in the panel.
+        """
+        if registry.async_is_hidden(issue):
+            return True
+        if issue.domain == _HA_DOMAIN:
+            entry = self._reauth_entry(issue.issue_id)
+            return entry is not None and entry.disabled_by is not None
+        if entry := self._owner_entry(issue.domain, issue.issue_id):
+            return entry.disabled_by is not None
+        if issue.domain == DOMAIN:
+            return False
+        entries = self.hass.config_entries.async_entries(issue.domain, include_ignore=False)
+        return bool(entries) and all(e.disabled_by for e in entries)
+
+    def _owner_entry(self, domain: str, issue_id: str) -> ConfigEntry | None:
+        """The entry a problem belongs to: remembered, or named at the end of its id."""
+        if entry_id := self._owners.get(f"{domain}|{issue_id}"):
+            return self.hass.config_entries.async_get_entry(entry_id)
+        for entry in self.hass.config_entries.async_entries(domain, include_ignore=False):
+            if issue_id.endswith(f"_{entry.entry_id}"):
+                return entry
+        return None
 
     def _read_issue(
         self, key: str, issue: ir.IssueEntry, accepted: set[str], texts: dict[str, str], client: bool
@@ -436,20 +465,26 @@ class AlertSender:
         return entry
 
     def _note_owners(self, seen: dict[str, Seen]) -> None:
-        """Remember the companion entry that a problem's id ends with."""
+        """Remember the companion entry of each problem, for when its Repair is gone."""
+        registry = ir.async_get(self.hass)
         for key, item in seen.items():
             domain, issue_id = key.split("|", 1)
             if not item.active or domain in (DOMAIN, _HA_DOMAIN) or key in self._owners:
                 continue
-            for entry in self.hass.config_entries.async_entries(domain, include_ignore=False):
-                if issue_id.endswith(f"_{entry.entry_id}"):
-                    self._owners[key] = entry.entry_id
+            issue = registry.async_get_issue(domain, issue_id)
+            if issue and issue.config_entry_id:
+                self._owners[key] = issue.config_entry_id
+            elif entry := self._owner_entry(domain, issue_id):
+                self._owners[key] = entry.entry_id
 
     def _owner(self, key: str, library: ConfigEntry) -> Owner:
         """Whether whoever raised a Repair that is now absent could raise it."""
         domain, issue_id = key.split("|", 1)
+        registry = ir.async_get(self.hass)
+        if (issue := registry.async_get_issue(domain, issue_id)) and self._switched_off(registry, issue):
+            return "gone"
         if domain == _HA_DOMAIN:
-            return _entry_state(self._reauth_entry(issue_id))
+            return self._reauth_owner(issue_id)
         if domain == DOMAIN:
             if issue_id.startswith(f"{ISSUE_NOT_STARTED}_"):
                 return self._not_started.owner(issue_id)
@@ -461,6 +496,20 @@ class AlertSender:
             return "gone"
         loaded = any(entry.state is ConfigEntryState.LOADED for entry in entries)
         return "loaded" if loaded else "not_loaded"
+
+    def _reauth_owner(self, issue_id: str) -> Owner:
+        """A TV is back only when it has accepted the token since its setup.
+
+        Home Assistant drops this Repair at every reload, and the setup of a TV
+        does not wait for the TV, so a loaded entry alone proves nothing.
+        """
+        entry = self._reauth_entry(issue_id)
+        status = _entry_state(entry)
+        if status == "loaded":
+            client = getattr(getattr(entry, "runtime_data", None), "client", None)
+            if getattr(client, "tv_ready", False) is not True:  # stays True when the TV sleeps
+                return "not_loaded"
+        return status
 
     def _check_missing(self, chosen: list, available: list, now: datetime) -> None:
         """Raise or clear the Repair for chosen phones that do not exist."""
