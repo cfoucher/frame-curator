@@ -270,6 +270,8 @@ On a **client**:
 | Frame Curator here is too old to receive new art: install its update under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
 
+The hour for a refused key starts only after two syncs were refused, so with a long sync interval the message comes much later than 1 hour after the key stopped working.
+
 Other Repairs are not sent to the phone.
 
 About "did not start":
