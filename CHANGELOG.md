@@ -29,6 +29,13 @@ smoke checks and historical release notes.
   last sync failed.
 - The share API states the lowest client version that the primary supports.
 
+### Fixed
+
+- **Process inbox**, **Sync library** and **Tag untagged library images** work
+  on the library primary without a target and without a loaded TV, for example
+  while the TV rejects its saved token. Without a target they no longer use any
+  TV, and Developer Tools no longer asks for one.
+
 To get messages, choose a phone in each Home Assistant: open **Settings →
 Devices & services → Frame Curator**, select **Configure** on the **Frame
 Curator library** entry, then **Notifications**, tick your phone, switch on
