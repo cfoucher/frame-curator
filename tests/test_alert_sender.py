@@ -1856,3 +1856,86 @@ async def test_a_problem_retry_goes_on_until_the_end_is_confirmed(hass, clock, s
     await scan_after(sender, clock, minutes=5)
 
     assert titles_of(second) == ["downloads_failed", "downloads_failed"]
+
+
+# --- a retry that is not true for now waits ---------------------------------
+
+
+async def test_a_problem_retry_waits_and_goes_out_when_the_same_problem_is_back(hass, clock, start):
+    phone, second, sender = await two_phones(hass, start)
+    await problem_that_one_phone_missed(hass, clock, sender, second)
+    await ends_in_the_night(hass, clock, sender)  # "Solved" waits for the morning
+
+    clock.at("2026-05-04T23:00")
+    mark(hass, OTHER, "downloads_failed", "downloads")  # the same episode goes on
+    await sender.async_scan()
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+
+    assert titles_of(second) == ["downloads_failed", "downloads_failed"]
+    assert titles_of(phone) == ["downloads_failed"]
+
+
+async def test_a_solved_retry_waits_while_another_problem_of_the_group_comes_and_goes(hass, clock, start):
+    phone, second, sender = await two_phones(hass, start)
+    await solved_that_one_phone_missed(hass, clock, sender, second)
+    mark(hass, OTHER, "downloads_stopped", "downloads", after=600)
+    await sender.async_scan()
+    for _ in range(3):  # held: this uses up no try
+        await scan_after(sender, clock, hours=2)
+    assert titles_of(second) == ["downloads_failed", "Solved"]
+
+    delete(hass, "downloads_stopped", OTHER)
+    await sender.async_scan()
+    second.failures = 2
+    await scan_after(sender, clock, minutes=16)
+    await scan_after(sender, clock, minutes=30)
+    await scan_after(sender, clock, hours=2)
+
+    assert titles_of(second) == ["downloads_failed", "Solved", "Solved", "Solved", "Solved"]
+    assert titles_of(phone) == ["downloads_failed", "Solved"]
+
+
+async def test_a_phone_that_was_away_gets_the_newer_message_not_the_old_one(hass, clock, start):
+    phone, second, sender = await two_phones(hass, start)
+    await solved_that_one_phone_missed(hass, clock, sender, second)
+    hass.services.async_remove("notify", "second_example")
+    mark(hass, OTHER, "downloads_stopped", "downloads")
+    await sender.async_scan()
+    delete(hass, "downloads_stopped", OTHER)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert titles_of(phone) == ["downloads_failed", "Solved", "downloads_stopped", "Solved"]
+
+    back = Phone(hass, "second_example")
+    await scan_after(sender, clock, minutes=5)
+
+    assert [c["message"] for c in back.calls] == [phone.calls[-1]["message"]]
+    assert "downloads_stopped" in back.calls[0]["message"]
+
+
+async def test_no_retry_of_an_episode_that_a_new_one_replaced(hass, clock, start):
+    _phone, second, sender = await two_phones(hass, start)
+    await problem_that_one_phone_missed(hass, clock, sender, second)
+    await ends_in_the_night(hass, clock, sender)
+    mark(hass, OTHER, "downloads_stopped", "downloads", after=720)  # before "Solved" went out
+    await sender.async_scan()
+
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()  # the new one still waits
+    assert titles_of(second) == ["downloads_failed"]
+    await scan_after(sender, clock, hours=3)
+
+    assert titles_of(second) == ["downloads_failed", "downloads_stopped"]
+
+
+async def test_a_solved_is_not_held_for_ever(hass, clock, start):
+    _phone, second, sender = await two_phones(hass, start)
+    await solved_that_one_phone_missed(hass, clock, sender, second)
+    hass.services.async_remove("notify", "second_example")
+    await scan_after(sender, clock, days=2)
+
+    back = Phone(hass, "second_example")
+    await scan_after(sender, clock, minutes=5)
+
+    assert back.calls == []

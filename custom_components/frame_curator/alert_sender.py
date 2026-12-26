@@ -29,6 +29,7 @@ from homeassistant.util import dt as dt_util
 from . import roles
 from .alerts import (
     ALERT_DOMAINS_KEY,
+    ENDED_FORGET,
     FIXED_BODY,
     STARTUP_GRACE,
     AlertEngine,
@@ -352,7 +353,7 @@ class AlertSender:
                 can_send=bool(available),
             )
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
-            self._prune_retries(chosen, client)
+            self._prune_retries(chosen, client, now)
             for group in self._unsent.keys() - self._engine.state["groups"].keys():
                 del self._unsent[group]
         self._domains = {
@@ -617,22 +618,32 @@ class AlertSender:
                 self._save()
         if sent:
             self._unsent.pop(message.group, None)
-            for action in failed:
+            # What still waits for this group is for a phone that is away: it is
+            # old now, so that phone gets this message instead.
+            away = [action for group, action in self._retry if group == message.group]
+            for action in [*failed, *away]:
                 self._retry[message.group, action] = (message, 0, now)
         else:  # the engine returns the message again
             self._note_unsent(message, now)
 
-    def _prune_retries(self, chosen: list, client: bool) -> None:
+    def _prune_retries(self, chosen: list, client: bool, now: datetime) -> None:
         """Forget waiting messages that nobody should get any more."""
         groups = self._engine.state["groups"]
-        for (group, action), (message, _, _) in list(self._retry.items()):
-            record = groups.get(group)
-            if message.kind == "solved":  # not true any more: the group has a problem again
-                outdated = record is not None and record["ended_at"] is None
-            else:  # the problem is over, even when "Solved" still waits to be sent
-                outdated = record is None or record["ended_at"] is not None
+        for (group, action), (message, _, tried_at) in list(self._retry.items()):
+            if message.kind == "solved":  # as old as an unsent one that the engine drops
+                outdated = now - tried_at >= ENDED_FORGET
+            else:  # its episode is gone, or a new one that was not sent has taken its place
+                record = groups.get(group)
+                outdated = record is None or record["sent_at"] is None
             if outdated or action not in chosen or (client and group not in CLIENT_GROUPS):
                 del self._retry[group, action]
+
+    def _true_now(self, message: Outgoing) -> bool:
+        """Whether a waiting message says what is the case; if not, it waits."""
+        record = self._engine.state["groups"].get(message.group)
+        if message.kind == "solved":  # not while the group has a problem
+            return record is None or record["ended_at"] is not None
+        return record is not None and record["ended_at"] is None  # not while it is over
 
     async def _async_retry(
         self, waiting: dict[tuple[str, str], tuple[Outgoing, int, datetime]], now: datetime
@@ -643,8 +654,8 @@ class AlertSender:
             if self._retry.get(key) is not item or not self._exists(action):
                 continue  # replaced by a newer message, or the phone is away
             message, tries, tried_at = item
-            if not _waited(now, tried_at, tries):
-                continue
+            if not self._true_now(message) or not _waited(now, tried_at, tries):
+                continue  # held, without using up a try
             if await self._async_try(action, message):
                 del self._retry[key]
             elif tries + 1 >= PARTIAL_RETRIES:
