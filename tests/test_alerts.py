@@ -491,3 +491,47 @@ def test_the_title_of_a_group_is_that_of_its_last_delivered_message():
 
     group = engine.state["groups"]["downloads"]
     assert (group["title"], group["body"]) == ("B", "Do Y.")
+
+
+def test_every_time_ahead_of_the_clock_is_brought_back_to_now():
+    ahead = (START + timedelta(days=3)).astimezone(ZoneInfo("UTC")).isoformat()
+    record = {
+        "first_seen": ahead, "told": True, "group": "downloads", "after_minutes": 0,
+        "title": "t", "body": "b", "ignored": False, "present": False,
+        "inactive_since": ahead, "absent_since": ahead,
+    }
+    group = {
+        "sent_at": ahead, "reminded_at": ahead, "title": "t", "body": "b",
+        "pending_title": "", "pending_body": "", "pending": [], "ended_at": ahead, "ended_keys": {KEY: ahead},
+    }
+    engine = AlertEngine({"problems": {"a|b": dict(record), "a|c": dict(record)}, "groups": {"downloads": group}})
+
+    run(engine, START, {"a|c": Seen("a|c", False, None, None, "", "", False)})
+
+    now = START.astimezone(ZoneInfo("UTC")).isoformat()
+    gone, inactive = engine.state["problems"]["a|b"], engine.state["problems"]["a|c"]
+    kept = engine.state["groups"]["downloads"]
+    assert (gone["first_seen"], gone["absent_since"]) == (now, now)
+    assert inactive["inactive_since"] == now
+    assert (kept["sent_at"], kept["reminded_at"], kept["ended_at"]) == (now, now, now)
+    assert kept["ended_keys"] == {KEY: now}
+
+
+def test_a_problem_recorded_while_the_clock_was_ahead_is_still_sent():
+    engine = AlertEngine()
+    run(engine, START + timedelta(days=3), seen(), can_send=False)
+
+    assert run(engine, START, seen()) == []
+    assert len(run(engine, START + timedelta(minutes=60), seen())) == 1
+
+
+def test_a_problem_that_moves_to_another_group_is_new_there():
+    engine = sent_engine()
+    later = START + timedelta(hours=3)
+
+    assert run(engine, later, seen(group="storage")) == []
+    record = engine.state["problems"][KEY]
+    assert (record["told"], record["first_seen"]) == (False, later.astimezone(ZoneInfo("UTC")).isoformat())
+    (msg,) = run(engine, later + timedelta(minutes=60), seen(group="storage"))
+
+    assert msg.group == "storage"

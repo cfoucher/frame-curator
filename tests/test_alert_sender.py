@@ -1252,6 +1252,7 @@ RECORD = {
         stored_file({"problems": {}, "groups": {"downloads": {"sent_at": 5}}}),
         stored_file({"problems": {}, "groups": {}, "domains": 3}),
         stored_file({"problems": {}, "groups": {}, "owners": ["x"]}),
+        stored_file({"problems": {"no_bar": RECORD}, "groups": {}}),
         stored_file({"problems": {}, "groups": {}}, version=99),
         {"data": {}},
     ],
@@ -1599,3 +1600,37 @@ async def test_disabling_a_told_companion_sends_no_solved(hass, clock, start):
     await scan_after(sender, clock, minutes=20)
 
     assert len(phone.calls) == 1
+
+
+# --- one bad domain or clock ------------------------------------------------
+
+
+async def test_a_domain_home_assistant_cannot_look_up_does_not_stop_the_messages(hass, clock, start, caplog):
+    """``async_get_integration`` raises ValueError for a domain with a dot."""
+    library(hass)
+    companion(hass)
+    hass.data[ALERT_DOMAINS_KEY].add("bad.domain")
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+
+    assert len(phone.calls) == 1
+    assert "Could not check the problems" not in caplog.text
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING and "bad.domain" in r.getMessage()]
+    # ours only: Home Assistant is not asked for its texts, so it says nothing
+    assert len(warnings) == 1
+    assert "bad.domain" not in sender._not_started._removed
+
+
+async def test_a_clock_set_back_does_not_stop_the_tries(hass, clock, start):
+    _lib, phone, sender = await failing(hass, start)
+    await waited_long(sender, clock)
+
+    clock.forward(days=-3)
+    started(sender, clock)
+    await sender.async_scan()
+
+    assert len(phone.calls) == 4

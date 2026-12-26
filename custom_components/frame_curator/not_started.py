@@ -8,6 +8,7 @@ raises it again or deletes it.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from datetime import datetime, timedelta
 
@@ -19,6 +20,8 @@ from homeassistant.loader import IntegrationNotFound, async_get_integration
 from . import roles
 from .alerts import ALERT_DATA_KEY, ALERT_VERSION, Owner
 from .const import CONF_ROLE, DOMAIN, KIND_LIBRARY, ROLE_CLIENT
+
+_LOGGER = logging.getLogger(__name__)
 
 ISSUE_NOT_STARTED = "entry_not_started"
 NOT_STARTED_AFTER = timedelta(hours=1)
@@ -38,16 +41,27 @@ class NotStarted:
         self.hass = hass
         self._since: dict[str, datetime] = {}  # entry id -> first scan that saw it not loaded
         self._removed: set[str] = set()  # domains whose integration files are gone
+        self._reported: set[str] = set()  # domains already logged as not readable
 
-    async def async_find_removed(self, domains: Collection[str]) -> None:
-        """Note which of ``domains`` the user removed."""
-        removed = set()
+    async def async_find_removed(self, domains: Collection[str]) -> set[str]:
+        """Note which of ``domains`` the user removed.
+
+        Return those Home Assistant cannot look up at all, such as a registered
+        name with a dot: they are not "removed", but have no texts to load.
+        """
+        removed, broken = set(), set()
         for domain in sorted(domains):
             try:
                 await async_get_integration(self.hass, domain)
             except IntegrationNotFound:
                 removed.add(domain)
+            except Exception as err:  # noqa: BLE001 - one bad domain must not stop the messages
+                broken.add(domain)
+                if domain not in self._reported:
+                    self._reported.add(domain)
+                    _LOGGER.warning("Cannot look up the integration %s (%s)", domain, type(err).__name__)
         self._removed = removed
+        return broken
 
     @callback
     def check(self, domains: Collection[str], *, now: datetime, in_grace: bool, storage_open: bool) -> None:

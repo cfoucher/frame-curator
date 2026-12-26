@@ -171,6 +171,8 @@ def _unpack(data: object) -> tuple[dict, set[str], dict[str, str]] | None:
         return None
     if not isinstance(owners, dict) or not all(isinstance(o, str) for o in owners.values()):
         return None
+    if not all("|" in key for key in state["problems"]):  # "domain|issue_id"
+        return None
     return state, set(domains), dict(owners)
 
 
@@ -308,8 +310,8 @@ class AlertSender:
 
     async def _async_evaluate(self) -> None:
         accepted = self._accepted_domains()
-        texts = await self._async_load_texts(accepted)
-        await self._not_started.async_find_removed(accepted - {DOMAIN})
+        broken = await self._not_started.async_find_removed(accepted - {DOMAIN})
+        texts = await self._async_load_texts(accepted - broken)
         # No await from here to the messages: the registry is read in one go.
         library = roles.library_entry(self.hass)
         chosen = _chosen_actions(library)

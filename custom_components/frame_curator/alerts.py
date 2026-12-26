@@ -216,6 +216,7 @@ class AlertEngine:
         now = now.astimezone(UTC)
         started = started_at.astimezone(UTC) if started_at else None
         grace = started is None or now - started < STARTUP_GRACE
+        self._bring_back(now)
         if not grace:
             self._expire(now)
         self._record_active(now, seen)
@@ -268,6 +269,24 @@ class AlertEngine:
         )
         return [{"group": r["group"], "title": r["title"], "since": r["first_seen"]} for r in records]
 
+    def _bring_back(self, now: datetime) -> None:
+        """Set stored times that are later than ``now`` to ``now``.
+
+        They were written while the clock was ahead; they would hide problems.
+        """
+        stamp = now.isoformat()
+
+        def clamp(value: str | None) -> str | None:
+            return stamp if value is not None and _time(value) > now else value
+
+        for record in self.state["problems"].values():
+            for name in ("first_seen", "inactive_since", "absent_since"):
+                record[name] = clamp(record[name])
+        for group in self.state["groups"].values():
+            for name in ("sent_at", "reminded_at", "ended_at"):
+                group[name] = clamp(group[name])
+            group["ended_keys"] = {k: clamp(t) for k, t in group["ended_keys"].items()}
+
     def _expire(self, now: datetime) -> None:
         """Drop an old unsent "Solved" and old memory of ended problems."""
         groups = self.state["groups"]
@@ -288,6 +307,8 @@ class AlertEngine:
             if not item.active:
                 continue
             record = problems.setdefault(key, {"first_seen": now.isoformat(), "told": False})
+            if record.get("group", item.group) != item.group:  # new to its group
+                record.update(first_seen=now.isoformat(), told=False)
             record.update(
                 group=item.group,
                 after_minutes=item.after_minutes,
