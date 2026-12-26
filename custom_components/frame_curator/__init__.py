@@ -62,7 +62,7 @@ from .ip_control_actions import (
 from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
-from .targets import async_resolve_action_targets, available_frame_targets
+from .targets import async_resolve_action_targets
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -451,8 +451,8 @@ def _loaded_primary(hass: HomeAssistant, library: ConfigEntry | None):
 
 
 def _library_database_client(hass: HomeAssistant, db_path: str):
-    """A client for the library's own actions while no TV is loaded: without a
-    host or a frame database it can only use the library database."""
+    """A client for the library's own actions: it has no host, no frame database
+    and no TV's writer, so it can only use the library database."""
     from .api import SamsungFrameClient
 
     client = SamsungFrameClient(hass, "")
@@ -672,13 +672,9 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             # These actions belong to the enrolled Primary, independently of a TV.
             owners = [(library, None)]
         elif primary_action and not _names_a_target(call) and (primary := _loaded_primary(hass, library)):
-            # These actions need no TV: without a target, any loaded one serves,
-            # and with none the library database is enough.
-            loaded = available_frame_targets(hass)[:1]
-            owners = (
-                [(loaded[0].entry, loaded[0].runtime.client)] if loaded
-                else [(library, _library_database_client(hass, primary.db_path))]
-            )
+            # Without a target these actions never use a TV: a TV's client writes
+            # through that TV's writer and database, and both stop when it unloads.
+            owners = [(library, _library_database_client(hass, primary.db_path))]
         else:
             owners = [
                 (target.entry, target.runtime.client)

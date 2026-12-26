@@ -4,13 +4,17 @@ Real library setup, real files and database; only the AI and the TV setup
 that is meant to fail are faked.
 """
 
+import asyncio
 import sqlite3
 import sys
-from contextlib import closing, suppress
+import threading
+from contextlib import closing, contextmanager, suppress
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
@@ -20,6 +24,9 @@ import custom_components.frame_curator as integration
 from custom_components.frame_curator import curator, library_runtime
 from custom_components.frame_curator.api import AuthenticationRejectedError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.file_access import media_identifier
+from custom_components.frame_curator.frame_runtime import FrameRuntime
+from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from tests.ha_helpers import MockConfigEntry
 from tests.test_inbox_coordination import READY, provision_gate
 from tests.test_tv_asleep import _client, _setup_patches
@@ -74,17 +81,28 @@ async def setup_library(hass, tmp_path, monkeypatch, **options):
     return SimpleNamespace(entry=entry, inbox=inbox, library=library, db=entry.runtime_data.primary.db_path)
 
 
-def add_tv(hass, runtime):
-    entry = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
-    entry.add_to_hass(hass)
-    entry.runtime_data = runtime
+@pytest.fixture
+async def add_tv(hass, tmp_path):
+    """Build a loaded TV as frame setup does: its own client, database and writer."""
+    runtimes = []
 
+    async def _add(home, name):
+        db = str(tmp_path / f"{name}.db")
+        client = SamsungFrameClient(hass, f"{name}.local")
+        client.set_db_path(db)
+        client.set_local_db_path(home.db)
+        await client.async_initialize_database()
+        entry = MockConfigEntry(domain=DOMAIN, data={"kind": "frame", "host": f"{name}.local"}, options={})
+        entry.add_to_hass(hass)
+        runtime = FrameRuntime(hass, entry, client, home.entry.runtime_data, db)
+        await runtime.async_load()
+        entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=runtime)
+        runtimes.append(runtime)
+        return runtime
 
-def add_loaded_tv(hass, tmp_path, home, name):
-    client = SamsungFrameClient(hass, f"{name}.local")
-    client.set_db_path(str(tmp_path / f"{name}.db"))
-    client.set_local_db_path(home.db)
-    add_tv(hass, SimpleNamespace(client=client))
+    yield _add
+    for runtime in runtimes:
+        await runtime.async_shutdown()
 
 
 async def add_refused_tv(hass, tmp_path):
@@ -98,8 +116,8 @@ async def add_refused_tv(hass, tmp_path):
     assert getattr(entry, "runtime_data", None) is None
 
 
-def image(path):
-    Image.new("RGB", (4, 3), "red").save(path)
+def image(path, color="red"):
+    Image.new("RGB", (4, 3), color).save(path)
     return path.read_bytes()
 
 
@@ -121,8 +139,21 @@ def tables(db):
         return {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-async def give_work(hass, tmp_path, monkeypatch, home, action):
+def use_analyzer(monkeypatch, during=None):
+    """A fake AI; ``during`` runs while the action waits for its answer."""
+    async def _analyze(*_args, **_kwargs):
+        if during is not None:
+            await during()
+        return {"tags": ["fixture"], "description": "Art"}
+
+    analyzer = SimpleNamespace(analyze_image=AsyncMock(side_effect=_analyze))
+    monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
+    return analyzer
+
+
+async def give_work(hass, tmp_path, monkeypatch, home, action, during_ai=None):
     """Give the action real work to do, and return the check that it did it."""
+    analyzer = use_analyzer(monkeypatch, during_ai) if during_ai or action == "tag_untagged" else None
     if action == "process_inbox":
         original = image(home.inbox / "new.png")
 
@@ -140,8 +171,6 @@ async def give_work(hass, tmp_path, monkeypatch, home, action):
         path = home.library / "untagged.png"
         image(path)
         await register(hass, tmp_path, home, path)
-        analyzer = SimpleNamespace(analyze_image=AsyncMock(return_value={"tags": ["fixture"], "description": "Art"}))
-        monkeypatch.setattr(curator.ContentCurator, "_build_analyzer", lambda _: (analyzer, "key", None))
 
         def done():
             assert rows(home.db) == {str(path): "fixture"}
@@ -179,11 +208,11 @@ async def test_library_action_needs_no_tv(hass, tmp_path, monkeypatch, connectio
 # or if it runs once per TV.
 @pytest.mark.parametrize("action", ACTIONS)
 async def test_untargeted_library_action_runs_once_with_two_tvs(
-    hass, tmp_path, monkeypatch, connections, notifications, action,
+    hass, tmp_path, monkeypatch, connections, notifications, add_tv, action,
 ):
     home = await setup_library(hass, tmp_path, monkeypatch)
-    add_loaded_tv(hass, tmp_path, home, "first")
-    add_loaded_tv(hass, tmp_path, home, "second")
+    await add_tv(home, "first")
+    await add_tv(home, "second")
     done = await give_work(hass, tmp_path, monkeypatch, home, action)
 
     assert await call(hass, action) == {"last_error": None}
@@ -194,22 +223,91 @@ async def test_untargeted_library_action_runs_once_with_two_tvs(
     assert connections == []
 
 
-# Breaks if the first TV entry is taken without asking whether it is available.
-@pytest.mark.parametrize("other_tv", [True, False])
-async def test_untargeted_library_action_passes_over_a_retiring_tv(
-    hass, tmp_path, monkeypatch, connections, notifications, other_tv,
+COORDINATION = [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux flock coordination")),
+]
+
+
+# Breaks if an untargeted call writes through a TV's client: that TV's writer
+# stops with the TV, after the files have moved.
+@pytest.mark.parametrize(("tv_count", "action"), [(2, action) for action in ACTIONS] + [(1, "process_inbox")])
+@pytest.mark.parametrize("coordinated", COORDINATION)
+async def test_a_tv_that_unloads_during_the_ai_call_costs_nothing(
+    hass, tmp_path, monkeypatch, connections, notifications, add_tv, coordinated, tv_count, action,
+):
+    options = {}
+    if coordinated:
+        gate = provision_gate(tmp_path)
+        options["inbox_coordination_dir"] = str(gate)
+    home = await setup_library(hass, tmp_path, monkeypatch, **options)
+    first = await add_tv(home, "first")
+    if tv_count == 2:
+        await add_tv(home, "second")
+    done = await give_work(hass, tmp_path, monkeypatch, home, action, during_ai=first.async_shutdown)
+
+    assert await call(hass, action) == {"last_error": None}
+
+    assert first._closed, "the TV did not unload during the call"
+    done()
+    if coordinated:
+        assert (gate / "gate.state").read_bytes() == READY
+
+
+# Breaks if an untargeted call opens a TV's database.
+async def test_a_tv_with_a_corrupt_database_does_not_stop_an_import(
+    hass, tmp_path, monkeypatch, connections, notifications, add_tv,
 ):
     home = await setup_library(hass, tmp_path, monkeypatch)
-    retiring = SimpleNamespace(library=SimpleNamespace(retiring=True))
-    add_tv(hass, SimpleNamespace(client=object(), frame=retiring))
-    if other_tv:
-        add_loaded_tv(hass, tmp_path, home, "second")
+    first = await add_tv(home, "first")
+    await add_tv(home, "second")
+    for suffix in ("-wal", "-shm"):
+        Path(first.db_path + suffix).unlink(missing_ok=True)
+    Path(first.db_path).write_bytes(b"not a database\n" * 200)
     done = await give_work(hass, tmp_path, monkeypatch, home, "process_inbox")
 
     assert await call(hass, "process_inbox") == {"last_error": None}
 
     done()
-    assert len(notifications) == 1
+
+
+# Breaks if either writer stops waiting for the other on the one library database.
+async def test_a_tv_favorite_during_an_import_keeps_both_writes(
+    hass, tmp_path, monkeypatch, connections, notifications, add_tv,
+):
+    home = await setup_library(hass, tmp_path, monkeypatch)
+    tv = await add_tv(home, "first")
+    kept = home.library / "kept.png"
+    image(kept)
+    await register(hass, tmp_path, home, kept)
+    image(home.inbox / "new.png", "blue")  # Identical bytes would merge, not add a row.
+    loop = asyncio.get_running_loop()
+    writing, release = asyncio.Event(), threading.Event()
+    get_db = SamsungFrameClient._get_db
+
+    @contextmanager
+    def pause_the_import_before_commit(client, **kwargs):
+        with get_db(client, **kwargs) as conn:
+            yield conn
+            if client is not tv.client and kwargs.get("write") and conn.in_transaction:
+                loop.call_soon_threadsafe(writing.set)
+                assert release.wait(10), "test did not release the SQLite transaction"
+
+    monkeypatch.setattr(SamsungFrameClient, "_get_db", pause_the_import_before_commit)
+    importing = asyncio.create_task(call(hass, "process_inbox"))
+    try:
+        await asyncio.wait_for(writing.wait(), 5)
+        favorite = asyncio.create_task(tv.client.async_toggle_favorite(media_identifier(kept)))
+        await asyncio.sleep(0.2)
+        assert not favorite.done(), "the TV's write did not wait for the import's transaction"
+    finally:
+        release.set()
+
+    assert await importing == {"last_error": None}
+    assert await favorite is True
+    with closing(sqlite3.connect(home.db)) as conn:
+        favorites = dict(conn.execute("SELECT file_path, is_favorite FROM local_art"))
+    assert favorites == {str(kept): 1, str(home.library / "new.png"): 0}
 
 
 # Breaks if the database-only client does not carry the primary's own database
@@ -250,10 +348,10 @@ async def test_a_named_target_is_resolved_as_before(hass, tmp_path, monkeypatch,
 
 
 # Breaks if a target that selects no TV counts as no target.
-async def test_an_area_without_a_tv_still_needs_a_target_with_two_tvs(hass, tmp_path, monkeypatch):
+async def test_an_area_without_a_tv_still_needs_a_target_with_two_tvs(hass, tmp_path, monkeypatch, add_tv):
     home = await setup_library(hass, tmp_path, monkeypatch)
-    add_loaded_tv(hass, tmp_path, home, "first")
-    add_loaded_tv(hass, tmp_path, home, "second")
+    await add_tv(home, "first")
+    await add_tv(home, "second")
 
     with pytest.raises(ServiceValidationError, match="A target is required"):
         await call(hass, "process_inbox", area_id="living_room")
@@ -261,10 +359,10 @@ async def test_an_area_without_a_tv_still_needs_a_target_with_two_tvs(hass, tmp_
 
 # Breaks if purge_database gets the library actions' fallback.
 @pytest.mark.parametrize(("tvs", "message"), [(0, NO_TV), (2, "A target is required")])
-async def test_purge_still_needs_a_tv_and_a_target(hass, tmp_path, monkeypatch, tvs, message):
+async def test_purge_still_needs_a_tv_and_a_target(hass, tmp_path, monkeypatch, add_tv, tvs, message):
     home = await setup_library(hass, tmp_path, monkeypatch)
     for number in range(tvs):
-        add_loaded_tv(hass, tmp_path, home, f"tv{number}")
+        await add_tv(home, f"tv{number}")
     await register(hass, tmp_path, home, home.library / "kept.png")
 
     with pytest.raises(ServiceValidationError, match=message):
@@ -274,6 +372,15 @@ async def test_purge_still_needs_a_tv_and_a_target(hass, tmp_path, monkeypatch, 
 
 
 # Breaks if the fallback assumes that a library exists.
+# Breaks if Developer Tools is told to demand a target that these actions do not need.
+def test_only_purge_database_declares_a_target():
+    component = Path(__file__).parent.parent / "custom_components" / "frame_curator"
+    services = yaml.safe_load((component / "services.yaml").read_text(encoding="utf-8"))
+    for action in ACTIONS:
+        assert "target" not in services[action], action
+    assert services["purge_database"]["target"] == {"entity": {"domain": "media_player"}}
+
+
 @pytest.mark.parametrize("action", ACTIONS)
 async def test_without_a_library_entry_a_tv_is_still_needed(hass, tmp_path, action):
     await setup_services(hass, tmp_path)
