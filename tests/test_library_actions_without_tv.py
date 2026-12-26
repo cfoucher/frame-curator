@@ -371,7 +371,6 @@ async def test_purge_still_needs_a_tv_and_a_target(hass, tmp_path, monkeypatch, 
     assert list(rows(home.db)) == [str(home.library / "kept.png")]
 
 
-# Breaks if the fallback assumes that a library exists.
 # Breaks if Developer Tools is told to demand a target that these actions do not need.
 def test_only_purge_database_declares_a_target():
     component = Path(__file__).parent.parent / "custom_components" / "frame_curator"
@@ -381,6 +380,7 @@ def test_only_purge_database_declares_a_target():
     assert services["purge_database"]["target"] == {"entity": {"domain": "media_player"}}
 
 
+# Breaks if the fallback assumes that a library exists.
 @pytest.mark.parametrize("action", ACTIONS)
 async def test_without_a_library_entry_a_tv_is_still_needed(hass, tmp_path, action):
     await setup_services(hass, tmp_path)
