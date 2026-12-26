@@ -389,6 +389,7 @@ or modify any WebSocket Art Mode behavior.
 
 Owns the import pipeline from the configured Inbox to the configured Library.
 Built fresh per service call. See [Process Inbox](#process-inbox).
+Its `SamsungFrameClient` gives it the library database: a loaded TV's client, or, for a call without a target while no TV is loaded, one with no host and no frame database.
 
 ### `ai.py`
 
