@@ -291,9 +291,9 @@ class SavedRotations:
         self._raw = data
         if dropped:
             _LOGGER.warning(
-                "Saved rotations: skipped unreadable entries in %s; they will be "
-                "dropped on the next change to the list, which first backs the "
-                "file up as %s.corrupt-<time>",
+                "Saved rotations: skipped unreadable or unexpected data in %s; it "
+                "will be dropped on the next change to the list, which first backs "
+                "the file up as %s.corrupt-<time>",
                 self._store.key,
                 self._store.key,
             )

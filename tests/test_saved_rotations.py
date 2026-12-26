@@ -301,7 +301,7 @@ async def test_corrupt_store_skips_unreadable_entries(hass, http, hass_storage, 
     try:
         ws = _Ws(await hass_ws_client(hass))
         assert await ws.ok("list") == [{"name": "ok", "rule": "sea"}]
-        assert "skipped unreadable entries" in caplog.text
+        assert "skipped unreadable or unexpected data" in caplog.text
         assert "dropped on the next change" in caplog.text
         assert "new ids" not in caplog.text, "no id was repaired"
     finally:
@@ -330,6 +330,19 @@ async def test_a_repaired_id_is_not_reported_as_a_dropped_entry(hass, http, hass
         # The next change keeps the entry, as the warning says.
         await saved.async_save("Third", "z")
         assert [item["name"] for item in _stored(hass_storage)] == ["Has", "Other", "Third"]
+    finally:
+        await _unload(hass, entry)
+
+
+async def test_an_unexpected_key_is_not_reported_as_a_dropped_entry(hass, http, hass_storage, caplog):
+    rows = [{"id": "a" * 32, "name": "Has", "rule": "x"}]
+    hass_storage[STORE_KEY] = {"version": 2, "key": STORE_KEY, "data": {"rotations": rows, "unexpected": 1}}
+    entry = await _setup(hass, _client_entry())
+    try:
+        assert entry.runtime_data.saved_rotations.list() == rows
+        assert "dropped on the next change" in caplog.text
+        assert "entries" not in caplog.text, "every entry is kept"
+        assert "new ids" not in caplog.text
     finally:
         await _unload(hass, entry)
 
