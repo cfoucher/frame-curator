@@ -153,6 +153,7 @@ class AlertSender:
         self.started_at: datetime | None = None  # when Home Assistant had started
         self._now = now
         self._store: Store[dict] = Store(hass, STORE_VERSION, STORE_KEY)
+        self._saved: dict | None = None  # what was last loaded or handed to the Store
         self._engine = AlertEngine()
         self._domains: set[str] = set()  # companions, remembered across restarts
         self._owners: dict[str, str] = {}  # problem key -> companion entry id
@@ -257,9 +258,14 @@ class AlertSender:
             return
         state, self._domains, self._owners = saved
         self._engine = AlertEngine(state)
+        self._saved = self._data_to_save()
 
     def _save(self) -> None:
-        self._store.async_delay_save(self._data_to_save, SAVE_DELAY_SECONDS)
+        """Write the state, delayed, when it differs from what was last written."""
+        data = self._data_to_save()
+        if data != self._saved:
+            self._saved = data
+            self._store.async_delay_save(self._data_to_save, SAVE_DELAY_SECONDS)
 
     @callback
     def _data_to_save(self) -> dict:

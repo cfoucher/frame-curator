@@ -1012,6 +1012,48 @@ async def test_sent_group_not_resent_after_restart(hass, clock, start):
     assert len(phone.calls) == 1
 
 
+def count_saves(sender, monkeypatch) -> MagicMock:
+    saves = MagicMock(wraps=sender._store.async_delay_save)
+    monkeypatch.setattr(sender._store, "async_delay_save", saves)
+    return saves
+
+
+async def test_the_state_is_saved_only_when_it_changed(hass, hass_storage, start, monkeypatch):
+    library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    await sender.async_scan()
+    saves = count_saves(sender, monkeypatch)
+
+    await sender.async_scan()
+    await sender.async_scan()
+    assert saves.call_count == 0
+
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    assert len(phone.calls) == 1
+    assert saves.call_count == 1  # once, by the send
+    assert (await stored(hass, hass_storage))["groups"]["downloads"]["sent_at"]
+
+
+async def test_loaded_state_is_not_saved_again_until_it_changes(hass, start, monkeypatch):
+    library(hass)
+    companion(hass)
+    Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+
+    sender = await restart(hass, sender, start)
+    hass.data.setdefault(ALERT_DOMAINS_KEY, set()).add(OTHER)
+    saves = count_saves(sender, monkeypatch)
+    await sender.async_scan()
+
+    assert saves.call_count == 0
+
+
 def stored_file(data, version=1) -> dict:
     return {"version": version, "minor_version": 1, "key": STORE_KEY, "data": data}
 
