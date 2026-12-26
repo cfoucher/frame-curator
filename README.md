@@ -266,6 +266,8 @@ On a **client**:
 |---|---|
 | A TV needs to be approved again | after 1 hour |
 | The library or a TV did not start | after 1 hour |
+| The key of this home is no longer accepted, so new art cannot arrive: get a new key from the person who runs the primary, and enter it under **Configure → Primary URL and key** | after 1 hour |
+| Frame Curator here is too old to receive new art: install its update under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
 
 Other Repairs are not sent to the phone.
@@ -626,7 +628,7 @@ A client reads the primary's library with a **client key**. Keys are managed in 
 
 The share API accepts only these keys, as `Authorization: Bearer <key>`. Home Assistant login tokens are not accepted there, and a client key is valid for nothing else in Home Assistant. Image names are checked against the library before any file is opened.
 
-The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (an AVIF preview with a long edge of 420 px, or 960 px with `?width=960`). Tags, descriptions, smart-crop boxes and manual crops travel with the library table.
+The share API is read-only and has three endpoints under `/api/frame_curator/share/`: `library` (the library table, or with `?since=` only the changes, with an ETag), `image/<name>` (the original file, in any [supported format](#supported-image-formats)) and `thumb/<name>` (an AVIF preview with a long edge of 420 px, or 960 px with `?width=960`). Tags, descriptions, smart-crop boxes and manual crops travel with the library table. Each `library` reply, changed or not, also has the header `X-Frame-Curator-Min-Client`: the lowest Frame Curator version that a client must run.
 
 ---
 
@@ -675,6 +677,8 @@ server {
 Keep the URI part in `proxy_pass`. With it, nginx forwards the normalised path
 with the location prefix replaced by that URI, so a request using `..` or
 encoded segments cannot reach any Home Assistant route outside the share API.
+nginx also passes the `X-Frame-Curator-Min-Client` response header on; behind a
+proxy that removes it, a client cannot tell that it is too old.
 
 Home Assistant rejects proxied requests unless it trusts the proxy. Add these settings to the `http:` block in the primary's `configuration.yaml` (or create the block). Substitute the proxy's address, then restart Home Assistant:
 
