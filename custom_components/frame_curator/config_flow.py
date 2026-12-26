@@ -32,6 +32,7 @@ from homeassistant.helpers.selector import (
 )
 
 from . import adoption
+from .alert_sender import ALERT_SENDER_KEY
 from .bridge import async_encrypted_start_pairing, async_encrypted_try_pin, async_probe_device_info, async_try_connect
 from .const import (
     AI_PROVIDER_ANTHROPIC,
@@ -61,6 +62,7 @@ from .const import (
     CONF_IP_CONTROL_TOKEN,
     CONF_KIND,
     CONF_LIBRARY_DIR,
+    CONF_NOTIFY_ACTIONS,
     CONF_OPENAI_API_KEY,
     CONF_OPENAI_MODEL,
     CONF_RESIZE_MODE,
@@ -80,6 +82,7 @@ from .const import (
     DEFAULT_OPENAI_MODEL,
     DEFAULT_RESIZE_MODE,
     DEFAULT_SYNC_INTERVAL_MIN,
+    DOMAIN,
     ENCRYPTED_WEBSOCKET_PORT,
     INTERNAL_KEY_NAME,
     KIND_FRAME,
@@ -977,7 +980,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
 # Library options flow
 class LibraryOptionsFlow(config_entries.OptionsFlow):
-    """Primary: AI, folders and keys. Client: source. Both: cache and sync."""
+    """Primary: AI, folders and keys. Client: source. Both: cache, sync and notifications."""
 
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._entry = config_entry
@@ -1005,11 +1008,56 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
             if ENROLLMENT_OPTION not in options or options.get(FRAME_RUNTIME_OPTION):
                 menu.append("cache")
             menu.extend(["client_keys_add", "client_keys_revoke", "recreate_internal_key"])
+        menu.append("notifications")
         # Own step id: "init" carries the frame form's translations.
         return self.async_show_menu(step_id="library", menu_options=menu)
 
     async def async_step_library(self, user_input: dict | None = None):
         return await self.async_step_init(user_input)
+
+    async def async_step_notifications(self, user_input: dict | None = None):
+        """Choose the phones that get problem messages, and test them."""
+        stored = self._options().get(CONF_NOTIFY_ACTIONS)
+        saved = [v for v in (stored if isinstance(stored, list) else [stored]) if isinstance(v, str)]
+        chosen, send_test = saved, False
+        errors: dict[str, str] = {}
+        placeholders: dict[str, str] | None = None
+        if user_input is not None:
+            chosen = user_input.get(CONF_NOTIFY_ACTIONS, [])
+            send_test = user_input.get("send_test", False)
+            if not send_test:
+                return self._save({CONF_NOTIFY_ACTIONS: chosen})
+            if not chosen:
+                errors = {"base": "test_needs_phone"}
+            else:
+                sender = self.hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY)
+                failed = await sender.async_send_test(chosen) if sender else chosen
+                if not failed:
+                    return self._save({CONF_NOTIFY_ACTIONS: chosen})
+                errors = {"base": "test_failed"}
+                placeholders = {"failed": ", ".join(failed)}
+
+        actions = sorted(
+            f"notify.{name}"
+            for name in self.hass.services.async_services_for_domain("notify")
+            if name not in ("send_message", "persistent_notification")
+        )
+        # A saved or ticked action that is gone stays in the list, to be unticked.
+        actions = list(dict.fromkeys([*actions, *saved, *chosen]))
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_NOTIFY_ACTIONS, default=chosen): SelectSelector(
+                    SelectSelectorConfig(options=actions, multiple=True, mode=SelectSelectorMode.LIST)
+                ),
+                vol.Optional("send_test", default=send_test): BooleanSelector(),
+            }
+        )
+        return self.async_show_form(
+            step_id="notifications",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders=placeholders,
+        )
 
     # -- primary --------------------------------------------------------------
 

@@ -209,7 +209,8 @@
           "client_keys_revoke": "Client-Schlüssel widerrufen",
           "recreate_internal_key": "Internen Schlüssel neu erstellen",
           "source": "URL und Schlüssel des Primärsystems",
-          "cache": "Cache und Sync"
+          "cache": "Cache und Sync",
+          "notifications": "Benachrichtigungen"
         }
       },
       "ai": {
@@ -281,6 +282,17 @@
           "cache_cap_gb": "Bis zu dieser Grenze lädt der Sync Dateien nach Priorität herunter. Dateien, die nicht mehr hineinpassen, bleiben ausstehend.",
           "sync_interval_min": "Wie oft dieses Home Assistant nach Bibliotheksänderungen sucht."
         }
+      },
+      "notifications": {
+        "title": "Benachrichtigungen",
+        "description": "Wähle, wer eine Meldung bekommt, wenn etwas deine Aufmerksamkeit braucht, zum Beispiel wenn keine neue Kunst ankommt. Nachts warten Meldungen bis 08:00 Uhr. Ohne Auswahl gibt es keine Meldungen; Probleme stehen weiter unter Einstellungen > System > Reparaturen.",
+        "data": {
+          "notify_actions": "Meldungen senden an",
+          "send_test": "Jetzt eine Testmeldung senden"
+        },
+        "data_description": {
+          "send_test": "Einschalten und Absenden wählen. Die gewählten Telefone bekommen sofort eine Testmeldung."
+        }
       }
     },
     "error": {
@@ -291,7 +303,9 @@
       "name_required": "Gib einen Namen ein.",
       "name_in_use": "Es gibt bereits einen Schlüssel mit diesem Namen.",
       "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
-      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
+      "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut.",
+      "test_needs_phone": "Wähle mindestens ein Telefon, bevor du eine Testmeldung sendest.",
+      "test_failed": "Die Testmeldung konnte nicht an {failed} gesendet werden. Nichts wurde gespeichert."
     },
     "abort": {
       "no_client_keys": "Es gibt keine Client-Schlüssel zum Widerrufen."
