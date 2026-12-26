@@ -372,6 +372,28 @@ async def test_entry_that_loads_clears_and_sends_solved(hass, clock, start):
     assert titles(phone) == ["Living room did not start", "Solved"]
 
 
+async def test_entry_that_stops_again_sends_no_solved(hass, clock, start):
+    sender, phone, _lib, frame = await sent(hass, clock, start)
+
+    frame.mock_state(hass, ConfigEntryState.LOADED)
+    await sender.async_scan()
+    assert issue_of(hass, frame) is None
+    frame.mock_state(hass, ConfigEntryState.SETUP_RETRY)
+    await watch(sender, clock, minutes=20)
+
+    assert titles(phone) == ["Living room did not start"]  # no "Solved": it is down
+
+    await helpers.scan_after(sender, clock, minutes=40)
+
+    assert issue_of(hass, frame) is not None
+    assert titles(phone) == ["Living room did not start"]  # the same episode goes on
+
+    frame.mock_state(hass, ConfigEntryState.LOADED)
+    await watch(sender, clock, minutes=15)
+
+    assert titles(phone) == ["Living room did not start", "Solved"]
+
+
 async def test_entry_disabled_after_the_message_sends_no_solved(hass, clock, start):
     sender, phone, _lib, frame = await sent(hass, clock, start)
 

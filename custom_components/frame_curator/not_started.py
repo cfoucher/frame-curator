@@ -85,13 +85,14 @@ class NotStarted:
     def owner(self, issue_id: str) -> Owner:
         """Who an absent Repair of this check belonged to: "gone" needs no "Solved".
 
-        Never "not_loaded": the entry is what did not load, and the end of the
-        problem must not wait for the library.
+        "loaded" only while that entry is loaded: one that stopped again has no
+        Repair for the first hour and is still a problem. The library entry
+        plays no part: the end of this problem must not wait for it.
         """
         entry = self.hass.config_entries.async_get_entry(issue_id.removeprefix(_PREFIX))
         if entry is None or _switched_off(entry) or entry.domain in self._removed:
             return "gone"
-        return "loaded"
+        return "loaded" if entry.state is ConfigEntryState.LOADED else "not_loaded"
 
     def _issue_ids(self) -> list[str]:
         return [
@@ -103,8 +104,7 @@ class NotStarted:
     def _delete_over(self) -> None:
         """Delete the Repairs of entries that are loaded, switched off or gone."""
         for issue_id in self._issue_ids():
-            entry = self.hass.config_entries.async_get_entry(issue_id.removeprefix(_PREFIX))
-            if self.owner(issue_id) == "gone" or entry.state is ConfigEntryState.LOADED:
+            if self.owner(issue_id) != "not_loaded":
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     def _reauth_open(self, entry: ConfigEntry) -> bool:
