@@ -466,3 +466,134 @@ def test_late_delivery_does_not_mark_a_new_episode_as_sent():
     run(engine, t + timedelta(minutes=30), other)
     engine.delivered("downloads", "problem", t + timedelta(minutes=30))
     assert engine.state["groups"]["downloads"]["sent_at"] is None
+
+
+def test_solved_names_only_a_problem_whose_message_was_sent():
+    engine = sent_engine()
+    later = START + timedelta(hours=25)
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    (msg,) = run(engine, later, both)
+    assert msg.title == "B"  # built, but never delivered
+
+    group = engine.state["groups"]["downloads"]
+    assert (group["title"], group["body"]) == ("Art downloads are not working", "Do X.")
+    run(engine, later + timedelta(minutes=5), {})
+    (msg,) = run(engine, later + timedelta(minutes=20), {})
+    assert msg.body == 'This problem is over: "Art downloads are not working". You do not need to do anything.'
+
+
+def test_the_title_of_a_group_is_that_of_its_last_delivered_message():
+    engine = sent_engine()
+    later = START + timedelta(hours=25)
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    run(engine, later, both)
+    engine.delivered("downloads", "problem", later)
+
+    group = engine.state["groups"]["downloads"]
+    assert (group["title"], group["body"]) == ("B", "Do Y.")
+
+
+def test_every_time_ahead_of_the_clock_is_brought_back_to_now():
+    ahead = (START + timedelta(days=3)).astimezone(ZoneInfo("UTC")).isoformat()
+    record = {
+        "first_seen": ahead, "told": True, "group": "downloads", "after_minutes": 0,
+        "title": "t", "body": "b", "ignored": False, "present": False,
+        "inactive_since": ahead, "absent_since": ahead,
+    }
+    group = {
+        "sent_at": ahead, "reminded_at": ahead, "title": "t", "body": "b",
+        "pending_title": "", "pending_body": "", "pending": [], "ended_at": ahead, "ended_keys": {KEY: ahead},
+    }
+    engine = AlertEngine({"problems": {"a|b": dict(record), "a|c": dict(record)}, "groups": {"downloads": group}})
+
+    run(engine, START, {"a|c": Seen("a|c", False, None, None, "", "", False)})
+
+    now = START.astimezone(ZoneInfo("UTC")).isoformat()
+    gone, inactive = engine.state["problems"]["a|b"], engine.state["problems"]["a|c"]
+    kept = engine.state["groups"]["downloads"]
+    assert (gone["first_seen"], gone["absent_since"]) == (now, now)
+    assert inactive["inactive_since"] == now
+    assert (kept["sent_at"], kept["reminded_at"], kept["ended_at"]) == (now, now, now)
+    assert kept["ended_keys"] == {KEY: now}
+
+
+def test_a_problem_recorded_while_the_clock_was_ahead_is_still_sent():
+    engine = AlertEngine()
+    run(engine, START + timedelta(days=3), seen(), can_send=False)
+
+    assert run(engine, START, seen()) == []
+    assert len(run(engine, START + timedelta(minutes=60), seen())) == 1
+
+
+def test_a_problem_that_moves_to_another_group_is_new_there():
+    engine = sent_engine()
+    later = START + timedelta(hours=3)
+
+    assert run(engine, later, seen(group="storage")) == []
+    record = engine.state["problems"][KEY]
+    assert (record["told"], record["first_seen"]) == (False, later.astimezone(ZoneInfo("UTC")).isoformat())
+    (msg,) = run(engine, later + timedelta(minutes=60), seen(group="storage"))
+
+    assert msg.group == "storage"
+
+
+# --- a clock that is behind at boot (no battery), corrected a little later ---
+
+BEHIND = START - timedelta(days=30)
+
+
+def utc_stamp(at):
+    return at.astimezone(ZoneInfo("UTC")).isoformat()
+
+
+def test_a_start_with_a_clock_behind_does_not_change_the_saved_times():
+    engine = sent_engine()
+    saved = json.loads(json.dumps(engine.state))
+
+    assert run(engine, BEHIND, seen(after=0), started=None) == []
+    assert run(engine, BEHIND + timedelta(minutes=5), seen(after=0), started=BEHIND) == []
+    assert engine.state == saved
+
+    assert run(engine, START + timedelta(hours=2), seen(after=0), started=BEHIND) == []  # no reminder
+    assert engine.state == saved
+
+
+def test_a_start_with_a_clock_behind_does_not_forget_an_inactive_problem():
+    engine = sent_engine()
+    run(engine, BEHIND, seen(active=False), started=None)
+    run(engine, BEHIND + timedelta(minutes=5), seen(active=False), started=BEHIND)
+
+    run(engine, START + timedelta(hours=2), seen(active=False), started=BEHIND)
+
+    assert engine.state["problems"][KEY]["told"]  # raised again later, it is not new
+    assert engine.state["groups"]["downloads"]["sent_at"]
+
+
+def test_a_problem_first_seen_with_a_clock_behind_still_waits():
+    engine = AlertEngine()
+    run(engine, BEHIND, seen(), started=BEHIND)
+    real = START + timedelta(hours=2)
+
+    assert run(engine, real, seen(), started=BEHIND) == []
+    assert engine.state["problems"][KEY]["first_seen"] == utc_stamp(real)
+    assert len(run(engine, real + timedelta(minutes=60), seen(), started=BEHIND)) == 1
+
+
+def test_a_problem_first_seen_with_a_clock_behind_is_not_taken_for_an_old_one():
+    engine = sent_engine()
+    both = {**seen(after=0), **seen(key=B_KEY, after=0, title="B", body="Do Y.")}
+    run(engine, BEHIND, both, started=BEHIND)
+    assert not engine.state["problems"][B_KEY]["told"]
+
+    (msg,) = run(engine, START + timedelta(days=2), both, started=BEHIND)
+
+    assert (msg.kind, msg.title) == ("problem", "B")
+
+
+def test_a_problem_first_seen_in_a_normal_start_keeps_its_time():
+    engine = AlertEngine()
+    run(engine, START, seen(), started=START)
+    run(engine, START + timedelta(minutes=20), seen(), started=START)
+
+    assert engine.state["problems"][KEY]["first_seen"] == utc_stamp(START)
+    assert len(run(engine, START + timedelta(minutes=60), seen(), started=START)) == 1
