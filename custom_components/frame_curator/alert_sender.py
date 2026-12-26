@@ -626,11 +626,12 @@ class AlertSender:
         """Forget waiting messages that nobody should get any more."""
         groups = self._engine.state["groups"]
         for (group, action), (message, _, _) in list(self._retry.items()):
-            if (
-                action not in chosen
-                or (client and group not in CLIENT_GROUPS)
-                or (message.kind != "solved" and group not in groups)
-            ):
+            record = groups.get(group)
+            if message.kind == "solved":  # not true any more: the group has a problem again
+                outdated = record is not None and record["ended_at"] is None
+            else:  # the problem is over, even when "Solved" still waits to be sent
+                outdated = record is None or record["ended_at"] is not None
+            if outdated or action not in chosen or (client and group not in CLIENT_GROUPS):
                 del self._retry[group, action]
 
     async def _async_retry(

@@ -1755,3 +1755,104 @@ async def test_problems_that_take_turns_reset_the_waits_once_each(hass, clock, s
 
     # each problem is tried at once when it is new; then the waits run on
     assert called_at == [0, 5, 10, 40]
+
+
+# --- a waiting retry and what is true now -----------------------------------
+
+
+def titles_of(phone) -> list[str]:
+    return [call["title"] for call in phone.calls]
+
+
+async def two_phones(hass, start):
+    library(hass, actions=(PHONE, SECOND))
+    companion(hass)
+    phone, second = Phone(hass), Phone(hass, "second_example")
+    return phone, second, await start()
+
+
+async def solved_that_one_phone_missed(hass, clock, sender, second) -> None:
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    delete(hass, "downloads_failed", OTHER)
+    await sender.async_scan()
+    second.failures = 1
+    await scan_after(sender, clock, minutes=16)
+    assert titles_of(second) == ["downloads_failed", "Solved"]
+
+
+async def test_a_solved_that_failed_is_tried_again(hass, clock, start):
+    _phone, second, sender = await two_phones(hass, start)
+    await solved_that_one_phone_missed(hass, clock, sender, second)
+
+    await scan_after(sender, clock, minutes=5)
+
+    assert titles_of(second) == ["downloads_failed", "Solved", "Solved"]
+
+
+@pytest.mark.parametrize("back", ["downloads_failed", "downloads_stopped"])
+async def test_no_solved_is_retried_when_the_group_has_a_problem_again(hass, clock, start, back):
+    phone, second, sender = await two_phones(hass, start)
+    await solved_that_one_phone_missed(hass, clock, sender, second)
+
+    mark(hass, OTHER, back, "downloads", after=60)
+    await scan_after(sender, clock, minutes=5)
+    assert titles_of(second) == ["downloads_failed", "Solved"]  # only the try that failed
+    await scan_after(sender, clock, minutes=60)
+
+    assert titles_of(second) == ["downloads_failed", "Solved", back]
+    assert titles_of(phone) == ["downloads_failed", "Solved", back]
+
+
+async def problem_that_one_phone_missed(hass, clock, sender, second) -> None:
+    clock.at("2026-05-04T21:58")
+    second.failures = 1
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    assert titles_of(second) == ["downloads_failed"]
+
+
+async def ends_in_the_night(hass, clock, sender) -> None:
+    delete(hass, "downloads_failed", OTHER)
+    await scan_after(sender, clock, minutes=5)  # 22:03
+    await scan_after(sender, clock, minutes=16)
+
+
+async def test_no_problem_message_after_a_night_in_which_it_ended(hass, clock, start):
+    phone, second, sender = await two_phones(hass, start)
+    await problem_that_one_phone_missed(hass, clock, sender, second)
+    await ends_in_the_night(hass, clock, sender)
+
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=3)
+
+    assert titles_of(second) == ["downloads_failed", "Solved"]
+    assert titles_of(phone) == ["downloads_failed", "Solved"]
+
+
+async def test_no_problem_retry_while_the_solved_for_it_is_held(hass, clock, start):
+    """A grace holds "Solved" but not the retries, as after a clock set back."""
+    phone, second, sender = await two_phones(hass, start)
+    await problem_that_one_phone_missed(hass, clock, sender, second)
+    await ends_in_the_night(hass, clock, sender)
+
+    clock.at("2026-05-05T08:00")
+    sender.started_at = clock.now
+    await sender.async_scan()
+    assert titles_of(second) == ["downloads_failed"]
+    await scan_after(sender, clock, minutes=16)
+
+    assert titles_of(second) == ["downloads_failed", "Solved"]
+
+
+async def test_a_problem_retry_goes_on_until_the_end_is_confirmed(hass, clock, start):
+    _phone, second, sender = await two_phones(hass, start)
+    second.failures = 1
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    delete(hass, "downloads_failed", OTHER)
+
+    await scan_after(sender, clock, minutes=5)
+
+    assert titles_of(second) == ["downloads_failed", "downloads_failed"]
