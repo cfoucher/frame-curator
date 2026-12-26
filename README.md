@@ -44,6 +44,7 @@ Frame Curator keeps one tagged art library and plays it on any number of Samsung
 - **Picture exceptions and saved rotations:** keep one picture out of a rotation, or bring one in, with `-#id` and `+#id` in the rule; save rules under a name and switch back to them later. See [Rotation rules](#rotation-rules).
 - **Media Browser:** browse the library in Home Assistant's **Media** panel and "play" any image to the Frame (it uploads and displays it).
 - **Tag backups:** the primary writes a flat JSON export of the library next to the images and can restore from it.
+- **Phone notifications:** a short message on your phone when something fails that you can fix, and **Solved** when it is over. See [Phone notifications](#-phone-notifications).
 
 ---
 
@@ -80,7 +81,7 @@ Every Home Assistant that runs Frame Curator has exactly one **library** entry, 
 | Serves the share API | yes | no |
 | Reads the library from | its own share API, over loopback | the primary's URL, with a client key |
 | Stores | the library, thumbnails and the export | only what its frames will show soon |
-| Library options | AI tagging, folders, client keys, cache cap, sync interval | primary URL and key, cache cap, sync interval |
+| Library options | AI tagging, folders, client keys, cache cap, sync interval, notifications | primary URL and key, cache cap, sync interval, notifications |
 
 Frames behave the same on both roles. Every box keeps a local **replica** of the library table and a small **frame cache** in `/media/frameart_cache`, filled by the same sync from the share API. On the primary that sync calls its own share API on `127.0.0.1` with an internal key the library entry creates and never shows. Frames never read the library folder directly, so a primary's own frame exercises the same path as every client. Update Frame Curator on every Home Assistant that shares the library, the primary first. A client updated before the primary gets only small previews and keeps them, so **M** and **L** can stay soft on it. A client that is not updated shows the new previews only in a browser with AVIF support.
 
@@ -199,6 +200,7 @@ Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
 - **Client:** **Primary URL and key**.
 - **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
+- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, and send a test message. See [Phone notifications](#-phone-notifications).
 
 #### Cloud tagging providers
 
@@ -221,6 +223,119 @@ All default models receive a native JSON schema, and every response is validated
 Custom model IDs remain supported. Gemini requests JSON/schema output; custom Gemini models must support it. Native schema constraints are enabled for the known OpenAI GPT-4.1 family / GPT-4o aliases and Claude Haiku 4.5/5.5, Sonnet 4.5 and Opus 4.5 families. Other OpenAI/Anthropic model IDs receive the JSON prompt and strict local validation without unverified schema parameters. Model-specific API compatibility still applies; unsupported model settings report an error, with no automatic paid retry or model substitution.
 
 Model/API references: [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini), [Haiku migration](https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide). These choices are based on documented capabilities; comparative tag quality has not been benchmarked on a live image collection.
+
+---
+
+## 📱 Phone notifications
+
+Frame Curator can send a short message to your phone when something fails that you can fix. No message is sent until you choose a phone. Each Home Assistant chooses its own phones.
+
+### Choose your phone
+
+1. Open **Settings → Devices & services → Frame Curator**.
+2. On the **Frame Curator library** entry, select **Configure**, then **Notifications**.
+3. Under **Send messages to**, tick your phone. A phone with the Home Assistant app shows as `notify.mobile_app_<name of the phone>`.
+4. To try it, switch on **Send a test message now**.
+5. Select **Submit**.
+
+The test message is called **Frame Curator test message**. It goes out at once, also at night. If it cannot be sent, the page names the phone and nothing is saved.
+
+To stop all messages, untick every phone and select **Submit**.
+
+If a chosen phone is renamed or removed, a Repair tells you. Your other chosen phones still get messages. If none of the chosen phones exists, the messages wait until one does.
+
+### Which problems are sent
+
+On the **primary**:
+
+| Problem | When |
+|---|---|
+| Photo imports are paused | after 1 hour |
+| The Inbox and Library folders overlap | after 1 hour |
+| Library sync kept entries without files (a bulk delete was blocked) | after 1 hour |
+| Library export kept the previous copy | after 1 hour |
+| Library export kept an unreadable library.json | after 1 hour |
+| The library folder is unusable, the frame cache is not writable, or the library export failed | after 1 hour |
+| A TV needs to be approved again | after 1 hour |
+| The library or a TV did not start | after 1 hour |
+| A problem from a companion integration that marks its Repairs | when that integration says |
+
+On a **client**:
+
+| Problem | When |
+|---|---|
+| A TV needs to be approved again | after 1 hour |
+| The library or a TV did not start | after 1 hour |
+| A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
+
+Other Repairs are not sent to the phone.
+
+About "did not start":
+
+- A TV that is only switched off is not a problem. Its entry still starts.
+- A disabled entry does not count.
+- While the library is not running, TVs are not reported. The message about the library names the cause.
+
+A message has the name of the problem and a short text. On a phone with the Home Assistant app, a tap opens **Settings → System → Repairs**, where you see what to do. Some words in the messages are in English only.
+
+### When messages arrive
+
+- **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing.
+- **Not at night.** From 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. Only the test message does not wait.
+- **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
+- **Similar problems share one message.** These three are each one group: the library folder, cache and export problems; all TVs that need approval; everything that did not start. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
+- **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
+- **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
+- **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
+- **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
+
+### The Problem sensor
+
+The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open. It works also when no phone is chosen, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
+
+### What is not covered
+
+- Frame Curator itself cannot load. Then nothing watches, and nothing is sent.
+- Home Assistant is not running.
+- A message gets lost on its way to the phone. Frame Curator cannot see that.
+
+### For other integrations
+
+Another integration can have its Repairs sent by Frame Curator. It needs no import of Frame Curator and calls no action.
+
+1. Register the integration's domain in its `async_setup`:
+
+   ```python
+   hass.data.setdefault("frame_curator_alert_domains", set()).add(DOMAIN)
+   ```
+
+2. Mark each Repair for the phone with this `data`:
+
+   ```python
+   ir.async_create_issue(
+       hass,
+       DOMAIN,
+       issue_id,
+       # ... the usual arguments ...
+       data={"frame_curator_alert": 1, "after_minutes": 60, "group": "downloads"},
+   )
+   ```
+
+| Key | Value |
+|---|---|
+| `frame_curator_alert` | The integer `1` (the version of this contract) |
+| `after_minutes` | Integer from 0 to 43200: how long the problem must be open before the message |
+| `group` | 1 to 64 characters of `a-z`, `0-9`, `_`, `:`, `.` and `-` |
+
+Rules:
+
+- A mark from a domain that did not register is ignored. So is a mark with a missing or invalid value in one of the three keys.
+- Problems with the same group share one message, also across integrations.
+- A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`.
+- The message is the title of the Repair and the first paragraph of its description (at most 300 characters), from the integration's translations, with the placeholders filled. Without a description, a general sentence is used. Without a title, the message shows the issue ID.
+- If the Repair names a config entry (`config_entry_id`), or its issue ID ends with `_<config entry id>`, the problem belongs to that entry: **Solved** waits until the entry is loaded, and removing or disabling the entry ends the problem without a message. Otherwise one loaded entry of the integration is enough.
+- A Repair that is not persistent is inactive after a restart. Raise it again within 24 hours if the problem is still there; otherwise the problem is forgotten without **Solved**. The same happens when a Repair is raised again without a valid mark: **Solved** comes only when the Repair is deleted.
+- Frame Curator also reports a registered integration's config entry that has not been loaded for one hour.
 
 ---
 
@@ -1331,6 +1446,7 @@ The library entry has one device, *Frame Curator library*:
 | `sensor.frame_curator_library_images` | **Images.** The number of images in the library (unit `images`), from the last library sync. Unknown until the first sync has run. If the library device has an area, the ID starts with the area name (see [Entity IDs and areas](#-entities)). |
 | `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`. |
 | `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, disabled by default, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
+| `binary_sensor.frame_curator_library_problem` | **Problem.** On while there is an open problem that counts for phone messages. Attribute: `problems` (`group`, `title`, `since`). See [Phone notifications](#-phone-notifications). |
 
 ---
 
@@ -1563,6 +1679,7 @@ trigger:
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
 | The card shows no images | On the primary, put new images in the Inbox and run **Process inbox**. If the files already sit in the Library folder, run **Sync library**. Then check the **Library sync** sensor on the affected Home Assistant. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
+| No message arrives on the phone | Under the library entry's **Configure → Notifications**, check the chosen phone and send a test message. A message waits at night, for 15 minutes after a start, and until the problem has lasted long enough. See [When messages arrive](#when-messages-arrive). |
 
 Check HA logs filtered by `frame_curator` for detailed error messages.
 

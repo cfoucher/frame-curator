@@ -128,6 +128,10 @@ custom_components/frame_curator/
 ├── crop.py            # Image fit: placement, 3840x2160 render, upload fingerprint
 ├── focus_backfill.py  # Primary: Gemini subject boxes for images tagged before 2.0.4
 ├── tv_entity.py       # Base for entities whose state comes from the TV (TV may sleep)
+├── alerts.py          # Pure rules for problem messages (no HA imports)
+├── alert_sender.py    # Registry scan, texts, saved state and notify calls
+├── not_started.py     # Repair for an entry not loaded for one hour
+├── binary_sensor.py   # Library "Problem" sensor
 ├── io_abort.py        # Abort a worker thread's TV I/O from the event loop
 ├── preview_deadline.py # Bounded preview receive loops
 ├── log_safety.py      # Credential filters for integration and SDK loggers
@@ -253,6 +257,14 @@ ARCHITECTURE.md         # (this file)
 | `prepared_artwork.py` | Builds a reusable artwork identity view in bounded slices and validates the caller's lease on lookup. |
 | `discovery.py` | Finds Samsung TVs via cached and active SSDP, confirms them with the device-info probe, and offers unconfigured devices. |
 | `saved_links.py` | Checks frame-control permission and coordinates linking a frame and updating unchanged followers of a saved rotation. |
+
+### Problem message modules
+
+| Module | Responsibility |
+|---|---|
+| `alerts.py` | Pure rules (no Home Assistant imports): the mark in a Repair's `data`, quiet hours, groups, the reminder and the end of a problem. |
+| `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. |
+| `not_started.py` | Raises a marked Repair for a config entry that has not been loaded for one hour, and deletes it when that is over. |
 
 ### Frame modules
 
@@ -431,6 +443,8 @@ platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
 - `sensor.py` — `..._playlist` (length, cursor, current, presence counts);
   on the library device, Images (the sync's item count), Library sync and
   (primary) Smart crop back-fill.
+- `binary_sensor.py` — on the library device, **Problem**: on while the
+  problem messages know of an open problem.
 - `tv_entity.py` — entities that read the TV are unavailable until the TV
   answers the startup handshake, so platform setup never waits on a sleeping
   TV.
@@ -709,6 +723,25 @@ the back buffer and the frame's favourites. Only uploads the integration tracks
 by name in `art_library` are ever deleted, so manual *My Photos* and Art Store
 items are never touched. `async_delete_content()` rereads the current image and
 deletes nothing if it is unknown, then reconciles the `on_tv` flags.
+
+### Problem messages to phones
+
+`async_setup()` starts one `AlertSender` per Home Assistant. It scans at every
+`repairs_issue_registry_updated` event, every 5 minutes and once Home Assistant
+has started. One scan:
+
+1. `NotStarted.check()` raises or deletes the "did not start" Repairs.
+2. The sender reads the registry: marked Repairs of Frame Curator and of the
+   registered companion domains, the watched Repairs of its own (primary only)
+   and the TV reauthentication Repairs. A client keeps only the groups `tv`,
+   `setup`, `key_refused` and `update_needed`.
+3. `AlertEngine.step()` returns the messages that are due; `delivered()` notes
+   a message once the first phone has it.
+4. The state goes to the Store, and the **Problem** sensor is told to update.
+
+The chosen phones are the `notify_actions` option of the library entry. Saving
+them does not reload the library. The user-facing rules are in the
+[README](README.md#-phone-notifications).
 
 ---
 

@@ -1,0 +1,204 @@
+"""The library options page "Notifications" and its test message."""
+import json
+from pathlib import Path
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, TEST_TITLE, AlertSender
+from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, DOMAIN
+from tests.test_alert_sender import GONE, PHONE, SECOND, Phone, entry
+
+COMPONENT = Path(__file__).parents[1] / "custom_components" / "frame_curator"
+
+
+def library(hass, role="primary", **options):
+    # Not loaded: the options flow does not need it, and there is nothing to unload.
+    return entry(
+        hass,
+        state=ConfigEntryState.NOT_LOADED,
+        data={"kind": "library", "role": role},
+        options={"cache_cap_gb": 3, **options},
+    )
+
+
+@pytest.fixture
+def sender(hass):
+    """The sender as ``async_setup`` stores it; not started, so it only sends tests."""
+    made = hass.data.setdefault(DOMAIN, {})[ALERT_SENDER_KEY] = AlertSender(hass)
+    return made
+
+
+async def open_page(hass, mock):
+    result = await hass.config_entries.options.async_init(mock.entry_id)
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "notifications"}
+    )
+
+
+async def submit(hass, result, actions, send_test=False):
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NOTIFY_ACTIONS: actions, "send_test": send_test}
+    )
+
+
+def field(result, name):
+    """The marker and selector of one form field."""
+    return next((key, value) for key, value in result["data_schema"].schema.items() if str(key) == name)
+
+
+def shown(result) -> tuple[list[str], bool]:
+    """What the form is filled with."""
+    return field(result, CONF_NOTIFY_ACTIONS)[0].default(), field(result, "send_test")[0].default()
+
+
+@pytest.mark.parametrize(
+    ("role", "options"),
+    [
+        ("primary", {}),
+        ("client", {}),
+        ("primary", {"enrollment": {}, "frame_runtime": False}),
+        ("primary", {"enrollment": {}, "frame_runtime": True}),
+    ],
+)
+async def test_menu_has_notifications_for_primary_client_and_enrolled_primary(hass, role, options):
+    from custom_components.frame_curator.enrolled_frames import FRAME_RUNTIME_OPTION
+    from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
+
+    names = {"enrollment": ENROLLMENT_OPTION, "frame_runtime": FRAME_RUNTIME_OPTION}
+    mock = library(hass, role, **{names[key]: value for key, value in options.items()})
+
+    result = await hass.config_entries.options.async_init(mock.entry_id)
+
+    assert result["menu_options"][-1] == "notifications"
+
+
+async def test_form_lists_notify_actions_and_saved_missing_one(hass):
+    Phone(hass)
+    Phone(hass, "second_example")
+    Phone(hass, "persistent_notification")
+    Phone(hass, "send_message")
+    mock = library(hass, notify_actions=[PHONE, GONE])
+
+    result = await open_page(hass, mock)
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "notifications"
+    selector = field(result, CONF_NOTIFY_ACTIONS)[1]
+    assert selector.config["options"] == [PHONE, SECOND, GONE]
+    assert selector.config["multiple"] is True
+    assert selector.config["mode"] == "list"
+    assert shown(result) == ([PHONE, GONE], False)
+
+
+@pytest.mark.parametrize("stored", ["notify.gone_example", [7, None, GONE], 7, {"a": 1}, None])
+async def test_form_survives_a_saved_value_that_is_not_a_list_of_actions(hass, stored):
+    Phone(hass)
+    mock = library(hass, notify_actions=stored)
+
+    result = await open_page(hass, mock)
+
+    assert result["type"] == FlowResultType.FORM
+    chosen = shown(result)[0]
+    assert all(isinstance(value, str) for value in chosen)
+    assert set(chosen) <= set(field(result, CONF_NOTIFY_ACTIONS)[1].config["options"])
+    # What is offered can be submitted again.
+    result = await submit(hass, result, chosen)
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+
+
+async def test_save_keeps_other_options(hass):
+    Phone(hass)
+    mock = library(hass)
+    old_options = dict(mock.options)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE])
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["data"] == {**old_options, "notify_actions": [PHONE]}
+
+
+async def test_save_empty_list_stops_messages(hass):
+    phone = Phone(hass)
+    mock = library(hass, notify_actions=[PHONE])
+
+    result = await submit(hass, await open_page(hass, mock), [])
+
+    assert result["data"]["notify_actions"] == []
+    assert phone.calls == []
+
+
+async def test_send_test_calls_the_phone_and_saves(hass, sender):
+    phone = Phone(hass)
+    mock = library(hass)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE], send_test=True)
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert [call["title"] for call in phone.calls] == [TEST_TITLE]
+    assert result["data"][CONF_NOTIFY_ACTIONS] == [PHONE]
+    assert "send_test" not in result["data"]
+
+
+async def test_send_test_without_phone_is_refused(hass, sender):
+    phone = Phone(hass)
+    mock = library(hass, notify_actions=[PHONE])
+
+    result = await submit(hass, await open_page(hass, mock), [], send_test=True)
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {"base": "test_needs_phone"}
+    assert shown(result) == ([], True)
+    assert phone.calls == []
+    assert mock.options[CONF_NOTIFY_ACTIONS] == [PHONE]
+
+
+async def test_failed_test_saves_nothing(hass, sender):
+    good = Phone(hass)
+    Phone(hass, "second_example").failures = 1
+    mock = library(hass, notify_actions=[GONE])
+    old_options = dict(mock.options)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE, SECOND, GONE], send_test=True)
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["errors"] == {"base": "test_failed"}
+    assert result["description_placeholders"] == {"failed": f"{SECOND}, {GONE}"}
+    assert shown(result) == ([PHONE, SECOND, GONE], True)
+    assert len(good.calls) == 1
+    assert dict(mock.options) == old_options
+
+
+async def test_send_test_without_a_sender_fails_every_phone_but_saving_works(hass):
+    phone = Phone(hass)
+    mock = library(hass)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE], send_test=True)
+
+    assert result["errors"] == {"base": "test_failed"}
+    assert result["description_placeholders"] == {"failed": PHONE}
+    assert shown(result) == ([PHONE], True)
+    assert phone.calls == []
+
+    result = await submit(hass, result, [PHONE])
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert mock.options[CONF_NOTIFY_ACTIONS] == [PHONE]
+
+
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [("strings.json", "en"), ("translations/en.json", "en"), ("translations/de.json", "de")],
+)
+def test_page_texts(path, language):
+    options = json.loads((COMPONENT / path).read_text(encoding="utf-8"))["options"]
+    step = options["step"]["notifications"]
+    title = {"en": "Notifications", "de": "Benachrichtigungen"}[language]
+
+    assert options["step"]["library"]["menu_options"]["notifications"] == title
+    assert step["title"] == title
+    assert step["description"].strip()
+    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, "send_test"}
+    assert set(step["data_description"]) == {"send_test"}
+    assert options["error"]["test_needs_phone"]
+    assert "{failed}" in options["error"]["test_failed"]

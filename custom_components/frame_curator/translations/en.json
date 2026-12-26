@@ -206,7 +206,8 @@
           "client_keys_revoke": "Revoke client keys",
           "recreate_internal_key": "Recreate the internal key",
           "source": "Primary URL and key",
-          "cache": "Cache and sync"
+          "cache": "Cache and sync",
+          "notifications": "Notifications"
         }
       },
       "ai": {
@@ -278,6 +279,17 @@
           "cache_cap_gb": "Sync downloads files in priority order up to this limit. Files that do not fit stay pending.",
           "sync_interval_min": "How often this Home Assistant checks for library changes."
         }
+      },
+      "notifications": {
+        "title": "Notifications",
+        "description": "Choose who gets a message when something needs your attention, for example when new art cannot arrive. Messages wait until 08:00 at night. Choose nothing to get no messages; problems still show under Settings > System > Repairs.",
+        "data": {
+          "notify_actions": "Send messages to",
+          "send_test": "Send a test message now"
+        },
+        "data_description": {
+          "send_test": "Switch this on and select Submit. The chosen phones get one test message at once."
+        }
       }
     },
     "error": {
@@ -288,7 +300,9 @@
       "name_required": "Enter a name.",
       "name_in_use": "A key with this name already exists.",
       "overlapping_folders": "Choose a separate Inbox folder. Neither folder can contain the other.",
-      "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again."
+      "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again.",
+      "test_needs_phone": "Choose at least one phone before you send a test message.",
+      "test_failed": "The test message could not be sent to {failed}. Nothing was saved."
     },
     "abort": {
       "no_client_keys": "There are no client keys to revoke."
@@ -358,6 +372,14 @@
     "library_restore_target_deprecated": {
       "title": "Restore library from export: rename target to check_db",
       "description": "An automation or script called Restore library from export with the field target. It still works, but it is deprecated: the field is now named check_db (the database the export is rebuilt into for checking), so it cannot be confused with the action's own target. Rename target: to check_db: in the call, then ignore or dismiss this repair."
+    },
+    "notify_action_missing": {
+      "title": "A phone chosen for Frame Curator messages is gone",
+      "description": "Frame Curator can no longer send messages to {actions}. Open Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Notifications and choose the phone again."
+    },
+    "entry_not_started": {
+      "title": "{name} did not start",
+      "description": "{name} has not been running for more than an hour. Restart Home Assistant. If this message comes back, open Settings > Devices & services, select {name} and read the error shown there."
     }
   },
   "entity": {
@@ -431,6 +453,11 @@
     "image": {
       "art_preview": {
         "name": "Art preview"
+      }
+    },
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
       }
     },
     "sensor": {

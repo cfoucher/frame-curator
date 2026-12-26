@@ -90,7 +90,7 @@ _CACHE_ISSUE = "cache_not_writable"
 HOLD_CHECK_INTERVAL = timedelta(minutes=15)
 
 # The library entry's own entities (the sync status sensor).
-LIBRARY_PLATFORMS = ["sensor"]
+LIBRARY_PLATFORMS = ["sensor", "binary_sensor"]
 ISSUE_OVERLAPPING_FOLDERS = "overlapping_folders"
 
 

@@ -38,3 +38,5 @@ project's domain); the product and display name is **Frame Curator**.
 | **Focus** | An image's smart-crop data: the AI subject box (Gemini) and/or a manual crop or Show whole. |
 | **Back-fill** | The primary's background job that asks Gemini for the focus of images tagged before 2.0.4. |
 | **Art Mode on sequence** | Wake, wait, then verified Art Mode retries; one per frame at a time. |
+| **Marked Repair** | A Repair whose `data` asks for a phone message: `frame_curator_alert` (version 1), `after_minutes` and `group`. Repairs with the same group share one message. A companion integration registers its domain so that its marks count. |
+| **Problem message** | The message Frame Curator sends to the chosen `notify` actions for an open problem (a marked Repair, or one of the watched Repairs). It can be followed by one reminder after 7 days and by **Solved**. |
