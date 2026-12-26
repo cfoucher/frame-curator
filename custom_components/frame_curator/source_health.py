@@ -31,7 +31,7 @@ class SourceHealth:
 
     @callback
     def observe(self, status: SyncStatus) -> None:
-        """Raise or clear the Repairs. Another outcome says nothing about them."""
+        """Raise or clear the Repairs from one outcome of the sync."""
         if status.error_code == "key_refused":
             self._refused += 1
             if self._refused >= KEY_REFUSED_TRIES:
@@ -49,13 +49,15 @@ class SourceHealth:
             self._refused = 0
             # Also when this load never raised it: one from before a restart must go.
             ir.async_delete_issue(self.hass, DOMAIN, ISSUE_SOURCE_KEY_REFUSED)
-            self._check_version(status.source_min_client)
+        self._check_version(status)
 
     @callback
-    def _check_version(self, minimum: str | None) -> None:
-        """Raise or clear the Repair about this box's age, from an answered request."""
+    def _check_version(self, status: SyncStatus) -> None:
+        """An older box is told whatever the outcome; only an answer clears the Repair."""
+        minimum = status.source_min_client
         if not self._older_than(minimum):
-            ir.async_delete_issue(self.hass, DOMAIN, ISSUE_SOURCE_UPDATE_NEEDED)
+            if status.error_code in ANSWERED:
+                ir.async_delete_issue(self.hass, DOMAIN, ISSUE_SOURCE_UPDATE_NEEDED)
             return
         ir.async_create_issue(
             self.hass,

@@ -82,7 +82,7 @@ class ShareClient:
         self._base = base_url.rstrip("/") + SHARE_PATH
         self._key = key
         self._verify_ssl = verify_ssl
-        # What the last answered library request said.
+        # What the last library reply with status 200 or 304 said.
         self.min_client_version: str | None = None
 
     def __repr__(self) -> str:
@@ -116,16 +116,16 @@ class ShareClient:
                 timeout=LIBRARY_TIMEOUT,
                 ssl=self._verify_ssl,
             ) as resp:
-                if resp.status == 304:
-                    self.min_client_version = _min_client_version(resp.headers)
-                    return None
-                if resp.status != 200:
+                if resp.status not in (200, 304):
                     raise SourceError(
                         f"library source returned HTTP {resp.status}", resp.status
                     )
+                # Before the body: a box that is too old may not be able to read it.
+                self.min_client_version = _min_client_version(resp.headers)
+                if resp.status == 304:
+                    return None
                 body = await resp.json()
                 response_etag = resp.headers.get(hdrs.ETAG)
-                minimum = _min_client_version(resp.headers)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise SourceError(
                 f"library source unreachable ({type(err).__name__})"
@@ -133,7 +133,6 @@ class ShareClient:
 
         if not isinstance(body, dict):
             raise SourceError("library source returned a non-object change set")
-        self.min_client_version = minimum
         body["etag"] = response_etag
         return body
 

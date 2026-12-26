@@ -281,8 +281,8 @@ async def test_client_ignores_malformed_header(hass, aioclient_mock, value):
 
 @pytest.mark.parametrize(
     "reply",
-    [{"status": 401}, {"status": 503}, {"exc": TimeoutError()}, {"json": [1, 2]}],
-    ids=["refused", "unavailable", "timeout", "bad-body"],
+    [{"status": 401}, {"status": 503}, {"exc": TimeoutError()}],
+    ids=["refused", "unavailable", "timeout"],
 )
 async def test_client_keeps_the_version_without_an_answer(hass, aioclient_mock, reply):
     client = await _knowing(hass, aioclient_mock)
@@ -293,3 +293,17 @@ async def test_client_keeps_the_version_without_an_answer(hass, aioclient_mock, 
         await client.fetch_changes(None, None, None)
 
     assert client.min_client_version == "4.9.0"
+
+
+@pytest.mark.parametrize("body", [{"content": b"<html>"}, {"json": [1, 2]}], ids=["not-json", "not-a-dict"])
+@pytest.mark.parametrize("minimum", ["5.0.0", None])
+async def test_client_reads_the_header_before_the_body(hass, aioclient_mock, body, minimum):
+    client = await _knowing(hass, aioclient_mock)
+    aioclient_mock.clear_requests()
+    headers = {MIN_HEADER: minimum} if minimum else {}
+    aioclient_mock.get(f"{PREFIX}/library", headers=headers, **body)
+
+    with pytest.raises(SourceError):
+        await client.fetch_changes(None, None, None)
+
+    assert client.min_client_version == minimum

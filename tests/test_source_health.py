@@ -172,10 +172,21 @@ async def test_no_header_concludes_nothing_and_clears(hass):
     assert update_needed(hass) is None
 
 
-@pytest.mark.parametrize("unknown", ["source", "internal", "key_refused"])
+UNANSWERED = ["source", "internal", "key_refused"]
+
+
+@pytest.mark.parametrize("unknown", UNANSWERED)
+async def test_older_box_is_told_whatever_the_outcome(hass, unknown):
+    health(hass).observe(status(unknown, "4.9.0"))
+
+    assert update_needed(hass).data == UPDATE_MARK
+    assert update_needed(hass).translation_placeholders == {"version": "4.9.0"}
+
+
+@pytest.mark.parametrize("unknown", UNANSWERED)
 async def test_failed_sync_keeps_update_needed(hass, unknown):
     source = health(hass)
-    source.observe(status(unknown, "4.9.0"))
+    source.observe(status(unknown, None))
     assert update_needed(hass) is None
 
     source.observe(status(None, "4.9.0"))
@@ -190,6 +201,37 @@ async def test_unknown_own_version_concludes_nothing(hass, own):
     SourceHealth(hass, own_version=own).observe(status(None, "4.9.0"))
 
     assert update_needed(hass) is None
+
+
+# A release that raises the minimum may also change what the reply holds.
+UNREADABLE = {
+    "not-json": ({"content": b"<html>"}, "source"),
+    "not-a-dict": ({"json": [1, 2]}, "source"),
+    "no-revision": ({"json": {"epoch": "e"}}, "source"),
+    "other-revision": ({"json": {"epoch": "e", "revision": "r1"}}, "source"),
+    "other-rows": ({"json": {"epoch": "e", "revision": 1, "rows": 5}}, "source"),
+    "other-tags": ({"json": {"epoch": "e", "revision": 1, "rows": [{"name": "a.jpg", "tags": ["x"]}]}}, "internal"),
+}
+
+
+@pytest.mark.parametrize("shape", UNREADABLE)
+async def test_an_unreadable_library_still_says_the_box_is_old(http, hass, cache_root, aioclient_mock, shape):
+    reply, code = UNREADABLE[shape]
+    entry = runtime_tests._client_entry()
+    aioclient_mock.get(
+        entry.options[CONF_SOURCE_URL] + runtime_tests.SHARE,
+        headers={"X-Frame-Curator-Min-Client": "999.0.0"}, **reply,
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await synced(hass, entry)
+
+    last = entry.runtime_data.sync.status
+    assert (last.error_code, last.source_min_client) == (code, "999.0.0")
+    assert update_needed(hass).translation_placeholders == {"version": "999.0.0"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
 
 
 @pytest.mark.parametrize(("minimum", "raised"), [("999.0.0", True), ("0.0.1", False)])

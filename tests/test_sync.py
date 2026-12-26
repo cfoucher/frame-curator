@@ -908,7 +908,9 @@ async def test_watcher_tolerates_missing_db(hass, tmp_path):
     unsub()
 
 
-@pytest.mark.parametrize("response", [None, SourceError("x", 503)], ids=["answered", "source-down"])
+@pytest.mark.parametrize(
+    "response", [None, SourceError("x", 503), RuntimeError("boom")], ids=["answered", "source-down", "internal"],
+)
 async def test_status_carries_source_min_client(hass, tmp_path, response):
     client = FakeClient([response, None])
     client.min_client_version = "4.9.0"

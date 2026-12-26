@@ -362,6 +362,7 @@ class LibrarySync:
                 dt_util.utcnow(), self._status.items, self._status.cached_bytes,
                 self._status.pending, f"sync failed: {type(err).__name__}",
                 error_code="internal",
+                source_min_client=getattr(self._client, "min_client_version", None),
             )
         if self._failed_invalidations:
             name = min(self._failed_invalidations)
