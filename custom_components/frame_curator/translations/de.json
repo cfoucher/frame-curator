@@ -390,7 +390,7 @@
     },
     "source_update_needed": {
       "title": "Frame Curator ist zu alt, um neue Kunst zu empfangen",
-      "description": "Das Haupthaus braucht Frame Curator {version} oder neuer. Öffne Einstellungen > System > Updates, installiere das Frame-Curator-Update und starte Home Assistant neu.\n\nBis dahin kommt vielleicht keine neue Kunst an. Bilder, die schon hier sind, bleiben."
+      "description": "Das Haupthaus braucht Frame Curator {version} oder neuer. Öffne Einstellungen > System > Updates, installiere das Frame-Curator-Update in diesem Haus und starte Home Assistant neu.\n\nBis dahin kommt vielleicht keine neue Kunst an. Bilder, die schon hier sind, bleiben."
     }
   },
   "entity": {

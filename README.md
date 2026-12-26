@@ -267,7 +267,7 @@ On a **client**:
 | A TV needs to be approved again | after 1 hour |
 | The library or a TV did not start | after 1 hour |
 | The key of this home is no longer accepted, so new art cannot arrive: get a new key from the person who runs the primary, and enter it under **Configure → Primary URL and key** | after 1 hour |
-| Frame Curator here is too old to receive new art: install its update under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
+| Frame Curator here is too old to receive new art: install its update in this home under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
 
 The hour for a refused key starts only after two syncs were refused, so with a long sync interval the message comes much later than 1 hour after the key stopped working.

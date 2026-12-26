@@ -387,7 +387,7 @@
     },
     "source_update_needed": {
       "title": "Frame Curator is too old to receive new art",
-      "description": "The main home needs Frame Curator {version} or newer. Open Settings > System > Updates, install the Frame Curator update and restart Home Assistant.\n\nUntil then, new art may not arrive. Pictures that are already here stay."
+      "description": "The main home needs Frame Curator {version} or newer. Open Settings > System > Updates, install the Frame Curator update in this home and restart Home Assistant.\n\nUntil then, new art may not arrive. Pictures that are already here stay."
     }
   },
   "entity": {

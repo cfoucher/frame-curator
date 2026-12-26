@@ -1,6 +1,8 @@
 """Repairs on a client about its source: the key is refused, or this box is too old."""
 import asyncio
 import dataclasses
+import json
+from pathlib import Path
 
 import pytest
 from homeassistant.helpers import issue_registry as ir
@@ -38,7 +40,7 @@ MARK = {"frame_curator_alert": 1, "after_minutes": 60, "group": "key_refused"}
 UPDATE_TITLE = "Frame Curator is too old to receive new art"
 UPDATE_MESSAGE = (
     "The main home needs Frame Curator 4.9.0 or newer. Open Settings > System > Updates, "
-    "install the Frame Curator update and restart Home Assistant."
+    "install the Frame Curator update in this home and restart Home Assistant."
 )
 UPDATE_MARK = {"frame_curator_alert": 1, "after_minutes": 60, "group": "update_needed"}
 
@@ -363,6 +365,16 @@ async def test_phone_message_text(hass, clock, start):
 
     assert [(c["title"], c["message"]) for c in phone.calls] == [(TITLE, MESSAGE)]
     assert phone.tags == ["frame_curator_key_refused"]
+
+
+@pytest.mark.parametrize(("language", "words"), [("en", "in this home"), ("de", "in diesem Haus")])
+def test_update_text_names_this_home_and_fits_a_message(language, words):
+    path = Path(__file__).parents[1] / "custom_components" / "frame_curator" / "translations" / f"{language}.json"
+    description = json.loads(path.read_text(encoding="utf-8"))["issues"]["source_update_needed"]["description"]
+    message = description.split("\n\n")[0].format(version="99999.99999.99999")  # the longest a source can name
+
+    assert words in message
+    assert len(message) <= 300
 
 
 async def test_update_message_text(hass, clock, start):
