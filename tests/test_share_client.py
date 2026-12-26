@@ -269,7 +269,14 @@ async def test_client_without_header_reads_none(hass, aioclient_mock, status):
     assert client.min_client_version is None
 
 
-@pytest.mark.parametrize("value", ["new", "", "4.9", "v4.9.0", "4.9.0b1", "4.9.0.1"])
+# No version has such a number, and Python refuses to read one of thousands of digits.
+TOO_LONG = ["100000.0.0", "4.100000.0", "4.9.100000", "9" * 5000 + ".0.0"]
+
+
+@pytest.mark.parametrize(
+    "value", ["new", "", "4.9", "v4.9.0", "4.9.0b1", "4.9.0.1", *TOO_LONG],
+    ids=["new", "empty", "two-parts", "v", "beta", "four-parts", "major", "minor", "patch", "huge"],
+)
 async def test_client_ignores_malformed_header(hass, aioclient_mock, value):
     client = await _knowing(hass, aioclient_mock)
     _answer(aioclient_mock, minimum=value)
@@ -307,3 +314,12 @@ async def test_client_reads_the_header_before_the_body(hass, aioclient_mock, bod
         await client.fetch_changes(None, None, None)
 
     assert client.min_client_version == minimum
+
+
+async def test_client_reads_five_digits_in_each_part(hass, aioclient_mock):
+    client = _client(hass)
+    _answer(aioclient_mock, minimum="99999.99999.99999")
+
+    await client.fetch_changes(None, None, None)
+
+    assert client.min_client_version == "99999.99999.99999"

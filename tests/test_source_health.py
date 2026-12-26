@@ -234,6 +234,14 @@ async def test_an_unreadable_library_still_says_the_box_is_old(http, hass, cache
     await hass.async_block_till_done()
 
 
+@pytest.mark.parametrize(("own", "minimum"), [("4.8.0", "9" * 5000 + ".0.0"), ("9" * 5000 + ".0.0", "4.9.0")],
+                         ids=["minimum", "own"])
+async def test_a_version_too_long_to_read_concludes_nothing(hass, own, minimum):
+    SourceHealth(hass, own_version=own).observe(status(None, minimum))
+
+    assert update_needed(hass) is None
+
+
 @pytest.mark.parametrize(("minimum", "raised"), [("999.0.0", True), ("0.0.1", False)])
 async def test_the_header_of_a_sync_reaches_the_repair(http, hass, cache_root, aioclient_mock, minimum, raised):
     entry = runtime_tests._client_entry()

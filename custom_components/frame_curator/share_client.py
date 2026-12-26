@@ -21,7 +21,7 @@ from aiohttp import hdrs
 
 from .const import MIN_CLIENT_HEADER
 
-_VERSION = re.compile(r"\d+\.\d+\.\d+", re.ASCII)
+_VERSION = re.compile(r"\d{1,5}\.\d{1,5}\.\d{1,5}", re.ASCII)
 SHARE_PATH = "/api/frame_curator/share"
 LIBRARY_TIMEOUT = aiohttp.ClientTimeout(total=30)
 IMAGE_TIMEOUT = aiohttp.ClientTimeout(connect=30, sock_connect=30, sock_read=30)

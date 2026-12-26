@@ -76,7 +76,7 @@ class SourceHealth:
             return False
         try:
             return AwesomeVersion(self._own_version) < AwesomeVersion(minimum)
-        except AwesomeVersionException:
+        except (AwesomeVersionException, ValueError):  # ValueError: too many digits to read
             return False  # a version that cannot be compared says nothing
 
 
