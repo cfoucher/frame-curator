@@ -289,7 +289,7 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
-- **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about.
+- **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
 
 ### The Problem sensor
 

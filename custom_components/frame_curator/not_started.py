@@ -91,7 +91,8 @@ class NotStarted:
                             continue
                     elif library_down:
                         continue
-                since[entry.entry_id] = first = self._since.get(entry.entry_id, now)
+                # never later than now: a clock set back must not delay the hour
+                since[entry.entry_id] = first = min(self._since.get(entry.entry_id, now), now)
                 if now - first >= NOT_STARTED_AFTER:
                     self._raise(entry)
         self._since = since
