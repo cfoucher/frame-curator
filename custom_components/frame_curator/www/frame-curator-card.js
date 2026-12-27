@@ -4809,14 +4809,16 @@ class FrameCuratorCard extends HTMLElement {
     const rule = root.querySelector(".builder .rule-text");
     if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
-    if (groupStrip?.clientWidth) {
-      this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
-      // The place holds for this width only (see _afterWindow).
-      this._nav.cur.groupStripWidth = groupStrip.clientWidth;
-    }
+    if (groupStrip?.clientWidth) this._keepStripPlace(groupStrip);
     if (light) this._scroll.light = light.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
+  }
+
+  _keepStripPlace(strip) {
+    this._nav.cur.groupScrollLeft = strip.scrollLeft;
+    // The place holds for this width only (see _afterWindow).
+    this._nav.cur.groupStripWidth = strip.clientWidth;
   }
 
   // After the window's DOM changed (full render or repaint).
@@ -4847,6 +4849,8 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // A hidden strip takes no scroll: the observer places it when it shows.
+    if (groupStrip && !groupStrip.clientWidth) (this._unplaced ||= new WeakSet()).add(groupStrip);
     // A manager just opened has no place of its own yet, and a place kept at
     // another width is stale (the window changed while another pane hid the
     // tabs): show the selected group.
@@ -4886,7 +4890,12 @@ class FrameCuratorCard extends HTMLElement {
 
   // Scroll does not bubble: one capturing listener on the shadow root.
   _onInnerScroll(event) {
-    if (event.target?.classList?.contains("group-strip")) this._fadeStrips();
+    const strip = event.target;
+    if (!strip?.classList?.contains("group-strip")) return;
+    // Kept at once: CSS can hide the strip before the next repaint. A late
+    // event, of a hidden strip or of a view no longer shown, keeps nothing.
+    if (strip.clientWidth && this._shownEntry === this._nav.cur) this._keepStripPlace(strip);
+    this._fadeStrips();
   }
 
   // A rule line has its caret only when the rule is cut. Each line is measured
@@ -4957,6 +4966,15 @@ class FrameCuratorCard extends HTMLElement {
         if (width && target.classList?.contains("group-strip")) {
           const shown = this._stripWidths.get(target);
           if (shown !== undefined && shown !== width) resized = true;
+          // Painted while a pane hid it, and now shown by CSS alone: it gets
+          // the kept place, or at another width the selected tab.
+          else if (shown === undefined && this._unplaced?.delete(target)) {
+            if (this._nav.cur.groupStripWidth !== target.clientWidth) resized = true;
+            else {
+              target.scrollLeft = this._nav.cur.groupScrollLeft;
+              this._fadeStrips();
+            }
+          }
           this._stripWidths.set(target, width);
         }
       }
@@ -5201,6 +5219,9 @@ class FrameCuratorCard extends HTMLElement {
     const tab = this.shadowRoot.querySelector('.group-tab[aria-selected="true"]');
     const strip = tab?.closest(".group-strip");
     if (!strip) return;
+    // A hidden strip takes no scroll: the kept place no longer holds, so the
+    // tab is revealed when the strip shows.
+    if (!strip.clientWidth && this._nav.cur) delete this._nav.cur.groupStripWidth;
     if (focus) tab?.focus({ preventScroll: true });
     const bounds = strip.getBoundingClientRect();
     const selected = tab.getBoundingClientRect();
@@ -7261,6 +7282,11 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "manager-summary") {
         this._nav.cur.summary = !this._nav.cur.summary;
         this._renderDraftControls();
+        // Opened with a key (a click without a count): on to the rule, which
+        // stands before the caret. Only an open rule is a tab stop.
+        if (event.detail === 0) {
+          this.shadowRoot.querySelector(".builder .rule-text[tabindex]")?.focus({ preventScroll: true });
+        }
         return;
       }
       if (act === "manager-pick") {
