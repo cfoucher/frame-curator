@@ -6499,6 +6499,11 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "manager-summary") {
         this._nav.cur.summary = !this._nav.cur.summary;
         this._renderDraftControls();
+        // Opened with a key (a click without a count): on to the rule, which
+        // stands before the caret. Only an open rule is a tab stop.
+        if (event.detail === 0) {
+          this.shadowRoot.querySelector(".builder .rule-text[tabindex]")?.focus({ preventScroll: true });
+        }
         return;
       }
       if (act === "gallery-add") {
