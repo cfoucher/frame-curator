@@ -5,19 +5,22 @@ keeps it until the last failure is 24 hours old and the TV has done the same
 operation correctly since then. The open faults are stored: the hold also covers
 a restart, after which the Repair is raised again. An unload leaves the Repair.
 
-A stored fault (``{"last_failure", "succeeded"}``) means that the Repair exists.
-The mark for the phone is on it only while the operation is failing:
+A stored fault (``{"last_failure", "succeeded", "failing"}``) means that the
+Repair exists. ``succeeded``: the operation has worked since the last failure,
+which is needed to delete it. ``failing``: the mark for the phone is on it.
 
-- ``succeeded`` False: the last counted outcome was a failure. Marked, unless
-  that failure was already 24 hours old when the entry was set up.
-- ``succeeded`` True: the operation has worked since. Not marked. The alert
-  sender keeps what it knows of the problem but sends nothing and shows none;
-  it does not count as ended until the Repair is deleted.
+- ``failing`` True: ``FrameHealth`` called the cause a fault (its streak rule)
+  and the operation has not worked since.
+- ``failing`` False: not marked. The operation has worked since, or one new
+  failure is not yet a fault again, or the failure was already 24 hours old when
+  the entry was set up. The alert sender keeps what it knows of the problem but
+  sends nothing and shows none; it does not count as ended until the Repair is
+  deleted.
 
 So a fault that clears before it has lasted an hour sends nothing, one that
 comes and goes is one message, and "Solved" follows the end of the hold only
-when a message was sent. A fault that returns an hour or more after its first
-failure, inside the hold, sends its message at once.
+when a message was sent. A fault without a message that returns inside the
+hold, an hour or more after its first failure, sends it at once.
 """
 
 from __future__ import annotations
@@ -63,7 +66,7 @@ def entry_id_of(tv_issue_id: str) -> str | None:
 
 
 def _usable(record: object) -> bool:
-    if not isinstance(record, dict) or not isinstance(record.get("succeeded"), bool):
+    if not isinstance(record, dict) or not all(isinstance(record.get(key), bool) for key in ("succeeded", "failing")):
         return False
     last = record.get("last_failure")
     parsed = dt_util.parse_datetime(last) if isinstance(last, str) else None
@@ -135,19 +138,19 @@ class TvFaultRepairs:
     def start(self, health: FrameHealth) -> None:
         """Raise the open faults again and follow this client's outcomes."""
         registry = ir.async_get(self.hass)
-        lost = set()
         for cause in CAUSES:
             if cause not in self._records and registry.async_get_issue(DOMAIN, issue_id(cause, self.entry.entry_id)):
-                # A Repair whose stored fault is lost: hold it from now.
-                self._note_failure(cause)
-                lost.add(cause)
+                # A Repair whose stored fault is lost: hold it from now, unmarked.
+                self._note_failure(cause, failing=False)
         for cause in list(self._records):
             self._evaluate(cause)  # first: a fault that is over is not raised again
             if record := self._records.get(cause):
-                # No message about a failure that is old or of unknown age: the
-                # sender forgets a problem after a day and would send it as new.
-                old = self._now() - dt_util.parse_datetime(record["last_failure"]) >= HOLD
-                self._raise(cause, quiet=old or cause in lost)
+                # No message about an old failure: the sender forgets a problem
+                # after a day and would send it as new.
+                if record["failing"] and self._now() - dt_util.parse_datetime(record["last_failure"]) >= HOLD:
+                    record["failing"] = False
+                    self._faults.save()
+                self._raise(cause)
         self._health = health
         health.on_outcome = self._outcome
 
@@ -166,22 +169,24 @@ class TvFaultRepairs:
         if not ok:
             if record is None and not failing:
                 return
-            self._note_failure(cause)
-            self._raise(cause)  # every failure of an open fault puts the mark back
+            self._note_failure(cause, failing=failing)
+            self._raise(cause)  # marked only when the cause is a fault (again)
             self._evaluate(cause)
             return
         if record is None:
             return
         first = not record["succeeded"]
         if first:
-            record["succeeded"] = True
+            record["succeeded"], record["failing"] = True, False
             self._faults.save()
         self._evaluate(cause)
         if first and cause in self._records:
             self._raise(cause)  # held: this takes the mark off
 
-    def _note_failure(self, cause: str) -> None:
-        self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False}
+    def _note_failure(self, cause: str, *, failing: bool) -> None:
+        # A fault stays one until a success, also when a reload restarts the streak.
+        failing = failing or self._records.get(cause, {}).get("failing", False)
+        self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False, "failing": failing}
         self._faults.save()
 
     @callback
@@ -212,11 +217,11 @@ class TvFaultRepairs:
         if cancel := self._timers.pop(cause, None):
             cancel()
 
-    def _raise(self, cause: str, *, quiet: bool = False) -> None:
+    def _raise(self, cause: str) -> None:
         """Create or update the Repair of a stored fault; see the module text for the mark."""
         entry_id = self.entry.entry_id
         mark = None
-        if not (quiet or self._records[cause]["succeeded"]):
+        if self._records[cause]["failing"]:
             # One group per TV: a second TV gets its own message.
             group = f"{TV_GROUP_PREFIX}{entry_id.lower()}"
             mark = {ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": group}

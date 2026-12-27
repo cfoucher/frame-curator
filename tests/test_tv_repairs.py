@@ -327,22 +327,62 @@ async def test_a_short_fault_sends_nothing(hass, hass_storage, clock, start, res
     assert phone.calls == []
 
 
-async def test_a_fault_that_returns_after_an_hour_sends_at_once(hass, clock, start):
-    """The sender counts from the first failure, also for a single failure later."""
+@pytest.mark.parametrize("sent_before", [False, True], ids=["short", "ripened"])
+async def test_only_a_new_fault_marks_a_held_repair_again(hass, clock, start, sent_before):
+    """One new failure says nothing. Two in a row are a fault again."""
     phone = Phone(hass)
     sender = await home(hass, start)
     tv = await Tv(hass, clock).load()
     tv.fail()
     await sender.async_scan()
+    if sent_before:
+        await scan_after(sender, clock, minutes=61)
     tv.work()
     await sender.async_scan()
     await scan_after(sender, clock, hours=2)
-    assert phone.calls == []
+    messages = [PROBLEM] if sent_before else []
+    assert titles(phone) == messages
 
     tv.health.rotation(False)
+    assert tv.issue().data is None
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=2)
+    assert sender.problems() == []
+    assert titles(phone) == messages
+
+    tv.health.rotation(False)
+    assert parse_mark(tv.issue().data) is not None
     await sender.async_scan()
 
-    assert titles(phone) == [PROBLEM]
+    assert len(sender.problems()) == 1
+    assert titles(phone) == [PROBLEM]  # at once if it was never sent, else not again
+
+
+async def test_one_failure_after_a_success_is_not_marked_by_a_restart(hass, hass_storage, clock):
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    tv.work()
+    tv.health.rotation(False)
+
+    await restart_tv(hass, hass_storage, tv)
+    await tv.load()
+
+    assert tv.issue().data is None
+    tv.health.rotation(False)  # the first of this run
+    assert tv.issue().data is None
+    tv.health.rotation(False)
+    assert parse_mark(tv.issue().data) is not None
+
+
+async def test_a_fault_stays_marked_when_a_reload_restarts_the_streak(hass, clock):
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    tv.unload()
+    await tv.load()
+
+    tv.health.rotation(False)
+
+    assert parse_mark(tv.issue().data) is not None
 
 
 async def test_an_old_failure_is_not_sent_after_a_restart(hass, hass_storage, clock, start):
@@ -361,7 +401,9 @@ async def test_an_old_failure_is_not_sent_after_a_restart(hass, hass_storage, cl
     assert phone.calls == []
     assert sender.problems() == []
 
-    tv.health.rotation(False)  # it fails again: a current problem
+    tv.health.rotation(False)  # one failure after the restart
+    assert tv.issue().data is None
+    tv.health.rotation(False)  # it is a fault again: a current problem
     assert parse_mark(tv.issue().data) is not None
     await sender.async_scan()
     await scan_after(sender, clock, minutes=61)
