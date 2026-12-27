@@ -429,7 +429,7 @@ test("after Discard the selected tab comes back into view", async () => {
   const { strip } = place(c, [40, 140]);
   strip.scrollLeft = 600;
   act(c, "discard-draft");
-  assert.equal(c._group, 0);
+  assert.equal(c._group, 1);
   assert.equal(strip.scrollLeft, 4);
 });
 

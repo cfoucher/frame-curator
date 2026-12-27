@@ -5081,9 +5081,12 @@ class FrameCuratorCard extends HTMLElement {
     }[event.key];
     if (next === undefined) return;
     event.preventDefault();
+    const left = this._builder && next !== this._group;
     this._group = next;
     delete this._nav.cur.removeGroup;
+    if (left) this._leaveGroup();
     this._renderDraftControls();
+    if (left) this._managerTop();
     this._revealManagerTab(true);
   }
 
@@ -5323,6 +5326,11 @@ class FrameCuratorCard extends HTMLElement {
     const state = event && event.state;
     if (state && state.frameCurator === this._histToken) return;
     this._histGuard = false;
+    // With the tags open, Back closes only them: our entry goes up again.
+    if (this._closePicker()) {
+      this._syncHistory();
+      return;
+    }
     this._backOrClose();
   }
 
@@ -5580,6 +5588,18 @@ class FrameCuratorCard extends HTMLElement {
     this._managerTop();
     this.shadowRoot.querySelector(`.add-term[data-sign="${sign}"]`)?.focus({ preventScroll: true });
     return true;
+  }
+
+  // Another group in the manager: the tags close, and the filter, the scope
+  // and the loaded photos start anew. The caller goes to the top after its render.
+  _leaveGroup() {
+    const entry = this._nav.cur;
+    delete entry.pick;
+    delete entry.search;
+    delete entry.snap;
+    delete entry.which;
+    delete entry.scope;
+    this._visible = this._config.page_size;
   }
 
   _managerTop() {
@@ -6577,6 +6597,12 @@ class FrameCuratorCard extends HTMLElement {
         menu.querySelector("summary")?.focus({ preventScroll: true });
         return;
       }
+      if (this._pickerSign()) {
+        event.preventDefault();
+        if (path.some((el) => el?.classList?.contains("manager-search") && el.value)) this._pickerSearch("");
+        else this._closePicker();
+        return;
+      }
     }
     const inField = path.some((el) => el && (
       /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || "") || el.isContentEditable === true));
@@ -6984,7 +7010,13 @@ class FrameCuratorCard extends HTMLElement {
           this._savedDialog = null;
           this._savedFocus = false;
         }
+        const group = this._group;
         this._loadDraft(this._appliedRule());
+        // The manager stays on its group, or the last one if that group is gone.
+        if (this._builder) {
+          this._group = Math.min(group, this._groups.length - 1);
+          if (this._pickerSign()) this._pickerFreeze();
+        }
         this._applyError = "";
         this._applyOk = "";
         this._renderDraftControls();
@@ -7019,9 +7051,13 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "g-select") {
         this._ensureSelection();
-        this._group = Number(button.dataset.i) || 0;
+        const next = Number(button.dataset.i) || 0;
+        const left = this._builder && next !== this._group;
+        this._group = next;
         delete this._nav.cur.removeGroup;
+        if (left) this._leaveGroup();
         this._renderDraftControls();
+        if (left) this._managerTop();
         // The manager's repaint keeps the strip's place: the clicked tab may stand under a fade.
         this._revealManagerTab();
         return;
@@ -7030,16 +7066,20 @@ class FrameCuratorCard extends HTMLElement {
         // Going to an empty group is no edit: the question would stay.
         delete this._nav.cur.removeGroup;
         this._addGroup();
+        if (this._builder) this._leaveGroup();
         this._renderDraftControls();
+        if (this._builder) this._managerTop();
         this._revealManagerTab(true);
         return;
       }
       if (["g-del", "g-confirm", "g-cancel"].includes(act)) {
         const entry = this._nav.cur;
-        if (act === "g-confirm" && this._managerRemovalPending()) this._delGroup();
+        const left = act === "g-confirm" && this._managerRemovalPending() && this._delGroup() && this._builder;
         if (act === "g-del" && this._groups.length > 1) entry.removeGroup = { items: this._items, group: this._group };
         else delete entry.removeGroup;
+        if (left) this._leaveGroup();
         this._renderDraftControls();
+        if (left) this._managerTop();
         if (this._managerRemovalPending()) {
           this.shadowRoot.querySelector('[data-act="g-cancel"]')?.focus({ preventScroll: true });
         }
@@ -7078,7 +7118,8 @@ class FrameCuratorCard extends HTMLElement {
 
     // The backdrop acts as Back (as it did: a picture over a grid went back
     // to the grid; a first view closed).
-    if (backdropClick) this._backOrClose();
+    // With the tags open, it closes only them.
+    if (backdropClick && !this._closePicker()) this._backOrClose();
   }
 
   _openTile(id) {

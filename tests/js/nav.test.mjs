@@ -561,6 +561,7 @@ test("manager history preserves its filter, draft and scroll without undoing the
   const { card: c } = await mountCard(hassWith(ITEMS, { rule: "sea, winter" }));
   act(c, "builder");
   act(c, "manager-panel", { pane: "playback" });
+  act(c, "g-select", { i: "1" });
   const savedScroll = 140;
   const list = { scrollTop: savedScroll };
   c.shadowRoot.querySelector = (selector) => selector === ".bgrid.scroll" && c._builder ? list : null;
@@ -568,7 +569,6 @@ test("manager history preserves its filter, draft and scroll without undoing the
     target: { value: "sea", classList: { contains: (name) => name === "manager-search" } },
   });
   const draft = "sea, winter";
-  act(c, "g-select", { i: "1" });
   act(c, "open-tag", { tag: "sea" });
   tileClick(c, "a.jpg");
   assert.equal(c._group, 0, "opening the sea photo selects the first matching group");

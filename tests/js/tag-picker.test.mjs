@@ -15,11 +15,11 @@ const TAGS = [
   { tag: "winter", count: 1 },
 ];
 
-async function builder({ frame = {}, items = ITEMS, tags = TAGS } = {}) {
+async function builder({ frame = {}, items = ITEMS, tags = TAGS, load = {} } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({ display: a.display, full: a.full,
     indexes: { entryA: makeIndex("entryA", { items, tags, frame: { playlist: ["a.jpg"], favorites: ["c.jpg"], ...frame } }) } });
-  const { card: c } = await mountCard(hass);
+  const { card: c } = await mountCard(hass, {}, load);
   act(c, "builder");
   await flush();
   return c;
@@ -514,4 +514,236 @@ test("the tags have their styles", async () => {
   assert.match(narrow, /\.add-word \{ display: none; \}/);
   assert.match(narrow, /\.tag-picker \.taglist \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
   assert.ok(narrow.indexOf(".tag-picker .taglist") > narrow.indexOf(".singles .singles-more.phone-only"), "after the singles rules");
+});
+
+// The browser's history, as in nav.test.mjs.
+function historyWindow() {
+  const win = {
+    listeners: {},
+    stack: [null],
+    index: 0,
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); },
+  };
+  win.history = {
+    get state() { return win.stack[win.index]; },
+    pushState(state) {
+      win.stack = win.stack.slice(0, win.index + 1);
+      win.stack.push(state);
+      win.index += 1;
+    },
+    back() {
+      if (win.index === 0) return;
+      win.index -= 1;
+      win.pendingPop = true;
+    },
+  };
+  // The browser's back button: one entry back, then popstate.
+  win.pressBack = () => {
+    win.history.back();
+    win.deliver();
+  };
+  win.deliver = () => {
+    if (!win.pendingPop) return;
+    win.pendingPop = false;
+    for (const fn of [...(win.listeners.popstate || [])]) fn({ type: "popstate", state: win.history.state });
+  };
+  return win;
+}
+
+// A key on the document, as in nav.test.mjs.
+function keyFrom(c, name, path) {
+  const event = {
+    key: name,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    composedPath: () => path,
+  };
+  c._onWindowKey(event);
+  return event;
+}
+
+const searchField = (value) => ({ tagName: "INPUT", value, classList: { contains: (name) => name === "manager-search" } });
+
+test("the browser's Back closes only the tags, and one history entry stays on top", async () => {
+  const win = historyWindow();
+  const c = await builder({ load: { globals: { window: win } } });
+  act(c, "manager-pick", { sign: "inc" });
+  assert.equal(win.stack.length, 2);
+  win.pressBack();
+  assert.equal(c._nav.cur.kind, "builder", "the window stays");
+  assert.equal("pick" in c._nav.cur, false);
+  assert.deepEqual([win.index, win.stack.length, !!win.history.state?.frameCurator, c._histGuard], [1, 2, true, true]);
+  win.pressBack();
+  assert.equal(c._nav.cur, null, "the next Back closes the window");
+  assert.equal(win.index, 0);
+});
+
+test("Escape clears a search text first, then closes the tags, then acts as Back", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "exc" });
+  const field = searchField("se");
+  c.shadowRoot.dispatch("input", { target: field });
+  c.shadowRoot.querySelector = (s) => (s === ".manager-search" ? field : null);
+  let event = keyFrom(c, "Escape", [field]);
+  assert.deepEqual([event.defaultPrevented, field.value, c._nav.cur.search || "", c._nav.cur.pick], [true, "", "", "exc"]);
+  event = keyFrom(c, "Escape", [field]);
+  assert.deepEqual([event.defaultPrevented, "pick" in c._nav.cur, c._nav.cur.kind], [true, false, "builder"]);
+  keyFrom(c, "Escape", []);
+  assert.equal(c._nav.cur, null);
+});
+
+test("Escape from anywhere but the search field closes the tags, also with a search text", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "inc" });
+  c.shadowRoot.dispatch("input", { target: searchField("se") });
+  const tag = { tagName: "BUTTON", dataset: { act: "tag-pick", tag: "sea" }, classList: { contains: (name) => name === "tag-pick" } };
+  const event = keyFrom(c, "Escape", [tag]);
+  assert.deepEqual([event.defaultPrevented, "pick" in c._nav.cur, "search" in c._nav.cur, c._nav.cur.kind], [true, false, false, "builder"]);
+});
+
+test("Done closes the tags, goes to the top and focuses the + Add of the section", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "exc" });
+  const w = layout(c, 1200);
+  w.body.scrollTop = 300;
+  act(c, "picker-done");
+  assert.equal("pick" in c._nav.cur, false);
+  assert.equal(w.body.scrollTop, 0);
+  assert.deepEqual(w.focused, ["add exc"]);
+});
+
+test("a click on the backdrop closes only the tags; the next one closes the window", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "inc" });
+  const backdrop = () => {
+    const target = { closest: () => null, classList: { contains: () => false }, dataset: {} };
+    c._backdropPress = { released: true, overlay: target };
+    c._onClick({ target });
+  };
+  backdrop();
+  assert.equal(c._nav.cur?.kind, "builder");
+  assert.equal("pick" in c._nav.cur, false);
+  backdrop();
+  assert.equal(c._nav.cur, null);
+});
+
+// Two groups with the tags open, a filter and a scope chosen, two pages loaded.
+async function twoGroups() {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "manager-pick", { sign: "inc" });
+  c._nav.cur.which = "all";
+  c._nav.cur.scope = "all";
+  c._pickerSearch("se");
+  c._visible = 3 * c._config.page_size;
+  return c;
+}
+
+const arrow = (c, key, from) => c._onManagerTabKey({ key, preventDefault() {},
+  target: { closest: (s) => (s === '.group-tabs [role="tab"]' ? { dataset: { i: String(from) } } : null) } });
+
+test("another group tab, the arrow keys, + and Remove group close the tags and go to the top", async () => {
+  for (const [name, group, step] of [
+    ["g-select", 1, (c) => act(c, "g-select", { i: "1" })],
+    ["ArrowRight", 1, (c) => arrow(c, "ArrowRight", 0)],
+    ["End", 1, (c) => arrow(c, "End", 0)],
+    ["g-add", 2, (c) => act(c, "g-add")],
+    ["g-confirm", 0, (c) => { act(c, "g-del"); act(c, "g-confirm"); }],
+  ]) {
+    const c = await twoGroups();
+    const w = layout(c, 1200);
+    w.body.scrollTop = 300;
+    step(c);
+    assert.equal(c._group, group, name);
+    assert.deepEqual(["pick", "search", "snap", "which", "scope"].filter((key) => key in c._nav.cur), [], name);
+    assert.equal(c._visible, c._config.page_size, name);
+    assert.deepEqual([w.body.scrollTop, c._scroll.builder], [0, 0], name);
+    assert.match(win(c), /<div class="panel window builder" /, name);
+    assert.match(win(c), /<div class="taglist"><\/div>/, name);
+  }
+});
+
+test("the selected tab again, and a removal that is refused, keep the tags", async () => {
+  const c = await twoGroups();
+  act(c, "g-select", { i: "0" });
+  arrow(c, "Home", 0);
+  act(c, "g-del");
+  c._delGroup = () => false;
+  act(c, "g-confirm");
+  assert.deepEqual(["pick", "search", "snap", "which", "scope"].filter((key) => key in c._nav.cur), ["pick", "search", "snap", "which", "scope"]);
+  assert.equal(c._visible, 3 * c._config.page_size);
+});
+
+test("in a tag view, the group actions change no new key", async () => {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "close");
+  act(c, "tag", { tag: "sea" });
+  act(c, "gallery-expand");
+  const keys = Object.keys(c._nav.cur);
+  c._visible = 3 * c._config.page_size;
+  for (const step of [() => act(c, "g-select", { i: "1" }), () => arrow(c, "ArrowRight", 1),
+    () => act(c, "g-add"), () => { act(c, "g-del"); act(c, "g-confirm"); }]) {
+    step();
+    assert.deepEqual(Object.keys(c._nav.cur).filter((key) => key !== "removeGroup"), keys);
+    assert.equal(c._visible, 3 * c._config.page_size);
+  }
+});
+
+test("the question Remove group? and the three-dot menu take Escape before the tags", async () => {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "g-del");
+  act(c, "manager-pick", { sign: "inc" });
+  keyFrom(c, "Escape", []);
+  assert.deepEqual(["removeGroup" in c._nav.cur, c._nav.cur.pick], [false, "inc"]);
+  const summary = { focus() {} };
+  const menu = { open: true, querySelector: () => summary };
+  c.shadowRoot.querySelector = (s) => (s === ".manager-overflow[open]" && menu.open ? menu : null);
+  keyFrom(c, "Escape", []);
+  assert.deepEqual([menu.open, c._nav.cur.pick], [false, "inc"]);
+  keyFrom(c, "Escape", []);
+  assert.deepEqual(["pick" in c._nav.cur, c._nav.cur.kind], [false, "builder"]);
+});
+
+test("the window's own Back keeps the tags for Forward", async () => {
+  const c = await builder();
+  act(c, "all");
+  act(c, "builder");
+  act(c, "manager-pick", { sign: "inc" });
+  act(c, "nav-back");
+  assert.equal(c._nav.cur.kind, "grid");
+  act(c, "nav-fwd");
+  assert.equal(c._nav.cur.pick, "inc");
+  assert.match(win(c), /<div class="panel window builder picking" /);
+  assert.equal(names(c).length, 4);
+});
+
+test("Discard keeps the group of the manager", async () => {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "g-select", { i: "1" });
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "discard-draft");
+  assert.equal(c._draftText(), "sea, winter");
+  assert.equal(c._group, 1);
+  act(c, "manager-pick", { sign: "inc" });
+  act(c, "tag-pick", { tag: "sea" });
+  const { id } = c._nav.cur.snap;
+  act(c, "discard-draft");
+  assert.deepEqual([c._group, c._nav.cur.pick], [1, "inc"]);
+  assert.notEqual(c._nav.cur.snap.id, id, "the tags are frozen anew");
+  assert.equal(c._nav.cur.snap.base, 1);
+  // The group is gone with the draft: the last one is selected.
+  act(c, "g-add");
+  act(c, "discard-draft");
+  assert.equal(c._group, 1);
+});
+
+test("in a tag view Discard still selects the first group", async () => {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "close");
+  act(c, "tag", { tag: "sea" });
+  act(c, "gallery-expand");
+  act(c, "g-select", { i: "1" });
+  act(c, "b-inc", { tag: "sea" });
+  act(c, "discard-draft");
+  assert.equal(c._group, 0);
 });
