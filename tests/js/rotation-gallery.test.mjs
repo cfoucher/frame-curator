@@ -917,7 +917,7 @@ test("the tile under the finger is framed, one at a time, and the frame goes at 
   await flush();
   assert.deepEqual(framed(), []);
   assert.deepEqual(hass.calls.services.filter((call) => call.service === "playlist_move").map((call) => call.data),
-    [{ name: "c.jpg", index: 2 }]);
+    [{ name: "c.jpg", place_of: second.dataset.name }]);
 });
 
 test("scrolling stops when the drag ends, is canceled, the tile is gone or the card detaches", async () => {

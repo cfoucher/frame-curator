@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.components import persistent_notification
 from homeassistant.components.persistent_notification.const import UpdateType
 from homeassistant.core import callback
@@ -1359,6 +1360,52 @@ async def test_services_drive_the_frame(hass, services, tv, library):
         assert not hass.services.has_service(DOMAIN, removed)
     for added in ("playlist_next", "playlist_shuffle", "show_now", "trim_tv"):
         assert hass.services.has_service(DOMAIN, added)
+
+
+async def test_move_to_the_place_of_a_photo_uses_the_order_at_the_save(hass, services):
+    # The drop saw a, b, c, d. A change that is saved first takes b away, so
+    # the number that was drawn on c now belongs to d.
+    frame = services
+    await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def earlier_change():
+        entered.set()
+        await release.wait()
+        await frame._change_playlist(lambda p: Playlist([n for n in p.names if n != "b.jpg"], 0))
+
+    first = hass.async_create_task(frame._run_writer(earlier_change))
+    await entered.wait()
+    move = hass.async_create_task(hass.services.async_call(
+        DOMAIN, "playlist_move", {"name": "a.jpg", "place_of": "c.jpg"}, blocking=True
+    ))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, move)
+
+    assert frame.playlist() == Playlist(["c.jpg", "a.jpg", "d.jpg"], 1)
+    assert _saved(frame) == frame.playlist()
+
+
+@pytest.mark.parametrize("name,place_of", [("a.jpg", "gone.jpg"), ("gone.jpg", "a.jpg")])
+async def test_move_to_the_place_of_a_photo_that_left_moves_nothing(hass, services, name, place_of):
+    from homeassistant.exceptions import ServiceValidationError
+
+    await _set_playlist(services, ["a.jpg", "b.jpg", "c.jpg"], 1)
+    with pytest.raises(ServiceValidationError, match="'gone.jpg' is not in the playlist"):
+        await hass.services.async_call(
+            DOMAIN, "playlist_move", {"name": name, "place_of": place_of}, blocking=True
+        )
+    assert services.playlist() == Playlist(["a.jpg", "b.jpg", "c.jpg"], 1)
+    assert _saved(services) == services.playlist()
+
+
+@pytest.mark.parametrize("place", [{}, {"index": 0, "place_of": "b.jpg"}])
+async def test_move_needs_exactly_one_place(hass, services, place):
+    await _set_playlist(services, ["a.jpg", "b.jpg"], 0)
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(DOMAIN, "playlist_move", {"name": "a.jpg", **place}, blocking=True)
+    assert services.playlist().names == ["a.jpg", "b.jpg"]
 
 
 async def test_favorite_service_sets_the_requested_state_and_follows_the_rule(hass, services):

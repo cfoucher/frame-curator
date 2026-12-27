@@ -1182,7 +1182,7 @@ matching images are appended at the end.
 | `playlist_next` | | show the next artwork now; recorded as shown; it starts a fresh seen-time count |
 | `playlist_previous` | | show the previous artwork now; it starts a fresh seen-time count |
 | `playlist_shuffle` | | shuffle once, current artwork first |
-| `playlist_move` | `name`, `index` | move an artwork to a position (0 = top) |
+| `playlist_move` | `name`, and `index` or `place_of` | move an artwork to a position (0 = top), or to the place of the artwork named in `place_of` |
 | `playlist_play_next` | `name` | place an artwork right after the current one |
 | `playlist_move_to_end` | `name` | move an artwork to the end |
 | `show_now` | `name` | show one artwork now; it starts a fresh seen-time count; a playlist item becomes the current item (the next rotation shows the one after it), any other artwork leaves the playlist where it is |

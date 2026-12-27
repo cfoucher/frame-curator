@@ -14,6 +14,7 @@ from custom_components.frame_curator.playlist import (
     behind,
     current,
     move,
+    move_to,
     move_to_end,
     play_next,
     recompute,
@@ -141,6 +142,14 @@ def test_move_clamps_index():
     assert move(Playlist(list("abc"), 0), "c", -5).names == ["c", "a", "b"]
 
 
+def test_move_to_takes_the_place_of_the_named_item():
+    p = move_to(Playlist(list("abcde"), 2), "a", "d")
+    assert p.names == ["b", "c", "d", "a", "e"] and current(p) == "c"
+    p = move_to(Playlist(list("abcde"), 2), "e", "b")
+    assert p.names == ["a", "e", "b", "c", "d"] and current(p) == "c"
+    assert move_to(Playlist(list("abc"), 1), "b", "b") == Playlist(list("abc"), 1)
+
+
 def test_move_to_end_keeps_cursor_on_current():
     p = move_to_end(Playlist(list("abcd"), 2), "a")
     assert p.names == ["b", "c", "d", "a"] and current(p) == "c"
@@ -150,6 +159,8 @@ def test_move_to_end_keeps_cursor_on_current():
     "op",
     [
         lambda p: move(p, "zz", 0),
+        lambda p: move_to(p, "zz", "a"),
+        lambda p: move_to(p, "a", "zz"),
         lambda p: play_next(p, "zz"),
         lambda p: move_to_end(p, "zz"),
     ],
