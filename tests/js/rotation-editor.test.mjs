@@ -1217,6 +1217,8 @@ test("a photo opened from Single photos selects its group, as from the grid", as
   assert.equal(c._lightbox.id, "b.jpg");
   assert.equal(c._group, 1, "group 2 has the photo");
   act(c, "nav-back");
+  assert.equal(c._group, 0, "Back restores the manager's group");
+  act(c, "g-select", { i: "1" });
   act(c, "open-pid", { pid: "dddddddd" });
   assert.equal(c._group, 1, "no group has d: the selection stays");
   const blocked = (await card("winter, snow-mountains, +#bbbbbbbb")).c;
