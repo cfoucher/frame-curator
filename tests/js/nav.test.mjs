@@ -557,7 +557,7 @@ test("the builder opens through the history", async () => {
   assert.equal(c._builder, false);
 });
 
-test("manager history preserves its filter, draft and scroll without undoing the photo's group selection", async () => {
+test("Back to the manager restores its group, search, pane and scroll after a photo selected another group", async () => {
   const { card: c } = await mountCard(hassWith(ITEMS, { rule: "sea, winter" }));
   act(c, "builder");
   act(c, "manager-panel", { pane: "playback" });
@@ -588,7 +588,7 @@ test("manager history preserves its filter, draft and scroll without undoing the
     assert.equal(where(c), "picture:a.jpg");
     assert.equal(c._group, group);
   };
-  roundTrip(0);
+  roundTrip(1);
   act(c, "g-select", { i: "1" });
   roundTrip(1);
 });

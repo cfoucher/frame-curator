@@ -212,12 +212,12 @@ test("failed Apply leaves the manager open with its draft and actionable error",
   ]);
 });
 
-test("Back from a tag's grid restores the builder's tag list scroll", async () => {
+test("Back from a photo restores the builder's tag list scroll", async () => {
   const c = await builder();
   // The fake shadow root has no DOM: give it the builder's tag list.
   const list = { scrollTop: 480 };
   c.shadowRoot.querySelector = (sel) => (sel === ".bgrid.scroll" && c._builder ? list : null);
-  act(c, "open-tag", { tag: "sea" });
+  act(c, "open-photo", { id: "a.jpg" });
   list.scrollTop = 0; // a fresh builder DOM starts at the top
   act(c, "nav-back");
   assert.equal(c._nav.cur.kind, "builder");
@@ -228,7 +228,7 @@ test("a builder opened again after × starts at the top of the tag list", async 
   const c = await builder();
   const list = { scrollTop: 480 };
   c.shadowRoot.querySelector = (sel) => (sel === ".bgrid.scroll" && c._builder ? list : null);
-  act(c, "open-tag", { tag: "sea" });
+  act(c, "open-photo", { id: "a.jpg" });
   act(c, "nav-back");
   assert.equal(list.scrollTop, 480, "Back keeps the position");
   act(c, "close");

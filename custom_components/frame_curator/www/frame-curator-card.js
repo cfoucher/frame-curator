@@ -1787,15 +1787,27 @@ class FrameCuratorCard extends HTMLElement {
   // A `slot` item is a builder group with no terms yet (+ Group, Clear); it
   // is left out of the text while blank.
 
-  // The builder's draft from a rule's text, with group `select` or the last
-  // one. A manager that shows another group than before starts that one anew.
-  _loadDraft(value, select = 0) {
+  // The builder's draft from a rule's text. A new rule starts with its first
+  // group. Discard gives `keep`, the shown group: it stays on it or on the
+  // last one, and so does every manager in the history. A manager that then
+  // shows another group than before starts that one anew.
+  _loadDraft(value, keep) {
     const before = this._group;
     this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
     this._group = 0;
     this._syncDraft();
-    this._group = Math.min(select, this._groups.length - 1);
-    if (this._builder && this._group !== before) this._resetGroupView();
+    this._group = Math.min(keep ?? 0, this._groups.length - 1);
+    if (this._builder && this._group !== before) this._resetGroupView(this._nav.cur);
+    // Kept places of the tab strip are for other tabs: the selected one is revealed.
+    for (const entry of [...this._nav.back, this._nav.cur, ...this._nav.fwd]) delete entry?.groupStripWidth;
+    for (const entry of this._hiddenManagers()) {
+      const at = entry.group ?? 0;
+      const group = keep === undefined ? 0 : Math.min(at, this._groups.length - 1);
+      if (group === at) continue;
+      if (group) entry.group = group;
+      else delete entry.group;
+      this._resetGroupView(entry);
+    }
     // Edits replace the items array, even when a blank group adds no rule text.
     this._loadedDraftItems = this._items;
     this._builderLoaded = true;
@@ -2143,8 +2155,35 @@ class FrameCuratorCard extends HTMLElement {
     else items.splice(at, 1);
     const before = this._group;
     const taken = this._takeEdit(items, expected);
-    if (taken) this._group = Math.max(0, before - 1);
+    if (taken) {
+      this._group = Math.max(0, before - 1);
+      this._removeFromManagers(before);
+    }
     return taken;
+  }
+
+  // The manager entries that are not drawn: in the history, or the current one
+  // before it counts as shown.
+  _hiddenManagers() {
+    const { back, cur, fwd } = this._nav;
+    return [...back, this._builder ? null : cur, ...fwd].filter((entry) => entry?.kind === "builder");
+  }
+
+  // Group `removed` is gone. A hidden manager on it starts anew, as after
+  // Remove group there; one on a later group stays on its group.
+  _removeFromManagers(removed) {
+    for (const entry of this._hiddenManagers()) {
+      const at = entry.group ?? 0;
+      delete entry.groupStripWidth;
+      if (at === removed) {
+        this._leaveGroup(entry);
+        delete entry.group;
+        entry.scrollTop = 0;
+      } else if (at > removed) {
+        if (at > 1) entry.group = at - 1;
+        else delete entry.group;
+      }
+    }
   }
 
   _openBuilder() {
@@ -3638,8 +3677,8 @@ class FrameCuratorCard extends HTMLElement {
 
   // The popup stepped to `id`: load the pages up to it, so the grid holds
   // every item the popup has reached. 3.4.0: the picture replaced the grid
-  // in the window, so the grid it came from (the entry Back returns to)
-  // gets the larger loaded count instead.
+  // in the window, so the grid or manager it came from (the entry Back
+  // returns to) gets the larger loaded count instead.
   _ensureLoaded(id) {
     if (!this._index) return;
     if (this._view) {
@@ -3649,13 +3688,15 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const below = this._nav.back[this._nav.back.length - 1];
-    if (!below || below.kind !== "grid") return;
-    const list = this._viewItems(below.view).map((item) => item.id);
+    const manager = below?.kind === "builder";
+    if (!manager && below?.kind !== "grid") return;
+    // The manager's list is the one the photo steps through.
+    const list = manager ? this._lbList : this._viewItems(below.view).map((item) => item.id);
     const pos = list.indexOf(id);
     const page = this._config.page_size;
-    let visible = below.visible;
+    let visible = below.visible || page;
     while (pos >= visible && visible < list.length) visible = Math.min(list.length, visible + page);
-    below.visible = visible;
+    if (!manager || visible > page) below.visible = visible;
   }
 
   // After every render: a new observer on the sentinel, rooted at the scroll
@@ -5290,7 +5331,7 @@ class FrameCuratorCard extends HTMLElement {
     this._saveCur();
     nav.fwd.push(nav.cur);
     nav.cur = nav.back.pop();
-    this._show();
+    this._show(true);
     return true;
   }
 
@@ -5300,7 +5341,7 @@ class FrameCuratorCard extends HTMLElement {
     this._saveCur();
     nav.back.push(nav.cur);
     nav.cur = nav.fwd.pop();
-    this._show();
+    this._show(true);
     return true;
   }
 
@@ -5331,6 +5372,11 @@ class FrameCuratorCard extends HTMLElement {
     this._captureScrolls();
     if (cur && cur.kind === "builder") {
       cur.scrollTop = this._scroll.builder;
+      // A photo opened from here selects its own group and can load more pages.
+      if (this._group) cur.group = this._group;
+      else delete cur.group;
+      if (this._visible > this._config.page_size) cur.visible = this._visible;
+      else delete cur.visible;
       // A draft that changes while the manager is not shown freezes the tags anew.
       if (cur.snap && cur.pick) cur.snap.left = this._items;
       return;
@@ -5340,23 +5386,30 @@ class FrameCuratorCard extends HTMLElement {
     cur.scrollTop = this._scroll.view;
   }
 
-  _show() {
+  // `returning`: by Back or Forward, to an entry that was shown before.
+  _show(returning = false) {
     this._lastOpenAction = null;
     if (!this._windowOpen() && !this._windowOpener) this._rememberWindowOpener();
-    this._applyCur();
+    this._applyCur(returning);
     this._syncHistory();
     this._paintWindow(false);
   }
 
   // The card's view state from the current entry.
-  _applyCur() {
+  _applyCur(returning = false) {
     const cur = this._nav.cur;
     this._photoTags = null;
     const kind = cur ? cur.kind : null;
+    // A rule that changed meanwhile is read while this manager does not count
+    // as shown: its entry is corrected like the others in the history.
+    this._builder = false;
+    if (kind === "builder") this._ensureSelection();
     this._builder = kind === "builder";
     if (this._builder) {
       this._scroll.builder = cur.scrollTop || 0;
       this._visible = cur.visible || this._config.page_size;
+      // The manager's group, not the one a photo selected since.
+      if (returning) this._group = Math.min(cur.group ?? 0, this._groups.length - 1);
     }
     this._view = kind === "grid" ? cur.view : null;
     if (kind === "grid") {
@@ -5728,19 +5781,19 @@ class FrameCuratorCard extends HTMLElement {
 
   // Another group in the manager: the tags close, and the rest starts anew.
   // The caller goes to the top after its render.
-  _leaveGroup() {
-    const entry = this._nav.cur;
+  _leaveGroup(entry = this._nav.cur) {
     delete entry.pick;
     delete entry.search;
     delete entry.snap;
-    this._resetGroupView();
+    this._resetGroupView(entry);
   }
 
-  // The filter, the scope and the loaded photos belong to the manager's group.
-  _resetGroupView() {
-    delete this._nav.cur.which;
-    delete this._nav.cur.scope;
-    this._visible = this._config.page_size;
+  // The filter, the scope and the loaded photos belong to a manager's group.
+  _resetGroupView(entry) {
+    delete entry.which;
+    delete entry.scope;
+    delete entry.visible;
+    if (this._builder && entry === this._nav.cur) this._visible = this._config.page_size;
   }
 
   _managerTop() {
