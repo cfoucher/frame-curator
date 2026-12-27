@@ -446,6 +446,23 @@ test("a switch to a saved rotation shows its selected group", async () => {
   assert.equal(strip.scrollLeft, 4);
 });
 
+test("a rule change from outside shows the selected tab and does not take the focus", async () => {
+  const { c, hass } = await card("snow, winter");
+  const emit = (rule) => {
+    hass.states["text.living_room_frame_rotation_rule"] = { state: rule, attributes: { full_rule: rule } };
+    c.hass = hass;
+  };
+  emit("snow, winter"); // the first sighting
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  const { strip, tab } = place(c, [40, 140]);
+  strip.scrollLeft = 600;
+  emit("summer, winter");
+  assert.deepEqual([c._draftText(), c._group], ["summer, winter", 0]);
+  assert.equal(strip.scrollLeft, 4);
+  assert.deepEqual(tab.focused, []);
+});
+
 test("+ takes away the question to remove a group also when it adds none", async () => {
   const { c } = await card("snow, winter");
   act(c, "builder");

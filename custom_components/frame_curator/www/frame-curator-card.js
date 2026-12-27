@@ -468,6 +468,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder || this._lightbox || this._galleryExpanded()) {
       this._ensureSelection();
       this._renderDraftControls();
+      // The new draft selects its first group.
+      if (this._builder) this._revealManagerTab();
     }
   }
 
