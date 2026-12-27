@@ -1050,3 +1050,53 @@ test("layout: the row of chosen tags draws no scrollbar, also before Chrome 121"
   assert.match(rule(WIDE_900, ".picker-chosen"), /scrollbar-width: none;/);
   assert.match(rule(WIDE_900, ".picker-chosen::-webkit-scrollbar"), hides);
 });
+
+// ---- low windows, such as a phone on its side ----
+
+const LOW = "(max-width: 900px) and (max-height: 500px)";
+
+test("layout, a low window with open tags: tabs, Discard and Apply go, and the filter row scrolls away", async () => {
+  const rule = await styles();
+  for (const selector of [".picking .group-bar", ".picking .rotation-draft .row", ".picker-bar.wide-bar"]) {
+    assert.match(rule(LOW, selector), hides, selector);
+  }
+  assert.match(rule(LOW, ".picker-bar.phone-bar"), /display: flex;/);
+  // It wins by order: the block of 900 px shows Discard and Apply as a grid.
+  const style = css(await builder());
+  assert.ok(style.indexOf(`@media ${LOW}`) > style.indexOf(".builder .rotation-draft .row { display: grid;"));
+});
+
+test("opening in a low window does not focus the search field: it would bring up the keyboard", async () => {
+  for (const [height, target] of [[501, "search"], [500, "section"]]) {
+    const c = await builder();
+    const w = layout(c, 844);
+    c.shadowRoot.querySelector(".panel.window").clientHeight = height;
+    act(c, "manager-pick", { sign: "inc" });
+    assert.equal(w.focused.at(-1), target, `${height} px`);
+  }
+});
+
+test("layout, above 900 px with open tags: the two sections of the conditions have the same width", async () => {
+  const rule = await styles();
+  assert.match(rule("not all and (max-width: 900px)", ".picking .condition-columns"), /grid-template-columns: 1fr 1fr;/);
+  assert.equal(rule("", ".picking .condition-columns").includes("grid-template-columns"), false, "narrow windows keep one column");
+});
+
+test("the filter row below the controls has short words and keeps the long names", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "inc" });
+  const phone = () => win(c).match(/<div class="picker-bar phone-bar">([\s\S]*?)<\/div>\s*<div class="taglist">/)[1];
+  const short = [
+    'data-which="used" aria-pressed="true" aria-label="On these photos · 2">These photos · 2</button>',
+    'data-which="all" aria-pressed="false" aria-label="All tags · 4">All · 4</button>',
+    'data-order="most" aria-pressed="false" aria-label="Most photos">Most</button>',
+  ];
+  for (const text of short) assert.ok(phone().includes(text), text);
+  assert.doesNotMatch(bar(c), /aria-label="On these photos/, "the row in the controls keeps its words");
+  // Cleared search: each row gets its own words back.
+  const rows = [{ className: "picker-bar wide-bar", innerHTML: "" }, { className: "picker-bar phone-bar", innerHTML: "" }];
+  c.shadowRoot.querySelectorAll = (s) => (s === ".picker-bar" ? rows : []);
+  c._pickerSearch("");
+  assert.match(rows[0].innerHTML, />On these photos · 2<\/button>/);
+  assert.match(rows[1].innerHTML, />These photos · 2<\/button>/);
+});
