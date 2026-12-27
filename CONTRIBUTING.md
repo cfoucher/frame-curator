@@ -35,8 +35,7 @@ its frontend, discovery, and Wake on LAN manifests before regenerating:
 uv pip compile --python-platform linux --python-version 3.14.2 requirements_test.txt -o requirements_test.lock
 ```
 
-CI runs Ruff and the Node tests once. It runs the full Python suite for both HA
-releases. The **Validate** workflow runs **hassfest** and **HACS** checks.
+CI runs Ruff, the Node tests and the full Python suite. The **Validate** workflow runs **hassfest** and **HACS** checks.
 Feature branches run CI through their pull requests. Direct `main` pushes also
 run CI.
 
