@@ -35,12 +35,19 @@ smoke checks and historical release notes.
   on the library primary without a target and without a loaded TV, for example
   while the TV rejects its saved token. Without a target they no longer use any
   TV, and Developer Tools no longer asks for one.
+- For a damaged list of saved rotations, the log now says separately what will
+  be dropped on the next change and which saved rotations are kept and only get
+  a new id. Before, one message said that both would be dropped.
+- An unexpected error while a rotation is saved or updated is in the log once,
+  not twice.
 
 To get messages, choose a phone in each Home Assistant: open **Settings →
 Devices & services → Frame Curator**, select **Configure** on the **Frame
 Curator library** entry, then **Notifications**, tick your phone, switch on
 **Send a test message now** and select **Submit**. Until you choose a phone, no
 message is sent.
+
+The other changes need no action.
 
 ## 4.7.0 (2026-12-25)
 
