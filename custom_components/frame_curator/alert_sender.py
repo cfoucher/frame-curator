@@ -292,6 +292,11 @@ class AlertSender:
         if self._task:
             self._task.cancel()
 
+    def has_told(self, group: str) -> bool:
+        """Whether a phone got a message of this group and its end is still to be told."""
+        record = self._engine.state["groups"].get(group)
+        return record is not None and record["sent_at"] is not None
+
     def problems(self) -> list[dict]:
         """The open problems, oldest first."""
         return self._engine.active_problems()
@@ -890,6 +895,13 @@ class AlertSender:
                 _LOGGER.warning("Could not send a message with %s (%s)", action, type(err).__name__)
             return False
         return True
+
+
+@callback
+def has_told(hass: HomeAssistant, group: str) -> bool:
+    """``AlertSender.has_told`` of the running sender; False without one."""
+    sender = hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY)
+    return sender is not None and sender.has_told(group)
 
 
 async def async_setup_alert_sender(hass: HomeAssistant) -> AlertSender:

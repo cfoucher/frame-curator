@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -14,6 +15,7 @@ from homeassistant.util import dt as dt_util
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import api
+from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, has_told
 from custom_components.frame_curator.alerts import parse_mark
 from custom_components.frame_curator.const import CONF_NOTIFY_TV_FAULTS, DOMAIN
 from custom_components.frame_curator.health import CAUSES, FrameHealth
@@ -35,17 +37,31 @@ from tests.test_alert_sender import (
     scan_after,
     senders,
     settle,
-    start,
     stored,
     title_of,
     tv_entry,
 )
+from tests.test_alert_sender import (
+    start as start_sender,
+)
 from tests.test_tv_asleep import _client, _setup_patches, _until
 from tests.test_upload_faults import _fake_samsungtvws, _jpeg, _UploadArt
 
-__all__ = ["clock", "senders", "start"]  # fixtures of the sender's tests
+__all__ = ["clock", "senders", "start_sender"]  # fixtures of the sender's tests
 
 COMPONENT = Path(__file__).parents[1] / "custom_components" / "frame_curator"
+
+
+@pytest.fixture
+def start(hass, start_sender):
+    """The sender's ``start``, registered in ``hass.data`` as the real setup does."""
+
+    async def _start(**kwargs):
+        sender = await start_sender(**kwargs)
+        hass.data.setdefault(DOMAIN, {})[ALERT_SENDER_KEY] = sender
+        return sender
+
+    return _start
 
 
 class Tv:
@@ -59,7 +75,9 @@ class Tv:
     async def load(self) -> Tv:
         self.entry.mock_state(self.hass, ConfigEntryState.LOADED)
         self.health = FrameHealth()
-        self.repairs = await async_start_tv_repairs(self.hass, self.entry, self.health, now=self.clock)
+        self.repairs = await async_start_tv_repairs(
+            self.hass, self.entry, self.health, told=partial(has_told, self.hass), now=self.clock
+        )
         return self
 
     def unload(self) -> None:
@@ -250,7 +268,7 @@ async def test_after_a_restart_the_hold_still_needs_a_success(hass, hass_storage
     await later(hass, clock, hours=30)
 
     await tv.load()
-    assert parse_mark(tv.issue().data) is not None  # old, but still failing
+    assert tv.issue().data is None  # old, and nobody was told
     tv.work()
     assert tv.issue() is None
     await flush(hass)
@@ -410,6 +428,57 @@ async def test_a_fault_still_failing_after_a_long_stop_is_not_sent_twice(hass, h
 
     await scan_after(sender, clock, days=6)
     assert titles(phone) == [PROBLEM, f"Still not solved: {PROBLEM}"]
+
+
+async def test_an_old_fault_that_was_never_sent_waits_for_a_new_failure(hass, hass_storage, clock, start):
+    """Home Assistant stopped before the send point: the stored fault alone says nothing."""
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    await restart_tv(hass, hass_storage, tv)
+    sender = await restart(hass, sender, start)
+    clock.forward(days=2)
+
+    await tv.load()
+    assert (tv.issue().active, tv.issue().data) == (True, None)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert phone.calls == []
+    assert sender.problems() == []
+
+    tv.health.rotation(False)  # under the streak: the stored fault is still failing
+    assert parse_mark(tv.issue().data) is not None
+    await sender.async_scan()
+
+    assert titles(phone) == [PROBLEM]  # the problem is old: no new 60 minutes
+
+
+async def test_an_old_fault_that_was_sent_keeps_its_mark_and_is_solved(hass, hass_storage, clock, start):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    await restart_tv(hass, hass_storage, tv)
+    sender = await restart(hass, sender, start)
+    clock.forward(days=2)
+
+    await tv.load()
+    assert parse_mark(tv.issue().data) is not None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert titles(phone) == [PROBLEM]
+
+    tv.work()
+    assert tv.issue() is None  # the hold is long over
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    await scan_after(sender, clock, hours=25)
+
+    assert titles(phone) == [PROBLEM, "Solved"]
 
 
 @pytest.mark.parametrize("returns", [False, True], ids=["stays away", "returns at 30h"])
@@ -785,7 +854,9 @@ async def test_upload_timeouts_of_the_real_client_raise_the_repair(hass, clock, 
     tv = await Tv(hass, clock).load()
     client = api.SamsungFrameClient(hass, "frame.local")
     tv.repairs.stop()
-    tv.repairs = await async_start_tv_repairs(hass, tv.entry, client.health, now=clock)
+    tv.repairs = await async_start_tv_repairs(
+        hass, tv.entry, client.health, told=partial(has_told, hass), now=clock
+    )
 
     with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(_UploadArt(upload_error=TimeoutError("hung")))}):
         for _ in range(2):

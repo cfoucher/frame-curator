@@ -25,7 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
 from . import migration, roles
-from .alert_sender import async_setup_alert_sender
+from .alert_sender import async_setup_alert_sender, has_told
 from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
 from .const import (
@@ -1430,7 +1430,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         raise ConfigEntryNotReady("library entry not loaded")
 
     # TV faults become Repairs. Before the connect loop: it reports outcomes too.
-    tv_repairs = await async_start_tv_repairs(hass, entry, client.health)
+    tv_repairs = await async_start_tv_repairs(hass, entry, client.health, told=partial(has_told, hass))
     entry.async_on_unload(tv_repairs.stop)
 
     # 2.1.0: the entry never waits on the TV. Validate the saved token in the
