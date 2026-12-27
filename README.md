@@ -1452,6 +1452,7 @@ The library entry has one device, *Frame Curator library*:
 | `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`, `error_code`. `error_code` is empty after a run with no error. Else it is `key_refused` (the source refused the key), `source` (the library could not be read), `file` (a picture could not be downloaded), `cache` (old artwork could not be cleared from the frame cache) or `internal` (the sync itself failed; see the logs). |
 | `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, disabled by default, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
 | `binary_sensor.frame_curator_library_problem` | **Problem.** On while there is an open problem that counts for phone messages. Attribute: `problems` (`group`, `title`, `since`). See [Phone notifications](#-phone-notifications). |
+| `event.frame_curator_library_photos_added` | **Photos added.** The event `photos_added` with the attribute `count`, after a library sync adds new photos. See [Events](#-events). |
 
 ---
 
@@ -1653,6 +1654,21 @@ trigger:
     event_type: frame_curator_art_changed
 # event.data: { host: "<tv ip>", content_id: "<id or path>" }
 ```
+
+The library device also has the **Photos added** event entity. It fires `photos_added` once for each sync that adds new photos to the library of this Home Assistant:
+
+```yaml
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.frame_curator_library_photos_added
+    options:
+      event_type:
+        - photos_added
+# trigger.to_state.attributes.count: how many photos were added
+```
+
+A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Edits and removals do not count; a renamed file has a new name, so it can count as added. The event holds only the count, no file names or pictures. A primary with writer enrollment but without the enrolled Frame runtime does not sync its own copy, so its event does not fire.
 
 ---
 

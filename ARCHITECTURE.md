@@ -116,6 +116,7 @@ custom_components/frame_curator/
 ├── share_auth.py      # Client keys: create, hash, verify, last-seen
 ├── share_client.py    # Every box: HTTP client for a share API (loopback or remote)
 ├── sync.py            # LibrarySync (replica + cache) and RevisionWatcher (primary)
+├── event.py           # Library "Photos added" event
 ├── cache.py           # FrameCache: /media/frameart_cache, verified downloads, eviction
 ├── export.py          # library.json export, shrink protection, restore
 ├── thumbs.py          # Primary: 420 and 960 px previews, sha256 backfill
@@ -214,7 +215,9 @@ ARCHITECTURE.md         # (this file)
   playlists recompute, compute the needed set (the union of every frame's
   cache window), download missing files, evict the rest. A failed change-set
   fetch leaves everything untouched. `RevisionWatcher` polls `max(revision)`
-  once a minute on the primary and triggers the sync and the export.
+  once a minute on the primary and triggers the sync and the export. A run
+  that commits new names, against an earlier baseline of the same epoch, also
+  tells the photos listeners their count.
 - **`cache.py`** — `/media/frameart_cache`: downloads go to
   `<name>.<pid>.part`, are checked for size and sha256 and moved into place
   with `os.replace`. Previews live in `thumbs/420/` and `thumbs/960/` with one
@@ -446,6 +449,9 @@ platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
   (primary) Smart crop back-fill.
 - `binary_sensor.py` — on the library device, **Problem**: on while the
   problem messages know of an open problem.
+- `event.py` — on the library device, **Photos added**: fires `photos_added`
+  with `count`. No sync runs before the library platforms are set up, so the
+  entity listens first. If this platform fails, the sync still runs.
 - `tv_entity.py` — entities that read the TV are unavailable until the TV
   answers the startup handshake, so platform setup never waits on a sleeping
   TV.

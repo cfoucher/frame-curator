@@ -7,6 +7,12 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Added
+
+- A **Photos added** event on the library device. It fires once for each
+  library sync that adds photos, with their count in the `count` attribute, so
+  you can build your own automations on it.
+
 ### Changed
 
 - The rotation views are named **Manage Rotation** and **Current Rotation**,

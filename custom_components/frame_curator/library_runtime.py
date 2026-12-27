@@ -91,8 +91,8 @@ _MIB = 1024**2
 _CACHE_ISSUE = "cache_not_writable"
 HOLD_CHECK_INTERVAL = timedelta(minutes=15)
 
-# The library entry's own entities (the sync status sensor).
-LIBRARY_PLATFORMS = ["sensor", "binary_sensor"]
+# The library entry's own sensors, problem sensor and photo additions event.
+LIBRARY_PLATFORMS = ["sensor", "binary_sensor", "event"]
 ISSUE_OVERLAPPING_FOLDERS = "overlapping_folders"
 
 
@@ -394,7 +394,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     sync = LibrarySync(
         hass, replica_path, client, cache, lambda: list(frames.values()),
         validate_replica=frame_storage.validate_replica if frame_storage is not None else None,
-        defer_start=storage is not None,
+        # No run before the Photos added event listens: see _start.
+        defer_start=True,
     )
     if role == ROLE_CLIENT:
         integration = await async_get_integration(hass, DOMAIN)
@@ -554,8 +555,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 and entry.runtime_data is runtime and not runtime.retiring and not hass.is_stopping):
             primary.exporter.async_request()
 
-    if storage is None:
-        runtime.unsubs.append(async_at_started(hass, _start))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
@@ -567,8 +566,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await _async_teardown(hass, entry, runtime)
             raise ConfigEntryNotReady("Frame runtime stopped during platform startup")
         _publish()
-    if storage is not None:
-        runtime.unsubs.append(async_at_started(hass, _start_enrolled))
+    # Registered after the platforms: a running Home Assistant starts the sync
+    # at once. If the event platform failed, HA logged it and the sync still runs.
+    runtime.unsubs.append(async_at_started(hass, _start if storage is None else _start_enrolled))
 
     # Frames set up before the library failed as not ready, and loaded frames
     # may hold an old runtime: set each of those up again once. A frame that
