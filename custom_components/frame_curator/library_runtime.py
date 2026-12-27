@@ -16,6 +16,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -28,6 +29,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
+from .alert_sender import ALERT_SENDER_KEY
 from .async_settlement import async_settle
 from .cache import CACHE_DIR, FrameCache
 from .const import (
@@ -91,8 +93,8 @@ _MIB = 1024**2
 _CACHE_ISSUE = "cache_not_writable"
 HOLD_CHECK_INTERVAL = timedelta(minutes=15)
 
-# The library entry's own entities (the sync status sensor).
-LIBRARY_PLATFORMS = ["sensor", "binary_sensor"]
+# The library entry's own sensors, problem sensor and photo additions event.
+LIBRARY_PLATFORMS = ["sensor", "binary_sensor", "event"]
 ISSUE_OVERLAPPING_FOLDERS = "overlapping_folders"
 
 
@@ -310,6 +312,13 @@ def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: Primary
     return lambda: (first.cancel(), cancel_timer())
 
 
+@callback
+def _note_photos(hass: HomeAssistant, count: int) -> None:
+    """Hand the count of a batch of new photos to the phone messages."""
+    if sender := hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY):
+        sender.async_note_photos(count)
+
+
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the library entry for either role."""
     role = entry.data.get(CONF_ROLE)
@@ -394,7 +403,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     sync = LibrarySync(
         hass, replica_path, client, cache, lambda: list(frames.values()),
         validate_replica=frame_storage.validate_replica if frame_storage is not None else None,
-        defer_start=storage is not None,
+        # No run before the Photos added event listens: see _start.
+        defer_start=True,
     )
     if role == ROLE_CLIENT:
         integration = await async_get_integration(hass, DOMAIN)
@@ -463,6 +473,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         saved_rotations=saved_rotations,
         frame_storage=frame_storage,
     )
+    runtime.unsubs.append(sync.add_photos_listener(partial(_note_photos, hass)))
     # A saved-list change (save, update, rename, delete) may change the label
     # of any frame on this box: tell every attached frame so its sensor and
     # index are rewritten. Removed at unload with the other unsubscribes.
@@ -554,8 +565,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 and entry.runtime_data is runtime and not runtime.retiring and not hass.is_stopping):
             primary.exporter.async_request()
 
-    if storage is None:
-        runtime.unsubs.append(async_at_started(hass, _start))
     entry.async_on_unload(entry.add_update_listener(_async_library_updated))
     try:
         await hass.config_entries.async_forward_entry_setups(entry, LIBRARY_PLATFORMS)
@@ -567,8 +576,9 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await _async_teardown(hass, entry, runtime)
             raise ConfigEntryNotReady("Frame runtime stopped during platform startup")
         _publish()
-    if storage is not None:
-        runtime.unsubs.append(async_at_started(hass, _start_enrolled))
+    # Registered after the platforms: a running Home Assistant starts the sync
+    # at once. If the event platform failed, HA logged it and the sync still runs.
+    runtime.unsubs.append(async_at_started(hass, _start if storage is None else _start_enrolled))
 
     # Frames set up before the library failed as not ready, and loaded frames
     # may hold an old runtime: set each of those up again once. A frame that
@@ -800,6 +810,8 @@ async def _async_library_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         return
     primary = runtime.primary
     data = hass.data.get(DOMAIN, {})
+    if sender := data.get(ALERT_SENDER_KEY):
+        sender.async_options_changed()  # the phones or the new-photo switch
     context = data.get(SHARE_CONTEXT_KEY)
     if _snapshot(entry) != runtime.snapshot:
         if runtime.frame_storage is not None:

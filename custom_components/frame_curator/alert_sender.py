@@ -4,6 +4,9 @@ The sender reads the Repairs registry, gives ``AlertEngine`` what it sees and
 calls the chosen ``notify`` actions with the messages that are due. It looks
 again at every registry change and every 5 minutes, and keeps the engine's
 state in a Store so that a restart sends nothing twice.
+
+New photos are not problems: they are one count in the same Store, which the
+last step of a scan sends when it is due.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from .alerts import (
     ALERT_DOMAINS_KEY,
     ENDED_FORGET,
     FIXED_BODY,
+    QUIET_END,
     STARTUP_GRACE,
     AlertEngine,
     Outgoing,
@@ -41,7 +45,15 @@ from .alerts import (
     load_state,
     parse_mark,
 )
-from .const import CONF_NOTIFY_ACTIONS, CONF_ROLE, DOMAIN, ROLE_CLIENT
+from .const import (
+    CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTOS,
+    CONF_ROLE,
+    CONF_SYNC_INTERVAL,
+    DEFAULT_SYNC_INTERVAL_MIN,
+    DOMAIN,
+    ROLE_CLIENT,
+)
 from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, NotStarted  # noqa: F401
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,6 +81,12 @@ TEST_TITLE = "Frame Curator test message"
 TEST_BODY = (
     "This phone will get a message when Frame Curator needs your attention. You do not need to do anything."
 )
+PHOTOS_TITLE = "Frame Curator"
+PHOTOS_BODY = "New photos: {count} in {library}"
+PHOTOS_SETTLE = timedelta(minutes=10)  # no new batch for this long
+PHOTOS_CLIENT_MARGIN = timedelta(minutes=5)  # a client home: its sync interval and this
+PHOTOS_MAX_WAIT = timedelta(hours=2)  # batches that never pause
+PHOTOS_FORGET = timedelta(hours=24)  # after the first batch
 # (issue_id, translation_key) -> group. Watched in the main home only.
 OWN_REPAIRS: dict[tuple[str, str], str] = {
     ("import_hold", "import_hold"): "import_hold",
@@ -131,6 +149,40 @@ def _chosen_actions(library: ConfigEntry | None) -> list:
         if value not in chosen:
             chosen.append(value)
     return chosen
+
+
+def _wants_photos(library: ConfigEntry | None) -> bool:
+    """Whether new photos are counted for the phones."""
+    if library is None or library.disabled_by:
+        return False
+    return library.options.get(CONF_NOTIFY_PHOTOS) is True and bool(_chosen_actions(library))
+
+
+def _load_photos(data: object) -> dict | None:
+    """The pending count of new photos in stored ``data``, or None."""
+    if not isinstance(data, dict):
+        return None
+    count = data.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        return None
+    try:
+        times = [datetime.fromisoformat(data[name]) for name in ("first_at", "last_at")]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(time.tzinfo is None for time in times):
+        return None
+    return {"count": count, "first_at": data["first_at"], "last_at": data["last_at"]}
+
+
+def _photos_pause(library: ConfigEntry) -> timedelta:
+    """How long no batch must arrive. A client home gets one at each sync only."""
+    if library.data.get(CONF_ROLE) != ROLE_CLIENT:
+        return PHOTOS_SETTLE
+    try:
+        interval = timedelta(minutes=float(library.options.get(CONF_SYNC_INTERVAL, DEFAULT_SYNC_INTERVAL_MIN)))
+    except (OverflowError, TypeError, ValueError):
+        interval = timedelta(minutes=DEFAULT_SYNC_INTERVAL_MIN)
+    return max(PHOTOS_SETTLE, interval + PHOTOS_CLIENT_MARGIN)
 
 
 def _entry_state(entry: ConfigEntry | None) -> Owner:
@@ -197,6 +249,13 @@ class AlertSender:
         self._chosen: list = []
         self._available: list = []
         self._logged: set[tuple[str, Outgoing]] = set()
+        # New photos not yet told: {"count", "first_at", "last_at"}. Saved.
+        self._photos: dict | None = None
+        self._photos_tries = 0  # sends that no phone took
+        self._photos_tried_at: datetime | None = None
+        self._photos_logged: set[str] = set()  # phones whose failure was logged
+        self._photos_sending: dict | None = None  # the count that is on its way
+        self._photos_next: str | None = None  # first batch that arrived during that send
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
         self._scan_wanted = False
@@ -255,6 +314,36 @@ class AlertSender:
                 failed.append(action)
         return failed
 
+    @callback
+    def async_note_photos(self, count: int) -> None:
+        """Add a committed batch of new photos to the pending count."""
+        if self._stopped or count < 1:
+            return
+        if not _wants_photos(roles.library_entry(self.hass)):
+            self._drop_photos()
+        else:
+            now = self._now()
+            stamp = now.isoformat()
+            # An old count goes first; it must not take this batch with it. A
+            # clock that is behind after a start makes no count look old.
+            if self._photos and now - datetime.fromisoformat(self._photos["first_at"]) >= PHOTOS_FORGET:
+                self._drop_photos()
+            if self._photos is None:
+                self._photos = {"count": count, "first_at": stamp, "last_at": stamp}
+            else:
+                self._photos["count"] += count
+                self._photos["last_at"] = stamp
+                if self._photos is self._photos_sending and self._photos_next is None:
+                    self._photos_next = stamp
+        self._schedule_scan()
+
+    @callback
+    def async_options_changed(self) -> None:
+        """Drop the count at once when the switch or the last phone is taken away."""
+        if self._photos and not _wants_photos(roles.library_entry(self.hass)):
+            self._drop_photos()
+            self._schedule_scan()
+
     # --- triggers -----------------------------------------------------------
 
     @callback
@@ -296,6 +385,10 @@ class AlertSender:
         state, self._domains, self._owners = saved
         self._engine = AlertEngine(state)
         self._saved = self._data_to_save()
+        # Read on its own: a bad count must not cost the problem records.
+        if "photos" in data:
+            self._saved["photos"] = data["photos"]  # as in the file: a change is written
+        self._photos = _load_photos(data.get("photos"))
 
     def _save(self) -> None:
         """Write the state, delayed, when it differs from what was last written."""
@@ -306,7 +399,10 @@ class AlertSender:
 
     @callback
     def _data_to_save(self) -> dict:
-        return deepcopy({"domains": sorted(self._domains), "owners": self._owners, **self._engine.state})
+        data = {"domains": sorted(self._domains), "owners": self._owners, **self._engine.state}
+        if self._photos:  # without one the file is as before
+            data["photos"] = self._photos
+        return deepcopy(data)
 
     # --- one scan -----------------------------------------------------------
 
@@ -368,6 +464,10 @@ class AlertSender:
                 await self._async_deliver(message, available, now)
         if not is_quiet(local_now):
             await self._async_retry(waiting, now)
+        try:
+            await self._async_send_photos()
+        except Exception:  # noqa: BLE001 - the problem messages are done; the next scan tries again
+            _LOGGER.exception("Could not check the new photos message")
 
     def _accepted_domains(self) -> set[str]:
         """Frame Curator, the registered companions and the remembered ones."""
@@ -663,6 +763,113 @@ class AlertSender:
                 _LOGGER.warning("Gave up sending a message with %s after %s more tries", action, PARTIAL_RETRIES)
             else:
                 self._retry[key] = (message, tries + 1, now)
+
+    # --- new photos ---------------------------------------------------------
+
+    def _drop_photos(self) -> None:
+        self._photos = None
+        self._photos_tries, self._photos_tried_at = 0, None
+        self._photos_next = None
+        self._photos_logged.clear()
+
+    def _check_photos_age(self, now: datetime) -> None:
+        """Bring back times from a clock that was ahead; drop an old count."""
+        if self._photos is None:
+            return
+        for name in ("first_at", "last_at"):
+            if datetime.fromisoformat(self._photos[name]) > now:
+                self._photos[name] = now.isoformat()
+        if now - datetime.fromisoformat(self._photos["first_at"]) >= PHOTOS_FORGET:
+            self._drop_photos()
+
+    def _photos_due(self, library: ConfigEntry, now: datetime) -> bool:
+        """Whether the pending count should go out now, after the start grace."""
+        local_now = dt_util.as_local(now)
+        if is_quiet(local_now):
+            return False
+        if now - datetime.fromisoformat(self._photos["last_at"]) >= _photos_pause(library):
+            return True
+        # Batches that never pause. A night import gets the 2 hours from 08:00.
+        morning = datetime.combine(local_now.date(), QUIET_END, tzinfo=local_now.tzinfo)
+        return now - max(datetime.fromisoformat(self._photos["first_at"]), morning) >= PHOTOS_MAX_WAIT
+
+    async def _async_send_photos(self) -> None:
+        """Send the number of new photos when it is due. No Repair, no tag."""
+        if self._photos is None:
+            return
+        # Read anew: the problem messages before this may have taken long.
+        library = roles.library_entry(self.hass)
+        if not _wants_photos(library):
+            self._drop_photos()
+            return
+        now = self._now()
+        # Until the grace is over the clock may be wrong: change no saved time.
+        if self.started_at is None or now - self.started_at < STARTUP_GRACE:
+            return
+        self._check_photos_age(now)
+        if self._photos is None or not self._photos_due(library, now):
+            return
+        available = [action for action in _chosen_actions(library) if self._exists(action)]
+        if not available:
+            return  # no try: the phone may be back soon
+        if self._photos_tried_at and not _waited(now, self._photos_tried_at, self._photos_tries - 1):
+            return
+
+        sending, count = self._photos, self._photos["count"]
+        self._photos_sending, self._photos_next = sending, None
+        accepted = False
+        try:
+            payload = {"title": PHOTOS_TITLE, "message": await self._async_photos_body(count, library.title)}
+            for action in available:
+                if not await self._async_try_photos(action, payload):
+                    continue
+                if not accepted:  # note it now: the next phone may take long
+                    accepted = True
+                    self._photos_told(sending, count)
+                    self._save()
+        finally:
+            self._photos_sending = None
+        if not accepted and self._photos is sending:
+            self._photos_tries += 1
+            self._photos_tried_at = now
+
+    def _photos_told(self, sending: dict, count: int) -> None:
+        """Take the count that a phone has off the pending one."""
+        self._photos_sending = None  # later batches are not "during the send"
+        if self._photos is not sending:
+            return  # cleared meanwhile: what is pending now is all new
+        left, first_at = sending["count"] - count, self._photos_next
+        self._drop_photos()
+        if left > 0:
+            self._photos = {"count": left, "first_at": first_at, "last_at": sending["last_at"]}
+
+    async def _async_photos_body(self, count: int, library: str) -> str:
+        text = PHOTOS_BODY
+        try:
+            texts = await translation.async_get_translations(
+                self.hass, self.hass.config.language, "exceptions", {DOMAIN}
+            )
+            text = texts.get(f"component.{DOMAIN}.exceptions.photos_added_message.message", PHOTOS_BODY)
+        except Exception:  # noqa: BLE001 - the fixed text is better than none
+            _LOGGER.warning("Could not load the text of the new photos message", exc_info=True)
+        return _fill(text, {"count": str(count), "library": library})[:300]
+
+    async def _async_try_photos(self, action: str, payload: dict) -> bool:
+        """Send to one phone. False only when it surely did not get the message."""
+        try:
+            await self._send(action, payload)
+        except NoAnswer:  # it may still arrive: never send it again
+            _LOGGER.warning(
+                "No answer from %s in %s seconds: it is not known whether the message arrived",
+                action, NOTIFY_TIMEOUT_SECONDS,
+            )
+        except Exception as err:  # noqa: BLE001 - one phone must not stop the others
+            if action not in self._photos_logged:
+                self._photos_logged.add(action)
+                # The type only: the text of an error can carry a token or a URL.
+                _LOGGER.warning("Could not send a message with %s (%s)", action, type(err).__name__)
+            return False
+        return True
 
 
 async def async_setup_alert_sender(hass: HomeAssistant) -> AlertSender:

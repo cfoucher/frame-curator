@@ -33,7 +33,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN, MIN_CLIENT_HEADER, MIN_CLIENT_VERSION
 from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type, same_file_version
-from .library_db import changes_since, current_epoch, library_schema, max_revision
+from .library_db import changes_since, current_epoch, library_schema, max_revision, published_epoch
 from .library_guard import async_run_library_job
 from .primary_metadata import MediaChanged, media_row_matches, metadata_connection, open_media_file, read_media_row
 from .primary_share import async_published_read, require_observed_publication
@@ -276,7 +276,7 @@ class ShareLibraryView(_ShareView):
         def _read() -> tuple[str, dict | None]:
             with closing(_connect_ro(context.db_path)) as conn:
                 conn.execute("BEGIN")
-                etag = f'"{current_epoch(conn)}-{max_revision(conn)}"'
+                etag = f'"{published_epoch(conn)}-{max_revision(conn)}"'
                 if _etag_matches(if_none_match, etag):
                     return etag, None
                 change_set = changes_since(conn, since, epoch)

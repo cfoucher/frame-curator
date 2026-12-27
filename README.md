@@ -200,7 +200,7 @@ Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
 - **Client:** **Primary URL and key**.
 - **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
-- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, and send a test message. See [Phone notifications](#-phone-notifications).
+- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, send a test message, and switch on a message for new photos. See [Phone notifications](#-phone-notifications).
 
 #### Cloud tagging providers
 
@@ -228,7 +228,7 @@ Model/API references: [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/
 
 ## 📱 Phone notifications
 
-Frame Curator can send a short message to your phone when something fails that you can fix. No message is sent until you choose a phone. Each Home Assistant chooses its own phones.
+Frame Curator can send a short message to your phone when something fails that you can fix, and when [new photos](#new-photos) arrive if you switch that on. No message is sent until you choose a phone. Each Home Assistant chooses its own phones.
 
 ### Choose your phone
 
@@ -292,6 +292,23 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
 - **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
+
+### New photos
+
+On the **Notifications** page you can switch on **Send a message when new photos arrive**. It is off by default.
+
+- **One message with the number.** Frame Curator counts the photos that each library sync adds. When no more photos have arrived for 10 minutes, the chosen phones get one message, for example **New photos: 90 in Frame Curator library**. It comes 10 to 15 minutes after the last photos. The message names no files, shows no pictures and has no link.
+- **What the number means.** It is the sum of what the syncs added, not the number of those photos that are in the library now. A photo that was deleted again before the message still counts, and a renamed photo counts as new.
+- **In a client home** the wait is longer: the sync interval and 5 minutes more, at least 10 minutes. With the default interval of 15 minutes, the message comes 20 to 25 minutes after the last photos.
+- **Not at night.** Photos that arrive between 22:00 and 08:00 are counted. You get one message with the total shortly after 08:00, or later if photos are still arriving then.
+- **Photos that keep arriving.** If there is never a long enough pause, you get a message about 2 hours after the first photos, or about 2 hours after 08:00 if they started at night. Later photos go into the next message.
+- **After a restart.** The count is kept. Nothing is sent for 15 minutes after Home Assistant starts.
+- **If sending fails.** One phone that takes the message is enough. If no phone takes it, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours. A count is dropped 24 hours after its first photos.
+- **When you get nothing.** For the first import, after the library was rebuilt, and when a sync adds nothing. While this is switched off or no phone is chosen, photos are not counted. Switching it off drops a count that was waiting at once; choosing other phones does not.
+- **After Purge Database.** The photos that **Sync library** registers again are not new: they give no message and no **Photos added** event, in every home. This lasts until a **Sync library** run has registered all it can: a run that skips no file, or that adds nothing more. The main home must run this version or a later one.
+- **One small gap.** If the library entry is reloaded or unloaded, or Home Assistant stops, just as a sync has saved new photos, those photos are not counted and fire no event.
+
+New photos are not a problem: they open no Repair and do not turn on the **Problem** sensor. The message does not need the **Photos added** event; it also comes when that entity is disabled.
 
 ### The Problem sensor
 
@@ -1339,7 +1356,7 @@ issue instead. If the files really are gone, run it again with
 `confirm_bulk_delete: true`. If database cleanup fails, the sync summary reports the error.
 
 #### purge_database
-Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
+Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again; they are not reported as new photos. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
 
 It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused. The action raises an error if the database write fails.
 ```yaml
@@ -1452,6 +1469,7 @@ The library entry has one device, *Frame Curator library*:
 | `sensor.frame_curator_library_library_sync` | **Library sync** (diagnostic). `ok` or `error`. Attributes: `last_run`, `items`, `cached_bytes`, `pending`, `last_error`, `error_code`. `error_code` is empty after a run with no error. Else it is `key_refused` (the source refused the key), `source` (the library could not be read), `file` (a picture could not be downloaded), `cache` (old artwork could not be cleared from the frame cache) or `internal` (the sync itself failed; see the logs). |
 | `sensor.frame_curator_library_smart_crop_back_fill` | **Smart crop back-fill** (diagnostic, disabled by default, primary only). `idle`, `running`, `done`, `backoff` or `disabled`. Attributes: `focus_pending`, `focus_done`, `focus_skipped` (no usable box after 3 tries; not sent again unless the Gemini model changes), `last_error`. |
 | `binary_sensor.frame_curator_library_problem` | **Problem.** On while there is an open problem that counts for phone messages. Attribute: `problems` (`group`, `title`, `since`). See [Phone notifications](#-phone-notifications). |
+| `event.frame_curator_library_photos_added` | **Photos added.** The event `photos_added` with the attribute `count`, after a library sync adds new photos. See [Events](#-events). |
 
 ---
 
@@ -1653,6 +1671,21 @@ trigger:
     event_type: frame_curator_art_changed
 # event.data: { host: "<tv ip>", content_id: "<id or path>" }
 ```
+
+The library device also has the **Photos added** event entity. It fires `photos_added` once for each sync that adds new photos to the library of this Home Assistant:
+
+```yaml
+triggers:
+  - trigger: event.received
+    target:
+      entity_id: event.frame_curator_library_photos_added
+    options:
+      event_type:
+        - photos_added
+# trigger.to_state.attributes.count: how many photos were added
+```
+
+A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Photos that **Sync library** registers again after **Purge Database** do not count either. Edits and removals do not count; a renamed file has a new name, so it can count as added. A reload or a stop just as a sync has saved new photos loses that count. The event holds only the count, no file names or pictures. A primary with writer enrollment but without the enrolled Frame runtime does not sync its own copy, so its event does not fire.
 
 ---
 

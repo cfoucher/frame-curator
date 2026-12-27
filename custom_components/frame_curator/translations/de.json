@@ -288,9 +288,11 @@
         "description": "Wähle, wer eine Meldung bekommt, wenn etwas deine Aufmerksamkeit braucht, zum Beispiel wenn keine neue Kunst ankommt. Nachts warten Meldungen bis 08:00 Uhr. Ohne Auswahl gibt es keine Meldungen; Probleme stehen weiter unter Einstellungen > System > Reparaturen.",
         "data": {
           "notify_actions": "Meldungen senden an",
+          "notify_photos": "Meldung senden, wenn neue Fotos ankommen",
           "send_test": "Jetzt eine Testmeldung senden"
         },
         "data_description": {
+          "notify_photos": "Die gewählten Telefone bekommen eine Meldung mit der Anzahl neuer Fotos, 10 bis 15 Minuten nachdem die letzten angekommen sind; ein Client-Zuhause wartet länger. Fotos, die zwischen 22:00 und 08:00 Uhr ankommen, werden gezählt und kurz nach 08:00 Uhr in einer Meldung gemeldet.",
           "send_test": "Einschalten und Absenden wählen. Die gewählten Telefone bekommen sofort eine Testmeldung."
         }
       }
@@ -471,6 +473,11 @@
         "name": "Problem"
       }
     },
+    "event": {
+      "photos_added": {
+        "name": "Fotos hinzugefügt"
+      }
+    },
     "sensor": {
       "playlist": {
         "name": "Playlist"
@@ -542,6 +549,9 @@
     },
     "rule_too_long_to_edit": {
       "message": "Diese Rotationsregel ist länger als 255 Zeichen; bearbeite sie in der Frame-Curator-Karte oder verwende die Aktion `frame_curator.set_rule`."
+    },
+    "photos_added_message": {
+      "message": "Neue Fotos: {count} in {library}"
     }
   }
 }

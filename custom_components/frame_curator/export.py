@@ -37,6 +37,7 @@ from .library_db import (
     EXPORT_ROW_FIELDS,
     LegacyPlaylistMarker,
     changes_since,
+    end_rebuild,
     ensure_library_schema,
     ensure_tag_suppression_column,
     has_playlist_marker,
@@ -527,6 +528,7 @@ def restore_export(
             with conn:
                 _fill(conn, rows, library_dir)
                 rotate_epoch(conn)
+                end_rebuild(conn)
         _LOGGER.warning(
             "Library restore: replaced %d live rows from %s (backup %s)",
             len(rows),
