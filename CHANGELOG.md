@@ -70,8 +70,6 @@ smoke checks and historical release notes.
   was away for a moment only. It reads less, and the "could not finalize"
   notification goes away when imports work again
   ([#67](https://github.com/cfoucher/frame-curator/issues/67)).
-- With the keyboard, the opened rule line gets the focus, so the arrow keys
-  scroll it.
 - The selected group tab is in view after the window gets wider than 900 px or
   a tablet is rotated.
 
