@@ -139,6 +139,8 @@ const exceptionId = (term) => {
   return match ? match[1].toLowerCase() : null;
 };
 
+const TILE_OUT = `<em class="tile-out">Excluded</em>`;
+
 class FrameCuratorCard extends HTMLElement {
   // The built-in views' keys are not possible tag names (tags never contain
   // a NUL), so tags literally named "all" or "fav" open their own grids.
@@ -2331,7 +2333,8 @@ class FrameCuratorCard extends HTMLElement {
   // to the whole rotation, so they stand below the group box. A photo whose
   // removal is not applied yet stays, with Undo: nobody finds it again by hand.
   // Always in the markup, so a repaint finds one old and one new node.
-  _singlePhotosHtml() {
+  _singlePhotosHtml({ show = true } = {}) {
+    if (!show) return `<section class="singles" aria-label="Single photos" hidden></section>`;
     const applied = this._kept("singles", [this._appliedRule()], () => this._parseRule(this._appliedRule()));
     const own = this._lightbox?.pid ? String(this._lightbox.pid).toLowerCase() : "";
     const row = (kind, title, meaning, draft, before) => {
@@ -3570,8 +3573,16 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="pageend muted">${this._pageEndInner(shown, total)}</div><div class="sentinel" aria-hidden="true"></div>`;
   }
 
+  // The open paged list: a view, or the photos of the manager. Its grid, end
+  // line and sentinel stand in `box`; `root` is what scrolls.
+  _pager() {
+    if (this._view) return { root: ".panel.viewer .scroll", box: ".panel.viewer", items: () => this._viewItems(), tiles: (from, to) => this._pageTilesHtml(from, to) };
+    if (this._builder) return { root: ".bgrid.scroll", box: ".manager-photos", items: () => this._managerItems(), tiles: (from, to) => this._managerTilesHtml(from, to) };
+    return null;
+  }
+
   _pageTotal() {
-    return this._viewItems().length;
+    return this._pager()?.items().length ?? 0;
   }
 
   _pageTilesHtml(from, to) {
@@ -3580,18 +3591,19 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _loadNextPage() {
-    if (!this._view || !this._index) return false;
+    const pager = this._pager();
+    if (!pager || !this._index) return false;
     const total = this._pageTotal();
     if (this._visible >= total) return false;
     const from = this._visible;
     this._visible = Math.min(total, from + this._config.page_size);
     const root = this.shadowRoot;
-    const grid = root.querySelector(".panel.viewer .grid");
-    const end = root.querySelector(".panel.viewer .pageend");
+    const grid = root.querySelector(`${pager.box} .grid`);
+    const end = root.querySelector(`${pager.box} .pageend`);
     if (grid && end && typeof grid.insertAdjacentHTML === "function") {
-      grid.insertAdjacentHTML("beforeend", this._pageTilesHtml(from, this._visible));
+      grid.insertAdjacentHTML("beforeend", pager.tiles(from, this._visible));
       end.innerHTML = this._pageEndInner(this._visible, total);
-      this._shownIds = this._visibleIds();
+      if (this._view) this._shownIds = this._visibleIds();
       this._syncLarge();
       this._reobserve(total);
     } else {
@@ -3642,18 +3654,19 @@ class FrameCuratorCard extends HTMLElement {
     below.visible = visible;
   }
 
-  // After every full render: a new observer on the new sentinel, rooted at
-  // the viewer's scroll box, starting the next page one screen early.
+  // After every render: a new observer on the sentinel, rooted at the scroll
+  // box of the open list, starting the next page one screen early.
   _syncObserver() {
     this._syncLarge();
     if (this._observer) {
       this._observer.disconnect();
       this._observer = null;
     }
-    if (!this._view || this._detached || !this._index || !this._canObserve()) return;
+    const pager = this._pager();
+    if (!pager || this._detached || !this._index || !this._canObserve()) return;
     if (this._visible >= this._pageTotal()) return;
-    const root = this.shadowRoot.querySelector(".panel.viewer .scroll");
-    const sentinel = this.shadowRoot.querySelector(".panel.viewer .sentinel");
+    const root = this.shadowRoot.querySelector(pager.root);
+    const sentinel = this.shadowRoot.querySelector(`${pager.box} .sentinel`);
     if (!root || !sentinel) return;
     this._observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) this._loadNextPage();
@@ -3665,7 +3678,7 @@ class FrameCuratorCard extends HTMLElement {
   // the sentinel's state at once (it may still be within the margin).
   _reobserve(total) {
     if (!this._observer) return;
-    const sentinel = this.shadowRoot.querySelector(".panel.viewer .sentinel");
+    const sentinel = this.shadowRoot.querySelector(`${this._pager()?.box} .sentinel`);
     if (this._visible >= total || !sentinel) {
       this._observer.disconnect();
       this._observer = null;
@@ -4295,6 +4308,35 @@ class FrameCuratorCard extends HTMLElement {
         .tag-note .zero { color: var(--rotation-red); }
         .tag-picker[hidden], .taglist .tag-pick[hidden] { display: none; }
         .picking > .manager-tools, .picking .conditions-head, .picking .group-math { display: none; }
+        /* The photos of the manager. Their header line stays at the top while they scroll. */
+        .photos-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px;
+          margin-bottom: 8px; border-bottom: 1px solid var(--divider-color); background: var(--rotation-surface); }
+        .photo-scope { display: flex; gap: 4px 20px; min-width: 0; }
+        .photo-scope button { min-height: 40px; margin-bottom: -1px; padding: 2px 0 0; border: 0; border-bottom: 3px solid transparent;
+          background: none; color: var(--secondary-text-color); font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap;
+          font-variant-numeric: tabular-nums; cursor: pointer; }
+        .photo-scope button[aria-pressed="true"] { border-bottom-color: var(--rotation-blue); color: var(--primary-text-color); }
+        .hand-note { font-size: 13px; }
+        span.hand-note { color: var(--secondary-text-color); }
+        .photo-jump { min-height: 34px; margin-inline-start: auto; padding: 0 14px; border: 1px solid var(--rotation-blue); border-radius: 17px;
+          background: var(--rotation-surface); color: var(--rotation-blue); font: inherit; font-size: 14px; font-weight: 600;
+          white-space: nowrap; cursor: pointer; }
+        .jump-short { display: none; }
+        .manager-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+        .manager-grid .tile img { aspect-ratio: 16 / 10; }
+        .tile.out img { opacity: .35; }
+        .tile-out { position: absolute; top: 6px; left: 6px; padding: 2px 7px; border-radius: 6px; background: var(--error-color, #d34539);
+          color: #fff; font-size: 12px; font-style: normal; font-weight: 600; pointer-events: none; }
+        .tile-tags { overflow: hidden; padding: 4px 8px 5px; color: var(--secondary-text-color); font-size: 12.5px; text-overflow: ellipsis;
+          white-space: nowrap; }
+        .manager-empty { padding: 28px 16px; border-radius: 10px; background: var(--rotation-muted); color: var(--secondary-text-color);
+          text-align: center; }
+        .photo-jump[hidden], .manager-empty[hidden] { display: none; }
+        /* No "All 0 shown" below the empty state. */
+        .manager-empty:not([hidden]) ~ .pageend { display: none; }
+        .picking .manager-grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+        .picking .tile-tags { display: none; }
+        .picking .manager-photos .singles { margin: 12px 0 0; }
         .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
         .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
@@ -4492,6 +4534,15 @@ class FrameCuratorCard extends HTMLElement {
           .add-word { display: none; }
           .add-term { min-width: 44px; font-size: 18px; }
           .tag-picker .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .photos-head { gap: 0 14px; }
+          .photo-scope { gap: 14px; }
+          .photo-scope button { min-height: 44px; font-size: 14px; }
+          .hand-note { display: none; }
+          .photo-jump { min-height: 38px; padding: 0 10px; font-size: 13px; }
+          .jump-word { display: none; }
+          .jump-short { display: inline; }
+          .manager-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .picking .manager-grid { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 5px; }
           /* The note stands below the name. */
           .taglist .tag-pick { display: grid; align-content: center; justify-content: stretch; gap: 0;
             min-height: 46px; padding: 2px 10px; border: 1px solid var(--divider-color); box-sizing: border-box; line-height: 1.25;
@@ -4506,6 +4557,9 @@ class FrameCuratorCard extends HTMLElement {
         /* The title of the manager stands whole from 360 px on. */
         @media (max-width: 400px) {
           .manager-head strong { font-size: 16px; }
+          .photos-head, .photo-scope { gap: 10px; }
+          .photo-scope button { font-size: 13px; }
+          .photo-jump { padding: 0 8px; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -5002,18 +5056,19 @@ class FrameCuratorCard extends HTMLElement {
     if (live.textContent !== textContent) live.textContent = textContent;
   }
 
-  // Repaint the open manager around its tag list. The list has a button for
-  // every library tag, thousands in a large library: it is built again only
-  // when the view of the tags was frozen again; an edit patches its buttons.
+  // Repaint the open manager around its tag list and its photo grid. The list
+  // has a button for every library tag, thousands in a large library: it is
+  // built again only when the view of the tags was frozen again; an edit
+  // patches its buttons. The photos are patched by their ids.
   // The card behind stays as it was until the window closes.
   _patchManager() {
     const node = this._builder && this._shownEntry === this._nav.cur ? this._windowNode() : null;
     const list = node?.querySelector(".taglist");
     if (!list) return false;
     const template = document.createElement("template");
-    template.innerHTML = this._builderHtml("");
+    template.innerHTML = this._builderHtml("", "");
     const open = this._pickerReady();
-    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .picker-title, .picker-count, .picker-chosen, .picker-bar, .singles, .rotation-draft";
+    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .picker-title, .picker-count, .picker-chosen, .picker-bar, .photos-head, .singles, .rotation-draft";
     const next = [...template.content.querySelectorAll(parts)];
     const live = node.querySelector(".draft-feedback");
     // An unchanged section or filter row stays: pictures are not loaded again, and a focus in it is not lost.
@@ -5054,6 +5109,7 @@ class FrameCuratorCard extends HTMLElement {
       // An edit does not change which tags show: the filter is frozen.
       this._patchPickerTags(list);
     }
+    this._patchManagerPhotos(node);
     const status = node.querySelector(".status");
     if (status && status.textContent !== this._status) status.textContent = this._status;
     return true;
@@ -5177,7 +5233,8 @@ class FrameCuratorCard extends HTMLElement {
     return { kind: "grid", view, visible, scrollTop: 0 };
   }
 
-  _go(entry) {
+  // `afterSave` runs after the entry that is left was saved, before the new one shows.
+  _go(entry, afterSave) {
     let next;
     if (entry.kind === "grid") {
       next = this._gridEntry(entry.view);
@@ -5196,6 +5253,7 @@ class FrameCuratorCard extends HTMLElement {
       if (nav.back.length >= HISTORY_LIMIT) nav.back.shift();
       nav.back.push(nav.cur);
     }
+    afterSave?.();
     nav.fwd = [];
     nav.cur = next;
     this._show();
@@ -5271,7 +5329,10 @@ class FrameCuratorCard extends HTMLElement {
     this._photoTags = null;
     const kind = cur ? cur.kind : null;
     this._builder = kind === "builder";
-    if (this._builder) this._scroll.builder = cur.scrollTop || 0;
+    if (this._builder) {
+      this._scroll.builder = cur.scrollTop || 0;
+      this._visible = cur.visible || this._config.page_size;
+    }
     this._view = kind === "grid" ? cur.view : null;
     if (kind === "grid") {
       this._visible = cur.visible;
@@ -6021,7 +6082,181 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  _builderHtml(tagRows) {
+  // ---- the photos of Manage Rotation ----
+  // "group": those of the selected group. "all": the whole rotation.
+  _managerScope() {
+    return this._nav.cur?.scope === "all" ? "all" : "group";
+  }
+
+  // In the order of the All view. For the whole rotation: what the draft's
+  // usable groups and its photos by hand play. For a group: what matches it,
+  // also a photo excluded by hand.
+  _managerItems() {
+    const group = this._cur();
+    const scope = this._managerScope();
+    const sort = this._sortFor(FrameCuratorCard.ALL_VIEW);
+    return this._kept("managerItems", [this._index, this._favRev, this._items, this._group, scope, sort], () => {
+      const all = this._viewItems(FrameCuratorCard.ALL_VIEW);
+      if (scope === "all") {
+        const draft = this._draft();
+        const usable = { ...draft, groups: draft.groups.filter((g) => g.inc.size || g.fav) };
+        return all.filter((item) => this._itemMatches(usable, item));
+      }
+      if (!group.inc.size && !group.fav) return [];
+      const lower = this._lowerTags();
+      const found = new Set((this._index?.items || []).filter((item, n) => this._groupMatches(group, lower[n], !!item.fav)));
+      return all.filter((item) => found.has(item));
+    });
+  }
+
+  // Up to two tags below a picture: those that the group does not require anyway.
+  _tileTags(item, skip) {
+    const other = item.tags.filter((tag) => !skip.has(tag.toLowerCase()));
+    return (other.length ? other : item.tags).slice(0, 2).join(", ");
+  }
+
+  _tileLabel(item, excluded) {
+    return `Open ${item.name}${excluded ? ", excluded by hand" : ""}`;
+  }
+
+  // A picture with its mark and tags; its actions are in the opened photo.
+  // `out`: the IDs excluded by hand. `skip`: the group's required tags.
+  _managerTile(item, { out, skip }) {
+    const id = this._esc(item.id);
+    const excluded = out.has(String(item.pid || "").toLowerCase());
+    return `<div class="tile mtile${excluded ? " out" : ""}" data-id="${id}"${excluded ? ` data-out="1"` : ""} title="${this._esc(item.tags.join(", "))}">
+      <img class="thumb" loading="lazy"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      <button type="button" class="tile-open" data-act="open-photo" data-id="${id}" aria-label="${this._esc(this._tileLabel(item, excluded))}"></button>
+      ${excluded ? TILE_OUT : ""}
+      <div class="tile-tags">${this._esc(this._tileTags(item, skip))}</div>
+    </div>`;
+  }
+
+  _managerTilesHtml(from, to) {
+    const context = { out: this._pidExc, skip: this._cur().inc };
+    return this._managerItems().slice(from, to).map((item) => this._managerTile(item, context)).join("");
+  }
+
+  _managerEmptyText() {
+    const group = this._cur();
+    return group.inc.size || group.fav ? "No photo matches. Remove a required or an excluded tag." : "Add a required tag to see photos.";
+  }
+
+  // The line above the photos: which ones, and a note about them.
+  _photosHeadHtml() {
+    const group = this._cur();
+    const scope = this._managerScope();
+    const count = this._groupCounts()[this._group];
+    const button = (value, label, n) => `<button data-act="manager-scope" data-scope="${value}" aria-pressed="${value === scope}">${label} · ${n}</button>`;
+    let note = "";
+    if (scope === "all") note = `<span class="hand-note">A photo in two groups counts once.</span>`;
+    else {
+      // The count leaves out what is excluded by hand; the list keeps it.
+      const hand = group.inc.size || group.fav ? this._managerItems().length - count : 0;
+      if (hand) note = `<button class="save-link hand-note" data-act="manager-scope" data-scope="all">${this._photoCount(hand)} excluded by hand</button>`;
+    }
+    const jump = this._pickerSign()
+      ? `<button class="photo-jump" data-act="manager-jump" aria-label="Back to tags" hidden><span class="jump-word">Back to tags </span><span class="jump-short">Tags </span><span aria-hidden="true">↑</span></button>` : "";
+    return `<div class="photos-head">
+          <div class="photo-scope" role="group" aria-label="Photos of">
+            ${button("group", `Group ${this._group + 1}`, count)}
+            ${button("all", "Whole rotation", this._draftCount())}
+          </div>
+          ${note}
+          ${jump}
+        </div>`;
+  }
+
+  // Every part is always in the markup, so a repaint finds it. The Single
+  // photos stand before the photos, and after them while the tags are open.
+  _managerPhotosHtml(tiles) {
+    const open = !!this._pickerSign();
+    const singles = this._singlePhotosHtml({ show: this._managerScope() === "all" });
+    const total = this._managerItems().length;
+    return `<section class="manager-photos" aria-label="Photos">
+        ${this._photosHeadHtml()}
+        ${open ? "" : singles}
+        <div class="grid manager-grid">${tiles ?? this._managerTilesHtml(0, this._visible)}</div>
+        <p class="manager-empty"${total ? " hidden" : ""}>${this._managerEmptyText()}</p>
+        ${this._pageEndHtml(Math.min(this._visible, total), total)}
+        ${open ? singles : ""}
+      </section>`;
+  }
+
+  // Brings a tile that stays up to date: the group's required tags, a photo
+  // excluded by hand and a refreshed index change it. Only what differs is written.
+  _patchManagerTile(el, item, { out, skip }) {
+    if (typeof el.querySelector !== "function") return;
+    const excluded = out.has(String(item.pid || "").toLowerCase());
+    const tags = el.querySelector(".tile-tags");
+    if (!!el.dataset.out !== excluded) {
+      el.classList.toggle("out", excluded);
+      if (excluded) {
+        el.dataset.out = "1";
+        tags.insertAdjacentHTML("beforebegin", TILE_OUT);
+      } else {
+        delete el.dataset.out;
+        el.querySelector(".tile-out")?.remove();
+      }
+    }
+    const set = (node, name, value) => { if (node && node.getAttribute(name) !== value) node.setAttribute(name, value); };
+    this._patchThumb(el, item);
+    set(el.querySelector("img.thumb"), "alt", item.name);
+    set(el.querySelector(".tile-open"), "aria-label", this._tileLabel(item, excluded));
+    set(el, "title", item.tags.join(", "));
+    const shown = this._tileTags(item, skip);
+    if (tags && tags.textContent !== shown) tags.textContent = shown;
+  }
+
+  // The photos of the open manager after a repaint: a tile that stays keeps its
+  // node, so its picture is not loaded again. The grid is never written whole.
+  _patchManagerPhotos(node) {
+    const grid = node.querySelector(".manager-grid");
+    if (!grid) return;
+    const items = this._managerItems();
+    const page = items.slice(0, this._visible);
+    const context = { out: this._pidExc, skip: this._cur().inc };
+    const wanted = new Set(page.map((item) => item.id));
+    const tiles = new Map();
+    for (const el of [...grid.children]) {
+      if (wanted.has(el.dataset.id) && !tiles.has(el.dataset.id)) tiles.set(el.dataset.id, el);
+      else el.remove();
+    }
+    const fresh = [];
+    for (const item of page) {
+      const el = tiles.get(item.id);
+      if (el) this._patchManagerTile(el, item, context);
+      else fresh.push(item);
+    }
+    if (fresh.length) {
+      const template = document.createElement("template");
+      template.innerHTML = fresh.map((item) => this._managerTile(item, context)).join("");
+      for (const el of [...template.content.children]) tiles.set(el.dataset.id, el);
+    }
+    page.forEach((item, i) => {
+      const el = tiles.get(item.id);
+      if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+    });
+    const empty = node.querySelector(".manager-empty");
+    if (empty) {
+      const text = this._managerEmptyText();
+      if (empty.hidden !== !!items.length) empty.hidden = !!items.length;
+      if (empty.textContent !== text) empty.textContent = text;
+    }
+    const end = node.querySelector(".manager-photos .pageend");
+    const line = this._pageEndInner(Math.min(this._visible, items.length), items.length);
+    if (end && end.innerHTML !== line) end.innerHTML = line;
+    const singles = node.querySelector(".singles");
+    const sentinel = node.querySelector(".manager-photos .sentinel");
+    if (singles && sentinel) {
+      if (this._pickerSign()) {
+        if (sentinel.nextElementSibling !== singles) sentinel.after(singles);
+      } else if (grid.previousElementSibling !== singles) grid.before(singles);
+    }
+    this._syncObserver();
+  }
+
+  _builderHtml(tagRows, tiles) {
     const group = this._cur();
     const rotation = this._rotationComparison();
     const ready = this._pickerReady();
@@ -6034,7 +6269,7 @@ class FrameCuratorCard extends HTMLElement {
             ${this._managerGroupHtml(group, undefined, undefined, { picker: true })}
             ${this._pickerHtml(tagRows ?? (ready ? this._pickerTagsHtml() : (this._tagRowsKey = "")))}
           </div>
-          ${this._singlePhotosHtml()}
+          ${this._managerPhotosHtml(tiles)}
         </div>
       </div>
       ${this._rotationDraftHtml({ changed: rotation.changed })}`;
@@ -6553,10 +6788,11 @@ class FrameCuratorCard extends HTMLElement {
 
   // ---- previous / next in the photo popup (2.1.0) ----
   // The opening view's order: play order for Current rotation (names missing
-  // from the index skipped), the rendered order for All, Favorites and tags.
+  // from the index skipped), the rendered order for All, Favorites, tags and
+  // the manager's photos.
 
   _lbOrder() {
-    const items = this._viewItems();
+    const items = this._builder ? this._managerItems() : this._viewItems();
     if (this._photoOrder?.items !== items) {
       this._photoOrder = { items, order: items.filter((item) => !item.missing).map((item) => item.id) };
     }
@@ -6957,8 +7193,7 @@ class FrameCuratorCard extends HTMLElement {
         // `id` is the item's library name; the chip carries the short pid.
         const item = this._pidItem(String(button.dataset.pid || "").toLowerCase());
         if (!item) return;
-        this._selectPhotoGroup(item);
-        this._go({ kind: "picture", id: item.id, list: [item.id] });
+        this._openPhoto(item, [item.id]);
         return;
       }
       if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
@@ -7049,6 +7284,16 @@ class FrameCuratorCard extends HTMLElement {
         this._tagsStart();
         return;
       }
+      if (act === "manager-scope") {
+        const scope = button.dataset.scope === "all" ? "all" : "group";
+        // The pressed button keeps the loaded pages.
+        if (scope === this._managerScope()) return;
+        if (scope === "all") this._nav.cur.scope = scope;
+        else delete this._nav.cur.scope;
+        this._visible = this._config.page_size;
+        this._render();
+        return;
+      }
       if (act === "picker-letter") { this._pickerLetter(button.dataset.letter); return; }
       if (act === "picker-clear") {
         this._pickerSearch("");
@@ -7104,6 +7349,12 @@ class FrameCuratorCard extends HTMLElement {
         // The manager stays on its group, or the last one if that group is gone.
         if (this._builder) {
           this._group = Math.min(group, this._groups.length - 1);
+          // Its group is gone: the filter, the scope and the pages start anew, as with every change of group.
+          if (this._group !== group) {
+            delete this._nav.cur.which;
+            delete this._nav.cur.scope;
+            this._visible = this._config.page_size;
+          }
           if (this._pickerSign()) this._pickerFreeze();
         }
         this._applyError = "";
@@ -7211,11 +7462,17 @@ class FrameCuratorCard extends HTMLElement {
     if (backdropClick && !this._closePicker()) this._backOrClose();
   }
 
+  // A photo opened from the open view. The caller takes `list` before anything
+  // changes. The entry that is left is saved with its own group; the photo
+  // selects its group only after that.
+  _openPhoto(item, list) {
+    this._go({ kind: "picture", id: item.id, list }, () => this._selectPhotoGroup(item));
+  }
+
   _openTile(id) {
     const item = this._index?.items.find((photo) => photo.id === id);
     if (!item) return;
-    this._selectPhotoGroup(item);
-    this._openLightbox(item, this._lbOrder());
+    this._openPhoto(item, this._lbOrder());
   }
 
   // The first group that has the photo, else the first that keeps it out.

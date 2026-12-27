@@ -1234,6 +1234,7 @@ test("after a long-rule Switch to, the single photos and the count are right", a
   const { card: c } = await openBuilder({ rule: "sea", saved: [{ name: "Long", rule }] });
   act(c, "saved-switch", { name: "Long" });
   await flush();
+  act(c, "manager-scope", { scope: "all" });
   const out = html(c);
   const section = (out.match(/<section class="singles"[^>]*>[\s\S]*?<\/section>/) || [""])[0];
   const [, included = "", excluded = ""] = section.split(/<div class="singles-row (?:inc|exc)">/);
