@@ -100,7 +100,9 @@ playlist_shuffle:
 
 playlist_move:
   name: Move in playlist
-  description: Move an artwork to a position in the playlist (0 is the top).
+  description: >-
+    Move an artwork to a position in the playlist (0 is the top), or to the
+    place of another artwork. Give one of the two.
   target:
     entity:
       domain: media_player
@@ -116,13 +118,20 @@ playlist_move:
       name: Position
       description: The new position, counted from 0.
       example: 0
-      required: true
       selector:
         number:
           min: 0
           max: 100000
           step: 1
           mode: box
+    place_of:
+      name: Place of
+      description: >-
+        The file name of the artwork whose place it takes, in the order at the
+        time of the move.
+      example: "mountain-lake.jpg"
+      selector:
+        text:
 
 playlist_play_next:
   name: Play next

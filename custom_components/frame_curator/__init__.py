@@ -1106,7 +1106,10 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 elif call.service == "playlist_shuffle":
                     await frame.shuffle()
                 elif call.service == "playlist_move":
-                    await frame.move(name, call.data["index"])
+                    if "place_of" in call.data:
+                        await frame.move_to(name, call.data["place_of"])
+                    else:
+                        await frame.move(name, call.data["index"])
                 elif call.service == "playlist_play_next":
                     await frame.play_next(name)
                 elif call.service == "playlist_move_to_end":
@@ -1127,8 +1130,14 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         "playlist_previous": target_only,
         "playlist_shuffle": target_only,
         "trim_tv": target_only,
-        "playlist_move": with_name.extend(
-            {vol.Required("index"): vol.All(vol.Coerce(int), vol.Range(min=0))}
+        "playlist_move": vol.All(
+            with_name.extend(
+                {
+                    vol.Exclusive("index", "place"): vol.All(vol.Coerce(int), vol.Range(min=0)),
+                    vol.Exclusive("place_of", "place"): cv.string,
+                }
+            ),
+            cv.has_at_least_one_key("index", "place_of"),
         ),
         "playlist_play_next": with_name,
         "playlist_move_to_end": with_name,
