@@ -19,6 +19,10 @@ smoke checks and historical release notes.
 - If the user lost control of that frame meanwhile, the frame is not changed
   and is reported as "Not permitted". The saved rotation is changed all the
   same.
+- The card's window opens fully on the screen in an older browser, for example
+  on a wall tablet: Chrome or Edge before 129, Firefox before 133 and Safari
+  before 18.4. Before, it was laid out inside the card and could open off the
+  screen. This applies to the galleries, the photo view and Manage Rotation.
 
 No action is needed.
 
