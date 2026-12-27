@@ -277,7 +277,7 @@ test("the strip has its styles on every width", async () => {
     if (style.slice(media, end).startsWith("@media (max-width: 600px)")) narrow += style.slice(media, end);
     at = end;
   }
-  const rule = (selector, from = outside) => from.match(new RegExp(`${selector.replace(/[.[\]"=]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
+  const rule = (selector, from = outside) => from.match(new RegExp(`${selector.replace(/[.[\]"=()]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
   assert.match(rule(".group-bar"), /display: flex;[^}]*border-bottom: 1px solid var\(--divider-color\)/);
   assert.match(rule(".group-strip"), /flex: 0 1 auto; min-width: 0; overflow-x: auto/);
   assert.match(rule(".group-add"), /flex: none/);
@@ -295,10 +295,55 @@ test("the strip has its styles on every width", async () => {
   assert.match(rule(".group-tab"), /min-height: 52px/);
   assert.match(rule(".group-tab", narrow), /max-width: 150px/);
   assert.match(rule(".tab-tags"), /overflow: hidden; text-overflow: ellipsis/);
-  // A long mark is cut inside its tab: the words never stick out of it.
-  assert.match(rule(".group-tab strong"), /display: flex/);
-  assert.match(rule(".group-tab .match"), /flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis/);
   assert.match(rule(".tab-count"), /flex: none/);
   assert.doesNotMatch(style, /\.manager-group-head|\.compact-counts/);
   assert.doesNotMatch(style, /\.group-add[^{}]*\{[^}]*position: sticky/);
+});
+
+// The CSS of one @media block, without its condition.
+function mediaBlock(style, condition) {
+  const at = style.indexOf(`@media ${condition} {`);
+  if (at < 0) return "";
+  let end = style.indexOf("{", at) + 1;
+  for (let depth = 1; depth; end += 1) depth += style[end] === "{" ? 1 : style[end] === "}" ? -1 : 0;
+  return style.slice(style.indexOf("{", at) + 1, end - 1);
+}
+const styleOf = (c) => html(c).match(/<style>([\s\S]*?)<\/style>/)[1].replace(/\/\*[\s\S]*?\*\//g, "");
+
+test("above 900 px a tab with a mark is as wide as its first line, and its tags keep a tab's width", async () => {
+  const { c } = await card();
+  const style = styleOf(c);
+  const wide = mediaBlock(style, "not all and (max-width: 900px)");
+  assert.match(wide, /\.group-tab:has\(\.match\) \{ max-width: none; \}/);
+  // 190 px of a normal tab less its padding of 14 px on each side.
+  assert.match(wide, /\.group-tab:has\(\.match\) \.tab-sub \{ max-width: 162px; \}/);
+  assert.equal(style.split(".group-tab:has(.match)").length - 1, 2, "up to 900 px nothing changes");
+  // Nothing cuts the words of the mark.
+  assert.doesNotMatch(style, /\.group-tab (strong|\.match)[^{}]*\{[^}]*(text-overflow|display: flex)/);
+});
+
+test("up to 400 px the title of the manager is small enough to stand whole", async () => {
+  const { c } = await card();
+  const style = styleOf(c);
+  assert.match(mediaBlock(style, "(max-width: 400px)"), /\.manager-head strong \{ font-size: 16px; \}/);
+  // It must stand after the 18 px of up to 600 px: both rules weigh the same.
+  assert.ok(style.indexOf(".manager-head strong { font-size: 16px; }") > style.indexOf(".manager-head strong { font-size: 18px;"));
+});
+
+test("a swipe that starts on + or beside it does not step to another photo", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "all");
+  c._openTile("b.jpg");
+  await flush();
+  const swipe = (inside) => {
+    const target = { closest: (s) => (inside.includes(s) ? {} : null), classList: { contains: () => false }, parentElement: null };
+    const event = (points) => ({ target, touches: points, changedTouches: points, preventDefault() {}, cancelable: true });
+    c.shadowRoot.dispatch("touchstart", event([{ clientX: 300, clientY: 200 }]));
+    c.shadowRoot.dispatch("touchend", { ...event([{ clientX: 150, clientY: 200 }]), touches: [] });
+  };
+  assert.equal(c._lightbox.id, "b.jpg");
+  swipe([".panel.light", ".group-bar"]);
+  assert.equal(c._lightbox.id, "b.jpg");
+  swipe([".panel.light"]);
+  assert.notEqual(c._lightbox.id, "b.jpg", "a swipe elsewhere still steps");
 });

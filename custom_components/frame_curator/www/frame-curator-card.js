@@ -3969,9 +3969,7 @@ class FrameCuratorCard extends HTMLElement {
         .builder .this-photo .on { border: 2px solid currentColor; }
         .match { flex: none; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--member-green); white-space: nowrap; }
         .match.no { color: var(--rotation-red); }
-        /* A tab has a maximum width: a long mark is cut inside its pill, and "Group N" stays whole. */
-        .group-tab strong { display: flex; align-items: center; gap: 4px; }
-        .group-tab .match { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-block: -4px; line-height: 14px; }
+        .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
         .panel.window {
           --rotation-padding: 22px;
@@ -4035,6 +4033,12 @@ class FrameCuratorCard extends HTMLElement {
         .tab-sub { display: flex; gap: 4px; font-size: 12px; }
         .tab-tags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         .tab-count { flex: none; font-variant-numeric: tabular-nums; }
+        /* Above 900 px a mark has its words: "Group N" with them stays whole, in a wider tab if
+           needed. The tags and the count keep a normal tab's inner width: 190 px less 2 x 14 px. */
+        @media not all and (max-width: 900px) {
+          .group-tab:has(.match) { max-width: none; }
+          .group-tab:has(.match) .tab-sub { max-width: 162px; }
+        }
         .group-add { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-inline-start: 6px; padding: 0; border: 0;
           border-radius: 10px; background: none; color: var(--rotation-blue); font: inherit; font-size: 24px; line-height: 1; cursor: pointer; }
         .group-add:hover { background: var(--rotation-muted); }
@@ -4318,6 +4322,10 @@ class FrameCuratorCard extends HTMLElement {
           .rule-line[data-edited]:not(.open) .rule-text { flex: 1 1 0; }
           /* The caret may reach up into the label, never down to Discard and Apply. */
           .rule-line[data-edited] .rule-caret { margin-bottom: 0; }
+        }
+        /* The title of the manager stands whole from 360 px on. */
+        @media (max-width: 400px) {
+          .manager-head strong { font-size: 16px; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -6137,7 +6145,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".group-strip") || target.closest(".photo-tag-editor")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".group-strip") || target.closest(".group-bar") || target.closest(".photo-tag-editor")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
