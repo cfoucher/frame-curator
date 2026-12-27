@@ -4320,6 +4320,7 @@ class FrameCuratorCard extends HTMLElement {
         .picking .condition-columns h4 small { display: none; }
         .picking .tag-picker { margin-bottom: 8px; }
         .picking .manager-photos { padding-bottom: 12px; }
+        .builder .picker-head .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         @media (max-width: 1000px) {
           .picker-letters { display: none; }
         }
@@ -4391,6 +4392,10 @@ class FrameCuratorCard extends HTMLElement {
           .manager-head .navb::after { inset: -5px; }
           .manager-sections button::after { inset: -5px 0; }
           .picker-stick > .picker-chosen { padding-block: 8px; }
+          /* Wrapped chips: rows 8 px apart, so a touch area of 4 px above and below meets no other. */
+          .manager-top .active-terms { row-gap: 8px; }
+          .manager-top .condition-columns .term-chip { min-height: 36px; }
+          .manager-top .condition-columns .term-chip::after { inset: -4px -3px; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }

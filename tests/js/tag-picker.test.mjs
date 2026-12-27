@@ -1021,3 +1021,17 @@ test("layout, a touch screen: the chosen tags' touch areas fit their row, and no
   const coarse = css(await builder()).split("@media (pointer: coarse)")[1].split(".missing {")[0];
   assert.doesNotMatch(coarse, /(width|height): 44px/);
 });
+
+test("layout: Done is the filled button of the tag controls", async () => {
+  const rule = await styles();
+  assert.match(rule("", ".builder .picker-head .primary"), /^background: var\(--rotation-blue\); color: var\(--rotation-surface\);/);
+});
+
+// A chip's touch area reaches past the chip; wrapped rows are 8 px apart.
+test("layout, a touch screen: the wrapped chips of the manager's conditions keep apart", async () => {
+  const rule = await styles();
+  const coarse = "(pointer: coarse)";
+  assert.match(rule(coarse, ".manager-top .condition-columns .term-chip"), /min-height: 36px;/);
+  assert.match(rule(coarse, ".manager-top .condition-columns .term-chip::after"), /inset: -4px -3px;/);
+  assert.match(rule(coarse, ".manager-top .active-terms"), /row-gap: 8px;/);
+});
