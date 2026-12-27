@@ -225,8 +225,9 @@ async def restart_tv(hass, hass_storage, tv) -> None:
     await flush(hass)
     tv.unload()
     registry = ir.async_get(hass)
-    key = (DOMAIN, f"tv_rotation_{tv.entry.entry_id}")
-    registry.issues[key] = dataclasses.replace(registry.issues[key], active=False, data=None, translation_key=None)
+    for key, issue in list(registry.issues.items()):
+        if key[0] == DOMAIN and entry_id_of(key[1]) == tv.entry.entry_id:
+            registry.issues[key] = dataclasses.replace(issue, active=False, data=None, translation_key=None)
     hass.data.pop(STORE_KEY)
 
 
@@ -456,6 +457,7 @@ async def test_an_old_fault_that_was_never_sent_waits_for_a_new_failure(hass, ha
 
 
 async def test_an_old_fault_that_was_sent_keeps_its_mark_and_is_solved(hass, hass_storage, clock, start):
+    """A regression guard, not a proof of the fix: a told fault behaved so before it."""
     phone = Phone(hass)
     sender = await home(hass, start)
     tv = await Tv(hass, clock).load()
@@ -479,6 +481,37 @@ async def test_an_old_fault_that_was_sent_keeps_its_mark_and_is_solved(hass, has
     await scan_after(sender, clock, hours=25)
 
     assert titles(phone) == [PROBLEM, "Solved"]
+
+
+async def test_a_message_about_one_cause_does_not_mark_another_old_one(hass, hass_storage, clock, start):
+    """The upload fault starts days later and Home Assistant stops before its message."""
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    await scan_after(sender, clock, days=4)
+    tv.health.upload("failed")
+    tv.health.upload("failed")
+    await sender.async_scan()
+    await restart_tv(hass, hass_storage, tv)
+    sender = await restart(hass, sender, start)
+    clock.forward(days=2)
+
+    await tv.load()
+    assert parse_mark(tv.issue().data) is not None
+    assert tv.issue("upload").data is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert titles(phone) == [PROBLEM]
+    assert [problem["title"] for problem in sender.problems()] == [PROBLEM]
+
+    tv.health.upload("failed")  # under the streak
+    assert parse_mark(tv.issue("upload").data) is not None
+    await sender.async_scan()
+
+    assert titles(phone) == [PROBLEM, "Living room: trouble sending new art to the TV"]
 
 
 @pytest.mark.parametrize("returns", [False, True], ids=["stays away", "returns at 30h"])

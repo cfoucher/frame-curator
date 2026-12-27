@@ -19,10 +19,11 @@ which is needed to delete it. ``failing``: the mark for the phone is on it.
   the registry.
 
 A restart or a reload keeps the mark of a fault that is still failing. There is
-one exception: when the last failure is older than the hold and the phones got no
-message of this TV, the Repair is raised without the mark until a new failure.
-So a stored fault alone sends nothing, and a message that was sent still gets its
-"Solved".
+one exception: when the last failure is older than the hold and no message covered
+this cause, the Repair is raised without the mark until a new failure. So a stored
+fault alone sends nothing. "Solved" does not need the mark: the sender does not
+forget the Repair. A fault that a message covered keeps it for the Problem sensor
+and the 7-day reminder.
 
 So a fault that clears before it has lasted an hour sends nothing, one that
 comes and goes is one message, and "Solved" follows the end of the hold only
@@ -193,15 +194,10 @@ class TvFaultRepairs:
         self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False, "failing": failing}
         self._faults.save()
 
-    @property
-    def _group(self) -> str:
-        """One group of phone messages per TV: a second TV gets its own message."""
-        return f"{TV_GROUP_PREFIX}{self.entry.entry_id.lower()}"
-
     def _is_old_and_untold(self, cause: str) -> bool:
-        """Whether the hold of the last failure is over and the phones heard nothing."""
+        """Whether the hold of the last failure is over and no message covered this cause."""
         last = dt_util.parse_datetime(self._records[cause]["last_failure"])
-        return last + HOLD <= self._now() and not self._told(self._group)
+        return last + HOLD <= self._now() and not self._told(issue_id(cause, self.entry.entry_id))
 
     @callback
     def _evaluate(self, cause: str) -> None:
@@ -236,7 +232,9 @@ class TvFaultRepairs:
         entry_id = self.entry.entry_id
         mark = None
         if marked and self._records[cause]["failing"]:
-            mark = {ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": self._group}
+            # One group per TV: a second TV gets its own message.
+            group = f"{TV_GROUP_PREFIX}{entry_id.lower()}"
+            mark = {ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": group}
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -261,7 +259,7 @@ async def async_start_tv_repairs(
 ) -> TvFaultRepairs:
     """Start the fault Repairs of one TV entry. The caller stops them at unload.
 
-    ``told`` answers whether the phones got a message of a group.
+    ``told`` answers whether a message covered the Repair with this issue ID.
     """
     faults = _faults(hass)
     entries = await faults.async_load()

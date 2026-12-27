@@ -292,10 +292,13 @@ class AlertSender:
         if self._task:
             self._task.cancel()
 
-    def has_told(self, group: str) -> bool:
-        """Whether a phone got a message of this group and its end is still to be told."""
-        record = self._engine.state["groups"].get(group)
-        return record is not None and record["sent_at"] is not None
+    def has_told(self, issue_id: str) -> bool:
+        """Whether a message covered the problem of this Frame Curator Repair.
+
+        Also when it joined an earlier message of its group, which sent nothing new.
+        """
+        record = self._engine.state["problems"].get(f"{DOMAIN}|{issue_id}")
+        return record is not None and record["told"]
 
     def problems(self) -> list[dict]:
         """The open problems, oldest first."""
@@ -898,10 +901,10 @@ class AlertSender:
 
 
 @callback
-def has_told(hass: HomeAssistant, group: str) -> bool:
+def has_told(hass: HomeAssistant, issue_id: str) -> bool:
     """``AlertSender.has_told`` of the running sender; False without one."""
     sender = hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY)
-    return sender is not None and sender.has_told(group)
+    return sender is not None and sender.has_told(issue_id)
 
 
 async def async_setup_alert_sender(hass: HomeAssistant) -> AlertSender:
