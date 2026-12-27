@@ -14,6 +14,16 @@ smoke checks and historical release notes.
   a new id. Before, one message said that both would be dropped.
 - An unexpected error while a rotation is saved or updated is in the log once,
   not twice.
+- After **Save** or **Update** of a saved rotation, the frame that the change
+  came from is checked again when the change is stored. A frame that was
+  reloaded meanwhile is linked to the saved rotation. Before, it was reported
+  as unloaded.
+- If that frame went back to the old rule of the saved rotation meanwhile, it
+  now follows the change like the other frames. Before, it stayed on the old
+  rule and showed "edited".
+- If the user lost control of that frame meanwhile, the frame is not changed
+  and is reported as "Not permitted". The saved rotation is changed all the
+  same.
 
 No action is needed.
 
