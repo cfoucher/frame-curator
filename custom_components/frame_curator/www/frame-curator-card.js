@@ -5762,6 +5762,8 @@ class FrameCuratorCard extends HTMLElement {
     if (entry.pane) entry.pane = null;
     entry.pick = sign;
     delete entry.search;
+    // Up to 900 px the question stands in the hidden conditions: no Escape for it.
+    delete entry.removeGroup;
     this._pickerFreeze(wasOpen);
     this._render();
     if (!wasOpen) this._managerTop();

@@ -691,8 +691,8 @@ test("in a tag view, the group actions change no new key", async () => {
 
 test("the question Remove group? and the three-dot menu take Escape before the tags", async () => {
   const c = await builder({ frame: { rule: "sea, winter" } });
-  act(c, "g-del");
   act(c, "manager-pick", { sign: "inc" });
+  act(c, "g-del");
   keyFrom(c, "Escape", []);
   assert.deepEqual(["removeGroup" in c._nav.cur, c._nav.cur.pick], [false, "inc"]);
   const summary = { focus() {} };
@@ -702,6 +702,15 @@ test("the question Remove group? and the three-dot menu take Escape before the t
   assert.deepEqual([menu.open, c._nav.cur.pick], [false, "inc"]);
   keyFrom(c, "Escape", []);
   assert.deepEqual(["pick" in c._nav.cur, c._nav.cur.kind], [false, "builder"]);
+});
+
+test("opening the tags drops the question Remove group?", async () => {
+  const c = await builder({ frame: { rule: "sea, winter" } });
+  act(c, "g-del");
+  assert.match(win(c), /class="remove-group"/);
+  act(c, "manager-pick", { sign: "inc" });
+  assert.equal("removeGroup" in c._nav.cur, false);
+  assert.doesNotMatch(win(c), /class="remove-group"/);
 });
 
 test("the window's own Back keeps the tags for Forward", async () => {
