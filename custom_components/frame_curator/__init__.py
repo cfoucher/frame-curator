@@ -9,7 +9,7 @@ from functools import partial
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components import persistent_notification
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import (
@@ -25,6 +25,7 @@ from homeassistant.helpers import issue_registry as ir
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
 from . import migration, roles
+from .alert_sender import async_setup_alert_sender
 from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
 from .const import (
@@ -36,6 +37,7 @@ from .const import (
     DOMAIN,
     KIND_LIBRARY,
     ROLE_CLIENT,
+    ROLE_PRIMARY,
     resolve_matte,
 )
 from .database import async_adopt_frame_database, async_prepare_entry_database
@@ -82,6 +84,8 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
     # The card index commands and the local thumbnail and image views.
     async_setup_index(hass)
     _register_domain_actions(hass)
+    # Problem messages to phones; it loads its state and sends nothing here.
+    await async_setup_alert_sender(hass)
     # The dashboard card ships with the integration.
     await async_register_frontend(hass)
     return True
@@ -434,6 +438,31 @@ def art_mode_error(err: BaseException, enabled: bool) -> HomeAssistantError:
     return HomeAssistantError(f"Could not turn Art Mode {'on' if enabled else 'off'}: {err}")
 
 
+def _names_a_target(call: ServiceCall) -> bool:
+    """Whether the call carries a target key, with a usable value or not."""
+    return any(str(key) in call.data for key in cv.ENTITY_SERVICE_FIELDS)
+
+
+def _loaded_primary(hass: HomeAssistant, library: ConfigEntry | None):
+    """The primary library's state while its entry is loaded, else None."""
+    if library is None or library.data.get(CONF_ROLE) != ROLE_PRIMARY or library.state is not ConfigEntryState.LOADED:
+        return None
+    runtime = roles.library_runtime(hass)
+    if runtime is None or runtime.retiring:
+        return None
+    return runtime.primary
+
+
+def _library_database_client(hass: HomeAssistant, db_path: str):
+    """A client for the library's own actions: it has no host, no frame database
+    and no TV's writer, so it can only use the library database."""
+    from .api import SamsungFrameClient
+
+    client = SamsungFrameClient(hass, "")
+    client.set_local_db_path(db_path)
+    return client
+
+
 def _register_domain_actions(hass: HomeAssistant) -> None:
     """Register action handlers shared by every loaded Frame."""
 
@@ -645,6 +674,10 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         if primary_action and enrolled_writes_required(hass):
             # These actions belong to the enrolled Primary, independently of a TV.
             owners = [(library, None)]
+        elif primary_action and not _names_a_target(call) and (primary := _loaded_primary(hass, library)):
+            # Without a target these actions never use a TV: a TV's client writes
+            # through that TV's writer and database, and both stop when it unloads.
+            owners = [(library, _library_database_client(hass, primary.db_path))]
         else:
             owners = [
                 (target.entry, target.runtime.client)
@@ -1674,11 +1707,13 @@ async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear library cache Repairs even if setup never completed."""
+    """Clear library Repairs even if setup never completed."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_delete_cache_issue
+        from .source_health import async_clear_source_issues
 
         async_delete_cache_issue(hass)
+        async_clear_source_issues(hass)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:

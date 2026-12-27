@@ -23,6 +23,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from PIL import Image
 
+import custom_components.frame_curator as integration
 from custom_components.frame_curator import async_setup, curator, inbox_coordination, library_runtime
 from custom_components.frame_curator.api import LocalArtConflictError
 from custom_components.frame_curator.const import DOMAIN
@@ -83,7 +84,11 @@ async def setup_actions(hass, tmp_path, gate, monkeypatch, *, enabled=True, path
     frame = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
     frame.add_to_hass(hass)
     frame.runtime_data = SimpleNamespace(client=api)
-    return primary, api, inbox, library
+    # Without a target the actions use the library's own client, not the TV's. Hand the
+    # tests that one, so that what they patch on it is what runs.
+    library_client = integration._library_database_client(hass, primary.runtime_data.primary.db_path)
+    monkeypatch.setattr(integration, "_library_database_client", lambda *_: library_client)
+    return primary, library_client, inbox, library
 
 
 async def call(hass, action, **data):
@@ -94,11 +99,11 @@ async def call(hass, action, **data):
 async def test_targeted_library_action_reports_once_for_two_frames(hass, tmp_path, monkeypatch, action):
     from homeassistant.helpers import entity_registry as er
 
-    _, api, _, _ = await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
+    await setup_actions(hass, tmp_path, None, monkeypatch, enabled=False)
     first = next(entry for entry in hass.config_entries.async_entries(DOMAIN) if entry.data["kind"] == "frame")
     second = MockConfigEntry(domain=DOMAIN, data={"kind": "frame"})
     second.add_to_hass(hass)
-    second.runtime_data = SimpleNamespace(client=api)
+    second.runtime_data = SimpleNamespace(client=first.runtime_data.client)
     registry = er.async_get(hass)
     targets = [
         registry.async_get_or_create("media_player", DOMAIN, entry.entry_id, config_entry=entry).entity_id
@@ -1791,11 +1796,22 @@ async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, g
     assert rows(api) == {str(library / "art.png"): ("", "")}
 
 
-async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass, tmp_path, gate, monkeypatch):
+@pytest.mark.parametrize("through_tv", [False, True], ids=["no-target", "tv-target"])
+async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(
+    hass, tmp_path, gate, monkeypatch, through_tv,
+):
     primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
-    frame, = (entry for entry in hass.config_entries.async_entries(DOMAIN) if entry is not primary)
-    runtime = FrameRuntime(hass, frame, api, primary.runtime_data, str(tmp_path / "tv.db"))
-    await runtime.async_load()
+    from homeassistant.helpers import entity_registry as er
+
+    target = {}
+    if through_tv:  # A TV as target writes through that TV's client and frame writer.
+        frame, = (entry for entry in hass.config_entries.async_entries(DOMAIN) if entry is not primary)
+        api = frame.runtime_data.client
+        runtime = FrameRuntime(hass, frame, api, primary.runtime_data, str(tmp_path / "tv.db"))
+        await runtime.async_load()
+        target["entity_id"] = er.async_get(hass).async_get_or_create(
+            "media_player", DOMAIN, frame.entry_id, config_entry=frame,
+        ).entity_id
     path = library / "art.png"
     image(path)
     loop = asyncio.get_running_loop()
@@ -1807,27 +1823,30 @@ async def test_shutdown_drains_direct_work_cancellation_during_sqlite_write(hass
     def pause_before_commit(*, write=False, frame_only=False):
         with get_db(write=write, frame_only=frame_only) as conn:
             yield conn
+            # Unqualified: a TV's connection attaches the library, the library's own opens it.
             if write and not frame_only and conn.in_transaction and conn.execute(
-                "SELECT 1 FROM shared_local.local_art WHERE file_path=?", (str(path),),
+                "SELECT 1 FROM local_art WHERE file_path=?", (str(path),),
             ).fetchone():
                 loop.call_soon_threadsafe(active.set)
                 assert release.wait(10), "test did not release the SQLite transaction"
 
     monkeypatch.setattr(api, "_get_db", pause_before_commit)
-    request = asyncio.create_task(call(hass, "sync_library"))
+    request = asyncio.create_task(call(hass, "sync_library", **target))
     try:
         await asyncio.wait_for(active.wait(), 5)
         assert rows(api) == {}  # This separate connection cannot see the uncommitted row.
         [worker] = [task for task in asyncio.all_tasks() if task.get_name() == "Frame Curator coordinated work"]
-        [writer] = [task for task in asyncio.all_tasks() if task.get_name() == f"frame write {frame.entry_id}"]
+        writers = [task for task in asyncio.all_tasks() if task.get_name().startswith("frame write ")]
+        assert len(writers) == through_tv
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
         for _ in range(2):
             worker.cancel()
-            writer.cancel()
+            for writer in writers:
+                writer.cancel()
             async with external_lock(gate, probe=True) as (_, outcome):
                 assert outcome == b"busy"
             assert not request.done()
-            assert not writer.done()
+            assert not any(writer.done() for writer in writers)
         with pytest.raises(HomeAssistantError, match="No work ran"):
             await call(hass, "process_inbox")
     finally:

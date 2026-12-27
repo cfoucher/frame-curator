@@ -25,12 +25,18 @@ CONF_SOURCE_KEY = "source_key"
 # Primary: the loopback key the library entry creates and never shows.
 CONF_INTERNAL_KEY = "internal_key"
 INTERNAL_KEY_NAME = "This Home Assistant"
+# Primary: the lowest client version it supports, sent with every library reply.
+# Raise it only in a release that breaks older clients.
+MIN_CLIENT_VERSION = "4.8.0"
+MIN_CLIENT_HEADER = "X-Frame-Curator-Min-Client"
 CONF_CACHE_CAP_GB = "cache_cap_gb"
 DEFAULT_CACHE_CAP_GB = 4
 DEFAULT_THUMB_CAP_MB = 400
 CONF_SYNC_INTERVAL = "sync_interval_min"
 DEFAULT_SYNC_INTERVAL_MIN = 15
 CONF_CLIENT_KEYS = "client_keys"
+# Library entry option: the notify actions ("notify.<name>") that get problem messages.
+CONF_NOTIFY_ACTIONS = "notify_actions"
 CONF_EXPORT_DIR = "export_dir"
 CONF_THUMBS_DIR = "thumbs_dir"
 DEFAULT_LOOPBACK_PORT = 8123
