@@ -107,6 +107,8 @@ test("narrow: two rows by grid areas; wide: one row via a container query", asyn
   // The container is ha-card, not the host: the popup is outside ha-card.
   assert.match(rule(css, "ha-card"), /container-type:\s*inline-size/);
   assert.match(rule(css, "ha-card"), /container-name:\s*fab-card/);
+  // A margin that a theme gives ha-card stays inside the host, as with a container there.
+  assert.match(rule(css, ":host"), /display:\s*flow-root/);
   // Default (narrow): row 1 filter, settings, refresh; row 2 the pills.
   const narrow = rule(css, ".head");
   assert.match(narrow, /display:\s*grid/);

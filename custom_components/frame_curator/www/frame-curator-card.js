@@ -3667,7 +3667,7 @@ class FrameCuratorCard extends HTMLElement {
 
     this._replaceWindowMarkup(this.shadowRoot, `
       <style>
-        :host { display: block; --fab-header-h: 40px; --fab-header-gap: 8px; }
+        :host { display: flow-root; --fab-header-h: 40px; --fab-header-gap: 8px; }
         /* The container is ha-card, never the host: before Chrome 129, Firefox 133
            and Safari 18.4 a container also holds the "position: fixed" window. */
         ha-card { padding: 12px; container-type: inline-size; container-name: fab-card; }
