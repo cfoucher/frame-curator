@@ -216,6 +216,11 @@ class FrameCuratorCard extends HTMLElement {
     this._histGuard = false;  // a browser history entry catches its back button
     this._backPending = false; // our own history.back() has not run yet
     this._shownEntry = null;  // the entry the window's DOM shows
+    // The user's place in Manage Rotation (see _fitManager).
+    this._inPhotos = null;    // how far into the photos, while the tags are open
+    this._boxHeight = 0;      // the conditions box; it does not shrink while they are open
+    this._fitWidth = 0;       // the body width that the place was measured at
+    this._managerBefore = null; // the place before a repaint
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
@@ -3833,6 +3838,7 @@ class FrameCuratorCard extends HTMLElement {
       ? this.shadowRoot.activeElement?.closest?.(".builder button[data-act]")?.dataset : null;
     const savedFocus = this._savedFieldFocus();
     this._captureScrolls();
+    this._managerBefore = this._builder && this._shownEntry === this._nav.cur ? this._managerPlace() : null;
     if (this._scrollView !== this._view) {
       this._scroll.view = 0;
       this._scrollView = this._view;
@@ -4244,7 +4250,7 @@ class FrameCuratorCard extends HTMLElement {
         .group-add:hover { background: var(--rotation-muted); }
         .group-tab[aria-selected="true"] { color: var(--rotation-blue); border-color: currentColor; background: var(--rotation-muted); }
         .builder .group-tab:focus-visible { outline-offset: -3px; }
-        .group-conditions { margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .group-conditions { box-sizing: border-box; margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .conditions-head { justify-content: space-between; padding: 6px 14px; }
         .condition-columns { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid var(--divider-color); }
         .condition-columns > div { min-width: 0; padding: 9px 14px 11px; }
@@ -4365,6 +4371,14 @@ class FrameCuratorCard extends HTMLElement {
         .tag-note .zero { color: var(--rotation-red); }
         .tag-picker[hidden], .taglist .tag-pick[hidden] { display: none; }
         .picking > .manager-tools, .picking .conditions-head, .picking .group-math { display: none; }
+        /* While the tags are open an edit that leaves few photos does not move the
+           page: the photos are one window body high. 100cqh needs the size container;
+           the window has a definite height at every width. */
+        .picking .manager-body { container-type: size; }
+        .picking .manager-photos { box-sizing: border-box; min-height: 100cqh; }
+        /* A focused tag or tile stands below the sticky lines. */
+        .tag-pick { scroll-margin-top: calc(var(--stick-h, 170px) + 4px); }
+        .manager-grid .tile-open { scroll-margin-top: 56px; }
         /* While the tags are open, a section of the conditions is one row: its name, then its tags. */
         .picking .manager-group { margin-bottom: 10px; }
         .picking .condition-columns { border-top: 0; }
@@ -4957,6 +4971,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder) {
       const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
+      this._fitManager(this._managerBefore);
+      this._managerBefore = null;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
@@ -5008,6 +5024,12 @@ class FrameCuratorCard extends HTMLElement {
   // Scroll does not bubble: one capturing listener on the shadow root.
   _onInnerScroll(event) {
     const strip = event.target;
+    if (strip?.classList?.contains("manager-body")) {
+      // Not while the width is being dragged: the browser moves the scroll
+      // before the observer reports, and the kept place would be a wrong one.
+      if (this._shownEntry === this._nav.cur && strip.clientWidth === this._fitWidth) this._jumpState();
+      return;
+    }
     if (!strip?.classList?.contains("group-strip")) return;
     // Kept at once: CSS can hide the strip before the next repaint. A late
     // event, of a hidden strip or of a view no longer shown, keeps nothing.
@@ -5074,10 +5096,14 @@ class FrameCuratorCard extends HTMLElement {
     this._fitObserver = new ResizeObserver((entries) => {
       let changed = false;
       let resized = false;
+      let body = false;
       for (const { target, contentRect } of entries) {
         const { width } = contentRect;
         const last = this._fitWidths.get(target);
-        if (last !== undefined && last !== width) changed = true;
+        if (last !== undefined && last !== width) {
+          changed = true;
+          if (target.classList?.contains("manager-body")) body = true;
+        }
         this._fitWidths.set(target, width);
         // A hidden strip has no width: compare with the last one that it had.
         if (width && target.classList?.contains("group-strip")) {
@@ -5096,12 +5122,103 @@ class FrameCuratorCard extends HTMLElement {
         }
       }
       if (changed) this._fitWindow();
+      if (body) this._managerWidthChanged();
       // The selected tab can now stand outside. This only scrolls and toggles
       // the fades, which change no width: the observer does not report again.
       if (resized) this._revealManagerTab();
     });
     for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
     for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) this._fitObserver.observe(strip);
+    const manager = this.shadowRoot.querySelector(".manager-body");
+    if (manager) this._fitObserver.observe(manager);
+  }
+
+  // ---- the user's place in Manage Rotation ----
+  // All of these change styles, attributes and scroll only; they never render.
+
+  // Where the photos start in the body's scroll, and whether the user is there
+  // (8 px before counts). Null without layout; a hidden body has none.
+  _managerJump() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    const photos = this.shadowRoot.querySelector(".manager-photos");
+    if (!body?.getBoundingClientRect || !photos?.getBoundingClientRect || body.clientWidth === 0) return null;
+    const max = body.scrollHeight - body.clientHeight;
+    const to = Math.min(max, Math.round(body.scrollTop + photos.getBoundingClientRect().top - body.getBoundingClientRect().top));
+    return { body, max, to, there: body.scrollTop >= to - 8 };
+  }
+
+  // The place before a repaint: how far into the photos, and where the tags stand.
+  _managerPlace() {
+    const root = this.shadowRoot;
+    const body = root.querySelector(".bgrid.scroll");
+    if (!body?.getBoundingClientRect) return null;
+    // Tags not shown yet have no place.
+    const list = this._pickerSign() && !root.querySelector(".tag-picker")?.hidden ? root.querySelector(".taglist") : null;
+    const tagsTop = list?.getBoundingClientRect ? list.getBoundingClientRect().top - body.getBoundingClientRect().top : null;
+    return { inPhotos: this._inPhotos, tagsTop };
+  }
+
+  // "Back to tags" shows only in the photos, while the tags are open.
+  _jumpState() {
+    if (!this._pickerSign()) {
+      this._inPhotos = null;
+      return;
+    }
+    const place = this._managerJump();
+    if (!place) return;
+    const { body, to, there } = place;
+    this._inPhotos = there ? Math.max(0, body.scrollTop - to) : null;
+    const jump = this.shadowRoot.querySelector(".photo-jump");
+    if (!jump) return;
+    const focused = this.shadowRoot.activeElement === jump;
+    if (jump.hidden !== !there) jump.hidden = !there;
+    if (!there && focused) this.shadowRoot.querySelector("#manager-picker")?.focus({ preventScroll: true });
+  }
+
+  // After a repaint, with `before` from _managerPlace: keeps the conditions box
+  // high and the clicked tag, or the photo, where it was.
+  _fitManager(before) {
+    const root = this.shadowRoot;
+    const body = root.querySelector(".bgrid.scroll");
+    // A hidden body cannot be measured: the kept place stays.
+    if (!body?.getBoundingClientRect || body.clientWidth === 0) return;
+    const open = !!this._pickerSign();
+    const box = root.querySelector(".group-conditions");
+    if (!open) this._boxHeight = 0;
+    if (box?.style) {
+      if (!open) box.style.minHeight = "";
+      else {
+        box.style.minHeight = `${this._boxHeight}px`;
+        this._boxHeight = box.offsetHeight;
+      }
+    }
+    if (open && before?.inPhotos != null) {
+      const jump = this._managerJump();
+      if (jump) body.scrollTop = jump.to + before.inPhotos;
+    } else if (open && before?.tagsTop != null) {
+      const now = this._managerPlace().tagsTop;
+      if (now != null && now !== before.tagsTop) body.scrollTop += now - before.tagsTop;
+    }
+    const stick = root.querySelector(".picker-stick");
+    const height = stick ? `${stick.offsetHeight}px` : null;
+    this._scroll.builder = body.scrollTop;
+    this._fitWidth = body.clientWidth;
+    this._jumpState();
+    // Last, and only when it differs: every tag reads it (scroll-margin-top).
+    if (height !== null && body.style && body.style.getPropertyValue?.("--stick-h") !== height) {
+      body.style.setProperty("--stick-h", height);
+    }
+  }
+
+  // Only the observer calls this: the box is measured anew, and a user in the
+  // photos stays there.
+  _managerWidthChanged() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    if (!body?.getBoundingClientRect || body.clientWidth === 0) return;
+    this._boxHeight = 0;
+    const box = this.shadowRoot.querySelector(".group-conditions");
+    if (box?.style) box.style.minHeight = "";
+    this._fitManager({ inPhotos: this._inPhotos, tagsTop: null });
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -5114,7 +5231,10 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (this._holdRender()) return;
     const focus = this._focusIn(node);
-    if (keep) this._captureScrolls();
+    if (keep) {
+      this._captureScrolls();
+      this._managerBefore = this._builder && this._shownEntry === this._nav.cur ? this._managerPlace() : null;
+    }
     this._syncScrollLock();
     this._syncWindowKeys();
     node.className = `panel window ${this._windowKind()}`;
@@ -5876,14 +5996,27 @@ class FrameCuratorCard extends HTMLElement {
     this._scroll.builder = 0;
   }
 
-  // Back up to the first tag; never further down.
-  _tagsStart() {
-    if (!this._pickerSign()) return;
+  // Where the tags start in the body's scroll. Null without layout.
+  _tagsPlace() {
     const body = this.shadowRoot.querySelector(".bgrid.scroll");
     const picker = this.shadowRoot.querySelector(".tag-picker");
-    if (!body?.getBoundingClientRect || !picker?.getBoundingClientRect) return;
-    const top = picker.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
-    if (body.scrollTop > top) body.scrollTop = top;
+    if (!body?.getBoundingClientRect || !picker?.getBoundingClientRect) return null;
+    return { body, picker, top: picker.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop };
+  }
+
+  // Back up to the first tag; never further down.
+  _tagsStart() {
+    const place = this._pickerSign() && this._tagsPlace();
+    if (place && place.body.scrollTop > place.top) place.body.scrollTop = place.top;
+  }
+
+  // "Back to tags".
+  _jumpToTags() {
+    const place = this._tagsPlace();
+    if (!place) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    place.body.scrollTo?.({ top: place.top, behavior: still ? "instant" : "smooth" });
+    place.picker.focus?.({ preventScroll: true });
   }
 
   // The library's tags by their term: the name and the count of the index.
@@ -7453,9 +7586,18 @@ class FrameCuratorCard extends HTMLElement {
         if (scope === "all") this._nav.cur.scope = scope;
         else delete this._nav.cur.scope;
         this._visible = this._config.page_size;
+        const inPhotos = this._inPhotos !== null;
         this._render();
+        // The header line stays at the top; the list starts at its first photo.
+        const jump = inPhotos ? this._managerJump() : null;
+        if (jump) {
+          jump.body.scrollTop = jump.to;
+          this._scroll.builder = jump.body.scrollTop;
+          this._jumpState();
+        }
         return;
       }
+      if (act === "manager-jump") { this._jumpToTags(); return; }
       if (act === "picker-letter") { this._pickerLetter(button.dataset.letter); return; }
       if (act === "picker-clear") {
         this._pickerSearch("");
