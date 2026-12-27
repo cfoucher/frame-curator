@@ -31,6 +31,10 @@ smoke checks and historical release notes.
 - If the user lost control of that frame meanwhile, the frame is not changed
   and is reported as "Not permitted". The saved rotation is changed all the
   same.
+- The card's window opens fully on the screen in an older browser, for example
+  on a wall tablet: Chrome or Edge before 129, Firefox before 133 and Safari
+  before 18.4. Before, it was laid out inside the card and could open off the
+  screen. This applies to the galleries, the photo view and Manage Rotation.
 - On a phone, a tap on the top edge of **Discard all edits** or **Apply to
   rotation** no longer opens the rule line.
 - The selected group tab scrolls into view after an edit, **Discard all edits**
