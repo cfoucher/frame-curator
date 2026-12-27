@@ -4329,7 +4329,7 @@ class FrameCuratorCard extends HTMLElement {
         .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
           align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
         /* The tags of a section. Their controls stay at the top while the tags scroll. */
-        .tag-picker { margin-bottom: 18px; padding: 0 14px 12px; border-radius: 10px; background: var(--rotation-muted); outline: 0; }
+        .tag-picker { margin-bottom: 8px; padding: 0 14px 12px; border-radius: 10px; background: var(--rotation-muted); outline: 0; }
         .picker-stick { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px;
           padding: 12px 0 8px; background: var(--rotation-muted); }
         .picker-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -4340,7 +4340,7 @@ class FrameCuratorCard extends HTMLElement {
         .picker-count b { color: var(--primary-text-color); }
         .manager-search { flex: 1 1 160px; box-sizing: border-box; min-width: 0; max-width: 300px; min-height: 40px; padding: 0 12px;
           border: 1px solid var(--divider-color); border-radius: 8px; color: inherit; background: var(--rotation-surface); font: inherit; }
-        .picker-chosen { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+        .picker-chosen { align-items: center; gap: 6px; }
         .picker-chosen .term-chip { background: var(--rotation-surface); }
         .picker-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
         :is(.picker-signs, .picker-which, .picker-order) { display: inline-flex; gap: 2px; padding: 2px;
@@ -4385,7 +4385,9 @@ class FrameCuratorCard extends HTMLElement {
         .picking .condition-columns > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 7px 12px; }
         .picking .condition-columns h4 { margin: 0; padding-top: 7px; }
         .picking .condition-columns h4 small { display: none; }
-        .picking .tag-picker { margin-bottom: 8px; }
+        @media not all and (max-width: 900px) {
+          .picking .condition-columns { grid-template-columns: 1fr 1fr; }
+        }
         .picking .manager-photos { padding-bottom: 12px; }
         .builder .picker-head .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         @media (max-width: 1000px) {
@@ -4611,6 +4613,12 @@ class FrameCuratorCard extends HTMLElement {
           .sdialog .pill { flex: 1 1 0; }
           :is(.builder, .manager-pane) .saved-apply { width: 44px; background: var(--rotation-blue-tint); border-color: transparent; }
           .saved-apply svg { margin: 0; width: 22px; height: 22px; }
+        }
+        /* A low window, such as a phone on its side: the tags need the height. */
+        @media (max-width: 900px) and (max-height: 500px) {
+          .picking .group-bar, .picking .rotation-draft .row { display: none; }
+          .picker-bar.wide-bar { display: none; }
+          .picker-bar.phone-bar { display: flex; }
         }
         @media (max-width: 600px) {
           .group-tab { max-width: 150px; padding-inline: 10px; }
@@ -5955,8 +5963,9 @@ class FrameCuratorCard extends HTMLElement {
     this._tagsStart();
     if (!focus) return;
     const node = this._windowNode();
-    // Not on a narrow window: the search field would bring up the keyboard.
-    node?.querySelector(node.clientWidth > 600 ? ".manager-search" : "#manager-picker")?.focus({ preventScroll: true });
+    // Not on a phone, upright or on its side: the search field would bring up the keyboard.
+    const phone = node?.clientWidth <= 600 || node?.clientHeight <= 500;
+    node?.querySelector(phone ? "#manager-picker" : ".manager-search")?.focus({ preventScroll: true });
   }
 
   // False when the tags are closed already.
@@ -6130,8 +6139,9 @@ class FrameCuratorCard extends HTMLElement {
     const field = this.shadowRoot.querySelector(".manager-search");
     if (field && field.value !== text) field.value = text;
     this._pickerFilter();
-    const bar = this._pickerBarHtml();
-    for (const node of this.shadowRoot.querySelectorAll(".picker-bar")) node.innerHTML = bar;
+    for (const node of this.shadowRoot.querySelectorAll(".picker-bar")) {
+      node.innerHTML = this._pickerBarHtml(node.className?.includes("phone-bar"));
+    }
     this._tagsStart();
   }
 
@@ -6232,7 +6242,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The filter, the order and the letters; with a search text what it found.
-  _pickerBarHtml() {
+  // `short`: the row of a phone and of a low window, which has one line.
+  _pickerBarHtml(short = false) {
     const entry = this._nav.cur;
     if (!this._pickerSign() || !this._index || !entry.snap) return "";
     const { order, used } = entry.snap;
@@ -6243,16 +6254,17 @@ class FrameCuratorCard extends HTMLElement {
     }
     const all = entry.which === "all" || !used;
     const most = entry.order === "most";
-    const choice = (act, name, value, on, text, off = false) =>
-      `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${off ? " disabled" : ""}>${text}</button>`;
+    // A short text keeps the long one as the button's name.
+    const choice = (act, name, value, on, text, brief = text, off = false) =>
+      `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${short && brief !== text ? ` aria-label="${text}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}</button>`;
     let letters = "";
     if (!most) {
       const have = new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()));
       letters = `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
         .map((letter) => `<button data-act="picker-letter" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
     }
-    return `<span class="picker-which" role="group" aria-label="Which tags">${choice("picker-which", "which", "used", !all, `On these photos · ${used?.size ?? 0}`, !used)}${choice("picker-which", "which", "all", all, `All tags · ${order.length}`)}</span>`
-      + `<span class="picker-order" role="group" aria-label="Order">${choice("picker-order", "order", "az", !most, "A–Z")}${choice("picker-order", "order", "most", most, "Most photos")}</span>${letters}`;
+    return `<span class="picker-which" role="group" aria-label="Which tags">${choice("picker-which", "which", "used", !all, `On these photos · ${used?.size ?? 0}`, `These photos · ${used?.size ?? 0}`, !used)}${choice("picker-which", "which", "all", all, `All tags · ${order.length}`, `All · ${order.length}`)}</span>`
+      + `<span class="picker-order" role="group" aria-label="Order">${choice("picker-order", "order", "az", !most, "A–Z")}${choice("picker-order", "order", "most", most, "Most photos", "Most")}</span>${letters}`;
   }
 
   // The section of the tags. Always in the markup, with the same parts, so a
@@ -6286,7 +6298,7 @@ class FrameCuratorCard extends HTMLElement {
               <div class="picker-chosen">${sign ? this._termChipsHtml(group, sign) : ""}</div>
               <div class="picker-bar wide-bar">${bar}</div>
             </div>
-            <div class="picker-bar phone-bar">${bar}</div>
+            <div class="picker-bar phone-bar">${this._pickerBarHtml(true)}</div>
             <div class="taglist">${tagRows}</div>
           </section>`;
   }
