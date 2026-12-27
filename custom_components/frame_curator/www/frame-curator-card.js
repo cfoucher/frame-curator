@@ -2159,14 +2159,19 @@ class FrameCuratorCard extends HTMLElement {
     return value;
   }
 
+  // The tags of each photo of the index, lower-cased, each once. Made once per
+  // index: every edit counts again.
+  _lowerTags() {
+    return this._kept("lowerTags", [this._index],
+      () => (this._index?.items || []).map((item) => [...new Set(item.tags.map((tag) => tag.toLowerCase()))]));
+  }
+
   // Per group of the draft: its photos, without those excluded by hand. A group
   // without a required tag has none yet.
   _groupCounts() {
     return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
       const items = this._index?.items || [];
-      // Lower case once per index: every edit counts again.
-      const lower = this._kept("lowerTags", [this._index],
-        () => items.map((item) => item.tags.map((tag) => tag.toLowerCase())));
+      const lower = this._lowerTags();
       const counts = this._groups.map(() => 0);
       items.forEach((item, n) => {
         if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
@@ -2180,6 +2185,79 @@ class FrameCuratorCard extends HTMLElement {
 
   _photoCount(n) {
     return n === 1 ? "1 photo" : `${n} photos`;
+  }
+
+  // For section `sign` ("inc" or "exc") of the selected group: its photo count
+  // now, and the count after each library tag or favorites is added there (and
+  // taken out of the other section). Terms already in the section have none.
+  _pickerCounts(sign) {
+    return this._kept("picker", [this._index, this._favRev, this._items, this._group, sign], () => {
+      const group = this._cur();
+      const now = this._groupCounts()[this._group];
+      const lower = this._lowerTags();
+      // Each photo not excluded by hand that matches `wanted`.
+      const each = (wanted, visit) => (this._index?.items || []).forEach((item, n) => {
+        if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
+        if (this._groupMatches(wanted, lower[n], !!item.fav)) visit(lower[n], !!item.fav);
+      });
+      // One pass: how many of the group's photos have each tag. A group without
+      // a required tag has no photos yet, so the pass is over every photo its
+      // exclusions leave: what a first required tag would give.
+      const have = new Map();
+      const add = (key) => have.set(key, (have.get(key) || 0) + 1);
+      each(group, (tags, fav) => {
+        for (const tag of tags) add(tag);
+        if (fav) add(FrameCuratorCard.FAV_VIEW);
+      });
+      const required = group.inc.size > 0 || group.fav;
+      const [other, mineFav, otherFav] = sign === "inc" ? ["exc", "fav", "favExc"] : ["inc", "favExc", "fav"];
+      const after = new Map();
+      for (const key of [...this._knownTags(), FrameCuratorCard.FAV_VIEW]) {
+        const fav = key === FrameCuratorCard.FAV_VIEW;
+        if (fav ? group[mineFav] : group[sign].has(key)) continue;
+        if (fav ? group[otherFav] : group[other].has(key)) {
+          // A term that moves over changes the group: its own pass. There are
+          // only as many as the group has terms.
+          const moved = { inc: new Set(group.inc), exc: new Set(group.exc), fav: group.fav, favExc: group.favExc };
+          if (fav) { moved[otherFav] = false; moved[mineFav] = true; }
+          else { moved[other].delete(key); moved[sign].add(key); }
+          let count = 0;
+          if (moved.inc.size || moved.fav) each(moved, () => { count += 1; });
+          after.set(key, count);
+          continue;
+        }
+        const n = have.get(key) || 0;
+        after.set(key, sign === "inc" ? n : required ? now - n : 0);
+      }
+      return { now, after };
+    });
+  }
+
+  // The count line of the selected group: the photos with every required term,
+  // less those with an excluded one, less those excluded by hand.
+  _groupMath() {
+    return this._kept("math", [this._index, this._favRev, this._items, this._group], () => {
+      const group = this._cur();
+      const terms = [...group.inc, ...(group.fav ? ["favorites"] : [])];
+      let required = 0;
+      let lost = 0;
+      let hand = 0;
+      if (!terms.length) return { required, lost, hand, left: 0, html: "Add a required tag to give this group photos." };
+      const unfiltered = { inc: group.inc, exc: new Set(), fav: group.fav, favExc: false };
+      const lower = this._lowerTags();
+      (this._index?.items || []).forEach((item, n) => {
+        if (!this._groupMatches(unfiltered, lower[n], !!item.fav)) return;
+        required += 1;
+        if (!this._groupMatches(group, lower[n], !!item.fav)) lost += 1;
+        else if (this._pidExc.has(String(item.pid || "").toLowerCase())) hand += 1;
+      });
+      const left = required - lost - hand;
+      const html = `${required} ${required === 1 ? "has" : "have"} ${terms.length === 1 ? this._esc(terms[0]) : "every required tag"}`
+        + (lost ? ` − ${lost} with an excluded tag` : "")
+        + (hand ? ` − ${hand} excluded by hand` : "")
+        + ` = <b>${this._photoCount(left)}</b>`;
+      return { required, lost, hand, left, html };
+    });
   }
 
   // The draft's rotation size: its usable groups and its picture exceptions
