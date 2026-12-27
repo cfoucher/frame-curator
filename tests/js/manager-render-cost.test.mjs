@@ -8,31 +8,34 @@ import test from "node:test";
 import { FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
 
 const PARTS = [".manager-head", ".manager-tools", ".manager-pane", ".manager-group", ".picker-title", ".picker-count",
-  ".picker-chosen", ".picker-bar", ".singles", ".rotation-draft"];
+  ".picker-chosen", ".picker-bar", ".photos-head", ".singles", ".rotation-draft"];
 // What an edit replaces while the single photos and the filter rows are unchanged.
 const ONCE = [".manager-head", ".manager-tools", ...Array(3).fill(".manager-pane"), ".manager-group", ".picker-title",
-  ".picker-count", ".picker-chosen", ".rotation-draft"];
+  ".picker-count", ".picker-chosen", ".photos-head", ".rotation-draft"];
 // Every part that the window has.
-const FOUND = [...ONCE.slice(0, 9), ".picker-bar", ".picker-bar", ".singles", ...ONCE.slice(9)];
+const FOUND = [...ONCE.slice(0, 9), ".picker-bar", ".picker-bar", ".photos-head", ".singles", ".rotation-draft"];
 // What a changed single photo replaces.
 const WITH_SINGLES = FOUND.filter((name) => name !== ".picker-bar");
 
-// The manager's markup as nodes: the parts around the tag list in document
-// order, and the list with its buttons. A part replaced by nothing throws.
+// The manager's markup as nodes: the parts around the tag list and the photo
+// grid in document order, and the list with its buttons. A part replaced by
+// nothing throws.
 function model(html) {
   const marks = [...html.matchAll(/<\w+[^>]*?class="([^"]*)"/g)].map((m) => {
     const names = m[1].split(/\s+/);
-    return { at: m.index, cut: names.includes("manager-search") || names.includes("taglist"),
+    return { at: m.index, cut: names.includes("manager-search") || names.includes("taglist") || names.includes("manager-grid"),
       name: PARTS.find((p) => names.includes(p.slice(1))) };
   }).filter((mark) => mark.name || mark.cut);
-  const parts = marks.map(({ at, name }, i) => ({ name, html: html.slice(at, marks[i + 1]?.at).trim() })).filter((p) => p.name);
+  // The Single photos end with their section: they stand before or after the grid.
+  const parts = marks.map(({ at, name }, i) => ({ name, html: html.slice(at, marks[i + 1]?.at)
+    .replace(/^(<section class="singles"[\s\S]*?<\/section>)[\s\S]*/, "$1").trim() })).filter((p) => p.name);
   return { parts, list: tagList(html.match(/<div class="taglist">([\s\S]*?)<\/div>/)?.[1] ?? "") };
 }
 
 // The manager's markup without the parts that a repaint replaces and without
 // what a repaint writes in place: a live value in the rest would never be repainted.
 function outside(html) {
-  const part = /<(\w+)[^>]*?class="[^"]*(?<![\w-])(?:manager-head|manager-tools|manager-pane|manager-group|picker-title|picker-count|picker-chosen|picker-bar|singles|rotation-draft)(?![\w-])[^"]*"[^>]*>/;
+  const part = /<(\w+)[^>]*?class="[^"]*(?<![\w-])(?:manager-head|manager-tools|manager-pane|manager-group|picker-title|picker-count|picker-chosen|picker-bar|photos-head|singles|rotation-draft)(?![\w-])[^"]*"[^>]*>/;
   for (let start; (start = html.match(part));) {
     const tags = new RegExp(`<(/?)${start[1]}\\b[^>]*>`, "g");
     tags.lastIndex = start.index;
@@ -41,7 +44,10 @@ function outside(html) {
     html = html.slice(0, start.index) + html.slice(tags.lastIndex);
   }
   return html.replace(/data-pane="[^"]*" data-pick="[^"]*"/, "").replace(/<section class="tag-picker[^>]*>/, "<section>")
-    .replace(/<input type="search" class="manager-search"[^>]*>/, "<input>");
+    .replace(/<input type="search" class="manager-search"[^>]*>/, "<input>")
+    .replace(/<p class="manager-empty"[^>]*>[^<]*<\/p>/, "<p>")
+    .replace(/(<div class="pageend muted">)[\s\S]*?(<\/div>\s*<div class="sentinel")/, "$1$2")
+    .replace(/\s+/g, " ");
 }
 
 const unescape = (text) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
@@ -84,7 +90,8 @@ function fakeWindow(c, parsed) {
   Object.defineProperty(parsed, "innerHTML", {
     set(html) {
       const next = model(html).parts;
-      parsed.content = { querySelector: () => null, querySelectorAll: (s) => select(next, s) };
+      const children = [...html.matchAll(/<div class="tile mtile[^"]*" data-id="([^"]*)"/g)].map(([, id]) => ({ dataset: { id } }));
+      parsed.content = { children, querySelector: () => null, querySelectorAll: (s) => select(next, s) };
     },
   });
   const html = c.shadowRoot.innerHTML;
@@ -118,7 +125,8 @@ function fakeWindow(c, parsed) {
     className: attribute(/<div class="(panel window[^"]*)"/),
     contains: (el) => w.controls.includes(el),
     querySelector: (s) => (s === ".draft-feedback" ? w.feedback
-      : ({ ".taglist": live.list, ".manager-body": w.body, ".status": w.status, ".tag-picker": w.picker, ".manager-search": w.search })[s] || null),
+      : ({ ".taglist": live.list, ".manager-body": w.body, ".status": w.status, ".tag-picker": w.picker, ".manager-search": w.search,
+        ".manager-grid": w.grid })[s] || null),
     querySelectorAll: (s) => (s.startsWith("button,") ? w.controls : select(live.parts, s)),
   };
   c.shadowRoot.querySelector = (s) => ({ ".panel.window": node, ".bgrid.scroll": w.body, ".manager-search": w.search })[s] || null;
@@ -135,8 +143,8 @@ function fakeWindow(c, parsed) {
   return w;
 }
 
-// `tags: false`: the window with the tags closed.
-async function manager(frame = {}, items, { tags = true, all = false } = {}) {
+// `tags: false`: the window with the tags closed. `whole`: with "Whole rotation".
+async function manager(frame = {}, items, { tags = true, all = false, whole = false } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const data = { tags: ["sea", "snow", "winter"].map((tag) => ({ tag, count: 1 })), cursor: 0, favorites: ["c.jpg"] };
   const brightness = a.ids.art_brightness;
@@ -157,16 +165,17 @@ async function manager(frame = {}, items, { tags = true, all = false } = {}) {
   const { card: c } = await mountCard(hass, {}, { globals: { document } });
   act(c, "builder");
   await flush();
+  if (whole) act(c, "manager-scope", { scope: "all" });
   if (all) c._nav.cur.which = "all"; // every tag shows, so every button is up to date
   if (tags) act(c, "manager-pick", { sign: "inc" });
   const w = fakeWindow(c, parsed);
-  const opened = outside(c._builderHtml(""));
+  const opened = outside(c._builderHtml("", ""));
   assert.doesNotMatch(opened, /manager-(head|tools|pane)\b|class="manager-group[ "]|rotation-draft|picker-(title|count|chosen|bar)/);
   assert.match(opened, /class="picker-stick"[\s\S]*class="taglist"/);
   const same = () => {
     const key = c._tagRowsKey;
     assert.deepEqual(shown(w.live), shown(model(c._builderHtml())));
-    assert.equal(outside(c._builderHtml("")), opened, "nothing changed outside the repainted parts");
+    assert.equal(outside(c._builderHtml("", "")), opened, "nothing changed outside the repainted parts");
     c._tagRowsKey = key; // the comparison is not a repaint
   };
   return { c, hass, brightness, data, w, same };
@@ -275,17 +284,24 @@ const SINGLES = [
 ];
 
 test("the manager keeps the node of an unchanged Single photos section, and replaces it when a single photo changes", async () => {
-  const { c, w, same } = await manager({ rule: "winter, -#aaaaaaaa" }, SINGLES, { tags: false });
+  const { c, w, same } = await manager({ rule: "winter, -#aaaaaaaa" }, SINGLES, { tags: false, whole: true });
   const section = () => w.live.parts.find((p) => p.name === ".singles");
-  const first = section();
-  assert.match(first.html, /data-act="pid-exc" data-pid="aaaaaaaa"/);
-  for (const [name, dataset] of [["b-inc", { tag: "sea" }], ["g-add", {}], ["manager-summary", {}]]) {
+  assert.match(section().html, /data-act="pid-exc" data-pid="aaaaaaaa"/);
+  const keeps = (name, dataset) => {
+    const node = section();
     w.replaced = [];
     act(c, name, dataset);
     assert.deepEqual(w.replaced, ONCE, `${name} replaces every other part once`);
-    assert.equal(section(), first, `${name} keeps the section's node`);
+    assert.equal(section(), node, `${name} keeps the section's node`);
     same();
-  }
+  };
+  keeps("b-inc", { tag: "sea" });
+  // Another group goes back to "Group", where the section is empty.
+  act(c, "g-add");
+  assert.match(section().html, / hidden><\/section>$/);
+  same();
+  act(c, "manager-scope", { scope: "all" });
+  keeps("manager-summary");
   w.replaced = [];
   act(c, "pid-exc", { pid: "aaaaaaaa" });
   assert.deepEqual(w.replaced, WITH_SINGLES, "x replaces the section too");
@@ -297,6 +313,29 @@ test("the manager keeps the node of an unchanged Single photos section, and repl
   assert.doesNotMatch(section().html, /removed/);
   same();
   assert.equal(w.full + w.live.list.writes, 0, "neither the card nor the tag list was built again");
+});
+
+test("an edit keeps the nodes of the photos that stay", async () => {
+  const items = [["sea"], ["sea", "snow"], ["sea", "winter"], ["sea"], ["sea"]]
+    .map((tags, i) => ({ id: `${"abcde"[i]}.jpg`, title: "abcde"[i], tags }));
+  const { c, w } = await manager({ rule: "sea-winter" }, items, { tags: false });
+  const grid = w.grid = { writes: 0, inserted: [], set innerHTML(html) { this.writes += 1; } };
+  const adopt = (el) => Object.assign(el, { remove() { grid.children.splice(grid.children.indexOf(el), 1); } });
+  grid.insertBefore = (el, next) => {
+    grid.inserted.push(el.dataset.id);
+    grid.children.splice(next ? grid.children.indexOf(next) : grid.children.length, 0, adopt(el));
+  };
+  grid.children = ["a.jpg", "b.jpg", "d.jpg", "e.jpg"].map((id) => adopt({ dataset: { id } }));
+  const [a, b, d, e] = grid.children;
+  c._editTerm("tag", "winter", "exc"); // no longer excluded: c comes in
+  c._editTerm("tag", "snow", "exc"); // excluded: b leaves
+  c._render();
+  assert.deepEqual(grid.children.map((el) => el.dataset.id), ["a.jpg", "c.jpg", "d.jpg", "e.jpg"]);
+  assert.deepEqual([grid.children[0], grid.children[2], grid.children[3]], [a, d, e]);
+  assert.ok([a, d, e].every((el, i) => el === grid.children[[0, 2, 3][i]]), "the same objects");
+  assert.ok(!grid.children.includes(b));
+  assert.deepEqual(grid.inserted, ["c.jpg"], "only the new tile is inserted");
+  assert.equal(grid.writes + w.full, 0, "the grid is never written whole");
 });
 
 test("a refresh rebuilds the manager's tag list only when what it shows changed", async () => {

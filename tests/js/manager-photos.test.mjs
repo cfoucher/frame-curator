@@ -1,0 +1,459 @@
+// The photos of Manage Rotation: those of the selected group or of the whole
+// rotation, page by page with the loader of the views.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
+
+const pid = (i) => (0xa0000000 + i).toString(16);
+
+function library(count, tagEvery = 0) {
+  const items = [];
+  for (let i = 0; i < count; i += 1) {
+    const tags = tagEvery && i % tagEvery === 0 ? ["sea"] : ["land"];
+    // Names in the order "Newest first" shows them: img0000 is the newest.
+    const at = new Date(Date.UTC(2026, 0, 1) - i * 60000).toISOString();
+    items.push({ id: `img${String(i).padStart(4, "0")}.jpg`, title: `img${i}`, pid: pid(i), tags, processed_at: at });
+  }
+  return items;
+}
+
+// Every second photo has only "sea", the others have "land" and "sea".
+const both = (count) => library(count, 2).map((item) => ({ ...item, tags: item.tags.includes("sea") ? item.tags : [...item.tags, "sea"] }));
+
+class FakeIO {
+  static all = [];
+  constructor(callback, options) {
+    this.callback = callback;
+    this.options = options;
+    this.observed = [];
+    this.disconnected = false;
+    FakeIO.all.push(this);
+  }
+  observe(el) { this.observed.push(el); }
+  unobserve(el) { this.observed = this.observed.filter((e) => e !== el); }
+  disconnect() { this.disconnected = true; this.observed = []; }
+  fire(isIntersecting = true) { this.callback(this.observed.map((target) => ({ target, isIntersecting })), this); }
+}
+
+const live = () => FakeIO.all.filter((io) => !io.disconnected);
+
+// The manager's DOM after a render: the window body, the grid, the end line and
+// the sentinel. Appends go into grid.added.
+function fakeDom(c) {
+  const dom = {
+    scroll: { scrollTop: 0 },
+    grid: { added: "", insertAdjacentHTML(where, html) { assert.equal(where, "beforeend"); this.added += html; } },
+    end: { innerHTML: "" },
+    sentinel: { id: "sentinel" },
+  };
+  const map = {
+    ".bgrid.scroll": dom.scroll,
+    ".manager-photos .grid": dom.grid,
+    ".manager-photos .pageend": dom.end,
+    ".manager-photos .sentinel": dom.sentinel,
+  };
+  c.shadowRoot.querySelector = (selector) => map[selector] || null;
+  return dom;
+}
+
+async function card(items, { rule = "sea", io = true, favorites = [], globals = {} } = {}) {
+  FakeIO.all = [];
+  const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const tags = [...new Set(items.flatMap((item) => item.tags))].sort().map((tag) => ({ tag, count: items.filter((item) => item.tags.includes(tag)).length }));
+  const data = { items, tags };
+  const hass = makeHass({
+    display: a.display,
+    full: a.full,
+    indexes: { entryA: () => makeIndex("entryA", { items: data.items, tags: data.tags, frame: { rule, playlist: [], cursor: 0, favorites } }) },
+  });
+  const { card: c } = await mountCard(hass, {}, { globals: { ...(io ? { IntersectionObserver: FakeIO } : {}), ...globals } });
+  const dom = fakeDom(c);
+  return { c, dom, data };
+}
+
+function act(c, name, dataset = {}) {
+  c._onClick({
+    target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: name, ...dataset } } : null), classList: { contains: () => false }, dataset: {} },
+  });
+}
+
+// The window's markup, without the card behind it and the styles.
+const win = (c) => c.shadowRoot.innerHTML.slice(c.shadowRoot.innerHTML.indexOf('<div class="overlay"'));
+const tiles = (html) => (html.match(/<div class="tile[ "]/g) || []).length;
+const emptyLine = (html) => html.match(/<p class="manager-empty"( hidden)?>([^<]*)<\/p>/)?.slice(1);
+const NO_TAG = "Add a required tag to see photos.";
+const NO_PHOTO = "No photo matches. Remove a required or an excluded tag.";
+
+test("the manager lists the photos of the group in the order of the All view, and opens with one page", async () => {
+  const { c } = await card(library(500, 2)); // 250 photos with sea
+  act(c, "builder");
+  assert.deepEqual(c._managerItems().map((i) => i.id), c._viewItems(c.constructor.ALL_VIEW).filter((i) => i.tags.includes("sea")).map((i) => i.id));
+  assert.equal(tiles(win(c)), 60);
+  assert.match(win(c), /<button data-act="manager-scope" data-scope="group" aria-pressed="true">Group 1 · 250<\/button>\s*<button data-act="manager-scope" data-scope="all" aria-pressed="false">Whole rotation · 250<\/button>/);
+  assert.match(win(c), /class="pageend[^"]*"[^>]*>Loading… 60 of 250</);
+  assert.match(win(c), /<section class="manager-photos" aria-label="Photos">/);
+  assert.deepEqual(emptyLine(win(c)), [" hidden", NO_PHOTO]);
+  assert.doesNotMatch(win(c), /photo-jump|hand-note/);
+});
+
+test("the manager's list is made once per draft", async () => {
+  const { c } = await card(library(100, 2));
+  act(c, "builder");
+  const list = c._managerItems();
+  c._render();
+  assert.equal(c._managerItems(), list, "a repaint does not make it again");
+  act(c, "b-exc", { tag: "land" });
+  assert.notEqual(c._managerItems(), list, "an edit does");
+});
+
+test("one observer at the window body loads the next page in place", async () => {
+  const { c, dom } = await card(library(500, 2));
+  act(c, "builder");
+  assert.equal(live().length, 1);
+  assert.equal(live()[0].options.root, dom.scroll);
+  assert.deepEqual(live()[0].observed, [dom.sentinel]);
+  live()[0].fire(true);
+  assert.equal(tiles(dom.grid.added), 60);
+  assert.equal(dom.end.innerHTML, "Loading… 120 of 250");
+  assert.equal(c._visible, 120);
+  act(c, "close");
+  assert.equal(live().length, 0, "no observer after the window closed");
+});
+
+test("a photo excluded by hand stays in its group with the mark, and the count leaves it out", async () => {
+  const { c } = await card(library(40, 2), { rule: `sea, -#${pid(0)}` });
+  act(c, "builder");
+  assert.match(win(c), />Group 1 · 19<\/button>/);
+  assert.equal(c._managerItems().length, 20);
+  assert.match(win(c), /<div class="tile mtile out" data-id="img0000\.jpg"[\s\S]*?aria-label="Open img0, excluded by hand"><\/button>\s*<em class="tile-out">Excluded<\/em>/);
+  assert.match(win(c), /<button class="save-link hand-note" data-act="manager-scope" data-scope="all">1 photo excluded by hand<\/button>/);
+  act(c, "manager-scope", { scope: "all" });
+  assert.equal(c._managerItems().length, 19);
+  assert.equal(c._managerItems().length, c._draftCount());
+  assert.match(win(c), /<section class="singles" aria-label="Single photos"><div class="singles-head">/);
+});
+
+test("Whole rotation shows each photo once, also one included by hand", async () => {
+  // Of each three: "sea", "land" and "sea", "land".
+  const items = library(30).map((item, i) => ({ ...item, tags: [["sea"], ["land", "sea"], ["land"]][i % 3] }));
+  const { c } = await card(items, { rule: `sea, land+sea, +#${pid(2)}` });
+  act(c, "builder");
+  act(c, "manager-scope", { scope: "all" });
+  const ids = c._managerItems().map((item) => item.id);
+  assert.equal(new Set(ids).size, ids.length, "no photo twice");
+  assert.ok(ids.includes("img0002.jpg"), "the photo included by hand");
+  assert.equal(ids.length, 21);
+  assert.equal(ids.length, c._draftCount());
+  assert.match(win(c), /aria-pressed="true">Whole rotation · 21<\/button>/);
+  assert.match(win(c), /<span class="hand-note">A photo in two groups counts once\.<\/span>/);
+  assert.equal(tiles(win(c)), 21);
+});
+
+test("Group is the default, and a change of group goes back to it", async () => {
+  const { c } = await card(library(500, 2), { rule: "sea, land" });
+  act(c, "builder");
+  assert.equal("scope" in c._nav.cur, false);
+  act(c, "manager-scope", { scope: "all" });
+  assert.equal(c._nav.cur.scope, "all");
+  live()[0].fire(true);
+  assert.equal(c._visible, 120);
+  act(c, "manager-scope", { scope: "all" });
+  assert.equal(c._visible, 120, "the pressed button keeps the loaded pages");
+  act(c, "g-select", { i: "1" });
+  assert.equal("scope" in c._nav.cur, false);
+  assert.equal(c._visible, 60);
+  assert.match(win(c), /data-scope="group" aria-pressed="true">Group 2 · 250</);
+  act(c, "manager-scope", { scope: "all" });
+  act(c, "manager-scope", { scope: "group" });
+  assert.equal("scope" in c._nav.cur, false);
+});
+
+test("without IntersectionObserver the manager has Show more", async () => {
+  const { c, dom } = await card(library(500, 2), { io: false });
+  act(c, "builder");
+  assert.match(win(c), /<button class="more" data-act="more">Show more \(190 left\)<\/button>/);
+  act(c, "more");
+  assert.equal(tiles(dom.grid.added), 60);
+  assert.match(dom.end.innerHTML, /120 of 250 shown/);
+  assert.match(dom.end.innerHTML, /Show more \(130 left\)/);
+});
+
+test("the two empty states", async () => {
+  const empty = await card(library(40, 2));
+  act(empty.c, "builder");
+  act(empty.c, "g-add");
+  assert.deepEqual(emptyLine(win(empty.c)), [undefined, NO_TAG]);
+  assert.equal(tiles(win(empty.c)), 0);
+  assert.match(win(empty.c), /<div class="grid manager-grid"><\/div>/);
+
+  const none = await card(library(40, 2), { rule: "sea+land" });
+  act(none.c, "builder");
+  assert.deepEqual(emptyLine(win(none.c)), [undefined, NO_PHOTO]);
+  assert.equal(tiles(win(none.c)), 0);
+
+  const byHand = await card(library(40, 2), { rule: `+#${pid(1)}` });
+  act(byHand.c, "builder");
+  act(byHand.c, "manager-scope", { scope: "all" });
+  assert.equal(tiles(win(byHand.c)), 1);
+  assert.equal(emptyLine(win(byHand.c))[0], " hidden");
+
+  const css = byHand.c.shadowRoot.innerHTML.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.match(css, /\.manager-empty:not\(\[hidden\]\) ~ \.pageend \{ display: none; \}/, "no 'All 0 shown' below it");
+});
+
+test("a manager tile has a picture, up to two tags and no action buttons", async () => {
+  const items = library(3);
+  items[0].tags = ["sea", "snow & ice", "a\"b", "lights"];
+  items[1].tags = ["sea"];
+  items[2].tags = ["Sea", "cozy"];
+  const { c } = await card(items);
+  act(c, "builder");
+  const tile = (id) => win(c).match(new RegExp(`<div class="tile mtile" data-id="${id}"[\\s\\S]*?<div class="tile-tags">[^<]*</div>`))[0];
+  const tags = (id) => tile(id).match(/<div class="tile-tags">([^<]*)</)[1];
+  assert.equal(tags("img0000.jpg"), "snow &amp; ice, a&quot;b", "the required tag is left out");
+  assert.equal(tags("img0001.jpg"), "sea", "nothing else: its own tags");
+  assert.equal(tags("img0002.jpg"), "cozy");
+  assert.match(tile("img0000.jpg"), /title="sea, snow &amp; ice, a&quot;b, lights">/);
+  assert.match(tile("img0000.jpg"), /<img class="thumb" loading="lazy" src="\/thumb\/img0000\.jpg" alt="img0">\s*<button type="button" class="tile-open" data-act="open-photo" data-id="img0000\.jpg" aria-label="Open img0"><\/button>/);
+  assert.doesNotMatch(win(c), /data-act="fav"|data-act="tv"|class="thead"|class="tfoot"|tile-out/);
+});
+
+test("the Single photos section stands before the photos with the tags closed and after them with the tags open", async () => {
+  const { c } = await card(library(40, 2), { rule: `sea, -#${pid(0)}` });
+  act(c, "builder");
+  const places = () => {
+    const html = c._builderHtml();
+    return ['<section class="singles"', 'class="grid manager-grid"', 'class="sentinel"'].map((part) => html.indexOf(part));
+  };
+  assert.match(c._builderHtml(), /<section class="singles" aria-label="Single photos" hidden><\/section>/, "Group has no Single photos");
+  act(c, "manager-scope", { scope: "all" });
+  let [singles, grid, sentinel] = places();
+  assert.ok(singles > 0 && singles < grid && grid < sentinel, "closed");
+  act(c, "manager-pick", { sign: "inc" });
+  [singles, grid, sentinel] = places();
+  assert.ok(grid > 0 && grid < sentinel && sentinel < singles, "open");
+});
+
+test("with the tags open the photo header has the way back to the tags, hidden", async () => {
+  const { c } = await card(library(40, 2));
+  act(c, "builder");
+  act(c, "manager-pick", { sign: "inc" });
+  assert.match(win(c), /<button class="photo-jump" data-act="manager-jump" aria-label="Back to tags" hidden><span class="jump-word">Back to tags <\/span><span class="jump-short">Tags <\/span><span aria-hidden="true">↑<\/span><\/button>/);
+});
+
+test("Previous and Next step through the list of the manager, also for a photo of two groups", async () => {
+  const { c } = await card(both(200), { rule: "land, sea" });
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  const ids = c._managerItems().map((item) => item.id);
+  assert.equal(ids.length, 200);
+  const photo = c._managerItems().find((item) => item.tags.includes("land"));
+  c._openTile(photo.id);
+  assert.equal(c._nav.cur.kind, "picture");
+  assert.deepEqual(c._nav.cur.list, ids, "the list of group 2, not the 100 of group 1");
+  assert.equal(c._group, 0, "the photo selects its first group, as before");
+});
+
+test("a photo from the Single photos section has no neighbours", async () => {
+  const { c } = await card(library(40, 2), { rule: `sea, +#${pid(1)}` });
+  act(c, "builder");
+  act(c, "manager-scope", { scope: "all" });
+  act(c, "open-pid", { pid: pid(1) });
+  assert.deepEqual([c._nav.cur.kind, c._nav.cur.list], ["picture", ["img0001.jpg"]]);
+});
+
+test("a click on a manager tile opens the photo", async () => {
+  const { c } = await card(library(40, 2));
+  act(c, "builder");
+  act(c, "open-photo", { id: "img0002.jpg" });
+  assert.deepEqual([c._nav.cur.kind, c._nav.cur.id, c._nav.cur.list.length], ["picture", "img0002.jpg", 20]);
+});
+
+test("a manager opened after a view starts with one page", async () => {
+  const { c } = await card(library(500, 2));
+  act(c, "all");
+  c._visible = 180;
+  act(c, "builder");
+  assert.equal(c._visible, 60);
+  assert.equal(tiles(win(c)), 60);
+});
+
+test("Discard that changes the manager's group starts the filter, the scope and the pages anew", async () => {
+  const { c } = await card(library(500, 2));
+  act(c, "builder");
+  act(c, "g-add");
+  act(c, "manager-pick", { sign: "inc" });
+  act(c, "picker-which", { which: "all" });
+  act(c, "tag-pick", { tag: "sea" });
+  act(c, "manager-scope", { scope: "all" });
+  c._visible = 180;
+  act(c, "discard-draft");
+  const cur = c._nav.cur;
+  assert.deepEqual([c._group, cur.pick, c._visible], [0, "inc", 60]);
+  assert.deepEqual(["which" in cur, "scope" in cur], [false, false]);
+  assert.equal(cur.snap.group, 0);
+});
+
+test("Discard that keeps the manager's group keeps the filter, the scope and the pages", async () => {
+  const { c } = await card(library(500, 2), { rule: "sea, land" });
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  act(c, "manager-pick", { sign: "exc" });
+  act(c, "picker-which", { which: "all" });
+  act(c, "manager-scope", { scope: "all" });
+  act(c, "tag-pick", { tag: "sea" });
+  c._visible = 180;
+  act(c, "discard-draft");
+  const cur = c._nav.cur;
+  assert.deepEqual([c._group, cur.pick, cur.which, cur.scope, c._visible], [1, "exc", "all", "all", 180]);
+});
+
+test("a manager without an index has no photos", async () => {
+  const { c } = await card(library(40, 2));
+  act(c, "builder");
+  c._index = null;
+  c._render();
+  assert.equal(c._managerItems().length, 0);
+  assert.equal(tiles(win(c)), 0);
+  assert.equal(live().length, 0);
+});
+
+test("hidden parts are not shown", async () => {
+  const { c } = await card(library(5));
+  act(c, "builder");
+  assert.match(c.shadowRoot.innerHTML, /\.photo-jump\[hidden\], \.manager-empty\[hidden\] \{ display: none; \}/);
+});
+
+// ---- the in-place patch of the photos ----
+
+const unescape = (text) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+
+// The tiles of a piece of markup as nodes; `writes` names each change of one.
+function fakeTile(html, writes) {
+  const attr = (markup, name) => unescape(markup.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? "");
+  const id = attr(html, "data-id");
+  const log = (what) => writes.push(`${id} ${what}`);
+  const node = (name, attrs, text = "") => ({
+    getAttribute: (key) => attrs[key] ?? null,
+    setAttribute: (key, value) => { log(`${name} ${key}`); attrs[key] = String(value); },
+    get textContent() { return text; },
+    set textContent(value) { log(`${name} text`); text = value; },
+  });
+  const img = node("img", { src: attr(html.match(/<img[^>]*>/)[0], "src"), alt: attr(html.match(/<img[^>]*>/)[0], "alt") });
+  const open = node("open", { "aria-label": attr(html.match(/<button[^>]*>/)[0], "aria-label") });
+  const tags = node("tags", {}, unescape(html.match(/<div class="tile-tags">([^<]*)</)[1]));
+  let mark = html.includes('class="tile-out"') ? { remove() { log("mark removed"); mark = null; } } : null;
+  tags.insertAdjacentHTML = (where, markup) => {
+    assert.deepEqual([where, markup], ["beforebegin", '<em class="tile-out">Excluded</em>']);
+    log("mark added");
+    mark = { remove() { log("mark removed"); mark = null; } };
+  };
+  const classes = new Set(html.match(/<div class="([^"]*)"/)[1].split(" "));
+  const own = node("tile", { title: attr(html.slice(0, html.indexOf(">") + 1), "title") });
+  return Object.assign(own, {
+    dataset: { id, ...(html.includes(' data-out="1"') ? { out: "1" } : {}) },
+    classes,
+    classList: { toggle: (name, want) => (want ? classes.add(name) : classes.delete(name)) },
+    querySelector: (s) => ({ "img.thumb": img, ".tile-open": open, ".tile-tags": tags, ".tile-out": mark })[s] ?? null,
+  });
+}
+
+function fakeGrid(c, writes) {
+  const parse = (html) => html.split(/(?=<div class="tile mtile)/).filter((part) => part.startsWith('<div class="tile mtile'))
+    .map((part) => fakeTile(part, writes));
+  const grid = { children: [] };
+  grid.adopt = (el) => Object.assign(el, { remove() { writes.push(`${el.dataset.id} removed`); grid.children.splice(grid.children.indexOf(el), 1); } });
+  grid.insertBefore = (el, next) => {
+    writes.push(`${el.dataset.id} inserted`);
+    grid.children.splice(next ? grid.children.indexOf(next) : grid.children.length, 0, grid.adopt(el));
+  };
+  grid.children = parse(c._managerTilesHtml(0, c._visible)).map(grid.adopt);
+  const moves = [];
+  const sentinel = { nextElementSibling: null, after(el) { moves.push("after the sentinel"); sentinel.nextElementSibling = el; grid.previousElementSibling = null; } };
+  grid.previousElementSibling = null;
+  grid.before = (el) => { moves.push("before the grid"); grid.previousElementSibling = el; sentinel.nextElementSibling = null; };
+  const singles = {};
+  const empty = { hidden: true, textContent: NO_PHOTO };
+  const end = { innerHTML: "" };
+  const map = { ".manager-grid": grid, ".manager-empty": empty, ".manager-photos .pageend": end, ".manager-photos .sentinel": sentinel, ".singles": singles };
+  const template = {
+    set innerHTML(html) { template.content = { children: parse(html) }; },
+  };
+  return { grid, empty, end, moves, parse, template, node: { querySelector: (s) => map[s] ?? null } };
+}
+
+async function patched(items, options) {
+  const writes = [];
+  let template;
+  const document = {
+    visibilityState: "visible", documentElement: { style: {} }, addEventListener() {}, removeEventListener() {},
+    createElement: () => template,
+  };
+  const made = await card(items, { ...options, globals: { document } });
+  act(made.c, "builder");
+  await flush();
+  const fake = fakeGrid(made.c, writes);
+  template = fake.template;
+  writes.length = 0;
+  return { ...made, ...fake, writes };
+}
+
+test("a photo that stays follows the group, and nothing else is written to it", async () => {
+  const items = library(4);
+  items[0].tags = ["sea", "cozy", "snow", "lights"];
+  items[1].tags = ["sea"];
+  items[2].tags = ["sea", "cozy"];
+  const { c, grid, node, writes } = await patched(items);
+  const kept = [...grid.children];
+  c._patchManagerPhotos(node);
+  assert.deepEqual(writes, [], "nothing changed, nothing written");
+  c._editTerm("tag", "cozy", "inc");
+  c._patchManagerPhotos(node);
+  assert.deepEqual(writes, ["img0001.jpg removed", "img0000.jpg tags text", "img0002.jpg tags text"]);
+  assert.deepEqual(grid.children, [kept[0], kept[2]], "the same nodes");
+  assert.equal(kept[0].querySelector(".tile-tags").textContent, "snow, lights");
+  assert.equal(kept[2].querySelector(".tile-tags").textContent, "sea, cozy", "all required: its own tags");
+});
+
+test("a photo that stays gets and loses the Excluded mark", async () => {
+  const { c, grid, node, writes } = await patched(library(2), { rule: "land" });
+  const [first] = grid.children;
+  c._editPid(pid(0), "exc");
+  c._patchManagerPhotos(node);
+  assert.deepEqual(writes, ["img0000.jpg mark added", "img0000.jpg open aria-label"]);
+  assert.deepEqual([first.classes.has("out"), first.dataset.out, first.querySelector(".tile-open").getAttribute("aria-label")],
+    [true, "1", "Open img0, excluded by hand"]);
+  writes.length = 0;
+  c._editPid(pid(0), "exc");
+  c._patchManagerPhotos(node);
+  assert.deepEqual(writes, ["img0000.jpg mark removed", "img0000.jpg open aria-label"]);
+  assert.deepEqual([first.classes.has("out"), "out" in first.dataset], [false, false]);
+});
+
+test("a photo that stays takes its re-signed picture after a refresh", async () => {
+  const { c, data, grid, node, writes } = await patched(library(2), { rule: "land" });
+  const kept = [...grid.children];
+  data.items = data.items.map((item, i) => (i ? item : { ...item, title: "renamed", thumb: "/thumb/new" }));
+  await c._load();
+  c._patchManagerPhotos(node);
+  assert.deepEqual(grid.children, kept);
+  assert.deepEqual(writes, ["img0000.jpg img src", "img0000.jpg img alt", "img0000.jpg open aria-label"]);
+});
+
+test("the patch sets the end line and the empty state, and places the Single photos by the state of the tags", async () => {
+  const { c, grid, empty, end, moves, node } = await patched(library(100, 2));
+  c._patchManagerPhotos(node);
+  assert.equal(end.innerHTML, "All 50 shown");
+  assert.deepEqual(moves, ["before the grid"]);
+  c._patchManagerPhotos(node);
+  assert.deepEqual(moves, ["before the grid"], "no second move");
+  c._nav.cur.pick = "inc";
+  c._patchManagerPhotos(node);
+  c._patchManagerPhotos(node);
+  assert.deepEqual(moves, ["before the grid", "after the sentinel"]);
+  c._editTerm("tag", "land", "inc");
+  c._patchManagerPhotos(node);
+  assert.deepEqual([grid.children.length, empty.hidden, empty.textContent], [0, false, NO_PHOTO]);
+});
