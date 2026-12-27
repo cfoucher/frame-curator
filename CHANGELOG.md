@@ -24,9 +24,10 @@ smoke checks and historical release notes.
   commands do not work while the TV is on.
 - Phone messages about TV faults are a new switch on the **Notifications** page,
   **Also send messages about TV faults**. It is off by default.
-- A TV fault stays open until its last failure is at least 24 hours old and the
-  TV has done the same thing correctly since then, also across a restart. A
-  fault that comes and goes is therefore one message.
+- A TV fault that clears before it has lasted an hour sends nothing. Its Repair
+  stays until the last failure is at least 24 hours old and the TV has done the
+  same thing correctly since then, also across a restart, so a fault that comes
+  and goes is one message.
 - While the Art Mode poll fails twice or more in a row, or the first connection
   keeps failing on the Art Mode channel, Frame Curator reads the TV's REST power
   state, to tell a dead Art channel from a sleeping TV.

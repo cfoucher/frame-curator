@@ -57,6 +57,7 @@ def test_upload_outcomes_and_breaker(health, clock):
     assert other.causes == set()
     health.upload("success")
     assert health.causes == set()
+    health.upload("timeout")
     health.upload("paused")
     health.upload("timeout")
     assert health.causes == {"upload"}
@@ -66,10 +67,30 @@ def test_upload_outcomes_and_breaker(health, clock):
         ("upload", False, False),
         ("upload", False, True),
         ("upload", True, False),
+        ("upload", False, False),
         ("upload", False, True),
         ("upload", False, True),
         ("upload", True, False),
     ]
+
+
+def test_a_pause_from_timeouts_that_were_not_recorded_is_one_failure(health):
+    """The breaker also counts timeouts of a TV that was not known to be on."""
+    health.upload("paused")
+    assert health.causes == set()
+    health.upload("paused")
+    assert health.causes == {"upload"}
+
+
+def test_remote_failures_far_apart_do_not_count_together(health, clock):
+    health.power(True)
+    health.command("remote", False)  # one key in the morning
+    _awake_for(health, clock, 8 * 3600)
+    health.command("remote", False)  # one in the evening
+    assert health.causes == set()
+    _awake_for(health, clock, 900)
+    health.command("remote", False)
+    assert health.causes == {"remote_connection"}
 
 
 def test_a_broken_outcome_callback_does_not_reach_the_tv_command(health, caplog):

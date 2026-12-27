@@ -18,7 +18,7 @@ from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.health import FrameHealth
 from tests.ha_helpers import MockConfigEntry
 
-from .test_upload_faults import _fake_samsungtvws, _jpeg, _UploadArt
+from .test_upload_faults import _fake_samsungtvws, _FakeTV, _jpeg, _UploadArt
 
 _DEFAULT_CONTENT_LENGTH = object()
 
@@ -193,6 +193,40 @@ async def test_upload_art_clears_rotation_only_on_confirmed_display(
     assert client.health.causes == ({"rotation"} if selection_failed else set())
 
 
+@pytest.mark.parametrize("error", [ConnectionRefusedError("refused"), TimeoutError("hung")], ids=["refused", "timeout"])
+@pytest.mark.parametrize("power", ["on", "standby", None], ids=["awake", "standby", "unreachable"])
+async def test_upload_art_failures_count_only_for_a_tv_that_is_on(hass, upload_service, tmp_path, error, power):
+    """The action has no Art Mode gate: it can be sent to a sleeping TV."""
+    client = SamsungFrameClient(hass, "frame.local")
+    client.set_db_path(str(tmp_path / "frame.db"))
+    upload_service.health = client.health
+    upload_service.async_upload_image.side_effect = client.async_upload_image
+    art = _UploadArt(upload_error=error)
+
+    class PoweredTV(_FakeTV):
+        def rest_device_info(self):
+            if power is None:
+                raise ConnectionError("no route to host")
+            return {"device": {"PowerState": power}}
+
+    _FakeTV.current_art = art
+    source = "https://render.local/art.jpg"
+    hass.config.allowlist_external_urls.add(source)
+    with (
+        patch.dict(sys.modules, {"samsungtvws": SimpleNamespace(SamsungTVWS=PoweredTV)}),
+        patch(
+            "homeassistant.helpers.aiohttp_client.async_get_clientsession",
+            return_value=_FakeSession([_FakeResponse(_jpeg()), _FakeResponse(_jpeg())]),
+        ),
+    ):
+        for _ in range(2):
+            with pytest.raises(HomeAssistantError):
+                await hass.services.async_call(DOMAIN, "upload_art", {"path": source}, blocking=True)
+
+    assert art.upload_calls == 2
+    assert client.health.causes == ({"upload"} if power == "on" else set())
+
+
 async def test_upload_art_accepts_case_insensitive_https_scheme(hass, upload_service):
     """The public service accepts URL schemes regardless of letter case."""
     hass.config.allowlist_external_urls.add("https://render.local/")
@@ -217,6 +251,7 @@ async def test_upload_art_accepts_case_insensitive_https_scheme(hass, upload_ser
         source_file="HTTPS://render.local/wakeup.jpg?cache=42",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
     upload_service.async_track_art.assert_not_awaited()
 
@@ -353,6 +388,7 @@ async def test_upload_art_follows_a_trusted_relative_redirect(hass, upload_servi
         source_file="https://render.local/start.jpg",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
 
 
@@ -482,6 +518,7 @@ async def test_upload_art_keeps_local_filename_behavior(hass, upload_service, lo
         source_file="sunset.png",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
     upload_service.async_track_art.assert_not_awaited()
 
@@ -509,6 +546,7 @@ async def test_upload_art_accepts_a_tracked_opaque_library_id(hass, upload_servi
         source_file="/media/frame/library/tracked.png",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
 
 
@@ -534,6 +572,7 @@ async def test_upload_art_reads_a_file_through_the_config_alias(
         source_file="/config/www/frame-test.png",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
 
 
@@ -730,6 +769,7 @@ async def test_upload_art_tracks_tags_on_the_real_content_id(hass, upload_servic
         source_file="sunset.png",
         tags="morning",
         on_displayed=ANY,
+        require_awake=True,
     )
     upload_service.async_track_art.assert_not_awaited()
 

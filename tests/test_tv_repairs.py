@@ -91,7 +91,7 @@ def titles(phone) -> list[str]:
     return [call["title"] for call in phone.calls]
 
 
-PROBLEM = "Living room: the picture does not change"
+PROBLEM = "Living room: trouble changing the picture"
 
 
 # -- the Repair --------------------------------------------------------------
@@ -223,8 +223,9 @@ async def test_a_restart_inside_the_hold_raises_the_repair_again(hass, hass_stor
     sender = await restart(hass, sender, start)
     await tv.load()
 
-    assert tv.issue().active
+    assert (tv.issue().active, tv.issue().data) == (True, None)
     await sender.async_scan()
+    assert sender.problems() == []
     await later(hass, clock, hours=20)
     await sender.async_scan()
     await scan_after(sender, clock, minutes=20)
@@ -245,7 +246,7 @@ async def test_after_a_restart_the_hold_still_needs_a_success(hass, hass_storage
     await later(hass, clock, hours=30)
 
     await tv.load()
-    assert tv.issue().active
+    assert (tv.issue().active, tv.issue().data) == (True, None)  # too old to be sent
     tv.work()
     assert tv.issue() is None
     await flush(hass)
@@ -259,6 +260,7 @@ async def test_a_repair_whose_stored_fault_is_lost_is_held_from_the_start(hass, 
     Path(hass.config.path(".storage", STORE_KEY)).unlink()
 
     await tv.load()
+    assert tv.issue().data is None  # nobody knows how old the failure is
     tv.work()  # no fault was raised in this run
     assert tv.issue().active
     await later(hass, clock, hours=24)
@@ -276,7 +278,144 @@ async def test_a_stored_file_that_is_damaged_does_not_stop_a_tv(hass, hass_stora
     assert tv.issue() is not None
 
 
+async def test_the_hold_timer_is_set_for_the_end_of_the_hold(hass, clock):
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    tv.work()
+    clock.forward(hours=24)  # the clock says that the hold is over
+
+    async_fire_time_changed(hass, dt_util.utcnow() + dt_util.dt.timedelta(hours=23, minutes=59))
+    await settle(hass)
+    assert tv.issue() is not None
+    async_fire_time_changed(hass, dt_util.utcnow() + dt_util.dt.timedelta(hours=24, seconds=2))
+    await settle(hass)
+    assert tv.issue() is None
+
+
 # -- the phone ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["running", "restart"])
+async def test_a_short_fault_sends_nothing(hass, hass_storage, clock, start, restarted):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()  # 09:00
+    await sender.async_scan()
+    clock.forward(minutes=1)
+    tv.work()
+    await sender.async_scan()
+    assert sender.problems() == []
+    assert tv.issue().active  # the Repair stays through the hold
+
+    if restarted:
+        await scan_after(sender, clock, hours=2)
+        await restart_tv(hass, hass_storage, tv)
+        sender = await restart(hass, sender, start)
+        await tv.load()
+        assert tv.issue().data is None
+        await sender.async_scan()
+    await scan_after(sender, clock, hours=2)
+    assert sender.problems() == []
+    await scan_after(sender, clock, hours=12)
+
+    await later(hass, clock, hours=12)
+    assert tv.issue() is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    await scan_after(sender, clock, hours=25)
+    assert phone.calls == []
+
+
+async def test_a_fault_that_returns_after_an_hour_sends_at_once(hass, clock, start):
+    """The sender counts from the first failure, also for a single failure later."""
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    tv.work()
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=2)
+    assert phone.calls == []
+
+    tv.health.rotation(False)
+    await sender.async_scan()
+
+    assert titles(phone) == [PROBLEM]
+
+
+async def test_an_old_failure_is_not_sent_after_a_restart(hass, hass_storage, clock, start):
+    """The sender no longer knows it, so a mark would send it as a new problem."""
+    phone = Phone(hass)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await restart_tv(hass, hass_storage, tv)
+    clock.forward(days=21)
+
+    sender = await home(hass, start)
+    await tv.load()
+    assert (tv.issue().active, tv.issue().data) == (True, None)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert phone.calls == []
+    assert sender.problems() == []
+
+    tv.health.rotation(False)  # it fails again: a current problem
+    assert parse_mark(tv.issue().data) is not None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert titles(phone) == [PROBLEM]
+
+
+async def test_several_causes_of_one_tv_are_one_message_and_one_solved(hass, clock, start):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    tv.health.upload("failed")
+    tv.health.upload("failed")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert len(phone.calls) == 1
+    text = phone.calls[0]["title"] + phone.calls[0]["message"]
+    assert PROBLEM in text
+    assert "Living room: trouble sending new art to the TV" in text
+
+    tv.work()
+    await later(hass, clock, hours=24)
+    assert tv.issue() is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert len(phone.calls) == 1  # the upload has not worked yet
+
+    tv.health.upload("success")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert titles(phone)[1:] == ["Solved"]
+
+
+async def test_no_solved_while_the_tv_entry_is_not_loaded(hass, clock, start):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    tv.work()
+    await later(hass, clock, hours=24)
+    assert tv.issue() is None
+
+    tv.unload()  # before the sender has confirmed the end
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+    await scan_after(sender, clock, minutes=20)
+    assert titles(phone) == [PROBLEM]
+
+    tv.entry.mock_state(hass, ConfigEntryState.LOADED)
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    assert titles(phone) == [PROBLEM, "Solved"]
 
 
 @pytest.mark.parametrize("role", ["primary", "client"])
@@ -291,10 +430,17 @@ async def test_a_fault_is_sent_after_60_minutes_and_solved_once(hass, clock, sta
 
     await scan_after(sender, clock, minutes=2)
     assert titles(phone) == [PROBLEM]
-    assert phone.calls[0]["message"].startswith("Frame Curator cannot change the picture on Living room.")
+    assert phone.calls[0]["message"].startswith("Frame Curator has had trouble changing the picture on Living room.")
     assert phone.tags[0].startswith("frame_curator_tv_")
+    assert parse_mark(tv.issue().data) is not None
 
     tv.work()
+    assert (tv.issue().active, tv.issue().data) == (True, None)  # held, no longer marked
+    await sender.async_scan()
+    assert sender.problems() == []  # the Problem sensor
+    await scan_after(sender, clock, minutes=20)
+    assert titles(phone) == [PROBLEM]  # not "Solved" before the hold ends
+
     await later(hass, clock, hours=24)
     assert tv.issue() is None
     await sender.async_scan()
@@ -315,7 +461,7 @@ async def test_two_tvs_on_one_day_give_two_messages(hass, clock, start):
     await sender.async_scan()
     await scan_after(sender, clock, minutes=61)
 
-    assert titles(phone) == [PROBLEM, "Kitchen: the picture does not change"]
+    assert titles(phone) == [PROBLEM, "Kitchen: trouble changing the picture"]
     assert phone.tags[0] != phone.tags[1]
 
 
@@ -410,6 +556,25 @@ async def test_switched_off_after_the_message_sends_no_solved(hass, clock, start
     assert titles(phone) == [PROBLEM]
 
 
+async def test_switched_off_drops_the_retry_for_the_second_phone(hass, clock, start):
+    phone = Phone(hass)
+    second = Phone(hass, "second_example")
+    second.failures = 1
+    sender = await home(hass, start, phones=(PHONE, SECOND))
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    assert (len(phone.calls), len(second.calls)) == (1, 1)
+    lib = next(e for e in hass.config_entries.async_entries(DOMAIN) if e.data.get("kind") == "library")
+    hass.config_entries.async_update_entry(lib, options={**lib.options, CONF_NOTIFY_TV_FAULTS: False})
+
+    await scan_after(sender, clock, minutes=6)
+    await scan_after(sender, clock, hours=3)
+
+    assert (len(phone.calls), len(second.calls)) == (1, 1)
+
+
 async def test_a_client_home_retries_the_second_phone_for_a_tv_fault(hass, clock, start):
     phone = Phone(hass)
     second = Phone(hass, "second_example")
@@ -428,7 +593,7 @@ async def test_a_client_home_retries_the_second_phone_for_a_tv_fault(hass, clock
 
 
 async def test_a_fault_that_comes_and_goes_is_one_message(hass, clock, start):
-    """Two days of a failure streak each hour: one message and no "Solved" in between."""
+    """20 minutes bad and 40 minutes good for two days: one message and no "Solved"."""
     phone = Phone(hass)
     sender = await home(hass, start)
     tv = await Tv(hass, clock).load()

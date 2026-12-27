@@ -551,6 +551,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     source_file=source_file,
                     tags=tags,
                     on_displayed=partial(client.health.rotation, True),
+                    require_awake=True,  # this action can be sent to a sleeping TV
                 )
                 if content_id:
                     successes.append((host, str(content_id)))
@@ -1428,14 +1429,14 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         await client.async_disconnect()
         raise ConfigEntryNotReady("library entry not loaded")
 
-    # 2.1.0: the entry never waits on the TV. Validate the saved token in the
-    # background (no pairing flow) and give it a short probe: an awake TV is
-    # usually connected before the platforms start; an asleep one is retried
-    # with back-off while the frame DB, playlist and card work without it.
     # TV faults become Repairs. Before the connect loop: it reports outcomes too.
     tv_repairs = await async_start_tv_repairs(hass, entry, client.health)
     entry.async_on_unload(tv_repairs.stop)
 
+    # 2.1.0: the entry never waits on the TV. Validate the saved token in the
+    # background (no pairing flow) and give it a short probe: an awake TV is
+    # usually connected before the platforms start; an asleep one is retried
+    # with back-off while the frame DB, playlist and card work without it.
     probe = {
         "active": True, "stopped": False,
         "retiring": lambda: frame_path is not None and library.retiring,

@@ -290,6 +290,7 @@ async def test_targeted_actions_use_only_the_selected_frames_runtime_and_options
         source_file="/media/frame/library/tracked.png",
         tags=None,
         on_displayed=ANY,
+        require_awake=True,
     )
     second_client.async_read_local_art.assert_not_awaited()
     second_client.async_upload_image.assert_not_awaited()

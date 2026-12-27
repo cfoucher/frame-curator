@@ -1,10 +1,23 @@
 """Report TV faults as Repairs, one per TV and cause, and hold their end.
 
-``FrameHealth`` decides when a TV has a fault. This module raises its Repair,
-marked for the phone, and keeps it until the last failure is 24 hours old and
-the TV has done the same operation correctly since then, so that a fault which
-comes and goes is one message. The open faults are stored: the hold also covers
+``FrameHealth`` decides when a TV has a fault. This module raises its Repair and
+keeps it until the last failure is 24 hours old and the TV has done the same
+operation correctly since then. The open faults are stored: the hold also covers
 a restart, after which the Repair is raised again. An unload leaves the Repair.
+
+A stored fault (``{"last_failure", "succeeded"}``) means that the Repair exists.
+The mark for the phone is on it only while the operation is failing:
+
+- ``succeeded`` False: the last counted outcome was a failure. Marked, unless
+  that failure was already 24 hours old when the entry was set up.
+- ``succeeded`` True: the operation has worked since. Not marked. The alert
+  sender keeps what it knows of the problem but sends nothing and shows none;
+  it does not count as ended until the Repair is deleted.
+
+So a fault that clears before it has lasted an hour sends nothing, one that
+comes and goes is one message, and "Solved" follows the end of the hold only
+when a message was sent. A fault that returns an hour or more after its first
+failure, inside the hold, sends its message at once.
 """
 
 from __future__ import annotations
@@ -122,14 +135,19 @@ class TvFaultRepairs:
     def start(self, health: FrameHealth) -> None:
         """Raise the open faults again and follow this client's outcomes."""
         registry = ir.async_get(self.hass)
+        lost = set()
         for cause in CAUSES:
             if cause not in self._records and registry.async_get_issue(DOMAIN, issue_id(cause, self.entry.entry_id)):
                 # A Repair whose stored fault is lost: hold it from now.
                 self._note_failure(cause)
+                lost.add(cause)
         for cause in list(self._records):
             self._evaluate(cause)  # first: a fault that is over is not raised again
-            if cause in self._records:
-                self._raise(cause)
+            if record := self._records.get(cause):
+                # No message about a failure that is old or of unknown age: the
+                # sender forgets a problem after a day and would send it as new.
+                old = self._now() - dt_util.parse_datetime(record["last_failure"]) >= HOLD
+                self._raise(cause, quiet=old or cause in lost)
         self._health = health
         health.on_outcome = self._outcome
 
@@ -149,14 +167,18 @@ class TvFaultRepairs:
             if record is None and not failing:
                 return
             self._note_failure(cause)
-            if failing:
-                self._raise(cause)
-        elif record is None:
+            self._raise(cause)  # every failure of an open fault puts the mark back
+            self._evaluate(cause)
             return
-        elif not record["succeeded"]:
+        if record is None:
+            return
+        first = not record["succeeded"]
+        if first:
             record["succeeded"] = True
             self._faults.save()
         self._evaluate(cause)
+        if first and cause in self._records:
+            self._raise(cause)  # held: this takes the mark off
 
     def _note_failure(self, cause: str) -> None:
         self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False}
@@ -190,8 +212,14 @@ class TvFaultRepairs:
         if cancel := self._timers.pop(cause, None):
             cancel()
 
-    def _raise(self, cause: str) -> None:
+    def _raise(self, cause: str, *, quiet: bool = False) -> None:
+        """Create or update the Repair of a stored fault; see the module text for the mark."""
         entry_id = self.entry.entry_id
+        mark = None
+        if not (quiet or self._records[cause]["succeeded"]):
+            # One group per TV: a second TV gets its own message.
+            group = f"{TV_GROUP_PREFIX}{entry_id.lower()}"
+            mark = {ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": group}
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -202,8 +230,7 @@ class TvFaultRepairs:
             severity=ir.IssueSeverity.WARNING,
             translation_key=f"tv_{cause}",
             translation_placeholders={"name": self.entry.title},
-            # One group per TV: a second TV gets its own message.
-            data={ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": f"{TV_GROUP_PREFIX}{entry_id.lower()}"},
+            data=mark,
         )
 
 

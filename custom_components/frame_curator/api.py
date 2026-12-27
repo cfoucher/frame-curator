@@ -463,11 +463,15 @@ class SamsungFrameClient:
                 f"uploads paused after repeated timeouts ({remaining:.0f} s left)"
             )
 
-    def _record_upload_timeout(self) -> float:
-        """Count one timeout; return the new pause length in seconds (0 = closed)."""
+    def _record_upload_timeout(self, *, report: bool = True) -> float:
+        """Count one timeout; return the new pause length in seconds (0 = closed).
+
+        ``report`` False: the breaker counts it, the TV's health does not.
+        """
         self._upload_failures += 1
         if self._upload_failures < UPLOAD_BREAKER_THRESHOLD:
-            self.health.upload("timeout")
+            if report:
+                self.health.upload("timeout")
             return 0.0
         exponent = min(self._upload_failures - UPLOAD_BREAKER_THRESHOLD, 20)
         delay = min(
@@ -475,7 +479,8 @@ class SamsungFrameClient:
             UPLOAD_BREAKER_MAX_SECONDS,
         )
         self._upload_paused_until = monotonic() + delay
-        self.health.upload("paused")
+        if report:
+            self.health.upload("paused")
         return delay
 
     def _reset_upload_breaker(self) -> None:
@@ -2454,6 +2459,7 @@ class SamsungFrameClient:
         on_selected=None,
         still_valid: Callable[[], bool] | None = None,
         on_displayed: Callable[[], None] | None = None,
+        require_awake: bool = False,
     ) -> str | None:
         """Upload an image, select it, and return the TV content ID.
 
@@ -2462,6 +2468,8 @@ class SamsungFrameClient:
         an acknowledged selection, before tracking that upload.
         ``on_displayed`` observes a successful selection even if its matte fails.
         A queued prefetch can withdraw its request under the Art lock.
+        ``require_awake`` is for a caller that does not check Art Mode first: a
+        failure then counts against the TV only if REST says that it is on.
         """
         self._check_upload_breaker()
         if source_file:
@@ -2629,6 +2637,13 @@ class SamsungFrameClient:
             finally:
                 self._close_art_connection(tv, art)
 
+        async def _counts() -> bool:
+            """Whether a failure now says something about the TV."""
+            if not require_awake:
+                return True
+            await self.async_tv_awake()
+            return self.health.awake
+
         async with self._art_lock:
             self._check_upload_breaker()
             if still_valid is not None and not still_valid():
@@ -2665,7 +2680,7 @@ class SamsungFrameClient:
                     # samsungtvws wraps websocket receive timeouts in ConnectionFailure.
                     if _is_timeout(err) or (connection_failure and _is_timeout(err.__cause__)):
                         # The TV may have accepted the bytes before the timeout.
-                        delay = self._record_upload_timeout()
+                        delay = self._record_upload_timeout(report=await _counts())
                         _LOGGER.warning(
                             "Upload timed out on host=%s (attempt %s); outcome unknown, "
                             "not retrying to avoid a duplicate%s",
@@ -2678,7 +2693,8 @@ class SamsungFrameClient:
                         _LOGGER.debug("Upload ConnectionFailure on %s, retrying (attempt %s)", self._host, attempt)
                         await asyncio.sleep(backoff_seconds[attempt - 1])
                         continue
-                    self.health.upload("failed")
+                    if await _counts():
+                        self.health.upload("failed")
                     if _is_command_transport_error(err):
                         self.health.command("art", False)
                     raise
@@ -2689,7 +2705,7 @@ class SamsungFrameClient:
                 self.health.upload("success")
                 self.health.command("art", True)
                 _LOGGER.info("Upload success on host=%s (attempt %s, content_id=%s)", self._host, attempt, res)
-            else:
+            elif await _counts():
                 self.health.upload("failed")
             if res and not select:
                 await self.async_track_art(
