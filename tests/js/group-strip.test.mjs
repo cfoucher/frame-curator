@@ -701,3 +701,32 @@ test("right to left, the fade shows the edge where tabs are cut", async () => {
   strip.scrollWidth = 300;
   assert.deepEqual(at(0), []);
 });
+
+// ---- a rule that changes while another view is open ----
+
+// The manager with the strip at 100 px, the selected tab out of view; then a
+// tag view, and a new rule there. `_back()` is the browser's Back, Escape and
+// the backdrop: no click reveals the tab for the draft that loads with it.
+async function changedUnderATagView(pane) {
+  const s = await paneCard();
+  s.scroll(100);
+  if (pane) s.pane(pane, 0);
+  act(s.c, "open-tag", { tag: "snow" });
+  s.emit("summer, winter");
+  return s;
+}
+
+test("a rule that changed under a tag view shows the selected tab on Back, at the same width", async () => {
+  const s = await changedUnderATagView();
+  s.c._back();
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.strip.scrollLeft, 476);
+  assert.deepEqual(s.tab.focused, []);
+});
+
+test("a rule that changed under a tag view shows the selected tab when a pane hides the strip on Back", async () => {
+  const s = await changedUnderATagView("playback");
+  s.c._back();
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.show(300), 476, "shown again at the width it had");
+});

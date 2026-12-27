@@ -534,3 +534,277 @@ test("the patch sets the end line and the empty state, and places the Single pho
   c._patchManagerPhotos(node);
   assert.deepEqual([grid.children.length, empty.hidden, empty.textContent], [0, false, NO_PHOTO]);
 });
+
+// ---- Back from a photo ----
+
+const back = (c) => act(c, "nav-back");
+
+test("Back from a photo returns to the same group, scope, section, search, pages and scroll", async () => {
+  const { c, dom } = await card(both(500), { rule: "land, sea" });
+  act(c, "builder");
+  act(c, "g-select", { i: "1" }); // sea: all 500
+  act(c, "manager-pick", { sign: "exc" });
+  c.shadowRoot.dispatch("input", { target: { value: "la", classList: { contains: (n) => n === "manager-search" } } });
+  live()[0].fire(true); // two pages
+  dom.scroll.scrollTop = 2300;
+  const ids = c._managerItems().map((item) => item.id);
+  const photo = c._managerItems().slice(70, 120).find((item) => item.tags.includes("land")); // also in group 1
+  c._openTile(photo.id);
+  assert.equal(c._nav.cur.kind, "picture");
+  assert.equal(c._group, 0, "the photo selects its first group, as today");
+  assert.deepEqual(c._nav.cur.list, ids, "Previous and Next keep the list of the manager's group");
+  assert.equal(c._nav.back.at(-1).group, 1, "the manager's entry keeps the manager's group");
+  back(c);
+  dom.scroll.scrollTop = 0; // a new window starts at the top
+  c._afterWindow();
+  const cur = c._nav.cur;
+  assert.deepEqual([cur.kind, c._group, cur.pick, cur.search, c._visible, dom.scroll.scrollTop], ["builder", 1, "exc", "la", 120, 2300]);
+  assert.equal("scope" in cur, false);
+  assert.equal(tiles(win(c)), 120);
+});
+
+test("Next past the loaded pages loads them for Back", async () => {
+  const { c } = await card(library(500, 2));
+  act(c, "builder");
+  c._openTile(c._managerItems()[59].id);
+  act(c, "lb-next");
+  assert.equal(c._nav.back.at(-1).visible, 120, "the 61st photo is on the second page");
+  act(c, "lb-next");
+  assert.equal(c._nav.back.at(-1).visible, 120);
+  back(c);
+  assert.equal(tiles(win(c)), 120);
+});
+
+test("a fresh manager entry has no leftover key", async () => {
+  const { c } = await card(library(500, 2));
+  act(c, "builder");
+  c._openTile(c._managerItems()[0].id);
+  act(c, "lb-next");
+  assert.deepEqual(c._nav.back, [{ kind: "builder", scrollTop: 0 }]);
+});
+
+// Three groups: "land" (50 photos), "sea" (all 100), "land+sea" (50). The
+// manager on group `from` with everything chosen that a group can lose.
+async function onThree(from) {
+  const made = await card(both(100), { rule: "land, sea, land+sea" });
+  const { c, dom } = made;
+  act(c, "builder");
+  act(c, "g-select", { i: String(from) });
+  act(c, "manager-pick", { sign: "exc" });
+  act(c, "picker-which", { which: "all" });
+  act(c, "manager-scope", { scope: "all" });
+  c._visible = 100;
+  dom.scroll.scrollTop = 900;
+  c._openTile("img0001.jpg");
+  return made;
+}
+
+// The group bar of the photo: choose a group and remove it.
+function remove(c, i) {
+  act(c, "g-select", { i: String(i) });
+  act(c, "g-del");
+  act(c, "g-confirm");
+}
+
+const kept = (c) => {
+  const cur = c._nav.cur;
+  return [c._group, cur.pick, cur.which, cur.scope, c._visible, c._scroll.builder];
+};
+
+test("Back restores the group unless the user removed it", async () => {
+  const { c } = await onThree(2);
+  remove(c, 2);
+  back(c);
+  assert.equal(c._groups.length, 2);
+  // Its group is gone: the manager starts anew, as after Remove group there.
+  assert.deepEqual(kept(c), [0, undefined, undefined, undefined, 60, 0]);
+  assert.equal((win(c).match(/<button[^>]*class="group-tab[ "]/g) || []).length, 2);
+});
+
+test("a group removed before the manager's one leaves the manager on its group, one place earlier", async () => {
+  const { c } = await onThree(2);
+  remove(c, 0);
+  back(c);
+  assert.deepEqual(kept(c), [1, "exc", "all", "all", 100, 900]);
+  assert.equal(c._nav.cur.snap.group, 1);
+});
+
+test("a group removed below also corrects a manager that Forward returns to", async () => {
+  const { c } = await card(both(100), { rule: "land, sea, land+sea" });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "builder");
+  act(c, "g-select", { i: "2" });
+  back(c);
+  assert.equal(c._nav.fwd.at(-1).group, 2);
+  act(c, "gallery-expand");
+  remove(c, 0);
+  act(c, "nav-fwd");
+  assert.deepEqual([c._nav.cur.kind, c._group, c._groups.length], ["builder", 1, 2]);
+});
+
+const noteOf = (c, name) => win(c).match(new RegExp(`<button class="tag-pick[^"]*"[^>]*data-library-tag="${name}"[^>]*>.*?<span class="tag-note">(.*?)</span></button>`))[1];
+const expectedNote = (c, name) => c._pickerNote(name, c._pickerCounts("exc"), c._cur(), "exc").html;
+
+async function onTags() {
+  const made = await card(both(100), { rule: "land, sea" });
+  const { c } = made;
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  act(c, "manager-pick", { sign: "exc" });
+  act(c, "b-inc", { tag: "land" }); // an edit before the photo opens
+  return made;
+}
+
+test("Back from a photo without an edit keeps the frozen view of the tags", async () => {
+  const { c } = await onTags();
+  const { id, base } = c._nav.cur.snap;
+  c._openTile(c._managerItems()[0].id);
+  back(c);
+  assert.deepEqual([c._group, c._nav.cur.pick, c._nav.cur.snap.id, c._nav.cur.snap.base], [1, "exc", id, base]);
+});
+
+test("Back after an edit below the photo shows the new counts", async () => {
+  const { c } = await onTags();
+  const { id } = c._nav.cur.snap;
+  c._openTile(c._managerItems()[0].id);
+  act(c, "g-select", { i: "1" });
+  act(c, "b-exc", { tag: "land" });
+  back(c);
+  assert.deepEqual([c._group, c._nav.cur.pick], [1, "exc"]);
+  assert.notEqual(c._nav.cur.snap.id, id);
+  for (const name of ["land", "sea"]) assert.equal(noteOf(c, name), expectedNote(c, name), name);
+});
+
+test("Back after Discard below the photo stays on the manager's group with the draft's counts", async () => {
+  const { c } = await onTags();
+  const { id } = c._nav.cur.snap;
+  act(c, "manager-scope", { scope: "all" });
+  c._openTile(c._managerItems()[0].id);
+  act(c, "discard-draft");
+  back(c);
+  assert.equal(c._draftText(), "land, sea");
+  assert.deepEqual([c._group, c._nav.cur.pick, c._nav.cur.scope], [1, "exc", "all"]);
+  assert.notEqual(c._nav.cur.snap.id, id);
+  for (const name of ["land", "sea"]) assert.equal(noteOf(c, name), expectedNote(c, name), name);
+});
+
+test("Back after a Discard below that takes the manager's group away starts anew", async () => {
+  const { c } = await card(library(500, 2), { rule: "sea, land" });
+  act(c, "builder");
+  act(c, "g-add");
+  act(c, "b-inc", { tag: "land" });
+  act(c, "manager-scope", { scope: "all" });
+  c._visible = 120;
+  c._openTile(c._managerItems()[0].id);
+  act(c, "discard-draft");
+  back(c);
+  assert.deepEqual([c._group, c._nav.cur.scope, c._visible], [1, undefined, 60]);
+});
+
+test("Back after a refresh that added a tag has its button and keeps the first count", async () => {
+  const { c, data } = await onTags();
+  const { id, base } = c._nav.cur.snap;
+  c._openTile(c._managerItems()[0].id);
+  data.items = data.items.map((item, i) => (i ? item : { ...item, tags: [...item.tags, "zebra"] }));
+  data.tags = [...data.tags, { tag: "zebra", count: 1 }];
+  await c._load();
+  back(c);
+  assert.match(win(c), /<button class="tag-pick[^"]*"[^>]*data-library-tag="zebra"/);
+  assert.notEqual(c._nav.cur.snap.id, id);
+  assert.deepEqual([c._group, c._nav.cur.snap.base], [1, base]);
+});
+
+test("a photo opened from the Single photos section keeps the manager's group too", async () => {
+  const { c } = await card(library(40, 2), { rule: `sea, land, +#${pid(1)}` });
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  act(c, "manager-scope", { scope: "all" });
+  act(c, "open-pid", { pid: pid(0) }); // a "sea" photo: group 1
+  assert.equal(c._group, 0);
+  back(c);
+  assert.deepEqual([c._group, c._nav.cur.scope], [1, "all"]);
+});
+
+test("Back from a photo shows the manager's selected tab", async () => {
+  const items = library(40).map((item, i) => ({ ...item, tags: [`t${i % 20}`] }));
+  const { c, dom } = await card(items, { rule: Array.from({ length: 20 }, (_, i) => `t${i}`).join(",") });
+  const classes = new Set();
+  const strip = { scrollLeft: 0, clientWidth: 300, scrollWidth: 2000,
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) },
+    getBoundingClientRect: () => ({ left: 0, right: 300 }) };
+  // The selected tab stands at its group's place in the strip.
+  const tab = { closest: () => strip, focus() {},
+    getBoundingClientRect: () => ({ left: c._group * 100 - strip.scrollLeft, right: c._group * 100 + 80 - strip.scrollLeft }) };
+  c.shadowRoot.querySelector = (s) => ({ ".group-strip": strip, '.group-tab[aria-selected="true"]': tab, ".bgrid.scroll": dom.scroll })[s] ?? null;
+  c.shadowRoot.querySelectorAll = (s) => (s === ".group-strip" ? [strip] : []);
+  const shown = () => tab.getBoundingClientRect().left >= 0 && tab.getBoundingClientRect().right <= 300;
+  act(c, "builder");
+  act(c, "manager-scope", { scope: "all" });
+  assert.ok(shown());
+  c._openTile("img0018.jpg");
+  assert.equal(c._group, 18);
+  assert.ok(shown(), "the photo's tab");
+  back(c);
+  assert.equal(c._group, 0);
+  assert.ok(shown(), "the manager's tab");
+});
+
+test("Forward from the manager returns to the photo", async () => {
+  const { c } = await card(library(40, 2));
+  act(c, "builder");
+  c._openTile("img0002.jpg");
+  back(c);
+  act(c, "nav-fwd");
+  assert.deepEqual([c._nav.cur.kind, c._nav.cur.id], ["picture", "img0002.jpg"]);
+  back(c);
+  assert.equal(c._nav.cur.kind, "builder");
+});
+
+// A rule that changes while the manager is not shown. In a photo the new draft
+// loads at once; under a tag view it loads with the Back.
+const AWAY = {
+  "a photo": (c) => c._openTile(c._managerItems()[0].id),
+  "a tag view": (c) => act(c, "open-tag", { tag: "sea" }),
+};
+
+for (const [name, leave] of Object.entries(AWAY)) {
+  test(`a new rule under ${name} starts the manager in the history with its group's photos`, async () => {
+    const { c, emit } = await onGroup6();
+    leave(c);
+    emit("sea+land");
+    back(c);
+    assert.equal(c._nav.cur.kind, "builder");
+    assert.equal(c._draftText(), "sea+land");
+    assert.deepEqual(view(c), [0, undefined, undefined, 60]);
+    assert.equal("group" in c._nav.cur, false);
+  });
+
+  test(`a new rule under ${name} keeps what the manager on its first group showed`, async () => {
+    const { c, emit } = await onGroup6();
+    act(c, "g-select", { i: "0" });
+    act(c, "manager-pick", { sign: "inc" });
+    act(c, "picker-which", { which: "all" });
+    act(c, "manager-scope", { scope: "all" });
+    c._visible = 240;
+    leave(c);
+    emit("sea+land");
+    back(c);
+    assert.equal(c._draftText(), "sea+land");
+    assert.deepEqual(view(c), [0, "all", "all", 240]);
+  });
+}
+
+test("a new rule also corrects a manager that Forward returns to", async () => {
+  const { c, emit } = await onGroup6();
+  act(c, "close");
+  act(c, "all");
+  act(c, "builder");
+  act(c, "g-select", { i: "5" });
+  act(c, "manager-scope", { scope: "all" });
+  c._visible = 240;
+  back(c);
+  emit("sea+land");
+  act(c, "nav-fwd");
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.deepEqual(view(c), [0, undefined, undefined, 60]);
+});
