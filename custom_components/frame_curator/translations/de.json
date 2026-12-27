@@ -584,6 +584,15 @@
     },
     "photos_added_message": {
       "message": "Neue Fotos: {count} in {library}"
+    },
+    "photos_added_tags_message": {
+      "message": "Neue Fotos: {count} — {tags}"
+    },
+    "photos_added_other": {
+      "message": "{count} weitere"
+    },
+    "photos_added_other_one": {
+      "message": "{count} weiteres"
     }
   }
 }

@@ -313,10 +313,10 @@ def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: Primary
 
 
 @callback
-def _note_photos(hass: HomeAssistant, count: int) -> None:
-    """Hand the count of a batch of new photos to the phone messages."""
+def _note_photos(hass: HomeAssistant, count: int, tags: tuple[str | None, ...]) -> None:
+    """Hand the count and tags of new photos to the phone messages."""
     if sender := hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY):
-        sender.async_note_photos(count)
+        sender.async_note_photos(count, tags)
 
 
 @callback
@@ -482,7 +482,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         saved_rotations=saved_rotations,
         frame_storage=frame_storage,
     )
-    runtime.unsubs.append(sync.add_photos_listener(partial(_note_photos, hass)))
+    runtime.unsubs.append(sync.add_photo_tags_listener(partial(_note_photos, hass)))
     # A saved-list change (save, update, rename, delete) may change the label
     # of any frame on this box: tell every attached frame so its sensor and
     # index are rewritten. Removed at unload with the other unsubscribes.
