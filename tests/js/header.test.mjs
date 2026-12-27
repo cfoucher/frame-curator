@@ -104,8 +104,11 @@ test("one shared height variable sizes the pills, filter and buttons", async () 
 
 test("narrow: two rows by grid areas; wide: one row via a container query", async () => {
   const css = (await mounted()).shadowRoot.innerHTML;
-  assert.match(rule(css, ":host"), /container-type:\s*inline-size/);
-  assert.match(rule(css, ":host"), /container-name:\s*fab-card/);
+  // The container is ha-card, not the host: the popup is outside ha-card.
+  assert.match(rule(css, "ha-card"), /container-type:\s*inline-size/);
+  assert.match(rule(css, "ha-card"), /container-name:\s*fab-card/);
+  // A margin that a theme gives ha-card stays inside the host, as with a container there.
+  assert.match(rule(css, ":host"), /display:\s*flow-root/);
   // Default (narrow): row 1 filter, settings, refresh; row 2 the pills.
   const narrow = rule(css, ".head");
   assert.match(narrow, /display:\s*grid/);
@@ -113,18 +116,18 @@ test("narrow: two rows by grid areas; wide: one row via a container query", asyn
   assert.match(narrow, /grid-template-columns:\s*1fr auto auto/);
   // Narrow: the pills share the row (grow to fill it, sized to their text).
   assert.match(rule(css, ".views .chip"), /flex:\s*1 1 auto/);
-  // Wide: pills left, the filter fills, then settings and refresh. 720px:
-  // pills ~450 (4-digit counts) + filter >= 140 + two 40px buttons + three
-  // 8px gaps + 24px card padding = ~718.
+  // Wide: pills left, the filter fills, then settings and refresh. 694px
+  // inside ha-card, a card of 720px: pills ~450 (4-digit counts) + filter
+  // >= 140 + two 40px buttons + three 8px gaps.
   const wide = css.match(/@container fab-card \(min-width: (\d+)px\) \{([^]*?)\n\s*\}\n/);
   assert.ok(wide, "wide container query");
-  assert.equal(Number(wide[1]), 720);
+  assert.equal(Number(wide[1]), 694);
   assert.match(wide[2], /grid-template-areas:\s*"views search cfg ref"/);
   assert.match(wide[2], /grid-template-columns:\s*auto minmax\(140px, 1fr\) auto auto/);
   assert.match(wide[2], /\.views \.chip \{[^}]*flex:\s*0 0 auto/);
   // Very narrow: smaller pills rather than a third row.
   const tiny = css.match(/@container fab-card \(max-width: (\d+)px\) \{([^]*?)\n\s*\}\n/);
-  assert.ok(tiny && Number(tiny[1]) <= 360);
+  assert.ok(tiny && Number(tiny[1]) <= 334);
   assert.match(tiny[2], /\.views \.chip \{[^}]*padding/);
   assert.doesNotMatch(rule(css, ".head .views"), /flex-wrap:\s*wrap/);
   // Grid areas are assigned.

@@ -3709,8 +3709,10 @@ class FrameCuratorCard extends HTMLElement {
 
     this._replaceWindowMarkup(this.shadowRoot, `
       <style>
-        :host { display: block; container-type: inline-size; container-name: fab-card; --fab-header-h: 40px; --fab-header-gap: 8px; }
-        ha-card { padding: 12px; }
+        :host { display: flow-root; --fab-header-h: 40px; --fab-header-gap: 8px; }
+        /* The container is ha-card, never the host: before Chrome 129, Firefox 133
+           and Safari 18.4 a container also holds the "position: fixed" window. */
+        ha-card { padding: 12px; container-type: inline-size; container-name: fab-card; }
         /* 2.1.0: the title is its own line, in HA's card header style (theme
            variables with HA's defaults as fallbacks). The 12px card padding
            plus 4px gives the header's 16px inset. */
@@ -3733,15 +3735,15 @@ class FrameCuratorCard extends HTMLElement {
         .head .hbtn svg { pointer-events: none; }
         .head [data-act="builder"] { grid-area: cfg; }
         .head [data-act="refresh"] { grid-area: ref; }
-        /* One row needs about 718px of card: pills ~450 with 4-digit counts
-            (All ~92, Favorites ~140, "Current rotation 1880" ~196, two gaps),
-           filter >= 140, two 40px buttons, three 8px gaps, 24px card padding. */
-        @container fab-card (min-width: 720px) {
+        /* One row needs about 694px inside ha-card (a card of 720px): pills ~450
+            with 4-digit counts (All ~92, Favorites ~140, "Current rotation 1880"
+           ~196, two gaps), filter >= 140, two 40px buttons, three 8px gaps. */
+        @container fab-card (min-width: 694px) {
           .head { grid-template-columns: auto minmax(140px, 1fr) auto auto; grid-template-areas: "views search cfg ref"; }
           .views .chip { flex: 0 0 auto; }
         }
         /* Very narrow cards: smaller pills rather than a third row. */
-        @container fab-card (max-width: 360px) {
+        @container fab-card (max-width: 334px) {
           .views .chip { padding: 0 8px; font-size: .9rem; }
           .views .chip .c { font-size: .75rem; margin-left: 2px; }
         }
