@@ -10,12 +10,11 @@ Thanks for your interest in improving **Frame Curator**!
   exists. The Samsung Art Mode API is undocumented and varies by model/firmware,
   so prefer *adding* a guarded path over removing one.
 - This is a config-entry-only integration (no YAML). Its runtime minimum is
-  **Home Assistant 2026.11.0** (`hacs.json`). CI tests that release and the
-  latest stable release pinned in `requirements_test.txt`.
+  **Home Assistant 2026.11.0** (`hacs.json`). Tests run only on the latest
+  stable release, which `requirements_test.txt` pins.
 
 ## Dev setup & checks
-Both test targets require Python 3.14.2 or later. Use a fresh Python 3.14
-environment for each lock. For the latest stable target:
+The tests require Python 3.14.2 or later. Use a fresh Python 3.14 environment:
 
 ```bash
 # Run from the repository root.
@@ -23,23 +22,20 @@ test_env="$(mktemp -d)"
 python3.14 -m venv "$test_env"
 "$test_env/bin/python" -m pip install -r requirements_test.lock
 "$test_env/bin/ruff" check custom_components tests tools .github/upstream-sync
-"$test_env/bin/python" -m pytest --cov=custom_components.frame_curator --cov-fail-under=68
+"$test_env/bin/python" -m pytest -n logical --cov=custom_components.frame_curator --cov-fail-under=68
 node --test "tests/js/*.test.mjs"
 ```
 
-Repeat with a fresh environment and `requirements_test_minimum.lock` for the
-runtime floor. The two `.txt` inputs pin each HA release and its frontend
-dependency. `requirements_test_common.txt` lists the shared test tools and
-integration dependencies. When changing HA releases, check the requirements in
-their frontend, discovery, and Wake on LAN manifests before regenerating:
+`requirements_test.txt` pins the HA release and its frontend dependency.
+`requirements_test_common.txt` lists the shared test tools and
+integration dependencies. When changing the HA release, check the requirements in
+its frontend, discovery, and Wake on LAN manifests before regenerating:
 
 ```bash
 uv pip compile --python-platform linux --python-version 3.14.2 requirements_test.txt -o requirements_test.lock
-uv pip compile --python-platform linux --python-version 3.14.2 requirements_test_minimum.txt -o requirements_test_minimum.lock
 ```
 
-CI runs Ruff and the Node tests once. It runs the full Python suite for both HA
-releases. The **Validate** workflow runs **hassfest** and **HACS** checks.
+CI runs Ruff, the Node tests and the full Python suite. The **Validate** workflow runs **hassfest** and **HACS** checks.
 Feature branches run CI through their pull requests. Direct `main` pushes also
 run CI.
 
@@ -64,8 +60,8 @@ branch such as `feat/manager-photos-tags`, the URL of `hacs.json` then gives a
 404, and the `HACS` check reports an invalid `hacs.json`.
 
 `main` accepts changes only through a pull request that is up to date with
-`main`. Each pull request needs one approval (normally from Pullfrog) and seven
-passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,
+`main`. Each pull request needs one approval (normally from Pullfrog) and six
+passing checks: `Ruff`, `Card (node --test)`,
 `Pytest (latest stable HA)`, `hassfest`, `HACS`, and
 `Check upstream sync paths`. GitHub accepts a skip for the last check. The Auto-merge workflow
 uses the `cfoucher-bot` App to merge Dependabot's minor, patch, and SHA-only
