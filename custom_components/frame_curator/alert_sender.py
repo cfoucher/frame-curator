@@ -18,6 +18,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
 from functools import partial
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -61,8 +62,12 @@ from .const import (
     ROLE_CLIENT,
 )
 from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, TV_SETUP_GROUP_PREFIX, NotStarted  # noqa: F401
+from .source_health import ANSWERED
 from .tv_repairs import TV_GROUP_PREFIX
 from .tv_repairs import entry_id_of as tv_entry_id
+
+if TYPE_CHECKING:
+    from .sync import SyncStatus
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,6 +85,11 @@ PARTIAL_RETRIES = len(RETRY_GAPS) - 1
 RETRY_EARLY = timedelta(seconds=30)  # the 5-minute timer can fire a moment early
 ISSUE_NOTIFY_ACTION_MISSING = "notify_action_missing"
 CLIENT_GROUPS = frozenset({"key_refused", "update_needed", "tv", "setup"})
+UNREACHABLE_GROUP = "source_unreachable"
+UNREACHABLE_KEY = f"{DOMAIN}|{UNREACHABLE_GROUP}"
+UNREACHABLE_AFTER_MINUTES = 24 * 60
+UNREACHABLE_TITLE = "No connection to the main home"
+UNREACHABLE_BODY = "This home could not reach the main home for at least 24 hours. Photos may be out of date."
 REAUTH_GROUP_PREFIX = "reauth_"
 _TV_EPISODES = "tv_episodes"  # precise state that older Store readers can ignore
 REAUTH_TITLE = "The TV needs to be approved again"
@@ -124,6 +134,13 @@ _TEST_TAG = "frame_curator_test"
 def _client_group(group: str) -> bool:
     """Whether a client home accepts the group without a per-entry key check."""
     return group in CLIENT_GROUPS or group.startswith(TV_GROUP_PREFIX)
+
+
+def _wanted_group(group: str, client: bool) -> bool:
+    """Whether this home hears of the group without a per-TV key check."""
+    if group == UNREACHABLE_GROUP:
+        return client
+    return not client or _client_group(group)
 
 
 def _legacy_group(key: str, group: str | None) -> str | None:
@@ -176,12 +193,11 @@ def _marked_texts(
     return _fill(title, placeholders), _fill(body, placeholders) or fallback_body
 
 
-def _notify_data(title: str, body: str, tag: str) -> dict:
-    return {
-        "title": title,
-        "message": body,
-        "data": {"tag": tag, "url": _REPAIRS_URL, "clickAction": _REPAIRS_URL},
-    }
+def _notify_data(title: str, body: str, tag: str, *, link: bool = True) -> dict:
+    data = {"tag": tag}
+    if link:
+        data.update(url=_REPAIRS_URL, clickAction=_REPAIRS_URL)
+    return {"title": title, "message": body, "data": data}
 
 
 def _chosen_actions(library: ConfigEntry | None) -> list:
@@ -352,6 +368,7 @@ class AlertSender:
         self._saved: dict | None = None  # what was last loaded or handed to the Store
         self._engine = AlertEngine()
         self._not_started = NotStarted(hass)
+        self._reach: str | None = None
         self._domains: set[str] = set()  # companions, remembered across restarts
         self._owners: dict[str, str] = {}  # problem key -> companion entry id
         # (group, action) -> a message others got, but this phone did not.
@@ -405,7 +422,7 @@ class AlertSender:
 
     def problems(self) -> list[dict]:
         """The open problems, oldest first."""
-        return self._engine.active_problems()
+        return [r for r in self._engine.active_problems() if r["group"] != UNREACHABLE_GROUP]
 
     async def async_scan(self) -> None:
         """Look at the Repairs once and send what is due. Errors are logged."""
@@ -461,6 +478,21 @@ class AlertSender:
         """Drop the count at once when the switch or the last phone is taken away."""
         if self._photos and not _wants_photos(roles.library_entry(self.hass)):
             self._drop_photos()
+            self._schedule_scan()
+
+    @callback
+    def async_note_sync(self, status: SyncStatus | None) -> None:
+        """Take in one client library sync. None means the library unloaded."""
+        if status is None or status.error_code == "internal":
+            reach = None
+        elif status.unreachable:
+            reach = "down"
+        elif status.error_code in ANSWERED:
+            reach = "up"
+        else:
+            reach = "reply"
+        if reach != self._reach:
+            self._reach = reach
             self._schedule_scan()
 
     # --- triggers -----------------------------------------------------------
@@ -554,6 +586,7 @@ class AlertSender:
         )
         messages: list[Outgoing] = []
         if library is None:
+            self._reach = None
             self._engine.clear()
             self._owners.clear()
             self._retry.clear()
@@ -562,7 +595,17 @@ class AlertSender:
             client = library.data.get(CONF_ROLE) == ROLE_CLIENT
             if client:  # no "Solved" for what only the main home watches
                 self._restrict_client()
+            else:
+                self._reach = None
+            state = self._engine.state
+            episode = state["groups"].get(UNREACHABLE_GROUP, {})
+            if not client or (self._reach in ("up", "reply") and not episode.get("sent_at")):
+                # A reply clears an outage that nobody heard about.
+                state["problems"].pop(UNREACHABLE_KEY, None)
+                state["groups"].pop(UNREACHABLE_GROUP, None)
             seen = self._read_registry(accepted, texts, client)
+            if client:
+                self._see_unreachable(seen, texts)
             self._keep_legacy_episodes(seen)
             self._note_owners(seen)
             messages = self._engine.step(
@@ -573,7 +616,10 @@ class AlertSender:
                 owner=partial(self._owner, library=library),
                 can_send=bool(available),
             )
-            messages = [self._name_solved_tv(message) for message in messages]
+            messages = [
+                self._name_solved_tv(message) for message in messages
+                if message.group != UNREACHABLE_GROUP or message.kind != "solved" or self._reach == "up"
+            ]
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
             # Without the switch TV faults are tracked (the problem sensor) but not sent.
             tv_faults = library.options.get(CONF_NOTIFY_TV_FAULTS) is True
@@ -629,10 +675,20 @@ class AlertSender:
         state = self._engine.state
         state["problems"] = {
             key: r for key, r in state["problems"].items()
-            if _client_group(r["group"]) or _legacy_group(key, r["group"]) is not None
+            if _wanted_group(r["group"], True) or _legacy_group(key, r["group"]) is not None
         }
         groups = {*state["groups"], *(r["group"] for r in state["problems"].values())}
-        self._engine.restrict({group for group in groups if _client_group(group)} | _tv_aliases(state).keys())
+        self._engine.restrict({group for group in groups if _wanted_group(group, True)} | _tv_aliases(state).keys())
+
+    def _see_unreachable(self, seen: dict[str, Seen], texts: dict[str, str]) -> None:
+        """Give the engine one internal problem, with no corresponding Repair."""
+        if self._reach == "down":
+            prefix = f"component.{DOMAIN}.issues.{UNREACHABLE_GROUP}."
+            title = texts.get(f"{prefix}title") or UNREACHABLE_TITLE
+            body = first_paragraph(texts.get(f"{prefix}description", "")) or UNREACHABLE_BODY
+            seen[UNREACHABLE_KEY] = Seen(UNREACHABLE_KEY, True, UNREACHABLE_GROUP, UNREACHABLE_AFTER_MINUTES, title, body, False)
+        elif self._reach != "up" and UNREACHABLE_KEY in self._engine.state["problems"]:
+            seen[UNREACHABLE_KEY] = Seen(UNREACHABLE_KEY, False, None, None, "", "", False, keep=True)
 
     def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
         """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
@@ -645,6 +701,8 @@ class AlertSender:
             key = f"{domain}|{issue_id}"
             # An inactive Repair has no data, so nothing can be read from it.
             item = self._read_issue(key, issue, accepted, texts, client) if issue.active else None
+            if key == UNREACHABLE_KEY or (item and item.group == UNREACHABLE_GROUP):
+                continue  # this group can only come from the client sync
             if item and (not client or _client_group(item.group) or _legacy_group(key, item.group) is not None):
                 seen[key] = item
             elif key in known:
@@ -850,7 +908,9 @@ class AlertSender:
     async def _async_try(self, action: str, message: Outgoing) -> bool:
         """Send to one phone. False only when it surely did not get the message."""
         try:
-            await self._send(action, _notify_data(message.title, message.body, message.tag))
+            await self._send(action, _notify_data(
+                message.title, message.body, message.tag, link=message.group != UNREACHABLE_GROUP,
+            ))
         except NoAnswer:  # it may still arrive: never send it again
             _LOGGER.warning(
                 "No answer from %s in %s seconds: it is not known whether the message arrived",
@@ -939,15 +999,17 @@ class AlertSender:
             else:  # its episode is gone, or a new one that was not sent has taken its place
                 record = groups.get(group)
                 outdated = record is None or record["sent_at"] is None
-            client_group = _client_group(group) or (
+            wanted = _wanted_group(group, client) or (
                 bool(retry.keys) and all(_legacy_group(key, group) is not None for key in retry.keys)
             )
-            unwanted = (client and not client_group) or (not tv_faults and group.startswith(TV_GROUP_PREFIX))
+            unwanted = not wanted or (not tv_faults and group.startswith(TV_GROUP_PREFIX))
             if outdated or unwanted or action not in chosen:
                 del self._retry[group, action]
 
     def _true_now(self, message: Outgoing) -> bool:
         """Whether a waiting message says what is the case; if not, it waits."""
+        if message.group == UNREACHABLE_GROUP and self._reach != ("up" if message.kind == "solved" else "down"):
+            return False
         record = self._engine.state["groups"].get(message.group)
         if message.kind == "solved":  # not while the group has a problem
             return record is None or record["ended_at"] is not None
