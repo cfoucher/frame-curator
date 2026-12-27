@@ -4508,6 +4508,8 @@ class FrameCuratorCard extends HTMLElement {
           .picker-count { grid-area: 2 / 1; }
           /* One row that scrolls sideways. The padding holds the chips' focus ring. */
           .picker-chosen { grid-area: 2 / 2 / 3 / 4; display: flex; flex-wrap: nowrap; overflow-x: auto; min-width: 0; min-height: 30px; padding: 3px; scrollbar-width: none; }
+          /* Chrome up to 120 does not know scrollbar-width. */
+          .picker-chosen::-webkit-scrollbar { display: none; }
           .picker-chosen .term-chip { flex: none; max-width: none; white-space: nowrap; }
           .picker-bar.wide-bar { grid-area: 3 / 1 / 4 / 4; }
           .tag-picker .taglist { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }

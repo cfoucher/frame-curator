@@ -1035,3 +1035,9 @@ test("layout, a touch screen: the wrapped chips of the manager's conditions keep
   assert.match(rule(coarse, ".manager-top .condition-columns .term-chip::after"), /inset: -4px -3px;/);
   assert.match(rule(coarse, ".manager-top .active-terms"), /row-gap: 8px;/);
 });
+
+test("layout: the row of chosen tags draws no scrollbar, also before Chrome 121", async () => {
+  const rule = await styles();
+  assert.match(rule(WIDE_900, ".picker-chosen"), /scrollbar-width: none;/);
+  assert.match(rule(WIDE_900, ".picker-chosen::-webkit-scrollbar"), hides);
+});
