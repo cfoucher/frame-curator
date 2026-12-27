@@ -30,6 +30,7 @@ from tests.test_primary_writer import (
     enrolled_fixture as enrolled_fixture,
 )
 from tests.test_primary_writer import enrolled_service as enrolled_service
+from tests.test_tag_files import mock_case_insensitive_lookup
 
 pytestmark = pytest.mark.no_library
 
@@ -319,6 +320,27 @@ async def test_reserved_merges_byte_identical_images(hass, enrolled_service, mon
         ).fetchone()
         assert "second" in tags.split(",")
         assert result.files[-1].row_revision == revision
+
+
+async def test_reserved_duplicate_merges_into_an_entry_with_another_spelling(hass, enrolled_service, monkeypatch):
+    storage, entry, stored, _ = enrolled_service
+    registered = stored.with_name("Art.png")
+    with closing(sqlite3.connect(storage.db)) as conn, conn:
+        conn.execute("UPDATE local_art SET name=?, file_path=? WHERE name='art.png'", (registered.name, str(registered)))
+    image, tags = _import_image(storage.inbox, "copy.png")
+    image.write_bytes(stored.read_bytes())
+    inventory = _expected(image, tags)
+    before = sorted(storage.library.iterdir())
+    mock_case_insensitive_lookup(monkeypatch, registered, stored)
+
+    async def analyze(*args, **kwargs):
+        pytest.fail("A duplicate needs no AI analysis")
+
+    result = await _adapter(hass, entry, monkeypatch, analyze).async_process_reserved_inbox(inventory)
+    assert result.status == "settled"
+    assert [(item.status, item.library_name) for item in result.files] == [("merged", registered.name)]
+    assert not image.exists() and sorted(storage.library.iterdir()) == before
+    assert storage.state.read_bytes() == READY
 
 
 async def test_reserved_duplicate_breaks_ai_failure_streak(hass, enrolled_service, monkeypatch):

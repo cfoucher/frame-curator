@@ -259,7 +259,7 @@ class _ReservedInbox:
         state = self.imports
         if name in self.merged_sources:
             version = curator._refresh_cleanup_version(state.hass, saved.path, saved.version, saved.digest)
-            state._require_image(saved.path, version)
+            state._require_registered_image(saved.path, version)
             return version
         return state._confirm_inbox_output(saved.path, saved.version, saved.digest)
 

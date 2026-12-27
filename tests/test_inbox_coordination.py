@@ -539,6 +539,53 @@ async def test_first_destination_create_failure_leaves_ready(hass, tmp_path, gat
     assert (gate / "gate.state").read_bytes() == READY
 
 
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_full_disk_before_the_first_hold_leaves_ready(hass, tmp_path, gate, monkeypatch, action):
+    """Nothing was changed yet, so a gate that still says ready must stay for the next action."""
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = (inbox if action == "process_inbox" else library) / "art.png"
+    original = image(source)
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox_coordination, "_replace_gate_file", full_disk)
+        with pytest.raises(HomeAssistantError, match="No work ran"):
+            await call(hass, action)
+    assert (gate / "gate.state").exists() and (gate / "gate.state").read_bytes() == READY
+    assert source.read_bytes() == original and not rows(api)
+    await call(hass, action)
+    assert set(rows(api)) == {str(library / "art.png")}
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize("fault", ["unreadable-state", "ready-not-synced"])
+async def test_failed_first_hold_still_fences_an_uncertain_state(hass, tmp_path, gate, monkeypatch, fault):
+    _, api, inbox, _ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    original = image(inbox / "art.png")
+    sync, failed = os.fsync, []
+
+    def fail_write(*_args, **_kwargs):
+        failed.append(True)
+        if fault == "unreadable-state":
+            write_state(gate, b"cut off")
+        raise OSError(errno.EIO, "Input/output error")
+
+    def fail_directory_sync(fd):
+        if fault == "ready-not-synced" and len(failed) == 1 and os.path.samestat(os.fstat(fd), gate.stat()):
+            raise OSError(errno.EIO, "Input/output error")
+        sync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox_coordination, "_replace_gate_file", fail_write)
+        patch.setattr(os, "fsync", fail_directory_sync)
+        with pytest.raises(HomeAssistantError, match="finalize"):
+            await call(hass, "process_inbox")
+    assert not (gate / "gate.state").exists()
+    assert (inbox / "art.png").read_bytes() == original and not rows(api)
+
+
 @pytest.mark.parametrize("phase", ["before-write", "after-commit"])
 async def test_sync_registration_error_fences_only_possible_db_effects(hass, tmp_path, gate, monkeypatch, phase):
     primary, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)

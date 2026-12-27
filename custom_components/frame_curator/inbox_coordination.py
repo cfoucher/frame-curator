@@ -41,6 +41,8 @@ _REASONS = {
     "shutting-down": "the library does not accept new work",
     "unfenced": "stop all participants and reconcile the gate, files, and rows before re-enrollment",
 }
+# A later successful run removes both. The second one also has the result of finished work.
+_FINALIZE_NOTES = ("frame_curator_finalize", "frame_curator_finalize_result")
 _UNFENCED_HA = WeakSet()
 
 
@@ -328,6 +330,13 @@ class ConsumerEffects:
             try:
                 _write_state(self.directory, CONSUMER_HOLD, standalone=True)
             except OSError as err:
+                try:
+                    # On a full disk nothing was replaced. Ready is still true, because no work ran.
+                    if _read_state(self.directory, _mount_id(self.directory)) == READY:
+                        os.fsync(self.directory)
+                        self.held = False
+                except (OSError, CoordinationBlocked):
+                    pass
                 raise CoordinationBlocked("unavailable") from err
             self.armed = True
 
@@ -367,7 +376,7 @@ class InboxCoordination:
             raise CoordinationBlocked("busy")
         async def own_and_report():
             try:
-                return await self._async_own(media_roots, work, verify, recover)
+                result = await self._async_own(media_roots, work, verify, recover)
             except CoordinationWorkError as err:
                 # The caller can receive cancellation instead of this error.
                 # Report once here, after lease cleanup and before we settle.
@@ -377,15 +386,20 @@ class InboxCoordination:
                     if isinstance(value, int)
                 )
                 summary = f" Completed result: {counts}." if counts else ""
+                # The timer repeats a failed check. Without a result, one notification per action is enough.
+                notification_id = None if err.result else f"frame_curator_{action}"
+                if isinstance(err, FinalizationError):
+                    notification_id = _FINALIZE_NOTES[bool(err.result)]
                 try:
-                    # The timer repeats a failed check. Without a result, one notification per action is enough.
                     persistent_notification.async_create(
-                        self.hass, f"{action}: {err}{summary}", title="Frame Curator",
-                        notification_id=None if err.result else f"frame_curator_{action}",
+                        self.hass, f"{action}: {err}{summary}", title="Frame Curator", notification_id=notification_id,
                     )
                 except Exception:
                     _LOGGER.exception("%s: Could not notify after Inbox coordination failure: %s", action, err)
                 raise
+            for notification_id in _FINALIZE_NOTES:
+                persistent_notification.async_dismiss(self.hass, notification_id)
+            return result
 
         owner = self._owner = asyncio.create_task(own_and_report(), name="Frame Curator inbox coordination owner")
         try:

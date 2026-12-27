@@ -35,6 +35,7 @@ from tests.test_primary_writer import (
 )
 from tests.test_primary_writer import enrolled_fixture as enrolled_fixture
 from tests.test_primary_writer import enrolled_service as enrolled_service
+from tests.test_tag_files import mock_case_insensitive_lookup
 
 pytestmark = pytest.mark.no_library
 OPERATION = "1" * 32
@@ -213,6 +214,26 @@ async def test_handoff_merges_duplicate_and_replays_receipt(hass, enrolled_servi
     assert not (storage.library / source.name).exists()
     assert not list(storage.inbox.iterdir())
     assert await content.async_inbox_handoff_receipt(OPERATION) == result
+
+
+async def test_handoff_merges_into_an_entry_with_another_spelling(hass, enrolled_service, tmp_path, monkeypatch):
+    storage, entry, stored, _ = enrolled_service
+    registered = stored.with_name("Art.png")
+    with closing(sqlite3.connect(storage.db)) as conn, conn:
+        conn.execute("UPDATE local_art SET name=?, file_path=? WHERE name='art.png'", (registered.name, str(registered)))
+    additions, publish = _publisher(storage, tmp_path)
+    source = tmp_path / "new.png"
+    source.write_bytes(stored.read_bytes())
+    additions[source.name] = (source.stat().st_size, additions[source.name][1])
+    before = sorted(storage.library.iterdir())
+    mock_case_insensitive_lookup(monkeypatch, registered, stored)
+    _analyzer(monkeypatch, _no_effect)
+
+    result = await _start(curator.ContentCurator(hass, entry, None), storage, additions, publish, lambda _: None)
+    assert result.status == "settled"
+    assert [(item["status"], item["library_name"]) for item in result.files] == [("merged", registered.name)]
+    assert sorted(storage.library.iterdir()) == before and not list(storage.inbox.iterdir())
+    assert storage.state.read_bytes() == READY
 
 
 async def test_handoff_recovery_replays_prepare_exception_type(hass, enrolled_service, tmp_path, monkeypatch):
