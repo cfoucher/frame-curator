@@ -55,6 +55,33 @@ async def async_link_origin(
     return {"title": target.entry.title, "error": "The frame was unloaded"}
 
 
+async def async_settle_origin(
+    hass: HomeAssistant,
+    user,
+    entry,
+    saved_id: str,
+    *,
+    old_rule: str | None,
+    new_rule: str,
+    expect_link: str | None,
+    may_follow: bool,
+) -> tuple[bool, dict | None]:
+    """Link the frame a written change came from, or make it follow: (followed, failure).
+
+    Runs after the store write, so it reports a problem and never raises. The
+    frame is looked up, and ``user``'s permission on it checked, now: the entry
+    may have reloaded during the write. A reload still running is not waited for.
+    """
+    target = targets.loaded_frame_target(hass, entry.entry_id)
+    if target is None:
+        return False, {"title": entry.title, "error": "The frame was unloaded"}
+    if not may_control(hass, user, target.entry):
+        return False, {"title": entry.title, "error": "Not permitted"}
+    return False, await async_link_origin(
+        target, saved_id, expect_rule=new_rule, expect_link=expect_link
+    )
+
+
 async def async_follow(
     hass: HomeAssistant,
     saved_id: str,

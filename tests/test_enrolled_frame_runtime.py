@@ -609,6 +609,55 @@ async def test_shutdown_reports_a_retired_follower_after_store_commit(
     assert follower.rule() == "blue"
 
 
+async def test_an_unloaded_origin_is_reported_once(
+    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch,
+):
+    _storage, entry, store = _enable(hass, enrolled_fixture)
+    store.write_text(json.dumps({
+        "version": 2, "minor_version": 1, "key": store.name,
+        "data": {"rotations": [{"id": "stable", "name": "Kept", "rule": "blue"}]},
+    }))
+    aioclient_mock.get(f"{SOURCE}/library", json={
+        "epoch": "synthetic", "revision": 3, "full": True,
+        "rows": [{"name": "art.png", "tags": "blue", "revision": 3}],
+    })
+    aioclient_mock.get(f"{SOURCE}/image/art.png", content=b"synthetic")
+    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+    frame = _frame(hass)
+    assert await hass.config_entries.async_setup(frame.entry_id)
+    runtime = _start_sync(entry)
+    await runtime.sync.run()
+    origin = frame.runtime_data.frame
+    assert await origin.set_rule("blue", link="stable") is None
+    assert await origin.set_rule("blue, favorites", link="keep") is None  # Save is pressed on this rule
+    committed, finish = asyncio.Event(), asyncio.Event()
+    real_save = runtime.saved_rotations.async_save_item
+
+    async def pause_after_commit(*args):
+        result = await real_save(*args)
+        committed.set()
+        await finish.wait()
+        return result
+
+    monkeypatch.setattr(runtime.saved_rotations, "async_save_item", pause_after_commit)
+    replies = {}
+    connection = SimpleNamespace(user=None, send_result=replies.__setitem__)
+    command = asyncio.create_task(saved_rotations.websocket_save.__wrapped__(hass, connection, {
+        "id": 1, "type": f"{DOMAIN}/saved_rotations/save",
+        "name": "Kept", "rule": "blue, favorites", "overwrite": True, "entry_id": frame.entry_id,
+    }))
+    try:
+        await asyncio.wait_for(committed.wait(), 5)
+        # Back on the old rule and unloaded: an admitted follower, if it were not the origin.
+        assert await origin.set_rule("blue", link="stable") is None
+        assert await hass.config_entries.async_unload(frame.entry_id)
+    finally:
+        finish.set()
+    await asyncio.wait_for(command, 5)
+    assert replies[1]["followed"] == []
+    assert replies[1]["failed"] == [{"title": frame.title, "error": "The frame was unloaded"}]
+
+
 @pytest.mark.parametrize("child_fails", [False, True], ids=["child-succeeds", "child-fails"])
 async def test_cancelled_setup_unloads_child_after_it_attaches(
     hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch, child_fails,

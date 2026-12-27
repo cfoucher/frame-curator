@@ -633,7 +633,7 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
     can set ``follow_origin`` false to leave its own applied rule intact. Replies
     ``{rotations, id, followed, failed}``.
     """
-    from .saved_links import async_follow, async_link_origin, may_control
+    from .saved_links import async_follow, async_settle_origin, may_control
 
     user = connection.user
     entry_id = msg.get("entry_id")
@@ -653,25 +653,22 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
         prior_link = pressed.runtime.frame.stored_link()
 
     async def _save(saved: SavedRotations) -> dict:
-        target = None
-
         def check_origin() -> None:
-            # Under the store's lock, right before the write: the live frame
-            # (its entry may have reloaded while this change waited) and the
-            # user's permission on it now.
-            nonlocal target
-            target = _origin(hass, user, entry_id)
+            # Under the store's lock, right before the write: the user's
+            # permission on the live frame now (its entry may have reloaded
+            # while this change waited). Both are looked up again after it.
+            _origin(hass, user, entry_id)
 
         rotations, saved_id, old_rule = await saved.async_save_item(
             msg["name"], msg["rule"], msg["overwrite"], check_origin
         )
         failed: list[dict] = []
         if origin is not None:
-            if target is None:
-                failed.append({"title": pressed.entry.title, "error": "The frame was unloaded"})
-            elif problem := await async_link_origin(
-                target, saved_id, expect_rule=msg["rule"], expect_link=prior_link
-            ):
+            _followed, problem = await async_settle_origin(
+                hass, user, pressed.entry, saved_id, old_rule=old_rule, new_rule=msg["rule"],
+                expect_link=prior_link, may_follow=follow_origin,
+            )
+            if problem:
                 failed.append(problem)
         followed: list[str] = []
         if old_rule is not None and old_rule != msg["rule"]:
@@ -703,7 +700,7 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
     Every other loaded frame on it, unchanged, follows. Replies
     ``{rotations, id, followed, failed}``.
     """
-    from .saved_links import async_follow, async_link_origin, may_control
+    from .saved_links import async_follow, async_settle_origin, may_control
 
     user = connection.user
     saved_id = msg["saved_id"]
@@ -711,16 +708,17 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
     _origin(hass, user, entry_id)  # refuse early; checked again once queued
 
     async def _update(saved: SavedRotations) -> dict:
-        target = None
+        entry = None
 
         def read_rule() -> str:
             # Under the store's lock, right before the write: the live frame
             # (its entry may have reloaded while this change waited), its
-            # permission, and its link.
-            nonlocal target
+            # permission, and its link. All are looked up again after it.
+            nonlocal entry
             target = _origin(hass, user, entry_id)
             if target is None:
                 raise SavedRotationError(ERR_NOT_LOADED, "That frame is not loaded")
+            entry = target.entry
             frame = target.runtime.frame
             link = frame.saved_link()
             if link is None or link["id"] != saved_id:
@@ -732,7 +730,11 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
 
         rotations, old_rule, rule = await saved.async_update_rule(saved_id, read_rule)
         failed: list[dict] = []
-        if problem := await async_link_origin(target, saved_id, expect_rule=rule, expect_link=saved_id):
+        _followed, problem = await async_settle_origin(
+            hass, user, entry, saved_id, old_rule=old_rule, new_rule=rule,
+            expect_link=saved_id, may_follow=True,
+        )
+        if problem:
             failed.append(problem)
         followed: list[str] = []
         if old_rule != rule:
