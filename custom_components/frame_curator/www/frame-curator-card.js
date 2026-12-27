@@ -4985,7 +4985,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder) {
       const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
-      this._fitManager(this._managerBefore);
+      this._fitManager(this._returnedPlace(el) ?? this._managerBefore);
       this._managerBefore = null;
     }
     if (this._lightbox) {
@@ -5172,6 +5172,15 @@ class FrameCuratorCard extends HTMLElement {
     return { inPhotos: this._inPhotos, tagsTop };
   }
 
+  // Back or Forward at another width: the kept scroll is in pixels of another
+  // layout, so a user who was in the photos gets the same distance into them.
+  _returnedPlace(body) {
+    const kept = this._nav.cur?.place;
+    if (!kept || !body?.clientWidth) return null;
+    delete this._nav.cur.place;
+    return body.clientWidth === kept.width ? null : { inPhotos: kept.inPhotos, tagsTop: null };
+  }
+
   // "Back to tags" shows only in the photos, while the tags are open.
   _jumpState() {
     if (!this._pickerSign()) {
@@ -5207,7 +5216,7 @@ class FrameCuratorCard extends HTMLElement {
         this._boxHeight = box.offsetHeight;
       }
     }
-    if (open && before?.inPhotos != null) {
+    if (before?.inPhotos != null) {
       const jump = this._managerJump();
       if (jump) body.scrollTop = jump.to + before.inPhotos;
     } else if (open && before?.tagsTop != null) {
@@ -5579,6 +5588,14 @@ class FrameCuratorCard extends HTMLElement {
     this._captureScrolls();
     if (cur && cur.kind === "builder") {
       cur.scrollTop = this._scroll.builder;
+      // In the photos the place also counts from their start (_returnedPlace).
+      if (this._shownEntry === cur) {
+        // _inPhotos is kept only while the tags are open.
+        const jump = this._pickerSign() ? null : this._managerJump();
+        const into = jump?.there ? Math.max(0, jump.body.scrollTop - jump.to) : this._inPhotos;
+        if (into === null) delete cur.place;
+        else cur.place = { inPhotos: into, width: this._fitWidth };
+      }
       // A photo opened from here selects its own group and can load more pages.
       if (this._group) cur.group = this._group;
       else delete cur.group;
@@ -6003,6 +6020,7 @@ class FrameCuratorCard extends HTMLElement {
     delete entry.which;
     delete entry.scope;
     delete entry.visible;
+    delete entry.place;
     if (this._builder && entry === this._nav.cur) this._visible = this._config.page_size;
   }
 

@@ -441,3 +441,80 @@ test("a width changed while a photo was open: the box is measured anew on Back",
   assert.equal(w.box.style.minHeight, "0px");
   assert.equal(c._boxHeight, 120);
 });
+
+// ---- Back and Forward after a rotation or a resize below an opened photo ----
+
+// The manager, `top` px into the scroll, with the photos 5000 px down.
+async function leftAt(top, rule = "sea", sign = "inc") {
+  const { c } = await open(rule, sign);
+  const m = { width: 390, photosAt: 5000 };
+  const w = measured(c, m);
+  c.shadowRoot.querySelector = (s) => (c._builder ? w.map[s] || null : null);
+  w.body.scrollTop = top;
+  c._fitManager(null);
+  return { c, m, w };
+}
+
+// The other view; then the manager's new DOM, at the top, `width` px wide.
+function returnAt({ c, m, w }, width, go = () => c._back()) {
+  Object.assign(m, { width, photosAt: width === 390 ? 5000 : 3200 });
+  w.body.scrollTop = 0;
+  go();
+  assert.equal(c._nav.cur.kind, "builder");
+  return w.body.scrollTop;
+}
+
+test("Back from a photo at another width keeps the distance into the photos", async () => {
+  for (const [top, into] of [[5000, 0], [5600, 600]]) {
+    const made = await leftAt(top);
+    made.c._openTile("a.jpg");
+    assert.equal(returnAt(made, 844), 3200 + into);
+    assert.equal(made.c._inPhotos, into);
+    made.w.body.scrollTop = 100;
+    scroll(made.c, made.w.body);
+    made.c._render();
+    assert.equal(made.w.body.scrollTop, 100, "the kept place is used once");
+  }
+});
+
+test("Back from a photo at the same width keeps the scroll, as does a user in the tags", async () => {
+  const same = await leftAt(5600);
+  same.c._openTile("a.jpg");
+  same.m.photosAt = 4000;
+  same.w.body.scrollTop = 0;
+  same.c._back();
+  assert.equal(same.w.body.scrollTop, 5600);
+
+  const tags = await leftAt(900);
+  tags.c._openTile("a.jpg");
+  assert.equal(returnAt(tags, 844), 900);
+});
+
+test("with the tags closed, Back at another width keeps the distance into the photos too", async () => {
+  for (const [top, expected] of [[5000, 3200], [5600, 3800], [900, 900]]) {
+    const made = await leftAt(top, "sea", null);
+    made.c._openTile("a.jpg");
+    assert.equal(returnAt(made, 844), expected);
+  }
+});
+
+test("Forward to the manager at another width keeps the place too", async () => {
+  const { c } = await open("sea", null);
+  c._go({ kind: "grid", view: c.constructor.ALL_VIEW });
+  c._go({ kind: "builder" });
+  act(c, "manager-pick", { sign: "inc" });
+  const m = { width: 390, photosAt: 5000 };
+  const w = measured(c, m);
+  c.shadowRoot.querySelector = (s) => (c._builder ? w.map[s] || null : null);
+  w.body.scrollTop = 5600;
+  c._fitManager(null);
+  c._back();
+  assert.equal(returnAt({ c, m, w }, 844, () => c._forward()), 3800);
+});
+
+test("a manager whose view was reset behind the photo starts at the top at any width", async () => {
+  const made = await leftAt(5600, "sea, land");
+  made.c._openTile("a.jpg");
+  made.c._removeFromManagers(0);
+  assert.equal(returnAt(made, 844), 0);
+});
