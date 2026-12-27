@@ -13,7 +13,7 @@ const ITEMS = [
 ];
 const TAGS = ["mountains", "snow", "summer", "winter"].map((tag) => ({ tag, count: 1 }));
 
-async function card(rule = "winter, snow+mountains") {
+async function card(rule = "winter, snow+mountains", options = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const data = { rule, favorites: [], playlist: ["a.jpg"] };
   const brightness = a.ids.art_brightness;
@@ -22,7 +22,7 @@ async function card(rule = "winter, snow+mountains") {
     states: { [brightness]: { state: "3", attributes: { min: 0, max: 10, step: 1 } } },
     indexes: { entryA: () => makeIndex("entryA", { items: ITEMS, tags: TAGS, frame: { rule: data.rule, favorites: data.favorites, playlist: data.playlist, tag_edit: true } }) },
   });
-  const { card: c } = await mountCard(hass);
+  const { card: c } = await mountCard(hass, {}, options);
   return { c, hass, data, brightness, ruleId: a.ids.rotation_rule };
 }
 
@@ -807,8 +807,8 @@ test("a photo opens on the first group that has it, else on the first that exclu
   assert.equal(other._group, 1, "no group has or excludes d: the selection stays");
 });
 
-async function photo(id = "a.jpg", rule) {
-  const made = await card(rule);
+async function photo(id = "a.jpg", rule, options) {
+  const made = await card(rule, options);
   act(made.c, "all");
   made.c._openTile(id);
   await flush();
@@ -1116,14 +1116,15 @@ function measured(c, { row = 588, scrollTop = 0 } = {}) {
   const page = { scrollTop, getBoundingClientRect: () => ({ top: 0, bottom: 600 }),
     querySelector: (s) => (s === ".membership" ? { getBoundingClientRect: () => ({ top: row - 52 - page.scrollTop, bottom: row - page.scrollTop }) } : null) };
   const lift = () => parseFloat(style["--bar-lift"] ?? "0");
-  const style = { setProperty(name, value) { style[name] = value; } };
+  const style = { setProperty(name, value) { style[name] = value; }, removeProperty(name) { delete style[name]; } };
   const box = (left, right) => ({ getBoundingClientRect: () => ({ left, right, top: 560 - lift(), bottom: 600 - lift() }) });
   const buttons = { discard: box(1212, 1325), apply: box(1333, 1449) };
   Object.assign(w.bar, { isConnected: true, style, closest: (s) => (s === ".scroll" ? page : null), querySelectorAll: () => Object.values(buttons) });
   w.bar.classList.contains = (name) => name === "changed" && w.shown().changed;
   Object.defineProperty(w.bar, "offsetHeight", { get: () => 75 + lift() });
   const find = c.shadowRoot.querySelector;
-  c.shadowRoot.querySelector = (s) => (s === ".photo-editor > .rotation-bar:not(.changed)" ? (w.shown().changed ? null : w.bar) : find(s));
+  c.shadowRoot.querySelector = (s) => (s === ".photo-editor > .rotation-bar:not(.changed)" ? (w.shown().changed ? null : w.bar)
+    : s === ".photo-editor > .rotation-bar" ? w.bar : find(s));
   // No place: pressed with a key. The browser then sends the middle of the button.
   const click = (name, at, dataset = {}) => c._onClick({ detail: at ? 1 : 0, clientX: at?.[0] ?? 1321, clientY: at?.[1] ?? 568,
     target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: name, ...dataset } } : null), classList: { contains: () => false }, dataset: {} } });
@@ -1199,6 +1200,67 @@ test("a step to another photo drops the empty place below Discard and Apply", as
     assert.notEqual(c._lightbox.id, "b.jpg");
     assert.match(c._lightboxHtml(), /<div class="builder rotation-bar changed">/, "the edit stays, the empty place goes");
   }
+});
+
+// The empty place belongs to the edit that made the bar appear (#77).
+const NO_LIFT = /<div class="builder rotation-bar changed">/;
+
+test("Discard drops the empty place, and an edit in the view of a tag does not bring it back", async () => {
+  const { c } = await photo("c.jpg");
+  const { querySelector } = c.shadowRoot;
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  m.click("discard-draft", null);
+  assert.equal(m.lift(), 0, "gone from the bar that is shown");
+  assert.equal(c._nav.cur.barLift, undefined);
+  c.shadowRoot.querySelector = querySelector; // the measured photo is not shown any more
+  act(c, "open-tag", { tag: "snow" });
+  addTag(c);
+  act(c, "nav-back");
+  assert.equal(c._lightbox.id, "c.jpg");
+  assert.match(c._lightboxHtml(), NO_LIFT);
+});
+
+test("Apply drops the empty place", async () => {
+  const { c, data } = await photo("c.jpg");
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  data.rule = c._ruleText();
+  act(c, "apply");
+  assert.equal(m.lift(), 44, "Apply stays where it was pressed until the rule is applied");
+  await flush();
+  assert.equal(c._rotationComparison().changed, false);
+  assert.equal(m.lift(), 0);
+  assert.equal(c._nav.cur.barLift, undefined);
+});
+
+test("Back to a photo with an edit shows no empty place", async () => {
+  const { c } = await photo("c.jpg");
+  measured(c).click("pic-include", [1400, 568]);
+  assert.equal(c._nav.cur.barLift, 44);
+  act(c, "open-tag", { tag: "snow" });
+  act(c, "nav-back");
+  assert.match(c._lightboxHtml(), NO_LIFT);
+});
+
+test("a resize drops the empty place, and only while the window is open", async () => {
+  const listeners = new Set();
+  const window = {
+    addEventListener(type, fn) { if (type === "resize") listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === "resize") listeners.delete(fn); },
+  };
+  const { c } = await photo("c.jpg", undefined, { globals: { window } });
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  assert.equal(listeners.size, 1);
+  for (const fn of listeners) fn({ type: "resize" });
+  assert.equal(m.lift(), 0);
+  assert.match(c._lightboxHtml(), NO_LIFT, "a repaint does not bring it back");
+  act(c, "close");
+  assert.equal(listeners.size, 0);
 });
 
 test("an edit in the view of a tag scrolls nothing", async () => {
