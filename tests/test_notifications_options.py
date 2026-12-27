@@ -5,12 +5,22 @@ from pathlib import Path
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.selector import TimeSelector
 
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, TEST_TITLE, AlertSender
-from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, CONF_NOTIFY_PHOTOS, CONF_NOTIFY_TV_FAULTS, DOMAIN
+from custom_components.frame_curator.const import (
+    CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_QUIET_END,
+    CONF_NOTIFY_QUIET_HOURS,
+    CONF_NOTIFY_QUIET_START,
+    CONF_NOTIFY_TV_FAULTS,
+    DOMAIN,
+)
 from tests.test_alert_sender import GONE, PHONE, SECOND, Phone, entry
 
 COMPONENT = Path(__file__).parents[1] / "custom_components" / "frame_curator"
+QUIET = (CONF_NOTIFY_QUIET_HOURS, CONF_NOTIFY_QUIET_START, CONF_NOTIFY_QUIET_END)
 
 
 def library(hass, role="primary", **options):
@@ -119,7 +129,10 @@ async def test_save_keeps_other_options(hass):
     result = await submit(hass, await open_page(hass, mock), [PHONE])
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["data"] == {**old_options, "notify_actions": [PHONE], "notify_tv_faults": False, "notify_photos": False}
+    assert result["data"] == {
+        **old_options, "notify_actions": [PHONE], "notify_tv_faults": False, "notify_photos": False,
+        "notify_quiet_hours": True, "notify_quiet_start": "22:00:00", "notify_quiet_end": "08:00:00",
+    }
 
 
 async def test_save_empty_list_stops_messages(hass):
@@ -252,7 +265,10 @@ async def test_both_switches_are_saved_together(hass, sender, send_test):
     result = await submit(hass, await open_page(hass, mock), [PHONE], send_test, photos=True, tv_faults=True)
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["data"] == {**old_options, "notify_actions": [PHONE], "notify_tv_faults": True, "notify_photos": True}
+    assert result["data"] == {
+        **old_options, "notify_actions": [PHONE], "notify_tv_faults": True, "notify_photos": True,
+        "notify_quiet_hours": True, "notify_quiet_start": "22:00:00", "notify_quiet_end": "08:00:00",
+    }
 
 
 async def test_failed_test_keeps_both_ticked_switches(hass, sender):
@@ -267,6 +283,50 @@ async def test_failed_test_keeps_both_ticked_switches(hass, sender):
     assert dict(mock.options) == old_options
 
 
+def quiet_shown(result) -> list:
+    return [field(result, name)[0].default() for name in QUIET]
+
+
+async def submit_quiet(hass, mock, actions, send_test, begin="23:30:00"):
+    result = await open_page(hass, mock)
+    return await hass.config_entries.options.async_configure(result["flow_id"], {
+        CONF_NOTIFY_ACTIONS: actions, "send_test": send_test, CONF_NOTIFY_QUIET_HOURS: False,
+        CONF_NOTIFY_QUIET_START: begin, CONF_NOTIFY_QUIET_END: "06:15:00"})
+
+
+async def test_quiet_hours_default_to_on_from_22_to_8(hass):
+    Phone(hass)
+    result = await open_page(hass, library(hass))
+    assert quiet_shown(result) == [True, "22:00:00", "08:00:00"]
+    assert all(isinstance(field(result, name)[1], TimeSelector) for name in QUIET[1:])
+
+
+@pytest.mark.parametrize("role", ["primary", "client"])
+@pytest.mark.parametrize("send_test", [False, True])
+async def test_quiet_hours_are_saved_and_shown_again(hass, sender, role, send_test):
+    Phone(hass)
+    mock = library(hass, role)
+    result = await submit_quiet(hass, mock, [PHONE], send_test, begin="23:30")
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert [mock.options[name] for name in QUIET] == [False, "23:30:00", "06:15:00"]
+    assert quiet_shown(await open_page(hass, mock)) == [False, "23:30:00", "06:15:00"]
+
+
+async def test_failed_test_keeps_the_quiet_hours_and_saves_nothing(hass, sender):
+    mock = library(hass, notify_actions=[GONE])
+    old_options = dict(mock.options)
+    result = await submit_quiet(hass, mock, [GONE], True)
+    assert result["errors"] == {"base": "test_failed"}
+    assert quiet_shown(result) == [False, "23:30:00", "06:15:00"]
+    assert dict(mock.options) == old_options
+
+
+async def test_bad_saved_quiet_hours_show_the_defaults(hass):
+    Phone(hass)
+    mock = library(hass, notify_quiet_hours="yes", notify_quiet_start="25:00", notify_quiet_end=7)
+    assert quiet_shown(await open_page(hass, mock)) == [True, "22:00:00", "08:00:00"]
+
+
 @pytest.mark.parametrize(
     ("path", "language"),
     [("strings.json", "en"), ("translations/en.json", "en"), ("translations/de.json", "de")],
@@ -279,11 +339,22 @@ def test_page_texts(path, language):
     assert options["step"]["library"]["menu_options"]["notifications"] == title
     assert step["title"] == title
     assert step["description"].strip()
-    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, "send_test"}
-    assert set(step["data_description"]) == {CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, "send_test"}
-    assert "08:00" in step["data_description"][CONF_NOTIFY_PHOTOS]
+    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, *QUIET, "send_test"}
+    assert set(step["data_description"]) == {CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, *QUIET, "send_test"}
+    assert "22:00" in step["description"] and "08:00" in step["description"]
+    assert "08:00" not in step["data_description"][CONF_NOTIFY_PHOTOS]
+    assert "22:00" in step["data_description"][CONF_NOTIFY_QUIET_START]
+    assert "08:00" in step["data_description"][CONF_NOTIFY_QUIET_END]
     data = json.loads((COMPONENT / path).read_text(encoding="utf-8"))
     message = {"en": "New photos: {count} in {library}", "de": "Neue Fotos: {count} in {library}"}[language]
     assert data["exceptions"]["photos_added_message"] == {"message": message}
     assert options["error"]["test_needs_phone"]
     assert "{failed}" in options["error"]["test_failed"]
+
+
+def test_english_page_texts_are_the_same_in_both_files():
+    steps = [
+        json.loads((COMPONENT / path).read_text(encoding="utf-8"))["options"]["step"]["notifications"]
+        for path in ("strings.json", "translations/en.json")
+    ]
+    assert steps[0] == steps[1]

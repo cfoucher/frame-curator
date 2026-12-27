@@ -29,10 +29,12 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
+    TimeSelector,
 )
+from homeassistant.util import dt as dt_util
 
 from . import adoption
-from .alert_sender import ALERT_SENDER_KEY
+from .alert_sender import ALERT_SENDER_KEY, quiet_hours
 from .bridge import async_encrypted_start_pairing, async_encrypted_try_pin, async_probe_device_info, async_try_connect
 from .const import (
     AI_PROVIDER_ANTHROPIC,
@@ -64,6 +66,9 @@ from .const import (
     CONF_LIBRARY_DIR,
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_QUIET_END,
+    CONF_NOTIFY_QUIET_HOURS,
+    CONF_NOTIFY_QUIET_START,
     CONF_NOTIFY_TV_FAULTS,
     CONF_OPENAI_API_KEY,
     CONF_OPENAI_MODEL,
@@ -1024,6 +1029,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         chosen, send_test = saved, False
         tv_faults = self._options().get(CONF_NOTIFY_TV_FAULTS) is True
         photos = self._options().get(CONF_NOTIFY_PHOTOS) is True
+        quiet_on, start, end = quiet_hours(self._entry)
+        start_shown, end_shown = start.isoformat(), end.isoformat()
         errors: dict[str, str] = {}
         placeholders: dict[str, str] | None = None
         if user_input is not None:
@@ -1031,7 +1038,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
             send_test = user_input.get("send_test", False)
             photos = user_input.get(CONF_NOTIFY_PHOTOS, False) is True
             tv_faults = user_input.get(CONF_NOTIFY_TV_FAULTS, False)
-            updates = {CONF_NOTIFY_ACTIONS: chosen, CONF_NOTIFY_TV_FAULTS: tv_faults, CONF_NOTIFY_PHOTOS: photos}
+            quiet_on = user_input.get(CONF_NOTIFY_QUIET_HOURS, quiet_on) is True
+            start_shown = dt_util.parse_time(user_input.get(CONF_NOTIFY_QUIET_START, start_shown)).isoformat()
+            end_shown = dt_util.parse_time(user_input.get(CONF_NOTIFY_QUIET_END, end_shown)).isoformat()
+            updates = {
+                CONF_NOTIFY_ACTIONS: chosen,
+                CONF_NOTIFY_TV_FAULTS: tv_faults,
+                CONF_NOTIFY_PHOTOS: photos,
+                CONF_NOTIFY_QUIET_HOURS: quiet_on,
+                CONF_NOTIFY_QUIET_START: start_shown,
+                CONF_NOTIFY_QUIET_END: end_shown,
+            }
             if not send_test:
                 return self._save(updates)
             if not chosen:
@@ -1058,6 +1075,9 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
                 ),
                 vol.Optional(CONF_NOTIFY_TV_FAULTS, default=tv_faults): BooleanSelector(),
                 vol.Optional(CONF_NOTIFY_PHOTOS, default=photos): BooleanSelector(),
+                vol.Optional(CONF_NOTIFY_QUIET_HOURS, default=quiet_on): BooleanSelector(),
+                vol.Optional(CONF_NOTIFY_QUIET_START, default=start_shown): TimeSelector(),
+                vol.Optional(CONF_NOTIFY_QUIET_END, default=end_shown): TimeSelector(),
                 vol.Optional("send_test", default=send_test): BooleanSelector(),
             }
         )
