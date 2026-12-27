@@ -5,6 +5,23 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- After **Save** or **Update** of a saved rotation, the frame that the change
+  came from is checked again when the change is stored. A frame that was
+  reloaded meanwhile is linked to the saved rotation. Before, it was reported
+  as unloaded.
+- If that frame went back to the old rule of the saved rotation meanwhile, it
+  now follows the change like the other frames. Before, it stayed on the old
+  rule and showed "edited".
+- If the user lost control of that frame meanwhile, the frame is not changed
+  and is reported as "Not permitted". The saved rotation is changed all the
+  same.
+
+No action is needed.
+
 ## 4.8.0 (2026-12-27)
 
 ### Added
