@@ -200,7 +200,7 @@ Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
 - **Client:** **Primary URL and key**.
 - **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
-- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, and send a test message. See [Phone notifications](#-phone-notifications).
+- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, send a test message, and switch on a message for new photos. See [Phone notifications](#-phone-notifications).
 
 #### Cloud tagging providers
 
@@ -228,7 +228,7 @@ Model/API references: [Gemini Flash-Lite](https://ai.google.dev/gemini-api/docs/
 
 ## 📱 Phone notifications
 
-Frame Curator can send a short message to your phone when something fails that you can fix. No message is sent until you choose a phone. Each Home Assistant chooses its own phones.
+Frame Curator can send a short message to your phone when something fails that you can fix, and when [new photos](#new-photos) arrive if you switch that on. No message is sent until you choose a phone. Each Home Assistant chooses its own phones.
 
 ### Choose your phone
 
@@ -292,6 +292,21 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
 - **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
+
+### New photos
+
+On the **Notifications** page you can switch on **Send a message when new photos arrive**. It is off by default.
+
+- **One message with the number.** Frame Curator counts the photos that each library sync adds. When no more photos have arrived for 10 minutes, the chosen phones get one message, for example **New photos: 90 in Frame Curator library**. It comes 10 to 15 minutes after the last photos. The message names no files, shows no pictures and has no link.
+- **What the number means.** It is the sum of what the syncs added, not the number of those photos that are in the library now. A photo that was deleted again before the message still counts, and a renamed photo counts as new.
+- **In a client home** the wait is longer: the sync interval and 5 minutes more, at least 10 minutes. With the default interval of 15 minutes, the message comes 20 to 25 minutes after the last photos.
+- **Not at night.** Photos that arrive between 22:00 and 08:00 are counted. You get one message with the total shortly after 08:00, or later if photos are still arriving then.
+- **Photos that keep arriving.** If there is never a long enough pause, you get a message about 2 hours after the first photos, or about 2 hours after 08:00 if they started at night. Later photos go into the next message.
+- **After a restart.** The count is kept. Nothing is sent for 15 minutes after Home Assistant starts.
+- **If sending fails.** One phone that takes the message is enough. If no phone takes it, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours. A count is dropped 24 hours after its first photos.
+- **When you get nothing.** For the first import, after the library was rebuilt, and when a sync adds nothing. While this is switched off or no phone is chosen, photos are not counted. Switching it off drops a count that was waiting; choosing other phones does not.
+
+New photos are not a problem: they open no Repair and do not turn on the **Problem** sensor. The message does not need the **Photos added** event; it also comes when that entity is disabled.
 
 ### The Problem sensor
 

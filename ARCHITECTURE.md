@@ -266,7 +266,7 @@ ARCHITECTURE.md         # (this file)
 | Module | Responsibility |
 |---|---|
 | `alerts.py` | Pure rules (no Home Assistant imports): the mark in a Repair's `data`, quiet hours, groups, the reminder and the end of a problem. |
-| `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. |
+| `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. Also counts new photos and sends the number. |
 | `not_started.py` | Raises a marked Repair for a config entry that has not been loaded for one hour, and deletes it when that is over. |
 
 ### Frame modules
@@ -749,6 +749,26 @@ has started. One scan:
 The chosen phones are the `notify_actions` option of the library entry. Saving
 them does not reload the library. The user-facing rules are in the
 [README](README.md#-phone-notifications).
+
+### New photo messages
+
+The library runtime listens to `LibrarySync` for the count of each committed
+batch and hands it to `AlertSender.async_note_photos()`, which adds it to one
+pending count and asks for a scan, which saves it. The count lives under the
+top-level key `photos` of the sender's Store, with the times of its first and
+last batch. A bad value there resets only the count. 4.8.0 ignores the key, so
+a rollback loses only the count.
+
+The last step of each scan, after the problem messages and their retries and in
+its own `try`, sends the count. It waits for the start grace, for the end of
+quiet hours, and for a pause in the batches: 10 minutes in the main home, the
+sync interval and 5 minutes in a client home. Without a pause it sends 2 hours
+after the later of the first batch and 08:00. The first phone that accepts the
+message ends it: the sent count is subtracted at once, so a batch that arrived
+during the send stays. If no phone accepts it, the step tries again on
+`RETRY_GAPS` until the count is 24 hours old. No Repair, no `AlertEngine` group
+and no phone tag is involved, so there is no reminder and no **Solved**. The
+event entity is not part of the path.
 
 ---
 

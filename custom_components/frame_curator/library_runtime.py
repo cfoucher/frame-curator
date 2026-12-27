@@ -16,6 +16,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -28,6 +29,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
+from .alert_sender import ALERT_SENDER_KEY
 from .async_settlement import async_settle
 from .cache import CACHE_DIR, FrameCache
 from .const import (
@@ -310,6 +312,13 @@ def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: Primary
     return lambda: (first.cancel(), cancel_timer())
 
 
+@callback
+def _note_photos(hass: HomeAssistant, count: int) -> None:
+    """Hand the count of a batch of new photos to the phone messages."""
+    if sender := hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY):
+        sender.async_note_photos(count)
+
+
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the library entry for either role."""
     role = entry.data.get(CONF_ROLE)
@@ -464,6 +473,7 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         saved_rotations=saved_rotations,
         frame_storage=frame_storage,
     )
+    runtime.unsubs.append(sync.add_photos_listener(partial(_note_photos, hass)))
     # A saved-list change (save, update, rename, delete) may change the label
     # of any frame on this box: tell every attached frame so its sensor and
     # index are rewritten. Removed at unload with the other unsubscribes.

@@ -25,6 +25,8 @@ from custom_components.frame_curator.alert_sender import (
     ALERT_SENDER_KEY,
     ISSUE_NOTIFY_ACTION_MISSING,
     OWN_REPAIRS,
+    PHOTOS_BODY,
+    PHOTOS_TITLE,
     REAUTH_TITLE,
     SIGNAL_ALERTS_UPDATED,
     STORE_KEY,
@@ -34,7 +36,7 @@ from custom_components.frame_curator.alert_sender import (
     async_setup_alert_sender,
 )
 from custom_components.frame_curator.alerts import ALERT_DOMAINS_KEY, FIXED_BODY, AlertEngine, Seen, load_state
-from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, DOMAIN
+from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, CONF_NOTIFY_PHOTOS, DOMAIN
 from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 OTHER = "companion_example"
@@ -1939,3 +1941,685 @@ async def test_a_solved_is_not_held_for_ever(hass, clock, start):
     await scan_after(sender, clock, minutes=5)
 
     assert back.calls == []
+
+
+# --- new photos -------------------------------------------------------------
+
+NAME = "Frame Curator library"
+
+
+def photo_library(
+    hass, *, photos=True, actions=(PHONE,), title=NAME, role="primary", **options
+) -> MockConfigEntry:
+    options = {CONF_NOTIFY_ACTIONS: list(actions), **options}
+    if photos is not None:
+        options[CONF_NOTIFY_PHOTOS] = photos
+    return entry(hass, title=title, data={"kind": "library", "role": role}, options=options)
+
+
+def new_photos(count: int) -> str:
+    return f"New photos: {count} in {NAME}"
+
+
+def photo_messages(phone) -> list[str]:
+    return [call["message"] for call in phone.calls if call["title"] == PHOTOS_TITLE]
+
+
+async def pending(hass, hass_storage) -> dict | None:
+    return (await stored(hass, hass_storage)).get("photos")
+
+
+def batch(count: int, clock) -> dict:
+    """The stored value of a count whose one batch arrived now."""
+    return {"count": count, "first_at": clock.now.isoformat(), "last_at": clock.now.isoformat()}
+
+
+async def test_night_batches_give_one_message_after_eight_with_the_sum(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    for time, count in (("02:01", 40), ("02:03", 30), ("02:06", 20)):
+        clock.at(f"2026-05-04T{time}")
+        sender.async_note_photos(count)
+    for time in ("02:20", "07:59"):
+        clock.at(f"2026-05-04T{time}")
+        await sender.async_scan()
+        assert phone.calls == []
+
+    clock.at("2026-05-04T08:00")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=5)
+
+    # One message, and no "data": no tag replaces it and there is no link.
+    assert phone.calls == [{"title": PHOTOS_TITLE, "message": new_photos(90)}]
+    assert ir.async_get(hass).issues == {}
+    assert sender.problems() == []
+
+
+async def test_a_night_import_still_running_at_eight_waits_for_the_pause(hass, clock, start):
+    clock.at("2026-05-04T02:00")  # before the start: a clock set back would restart the grace
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    clock.at("2026-05-04T02:01")
+    sender.async_note_photos(40)
+    clock.at("2026-05-04T07:58")
+    sender.async_note_photos(10)
+    clock.at("2026-05-04T08:00")
+    # The first batch is 6 hours old, but the 2-hour limit counts from 08:00.
+    await sender.async_scan()
+    clock.at("2026-05-04T08:03")
+    sender.async_note_photos(5)
+    for time in ("08:05", "08:12"):
+        clock.at(f"2026-05-04T{time}")
+        await sender.async_scan()
+    assert phone.calls == []
+
+    clock.at("2026-05-04T08:13")
+    await sender.async_scan()
+
+    assert photo_messages(phone) == [new_photos(55)]
+
+
+async def test_two_batches_two_minutes_apart_give_one_message(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(2)
+    clock.forward(minutes=2)
+    sender.async_note_photos(1)
+
+    await scan_after(sender, clock, minutes=3)
+    await scan_after(sender, clock, minutes=6)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=1)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_batches_without_a_pause_send_after_two_hours(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(1)
+    for _ in range(23):
+        await scan_after(sender, clock, minutes=5)
+        sender.async_note_photos(1)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=5)
+    assert photo_messages(phone) == [new_photos(24)]
+
+    sender.async_note_photos(1)
+    await scan_after(sender, clock, minutes=5)
+    assert photo_messages(phone) == [new_photos(24)]
+    await scan_after(sender, clock, minutes=5)
+    assert photo_messages(phone) == [new_photos(24), new_photos(1)]
+
+
+async def test_a_client_waits_for_its_sync_interval(hass, clock, start):
+    photo_library(hass, role="client")
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(2)
+    await scan_after(sender, clock, minutes=15)
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=15)
+    sender.async_note_photos(1)
+    await scan_after(sender, clock, minutes=15)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=5)
+    assert photo_messages(phone) == [new_photos(6)]
+
+
+@pytest.mark.parametrize(("interval", "before", "at"), [(3, 9, 10), (240, 119, 120), ("x", 19, 20)])
+async def test_client_wait_has_a_floor_and_a_limit(hass, clock, start, interval, before, at):
+    photo_library(hass, role="client", sync_interval_min=interval)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(1)
+
+    await scan_after(sender, clock, minutes=before)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=at - before)
+    assert photo_messages(phone) == [new_photos(1)]
+
+
+async def test_no_photo_message_in_the_start_grace(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.forward(minutes=10)
+    sender = await restart(hass, sender, start)
+    sender.started_at = clock.now
+
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=14)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=1)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_a_restart_at_three_keeps_the_count(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    clock.at("2026-05-04T02:05")
+    sender.async_note_photos(90)
+    expected = batch(90, clock)
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) == expected
+
+    clock.at("2026-05-04T03:00")
+    sender = await restart(hass, sender, start)
+    await sender.async_scan()
+    assert phone.calls == []
+
+    clock.at("2026-05-04T08:00")
+    await sender.async_scan()
+    assert photo_messages(phone) == [new_photos(90)]
+
+    sender = await restart(hass, sender, start)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(90)]
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_a_restart_does_not_shorten_the_ten_minutes(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.forward(minutes=4)
+    sender = await restart(hass, sender, start)
+
+    await scan_after(sender, clock, minutes=5)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=1)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_a_noted_batch_asks_for_a_scan(hass, hass_storage, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start(triggers=True)
+
+    sender.async_note_photos(3)
+    await settle(hass)
+
+    assert (await pending(hass, hass_storage))["count"] == 3
+    assert phone.calls == []
+
+
+async def test_a_last_batch_time_in_the_future_counts_as_now(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    clock.at("2026-05-04T12:00")
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.at("2026-05-04T09:00")  # the clock went back
+    sender = await restart(hass, sender, start)
+
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) == batch(3, clock)
+    await scan_after(sender, clock, minutes=9)
+    assert phone.calls == []
+
+    await scan_after(sender, clock, minutes=1)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_a_count_is_dropped_24_hours_after_its_first_batch(hass, hass_storage, clock, start):
+    photo_library(hass)
+    sender = await start()
+    first = clock.now.isoformat()
+    sender.async_note_photos(3)
+    clock.forward(hours=11)
+    sender.async_note_photos(2)
+    await sender.async_scan()
+    saved = await pending(hass, hass_storage)
+    assert (saved["count"], saved["first_at"]) == (5, first)
+
+    await scan_after(sender, clock, hours=12, minutes=59)
+    assert (await pending(hass, hass_storage))["count"] == 5
+    await scan_after(sender, clock, minutes=1)
+    assert await pending(hass, hass_storage) is None
+
+    phone = Phone(hass)
+    await scan_after(sender, clock, minutes=5)
+    assert phone.calls == []
+
+
+async def test_an_old_count_is_dropped_at_the_load(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.forward(hours=24)
+
+    sender = await restart(hass, sender, start)
+
+    assert sender._photos is None
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) is None
+    assert phone.calls == []
+
+
+_STAMP = "2026-05-04T07:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "x",
+        None,
+        {"count": 3},
+        {"count": 0, "first_at": _STAMP, "last_at": _STAMP},
+        {"count": True, "first_at": _STAMP, "last_at": _STAMP},
+        {"count": 3, "first_at": _STAMP, "last_at": "yesterday"},
+        {"count": 3, "first_at": "2026-05-04T07:00:00", "last_at": _STAMP},
+        {"count": 3, "first_at": 7, "last_at": _STAMP},
+    ],
+)
+async def test_a_corrupt_photos_value_leaves_the_problem_records(
+    hass, hass_storage, clock, start, caplog, bad
+):
+    photo_library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    before = await stored(hass, hass_storage)
+    hass_storage[STORE_KEY]["data"]["photos"] = bad
+    get_internal_store_manager(hass).async_invalidate(STORE_KEY)
+    sender.async_stop()
+
+    sender = await start()
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=10)
+
+    assert "Starting with an empty state" not in caplog.text
+    assert len(sender.problems()) == 1
+    assert len(phone.calls) == 1  # the problem is not sent again, and no count is
+    after = await stored(hass, hass_storage)
+    assert (after["problems"], after["groups"]) == (before["problems"], before["groups"])
+    assert "photos" not in after
+
+
+@pytest.mark.parametrize("change", [{CONF_NOTIFY_PHOTOS: False}, {CONF_NOTIFY_ACTIONS: []}])
+async def test_switch_off_between_batch_and_send_gives_no_message(
+    hass, hass_storage, clock, start, change
+):
+    mock = photo_library(hass)
+    old = dict(mock.options)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    hass.config_entries.async_update_entry(mock, options={**old, **change})
+
+    await scan_after(sender, clock, minutes=10)
+    assert await pending(hass, hass_storage) is None
+    hass.config_entries.async_update_entry(mock, options=old)
+    await scan_after(sender, clock, minutes=10)
+
+    assert phone.calls == []
+
+
+async def test_choosing_another_phone_keeps_the_count(hass, clock, start):
+    mock = photo_library(hass)
+    phone = Phone(hass)
+    second = Phone(hass, "second_example")
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    hass.config_entries.async_update_entry(mock, options={**mock.options, CONF_NOTIFY_ACTIONS: [SECOND]})
+
+    await scan_after(sender, clock, minutes=10)
+
+    assert photo_messages(second) == [new_photos(3)]
+    assert phone.calls == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"photos": False}, {"photos": None}, {"photos": "on"}, {"photos": 1}, {"actions": ()}],
+)
+async def test_switch_off_or_no_phone_collects_nothing(hass, hass_storage, clock, start, kwargs):
+    photo_library(hass, **kwargs)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) is None
+
+    await scan_after(sender, clock, minutes=10)
+    assert phone.calls == []
+
+
+async def test_a_removed_library_clears_the_count(hass, hass_storage, clock, start):
+    mock = photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    mock.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    await hass.config_entries.async_remove(mock.entry_id)
+
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) is None
+    photo_library(hass)
+    await scan_after(sender, clock, minutes=10)
+    assert phone.calls == []
+
+
+async def test_no_library_or_nothing_added(hass, hass_storage, clock, start):
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    photo_library(hass)
+    sender.async_note_photos(0)
+
+    await scan_after(sender, clock, minutes=10)
+
+    assert sender._photos is None
+    assert phone.calls == []
+
+
+async def test_all_phones_failing_retries_on_the_gaps(hass, hass_storage, clock, start, caplog):
+    photo_library(hass)
+    phone = Phone(hass)
+    phone.failures = 2
+    sender = await start()
+    sender.async_note_photos(3)
+
+    for minutes, calls in ((10, 1), (4, 1), (1, 2), (5, 2), (25, 3), (5, 3)):
+        await scan_after(sender, clock, minutes=minutes)
+        assert len(phone.calls) == calls
+        saved = await pending(hass, hass_storage)
+        assert (saved and saved["count"]) == (3 if calls < 3 else None)
+
+    assert photo_messages(phone)[-1] == new_photos(3)
+    assert caplog.text.count("HomeAssistantError") == 1  # once for a count
+    assert "secret-token-in-error-text" not in caplog.text
+
+
+async def test_retries_stop_24_hours_after_the_first_batch(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    phone.failures = 100
+    sender = await start()
+    sender.async_note_photos(3)
+    for minutes in (10, 5, 30, 120):
+        await scan_after(sender, clock, minutes=minutes)
+    assert len(phone.calls) == 4
+
+    clock.at("2026-05-05T09:00")
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) is None
+    await scan_after(sender, clock, hours=3)
+    assert len(phone.calls) == 4
+
+
+async def test_a_phone_that_comes_back_gets_the_count(hass, hass_storage, clock, start):
+    photo_library(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=10)
+    assert (await pending(hass, hass_storage))["count"] == 3
+
+    phone = Phone(hass)
+    await scan_after(sender, clock, minutes=1)
+
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_one_phone_is_enough(hass, hass_storage, clock, start):
+    photo_library(hass, actions=(PHONE, SECOND))
+    phone = Phone(hass)
+    phone.failures = 1
+    second = Phone(hass, "second_example")
+    sender = await start()
+    sender.async_note_photos(2)
+
+    await scan_after(sender, clock, minutes=10)
+    await scan_after(sender, clock, minutes=5)
+
+    assert photo_messages(second) == [new_photos(2)]
+    assert len(phone.calls) == 1
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_a_batch_during_the_send_is_kept(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    late = {}
+
+    def add():
+        clock.forward(seconds=20)
+        sender.async_note_photos(4)
+        late.update(batch(4, clock))
+
+    phone.on_call = add
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(3)]
+    assert await pending(hass, hass_storage) == late
+
+    phone.on_call = None
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(3), new_photos(4)]
+
+
+async def test_a_count_cleared_during_the_send_is_not_subtracted_from(hass, hass_storage, clock, start):
+    mock = photo_library(hass)
+    on = dict(mock.options)
+    phone = Phone(hass)
+    sender = await start()
+    late = {}
+
+    def switch_off_and_on():
+        hass.config_entries.async_update_entry(mock, options={**on, CONF_NOTIFY_PHOTOS: False})
+        sender.async_note_photos(1)  # clears the count that is on its way
+        hass.config_entries.async_update_entry(mock, options=on)
+        clock.forward(seconds=20)
+        sender.async_note_photos(2)
+        late.update(batch(2, clock))
+
+    phone.on_call = switch_off_and_on
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=10)
+
+    assert photo_messages(phone) == [new_photos(3)]
+    assert await pending(hass, hass_storage) == late
+
+
+@pytest.mark.parametrize("batch_while_off", [False, True])
+async def test_switched_off_during_the_send_leaves_no_count(
+    hass, hass_storage, clock, start, batch_while_off
+):
+    mock = photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+
+    def switch_off():
+        hass.config_entries.async_update_entry(mock, options={**mock.options, CONF_NOTIFY_PHOTOS: False})
+        if batch_while_off:
+            sender.async_note_photos(1)
+
+    phone.on_call = switch_off
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=10)
+
+    assert photo_messages(phone) == [new_photos(3)]
+    assert await pending(hass, hass_storage) is None
+
+
+async def _scan_until_the_second_phone_hangs(sender, second) -> asyncio.Task:
+    called = asyncio.Event()
+    second.on_call, second.hang = called.set, True
+    # Not a task of Home Assistant: flush() must not wait for it.
+    scan = asyncio.get_running_loop().create_task(sender.async_scan())
+    await asyncio.wait_for(called.wait(), 5)
+    return scan
+
+
+async def _cancel(scan: asyncio.Task) -> None:
+    scan.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await scan
+
+
+async def test_the_first_phone_ends_the_count_while_the_second_hangs(hass, hass_storage, clock, start):
+    photo_library(hass, actions=(PHONE, SECOND))
+    phone = Phone(hass)
+    second = Phone(hass, "second_example")
+    sender = await start()
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.forward(minutes=10)
+
+    scan = await _scan_until_the_second_phone_hangs(sender, second)
+
+    assert photo_messages(phone) == [new_photos(3)]
+    assert await pending(hass, hass_storage) is None  # saved before the scan ends
+    await _cancel(scan)
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_a_batch_while_the_second_phone_hangs_starts_a_new_count(hass, hass_storage, clock, start):
+    photo_library(hass, actions=(PHONE, SECOND))
+    Phone(hass)
+    second = Phone(hass, "second_example")
+    sender = await start()
+    sender.async_note_photos(3)
+    clock.forward(minutes=10)
+    scan = await _scan_until_the_second_phone_hangs(sender, second)
+
+    clock.forward(seconds=10)
+    sender.async_note_photos(4)
+
+    assert sender._photos == batch(4, clock)
+    await _cancel(scan)
+    assert await pending(hass, hass_storage) == batch(4, clock)
+
+
+async def test_no_answer_counts_as_sent(hass, hass_storage, clock, start, monkeypatch):
+    monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+    photo_library(hass)
+    phone = Phone(hass)
+    phone.hang = True
+    sender = await start()
+    sender.async_note_photos(3)
+
+    await asyncio.wait_for(scan_after(sender, clock, minutes=10), 5)
+    phone.hang = False
+    await scan_after(sender, clock, minutes=5)
+
+    assert len(phone.calls) == 1
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_photo_message_in_german(hass, clock, start):
+    hass.config.language = "de"
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+
+    await scan_after(sender, clock, minutes=10)
+
+    assert photo_messages(phone) == [f"Neue Fotos: 3 in {NAME}"]
+
+
+async def test_long_or_braced_library_name(hass, clock, start):
+    photo_library(hass, title="{x} " + "L" * 400)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+
+    await scan_after(sender, clock, minutes=10)
+
+    (message,) = photo_messages(phone)
+    assert len(message) <= 300
+    assert message.startswith("New photos: 3 in {x} LLL")
+
+
+async def test_photo_translation_failure_uses_the_fixed_text(hass, clock, start, monkeypatch):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    monkeypatch.setattr(
+        alert_sender.translation, "async_get_translations", AsyncMock(side_effect=RuntimeError("boom"))
+    )
+    sender.async_note_photos(3)
+
+    await scan_after(sender, clock, minutes=10)
+
+    assert photo_messages(phone) == [PHOTOS_BODY.format(library=NAME, count=3)]
+
+
+async def test_at_eight_the_problem_goes_first_and_its_state_is_untouched(
+    hass, hass_storage, clock, start, monkeypatch
+):
+    clock.at("2026-05-04T02:00")
+    photo_library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(5)
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    assert phone.calls == []
+
+    real = sender._async_send_photos
+    seen = []
+
+    async def observed():
+        state = deepcopy(sender._engine.state)
+        titles = [call["title"] for call in phone.calls]
+        await real()
+        seen.append((titles, state == sender._engine.state))
+
+    monkeypatch.setattr(sender, "_async_send_photos", observed)
+    clock.at("2026-05-04T08:00")
+    await sender.async_scan()
+
+    assert seen == [(["downloads_failed"], True)]
+    assert [call["title"] == PHOTOS_TITLE for call in phone.calls] == [False, True]
+    assert "data" not in phone.calls[1]
+    assert list((await stored(hass, hass_storage))["groups"]) == ["downloads"]
+
+
+async def test_a_photo_error_changes_nothing_for_the_problem(
+    hass, hass_storage, clock, start, monkeypatch, caplog
+):
+    photo_library(hass)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    monkeypatch.setattr(sender, "_async_send_photos", AsyncMock(side_effect=RuntimeError("boom")))
+
+    await scan_after(sender, clock, minutes=10)
+    await scan_after(sender, clock, minutes=5)
+
+    assert [call["title"] for call in phone.calls] == ["downloads_failed"]
+    data = await stored(hass, hass_storage)
+    assert data["groups"]["downloads"]["sent_at"]
+    assert data["photos"]["count"] == 3
+    assert "Could not check the new photos message" in caplog.text
+    assert "Could not check the problems" not in caplog.text

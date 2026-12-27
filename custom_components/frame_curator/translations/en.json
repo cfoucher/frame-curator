@@ -285,9 +285,11 @@
         "description": "Choose who gets a message when something needs your attention, for example when new art cannot arrive. Messages wait until 08:00 at night. Choose nothing to get no messages; problems still show under Settings > System > Repairs.",
         "data": {
           "notify_actions": "Send messages to",
+          "notify_photos": "Send a message when new photos arrive",
           "send_test": "Send a test message now"
         },
         "data_description": {
+          "notify_photos": "The chosen phones get one message with the number of new photos, 10 to 15 minutes after the last ones arrive; a client home waits longer. Photos that arrive between 22:00 and 08:00 are counted and reported in one message shortly after 08:00.",
           "send_test": "Switch this on and select Submit. The chosen phones get one test message at once."
         }
       }
@@ -544,6 +546,9 @@
     },
     "rule_too_long_to_edit": {
       "message": "This rotation rule is longer than 255 characters; edit it in the Frame Curator card, or use the `frame_curator.set_rule` action."
+    },
+    "photos_added_message": {
+      "message": "New photos: {count} in {library}"
     }
   }
 }

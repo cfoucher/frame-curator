@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -17,11 +18,14 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.frame_curator import PLATFORMS, library_runtime
 from custom_components.frame_curator import event as library_event
+from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, PHOTOS_TITLE
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.const import (
     CONF_DUID,
     CONF_FOCUS_BACKFILL,
     CONF_KIND,
+    CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTOS,
     DOMAIN,
     KIND_FRAME,
     LIBRARY_UNIQUE_ID,
@@ -31,6 +35,7 @@ from custom_components.frame_curator.const import (
 from custom_components.frame_curator.roles import library_runtime as loaded_library
 
 from .ha_helpers import MockConfigEntry
+from .test_alert_sender import PHONE, Clock, Phone
 from .test_library_runtime import _client_entry, _primary
 from .test_sync import FakeClient, FakeFrame, _change, _replica, _row, _seed_replica, _sync
 
@@ -397,5 +402,118 @@ async def test_a_sync_requested_while_platforms_load_keeps_the_addition(
     await hass.async_block_till_done(wait_background_tasks=True)
 
     assert early_calls == []
+    assert [state.attributes["count"] for state in event_updates] == [1]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def _library_with_phone(hass, source, *, photos=True, seeded=True):
+    """A client library whose source has one new photo."""
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    if seeded:
+        replica_path = hass.config.path("frame_curator", "library_replica.db")
+        await hass.async_add_executor_job(library_runtime._prepare_replica, replica_path)
+        await hass.async_add_executor_job(
+            _seed_replica, replica_path, _change("E", 1, [_row("baseline.jpg", 1)], full=True)
+        )
+    source.responses.append(_change("E", 2, [_row("new.jpg", 2)], full=not seeded))
+    assert await async_setup_component(hass, DOMAIN, {})
+    phone = Phone(hass)
+    entry = _client_entry()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_NOTIFY_ACTIONS: [PHONE], CONF_NOTIFY_PHOTOS: photos}
+    )
+    return entry, phone
+
+
+def _fake_clock(hass):
+    """09:00 local time for the sender, with the start grace over."""
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    sender._now = Clock()
+    sender.started_at = sender._now() - timedelta(minutes=16)
+
+
+async def _set_up(hass, entry):
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def _sync_once(hass, entry, source, change):
+    source.responses.append(change)
+    assert (await entry.runtime_data.sync.run()).last_error is None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def _counts_after_the_wait(hass, phone):
+    """What the phones have 40 minutes later: this client syncs every 30, so it waits 35."""
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    sender._now.forward(minutes=40)
+    await sender.async_scan()
+    return [call["message"].split()[2] for call in phone.calls]
+
+
+async def test_batches_reach_the_sender_and_a_reload_adds_nothing(hass, source):
+    entry, phone = await _library_with_phone(hass, source)
+    _fake_clock(hass)
+    await _set_up(hass, entry)
+    assert await _counts_after_the_wait(hass, phone) == ["1"]
+
+    for change in (
+        _change("E", 4, [_row("c.jpg", 3), _row("d.jpg", 4)]),
+        _change("E", 5, [_row("c.jpg", 5, tags="blue")], deleted=["d.jpg"]),
+        _change("E2", 6, [_row("e.jpg", 1)], full=True),
+    ):
+        await _sync_once(hass, entry, source, change)
+    assert await _counts_after_the_wait(hass, phone) == ["1", "2"]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await _counts_after_the_wait(hass, phone) == ["1", "2"]
+    assert [call["title"] for call in phone.calls] == [PHOTOS_TITLE] * 2
+    assert all("data" not in call for call in phone.calls)
+    registry = er.async_get(hass)
+    problem = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_problem")
+    assert hass.states.get(problem).state == "off"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_no_photo_message_for_the_first_import(hass, source):
+    entry, phone = await _library_with_phone(hass, source, seeded=False)
+    _fake_clock(hass)
+    await _set_up(hass, entry)
+    assert await _counts_after_the_wait(hass, phone) == []
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_switch_off_sends_no_photo_message_but_the_event_fires(hass, source, event_updates):
+    entry, phone = await _library_with_phone(hass, source, photos=False)
+    _fake_clock(hass)
+    await _set_up(hass, entry)
+    assert await _counts_after_the_wait(hass, phone) == []
+    assert [state.attributes["count"] for state in event_updates] == [1]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_disabled_event_entity_still_sends_the_photo_message(hass, source):
+    entry, phone = await _library_with_phone(hass, source)
+    _fake_clock(hass)
+    er.async_get(hass).async_get_or_create(
+        "event",
+        DOMAIN,
+        f"{entry.entry_id}_photos_added",
+        config_entry=entry,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    await _set_up(hass, entry)
+    assert await _counts_after_the_wait(hass, phone) == ["1"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_missing_sender_keeps_the_sync_and_the_event(hass, source, event_updates):
+    entry, phone = await _library_with_phone(hass, source)
+    hass.data[DOMAIN].pop(ALERT_SENDER_KEY).async_stop()
+    await _set_up(hass, entry)
+    assert entry.state is ConfigEntryState.LOADED
+    assert phone.calls == []
     assert [state.attributes["count"] for state in event_updates] == [1]
     assert await hass.config_entries.async_unload(entry.entry_id)
