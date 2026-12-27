@@ -7,15 +7,92 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Changed
+
+- The rotation views are named **Manage Rotation** and **Current Rotation**,
+  also on a phone.
+- The rule line at the bottom shows an arrow only when the rule is too long for
+  the line. The arrow opens the same line, and the rest of the line is no
+  longer a button.
+- Each group tab shows the required tags of the group and its number of photos.
+  It no longer shows the numbers of required and excluded tags.
+- **+** follows the last group tab and stays in view while the tabs scroll. It
+  goes to a group that is still empty instead of adding a second one.
+
 ### Fixed
 
+- After **Save** or **Update** of a saved rotation, the frame that the change
+  came from is checked again when the change is stored. A frame that was
+  reloaded meanwhile is linked to the saved rotation. Before, it was reported
+  as unloaded.
+- If that frame went back to the old rule of the saved rotation meanwhile, it
+  now follows the change like the other frames. Before, it stayed on the old
+  rule and showed "edited".
+- If the user lost control of that frame meanwhile, the frame is not changed
+  and is reported as "Not permitted". The saved rotation is changed all the
+  same.
+- On a phone, a tap on the top edge of **Discard all edits** or **Apply to
+  rotation** no longer opens the rule line.
+- The selected group tab scrolls into view after an edit, **Discard all edits**
+  and the removal of a group.
+- The rule line says "1 photo", not "1 photos".
+- With shared Inbox coordination, a full disk at the start of an import no
+  longer blocks all later imports. Before, someone had to restore a file by
+  hand ([#65](https://github.com/cfoucher/frame-curator/issues/65)).
+- An import finds a photo that is already in the library also when its entry and
+  its file differ in upper and lower case. Before, a share that ignores case
+  could get a second copy
+  ([#66](https://github.com/cfoucher/frame-curator/issues/66)).
+- The check of paused imports no longer names photos as missing when the share
+  was away for a moment only. It reads less, and the "could not finalize"
+  notification goes away when imports work again
+  ([#67](https://github.com/cfoucher/frame-curator/issues/67)).
+
+No action is needed.
+
+## 4.8.0 (2026-12-27)
+
+### Added
+
+- Frame Curator can send a message to your phone when something fails that you
+  can fix. On the primary these are, for example, paused imports, storage
+  problems, a TV that needs to be approved again, and a TV or library that did
+  not start.
+- A client sends a message when a TV needs to be approved again or did not
+  start, when the primary no longer accepts the key of this home, or when
+  Frame Curator here is too old to receive new art.
+- A message goes out when a problem has lasted 1 hour, and not between 22:00
+  and 08:00. Similar problems share one message. One reminder follows after 7
+  days, and **Solved** when the problem is gone.
+- A new **Problem** sensor on the library device is on while one of these
+  problems is open, also when no phone is chosen.
+- Another integration can mark its own Repairs for the phone (see the README).
+
+### Changed
+
+- The **Library sync** sensor has a new `error_code` attribute that says why the
+  last sync failed.
+- The share API states the lowest client version that the primary supports.
+
+### Fixed
+
+- **Process inbox**, **Sync library** and **Tag untagged library images** work
+  on the library primary without a target and without a loaded TV, for example
+  while the TV rejects its saved token. Without a target they no longer use any
+  TV, and Developer Tools no longer asks for one.
 - For a damaged list of saved rotations, the log now says separately what will
   be dropped on the next change and which saved rotations are kept and only get
   a new id. Before, one message said that both would be dropped.
 - An unexpected error while a rotation is saved or updated is in the log once,
   not twice.
 
-No action is needed.
+To get messages, choose a phone in each Home Assistant: open **Settings →
+Devices & services → Frame Curator**, select **Configure** on the **Frame
+Curator library** entry, then **Notifications**, tick your phone, switch on
+**Send a test message now** and select **Submit**. Until you choose a phone, no
+message is sent.
+
+The other changes need no action.
 
 ## 4.7.0 (2026-12-25)
 

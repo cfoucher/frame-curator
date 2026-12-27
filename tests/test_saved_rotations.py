@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1932,3 +1933,341 @@ async def test_an_id_given_on_load_is_written_only_after_a_backup(hass, http, ha
         assert stored["Lacks"] == _v1_id("Lacks")
     finally:
         await _unload(hass, entry)
+
+
+# -- the origin frame after the store write (review points 2 and 3) -----------
+
+OLD, NEW = "festive", "festive, sea"
+ORIGIN_UNLOADED = {"title": "Living", "error": "The frame was unloaded"}
+ORIGIN_NOT_PERMITTED = {"title": "Living", "error": "Not permitted"}
+ORIGIN_CHANGED = {"title": "Living", "error": CHANGED_MEANWHILE}
+
+
+async def _origin_on_new_rule(hass, client, ws):
+    """Living and Hall on Xmas (OLD); Living then plays NEW, shown as "Xmas (edited)"."""
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    assert await living.runtime_data.frame.set_rule(NEW, link="keep") is None
+    return living, hall, xmas
+
+
+def _press(ws, command: str, xmas: str, entry, **save):
+    """Send Update, or a Save from ``entry`` (by default NEW over "Xmas"). The reply is not read.
+
+    Message id 801: do not use ``ws.call`` and the like on this socket afterwards.
+    """
+    if command == "update":
+        return _send(ws, 801, "update", saved_id=xmas, entry_id=entry.entry_id)
+    payload = {"name": "Xmas", "rule": NEW, "overwrite": True, "entry_id": entry.entry_id, **save}
+    return _send(ws, 801, "save", **payload)
+
+
+async def _during_the_write(client, ws, press, meanwhile):
+    """Send ``press``, run ``meanwhile()`` while the store write is held, and return the reply."""
+    entered, release = _hold_store(client.runtime_data.saved_rotations)
+    await press
+    await asyncio.wait_for(entered.wait(), 5)
+    try:
+        await meanwhile()
+    finally:
+        release.set()
+    return await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+
+@contextmanager
+def _held_load():
+    """Hold Living's next load until ``go`` is set; ``loading`` is set when it waits."""
+    from custom_components.frame_curator.frame_runtime import FrameRuntime
+
+    loading, go = asyncio.Event(), asyncio.Event()
+    real = FrameRuntime.async_load
+
+    async def held(self):
+        loading.set()
+        await go.wait()
+        return await real(self)
+
+    with patch.object(FrameRuntime, "async_load", held), patch(
+        f"{PKG}.api.SamsungFrameClient", return_value=_tv("living.local")
+    ):
+        try:
+            yield loading, go
+        finally:
+            go.set()
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+async def test_an_origin_reloaded_during_the_write_is_linked(hass, client, ws, command):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        old = living.runtime_data.frame
+        # Save: under a new name, so the link must really move.
+        press = _press(ws, command, xmas, living, name="Sea", overwrite=False)
+        reply = await _during_the_write(client, ws, press, lambda: _reload_frame(hass, living))
+        new = living.runtime_data.frame
+
+        assert reply["success"], reply
+        result = reply["result"]
+        assert result["failed"] == []
+        assert new is not old and new.rule() == NEW
+        assert new.stored_link() == result["id"]
+        assert (result["id"] == xmas) is (command == "update")
+        assert result["followed"] == (["Hall"] if command == "update" else [])
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize(
+    ("command", "reload"),
+    [("update", False), ("save", False), ("save", True)],
+    ids=["update", "save", "save-reloaded"],
+)
+async def test_an_origin_the_user_lost_control_of_during_the_write_is_not_linked(
+    hass, client, players_ws, hass_ws_client, hass_read_only_user, hass_read_only_access_token, command, reload
+):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, players_ws)
+    try:
+        set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {_media_player(hass, living): True}}})
+        user = _Ws(await hass_ws_client(hass, hass_read_only_access_token))
+
+        async def lose_control():
+            if reload:
+                await _reload_frame(hass, living)
+            set_entity_policy(hass_read_only_user, {"entities": {"entity_ids": {}}})
+
+        # Save: under a new name, so a link written all the same would show.
+        press = _press(user, command, xmas, living, name="Sea", overwrite=False)
+        reply = await _during_the_write(client, user, press, lose_control)
+        frame = living.runtime_data.frame
+
+        assert reply["success"], reply  # the change is saved, so nothing is raised
+        result = reply["result"]
+        hall_too = [{"title": "Hall", "error": "Not permitted"}] if command == "update" else []
+        assert result["failed"] == [ORIGIN_NOT_PERMITTED, *hall_too]
+        assert result["followed"] == []
+        assert frame.rule() == NEW and frame.stored_link() == xmas
+        assert client.runtime_data.saved_rotations.get(result["id"])["rule"] == NEW
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_a_save_links_an_origin_that_was_reloading_when_the_change_was_checked(hass, client, ws):
+    (living, hall), xmas = await _linked_pair(hass, client, ws)
+    saved = client.runtime_data.saved_rotations
+    try:
+        store = _signal_lock(saved, "_lock")
+        await store.acquire()
+        entered, release = _hold_store(saved)
+        try:
+            with _held_load() as (loading, go):
+                try:
+                    await _send(ws, 801, "save", name="Same", rule=OLD, entry_id=living.entry_id)
+                    await asyncio.wait_for(store.waiting.wait(), 5)  # pressed while loaded; waits for the store
+                    reload = asyncio.ensure_future(hass.config_entries.async_reload(living.entry_id))
+                    await asyncio.wait_for(loading.wait(), 10)
+                finally:
+                    store.release()
+                await asyncio.wait_for(entered.wait(), 5)  # checked while Living was not loaded
+                go.set()
+                assert await asyncio.wait_for(reload, 10)
+        finally:
+            release.set()
+        reply = await asyncio.wait_for(ws._ws.receive_json(), 5)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == []
+        assert living.runtime_data.frame.stored_link() == reply["result"]["id"] != xmas
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+async def test_an_origin_still_reloading_when_the_write_ends_is_reported_at_once(hass, client, ws, command):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        with _held_load() as (loading, go):
+            reload = None
+
+            async def start_reload():
+                nonlocal reload
+                reload = asyncio.ensure_future(hass.config_entries.async_reload(living.entry_id))
+                await asyncio.wait_for(loading.wait(), 10)
+
+            reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), start_reload)
+            assert not reload.done(), "the reply did not wait for the reload"
+            go.set()
+            assert await asyncio.wait_for(reload, 10)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [ORIGIN_UNLOADED]
+        assert reply["result"]["followed"] == ["Hall"]
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+@pytest.mark.parametrize("how", ["unload", "remove"])
+async def test_an_origin_unloaded_during_the_write_is_reported_once(hass, client, ws, command, how):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        async def gone():
+            assert await getattr(hass.config_entries, f"async_{how}")(living.entry_id)
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), gone)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [ORIGIN_UNLOADED]
+        assert reply["result"]["followed"] == ["Hall"]
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+@pytest.mark.parametrize("link", ["auto", "keep"])
+async def test_an_origin_back_on_the_old_rule_during_the_write_follows(hass, client, ws, command, link):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+
+        async def meanwhile():
+            assert await a.set_rule(OLD, link=link) is None
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == []
+        assert reply["result"]["followed"] == ["Living", "Hall"]
+        assert a.rule() == NEW
+        assert a.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+async def test_an_origin_that_cannot_follow_reports_the_follow_error(hass, client, ws, command, caplog):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+
+        async def living_members(rule, *, toggle=None):
+            return ([], "Living has none") if rule == NEW else (["a.jpg"], None)
+
+        async def meanwhile():
+            a._members = living_members
+            assert await a.set_rule(OLD, link="keep") is None
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [{"title": "Living", "error": "Living has none"}]
+        assert reply["result"]["followed"] == ["Hall"]
+        assert a.rule() == OLD and a.saved_link()["edited"] is True
+        assert "Living did not follow the saved rotation: Living has none" in caplog.text
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+async def test_a_reloaded_origin_back_on_the_old_rule_follows(hass, client, ws, command):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        async def meanwhile():
+            new = await _reload_frame(hass, living)
+            assert await new.set_rule(OLD, link="keep") is None
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), meanwhile)
+        new = living.runtime_data.frame
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == []
+        assert reply["result"]["followed"] == ["Living", "Hall"]
+        assert new.rule() == NEW and new.saved_link() == {"id": xmas, "name": "Xmas", "edited": False}
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize("command", ["update", "save"])
+async def test_a_followed_origin_keeps_the_failure_of_another_frame_with_its_title(hass, client, ws, command):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a, b = living.runtime_data.frame, hall.runtime_data.frame
+        hass.config_entries.async_update_entry(hall, title="Living")
+        await hass.async_block_till_done()
+
+        async def other_members(rule, *, toggle=None):
+            return ([], "The other has none") if rule == NEW else (["a.jpg"], None)
+
+        b._members = other_members
+
+        async def meanwhile():
+            assert await a.set_rule(OLD, link="keep") is None
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["followed"] == ["Living"]
+        assert reply["result"]["failed"] == [{"title": "Living", "error": "The other has none"}]
+        assert a.rule() == NEW and b.rule() == OLD
+    finally:
+        await _unload(hass, living, hall)
+
+
+@pytest.mark.parametrize(
+    ("command", "save", "link"),
+    [
+        ("update", {}, "twin"), ("save", {}, "twin"),  # the old rule text, on another rotation
+        ("update", {}, ""), ("save", {}, ""),  # the old rule text, on no rotation
+        ("save", {"follow_origin": False}, "keep"),  # the editor keeps its frame's rule
+        ("save", {"name": "Sea", "overwrite": False}, "keep"),  # a new name: there is no old rule
+    ],
+    ids=["update-other", "save-other", "update-none", "save-none", "save-no-follow", "save-new-name"],
+)
+async def test_an_origin_that_changed_otherwise_during_the_write_is_left_alone(
+    hass, client, ws, command, save, link
+):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        twin = (await ws.full("save", name="Twin", rule=OLD))["id"]
+        wanted = {"twin": twin, "keep": xmas}.get(link, link)
+
+        async def meanwhile():
+            assert await a.set_rule(OLD, link=twin if link == "twin" else link) is None
+
+        reply = await _during_the_write(client, ws, _press(ws, command, xmas, living, **save), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [ORIGIN_CHANGED]
+        assert reply["result"]["followed"] == ([] if "name" in save else ["Hall"])
+        assert a.rule() == OLD and a.stored_link() == wanted
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_an_origin_moved_to_another_rotation_with_the_new_rule_is_left_alone(hass, client, ws):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        twin = (await ws.full("save", name="Twin", rule=NEW))["id"]
+
+        async def meanwhile():
+            assert await a.set_rule(NEW, link=twin) is None
+
+        reply = await _during_the_write(client, ws, _press(ws, "update", xmas, living), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [ORIGIN_CHANGED]
+        assert reply["result"]["followed"] == ["Hall"]
+        assert a.rule() == NEW and a.stored_link() == twin
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_an_overwrite_with_the_same_rule_reports_a_failed_link_and_follows_nobody(hass, client, ws):
+    (living, hall), _xmas = await _linked_pair(hass, client, ws)
+    try:
+        with _fail_link_on(living.runtime_data.frame):
+            reply = await ws.full("save", name="Xmas", rule=OLD, overwrite=True, entry_id=living.entry_id)
+        assert reply["failed"] == [{"title": "Living", "error": "Cannot save the link: disk I/O error"}]
+        assert reply["followed"] == []
+    finally:
+        await _unload(hass, living, hall)

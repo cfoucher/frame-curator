@@ -899,7 +899,8 @@ class SamsungFrameClient:
     @contextmanager
     def _get_db(self, *, write=False, frame_only=False, db_path=None):
         """Yield a library DB connection and always close it on exit."""
-        db_path = db_path or self._db_path
+        # A client without a TV has only the library database, which is never a frame database.
+        db_path = db_path or self._db_path or (None if frame_only else self._local_db_path)
         local_db_path = None if frame_only else self._local_db_path or db_path
         if self._local_db_read_only and write and not frame_only:
             refuse_uncovered_write(self.hass, "Legacy library write")
@@ -933,9 +934,9 @@ class SamsungFrameClient:
             refuse_uncovered_write(self.hass, "Legacy library schema initialization")
         async with self._db_schema_lock:
             frame_path = self._db_path
-            if not frame_path:
-                return
             local_path = None if frame_only else self._local_db_path or frame_path
+            if not (frame_path or local_path):
+                return
             cached_paths = self._ready_frame_schemas & {frame_path}
             if local_path is not None and local_path in self._ready_local_schemas:
                 cached_paths.add(local_path)

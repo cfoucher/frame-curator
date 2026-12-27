@@ -28,6 +28,7 @@ from custom_components.frame_curator.const import AI_PROVIDER_NONE, CONF_AI_PROV
 from custom_components.frame_curator.database import entry_database_path
 from custom_components.frame_curator.media_source import ArtLibraryMediaSource
 from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.primary_writer import WriterBlocked
 from custom_components.frame_curator.share_auth import keys_to_options, new_key
 from custom_components.frame_curator.verified_artwork import get_verified_artwork
 from tests import test_primary_writer as primary_tests
@@ -607,6 +608,85 @@ async def test_shutdown_reports_a_retired_follower_after_store_commit(
         for record in caplog.records
     )
     assert follower.rule() == "blue"
+
+
+async def _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, meanwhile):
+    """Save a frame's edited rule over its rotation, run ``meanwhile(origin, frame)``
+    once that is stored, and return the reply."""
+    _storage, entry, store = _enable(hass, enrolled_fixture)
+    store.write_text(json.dumps({
+        "version": 2, "minor_version": 1, "key": store.name,
+        "data": {"rotations": [{"id": "stable", "name": "Kept", "rule": "blue"}]},
+    }))
+    aioclient_mock.get(f"{SOURCE}/library", json={
+        "epoch": "synthetic", "revision": 3, "full": True,
+        "rows": [{"name": "art.png", "tags": "blue", "revision": 3}],
+    })
+    aioclient_mock.get(f"{SOURCE}/image/art.png", content=b"synthetic")
+    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+    frame = _frame(hass)
+    assert await hass.config_entries.async_setup(frame.entry_id)
+    runtime = _start_sync(entry)
+    await runtime.sync.run()
+    origin = frame.runtime_data.frame
+    assert await origin.set_rule("blue", link="stable") is None
+    assert await origin.set_rule("blue, favorites", link="keep") is None  # Save is pressed on this rule
+    committed, finish = asyncio.Event(), asyncio.Event()
+    real_save = runtime.saved_rotations.async_save_item
+
+    async def pause_after_commit(*args):
+        result = await real_save(*args)
+        committed.set()
+        await finish.wait()
+        return result
+
+    monkeypatch.setattr(runtime.saved_rotations, "async_save_item", pause_after_commit)
+    replies = {}
+    connection = SimpleNamespace(user=None, send_result=replies.__setitem__)
+    command = asyncio.create_task(saved_rotations.websocket_save.__wrapped__(hass, connection, {
+        "id": 1, "type": f"{DOMAIN}/saved_rotations/save",
+        "name": "Kept", "rule": "blue, favorites", "overwrite": True, "entry_id": frame.entry_id,
+    }))
+    try:
+        await asyncio.wait_for(committed.wait(), 5)
+        await meanwhile(origin, frame)
+    finally:
+        finish.set()
+    await asyncio.wait_for(command, 5)
+    return replies[1]
+
+
+async def test_an_unloaded_origin_is_reported_once(
+    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch,
+):
+    async def unload(origin, frame):
+        # Back on the old rule and unloaded: an admitted follower, if it were not the origin.
+        assert await origin.set_rule("blue", link="stable") is None
+        assert await hass.config_entries.async_unload(frame.entry_id)
+
+    reply = await _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, unload)
+    assert reply["followed"] == []
+    assert reply["failed"] == [{"title": "Synthetic Frame", "error": "The frame was unloaded"}]
+
+
+@pytest.mark.parametrize("step", ["link", "follow"])
+async def test_storage_that_refuses_the_origin_is_reported_and_not_raised(
+    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch, caplog, step,
+):
+    async def block(origin, _frame_entry):
+        if step == "follow":  # back on the old rule, so it cannot be linked
+            assert await origin.set_rule("blue", link="stable") is None
+
+        def refuse(*_args, **_kwargs):
+            raise WriterBlocked("synthetic refusal")
+
+        monkeypatch.setattr(type(origin.library.frame_storage), "validate_frame", refuse)
+
+    reply = await _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, block)
+    assert [item["rule"] for item in reply["rotations"]] == ["blue, favorites"]
+    assert reply["followed"] == []
+    assert reply["failed"] == [{"title": "Synthetic Frame", "error": "synthetic refusal"}]
+    assert "Synthetic Frame did not follow the saved rotation: synthetic refusal" in caplog.text
 
 
 @pytest.mark.parametrize("child_fails", [False, True], ids=["child-succeeds", "child-fails"])

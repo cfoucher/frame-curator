@@ -302,6 +302,36 @@ test("a caret that had the focus and went away gives the focus to the selected t
   assert.deepEqual([w.caret.focused, tab.focused], [0, 2], "in the check");
 });
 
+test("with the tabs hidden by another pane, a gone caret gives the focus to the pressed pane button, else the window", async () => {
+  const PANE = '.builder .manager-sections button[aria-pressed="true"]';
+  const { c } = await card();
+  act(c, "builder");
+  const none = { getClientRects: () => [] };
+  const box = { getClientRects: () => [{}] };
+  const tab = button({}, none);
+  const pane = button({ act: "manager-section" }, box);
+  // A later repaint asks the window node too.
+  const win = button({}, { querySelector: () => null, contains: () => false });
+  const gone = button({ act: "manager-summary" }, { hidden: true });
+  const page = (parts) => (s) => parts[s] || null;
+  const lost = (parts) => {
+    const all = { [TAB]: tab, ".panel.window": win, ...parts };
+    c.shadowRoot.querySelectorAll = (s) => (s.startsWith(".builder button[data-act]") ? [gone] : []);
+    c.shadowRoot.querySelector = page(all);
+    c._restoreManagerButton({ act: "manager-summary" });
+    const w = fakeLine(c, { scrollWidth: 200 });
+    c.shadowRoot.querySelector = page(all);
+    c.shadowRoot.activeElement = w.caret;
+    c._fitRuleLines();
+  };
+  lost({ [PANE]: pane });
+  assert.deepEqual([tab.focused, pane.focused, win.focused], [0, 2, 0], "after a repaint and in the check");
+  lost({ [PANE]: button({}, none) });
+  assert.deepEqual([tab.focused, pane.focused, win.focused], [0, 2, 2], "no pane button is shown");
+  lost({});
+  assert.equal(win.focused, 4, "there is no pane button");
+});
+
 test("the focus goes back to a button that is shown", async () => {
   const { c } = await card();
   act(c, "builder");
@@ -322,6 +352,113 @@ test("the focus goes back to a button that is shown", async () => {
   buttons(inMenu);
   c._restoreManagerButton({ act: "clear", compact: "" });
   assert.deepEqual([inMenu.focused, summary.focused], [0, 1]);
+});
+
+// The attributes that the check writes on the rule text of a fake line.
+function ruleAttributes(w) {
+  const attrs = {};
+  Object.assign(w.rule, { setAttribute: (name, value) => { attrs[name] = value; }, removeAttribute: (name) => { delete attrs[name]; },
+    focused: 0, focus(options) { assert.deepEqual(options, { preventScroll: true }); w.rule.focused += 1; } });
+  return attrs;
+}
+const ruleNode = () => button({}, { tagName: "B", id: "manager-rule", tabIndex: 0, getClientRects: () => [{}] });
+
+test("the check makes the rule a tab stop only while its line is open", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  act(c, "manager-summary");
+  const w = fakeLine(c, { scrollWidth: 900 });
+  const attrs = ruleAttributes(w);
+  c.shadowRoot.activeElement = w.caret;
+  c._fitRuleLines();
+  assert.deepEqual(attrs, { tabindex: "0", role: "region", "aria-label": "Whole rule" });
+  assert.deepEqual([w.caret.focused, w.rule.focused], [1, 0], "the focus stays on the caret");
+  c._nav.cur.summary = false;
+  c._fitRuleLines();
+  assert.deepEqual(attrs, {});
+});
+
+test("a focused rule keeps the focus while its line is open, and hands it on when the line closes", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  act(c, "manager-summary");
+  const w = fakeLine(c, { scrollWidth: 900 });
+  ruleAttributes(w);
+  const tab = button({});
+  c.shadowRoot.querySelector = (s) => (s === TAB ? tab : null);
+  c.shadowRoot.activeElement = w.rule;
+  c._fitRuleLines();
+  assert.deepEqual([tab.focused, w.rule.focused], [0, 0], "nothing moves");
+  w.rule.width = 200;
+  c._fitRuleLines();
+  assert.equal(tab.focused, 1, "the rule fits: the line is closed");
+});
+
+test("Left and Right on the focused rule of an opened photo do not step", async () => {
+  const { c } = await card();
+  act(c, "all");
+  c._openTile("b.jpg");
+  await flush();
+  const node = (name) => ({ tagName: "B", classList: { contains: (cls) => cls === name } });
+  const press = (key, path) => {
+    const event = { key, defaultPrevented: false, composedPath: () => path, preventDefault() { this.defaultPrevented = true; } };
+    c._onWindowKey(event);
+    return [c._lightbox.id, event.defaultPrevented];
+  };
+  for (const key of ["ArrowLeft", "ArrowRight"]) assert.deepEqual(press(key, [node("rule-text")]), ["b.jpg", false], key);
+  assert.notEqual(press("ArrowRight", [node("member")])[0], "b.jpg", "from elsewhere it steps");
+});
+
+test("a repaint keeps the focus on the opened rule; a line that closed hands it to the tab", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  act(c, "manager-summary");
+  const w = fakeLine(c, { scrollWidth: 900 });
+  const attrs = ruleAttributes(w);
+  // The rule of the new markup: a tab stop only once the check has made it one.
+  Object.assign(w.rule, { tagName: "B", id: "manager-rule", tabIndex: 0, getClientRects: () => [{}] });
+  const tab = button({});
+  const box = button({}, { querySelector: () => null, contains: () => true,
+    querySelectorAll: () => (attrs.tabindex ? [w.rule] : []) });
+  c.shadowRoot.querySelector = (s) => ({ ".panel.window": box, [TAB]: tab })[s] || null;
+  c.shadowRoot.activeElement = ruleNode();
+  c._render();
+  assert.deepEqual([w.rule.focused, tab.focused, box.focused], [1, 0, 0]);
+  c._nav.cur.summary = false;
+  delete attrs.tabindex; // the new markup of a closed line has none
+  c.shadowRoot.activeElement = ruleNode();
+  c._render();
+  assert.deepEqual([w.rule.focused, tab.focused, box.focused], [1, 1, 0]);
+});
+
+test("an edit or a refresh in place keeps the focus on the opened rule of a tag view", async () => {
+  const { c } = await card();
+  act(c, "tag", { tag: "snow" });
+  act(c, "gallery-expand");
+  act(c, "manager-summary");
+  await flush();
+  const old = ruleNode();
+  const next = ruleNode();
+  const tab = button({});
+  let rule = old;
+  const node = (extra = {}) => ({ innerHTML: "", dataset: {}, hidden: false, querySelector: () => null, setAttribute() {}, classList: { toggle() {} }, ...extra });
+  const inBar = { ".after-apply": node(), ".bar-draft": { set innerHTML(value) { rule = next; } } };
+  const mine = { ".rotation-edit": node(), ".rotation-bar": node({ querySelector: (s) => (s === ".rule-text" ? rule : inBar[s] || null) }),
+    "#manager-rotation": node(), '[data-act="gallery-expand"]': node(), [TAB]: tab };
+  c.shadowRoot.querySelector = (s) => mine[s] || null;
+  c.shadowRoot.activeElement = old;
+  assert.equal(c._patchRotationEditor(), true);
+  assert.deepEqual([next.focused, tab.focused], [1, 0]);
+  c._nav.cur.summary = false;
+  rule = old;
+  c.shadowRoot.activeElement = old;
+  c._patchRotationEditor();
+  assert.deepEqual([next.focused, tab.focused], [1, 1], "the line closed");
+});
+
+test("the opened rule shows its focus", async () => {
+  const { c } = await card();
+  assert.match(css(c), /\.rule-text:focus-visible \{ outline: 2px solid var\(--primary-color\); outline-offset: 2px; \}/);
 });
 
 test("the caret's touch area and the opened rule have their styles", async () => {

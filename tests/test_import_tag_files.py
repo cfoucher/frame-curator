@@ -1622,6 +1622,56 @@ async def test_inbox_merges_duplicates_registered_earlier_in_the_batch(hass, tmp
     assert _row(api)["specified_tags"] == "land scape,winter"
 
 
+@pytest.mark.parametrize("coordinated", [
+    False, pytest.param(True, marks=pytest.mark.skipif(sys.platform != "linux", reason="Linux flock coordination")),
+], ids=["uncoordinated", "coordinated"])
+async def test_inbox_merges_into_an_entry_with_another_spelling(hass, tmp_path, monkeypatch, coordinated):
+    """On a share that ignores case, both names reach the one Library photo."""
+    if coordinated:
+        gate = provision_gate(tmp_path)
+        _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    else:
+        curator, api, inbox, library = await prepare(hass, tmp_path)
+    stored, registered = library / "art.png", library / "Art.png"
+    data = _image(stored)
+    if registered.exists():
+        pytest.skip("requires a case-sensitive filesystem to simulate case-folding lookup")
+    await api.async_add_local_art(str(registered), "", "", 4, 3, len(data), specified_tags="collection")
+    (inbox / "new.png").write_bytes(data)
+    _sidecar(inbox / "new.png").write_bytes(b'{"tags":["winter"]}')
+    mock_case_insensitive_lookup(monkeypatch, registered, stored)
+
+    if coordinated:
+        await call(hass, "process_inbox")
+        assert (gate / "gate.state").read_bytes() == READY
+    else:
+        assert (await curator.async_process_inbox())["merged_duplicates"] == 1
+    assert await api.async_get_local_art_paths() == [str(registered)]
+    assert _row(api)["specified_tags"] == "collection,winter"
+    assert list(library.iterdir()) == [stored] and stored.read_bytes() == data
+    assert not list(inbox.iterdir())
+
+
+async def test_inbox_keeps_two_photos_whose_names_differ_only_in_case(hass, tmp_path):
+    curator, api, inbox, library = await prepare(hass, tmp_path)
+    upper, lower = library / "Art.png", library / "art.png"
+    upper_data = _image(upper, "green")
+    if lower.exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    lower_data = _image(lower, "lime")
+    assert len(upper_data) == len(lower_data)
+    for path in (upper, lower):
+        await api.async_add_local_art(str(path), "", "", 4, 3, len(upper_data))
+    (inbox / "ART.png").write_bytes(lower_data)
+    _sidecar(inbox / "ART.png").write_bytes(b'{"tags":["winter"]}')
+
+    assert (await curator.async_process_inbox())["merged_duplicates"] == 1
+    with api._get_db() as conn:
+        found = {row["file_path"]: row["specified_tags"] for row in conn.execute("SELECT * FROM local_art")}
+    assert found == {str(upper): "", str(lower): "winter"}
+    assert (upper.read_bytes(), lower.read_bytes()) == (upper_data, lower_data)
+
+
 @pytest.mark.parametrize("error", [errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV])
 @pytest.mark.parametrize("occupied", [False, True])
 def test_restore_claim_falls_back_without_overwriting(tmp_path, monkeypatch, error, occupied):

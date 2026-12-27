@@ -4293,6 +4293,7 @@ class FrameCuratorCard extends HTMLElement {
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
         .rule-line.open { align-items: flex-start; }
         .rule-line.open .rule-text { white-space: normal; overflow-wrap: anywhere; max-height: 86px; overflow: auto; }
+        .rule-text:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .rule-caret { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-block: -6px; padding: 0;
           border: 0; border-radius: 8px; background: transparent; color: var(--rotation-blue); cursor: pointer; }
         .rule-caret:hover { background: var(--rotation-muted); }
@@ -4657,7 +4658,10 @@ class FrameCuratorCard extends HTMLElement {
 
   _focusWindow(focus) {
     const node = this._windowNode();
-    if (node && !this._restoreControl(node, focus)) node.focus?.({ preventScroll: true });
+    if (!node || this._restoreControl(node, focus)) return;
+    // A rule is a tab stop only while its line is open.
+    if (focus?.key === "manager-rule") this._focusFallback();
+    else node.focus?.({ preventScroll: true });
   }
 
   _rememberWindowOpener(el) {
@@ -4744,7 +4748,11 @@ class FrameCuratorCard extends HTMLElement {
     const rule = root.querySelector(".builder .rule-text");
     if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
-    if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+    if (groupStrip?.clientWidth) {
+      this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+      // The place holds for this width only (see _afterWindow).
+      this._nav.cur.groupStripWidth = groupStrip.clientWidth;
+    }
     if (light) this._scroll.light = light.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
@@ -4778,8 +4786,14 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
-    // A manager just opened has no place of its own yet: show the selected group.
-    if (groupStrip && this._builder && this._nav.cur.groupScrollLeft === undefined) this._revealManagerTab();
+    // A manager just opened has no place of its own yet, and a place kept at
+    // another width is stale (the window changed while another pane hid the
+    // tabs): show the selected group.
+    if (groupStrip && this._builder) {
+      const { groupScrollLeft, groupStripWidth } = this._nav.cur;
+      const width = groupStrip.clientWidth;
+      if (groupScrollLeft === undefined || (width && width !== groupStripWidth)) this._revealManagerTab();
+    }
     // Another photo can select another group.
     if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
     this._syncFitObserver();
@@ -4831,6 +4845,7 @@ class FrameCuratorCard extends HTMLElement {
       const caret = line.querySelector(".rule-caret");
       const top = rule.scrollTop;
       const focused = root.activeElement === caret;
+      const reading = root.activeElement === rule;
       line.classList.remove("open");
       caret.hidden = true;
       const cut = rule.scrollWidth > rule.clientWidth;
@@ -4842,7 +4857,16 @@ class FrameCuratorCard extends HTMLElement {
       caret.setAttribute("aria-label", name);
       caret.setAttribute("title", name);
       if (open) rule.scrollTop = top;
-      if (focused) (cut ? caret : root.querySelector('.builder [role="tab"][aria-selected="true"]'))?.focus({ preventScroll: true });
+      // Only the rule of an open line scrolls, so only that one is a tab stop.
+      for (const [attribute, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", "Whole rule"]]) {
+        if (open) rule.setAttribute?.(attribute, value);
+        else rule.removeAttribute?.(attribute);
+      }
+      if (focused) {
+        if (cut) caret.focus({ preventScroll: true });
+        else this._focusFallback();
+      }
+      if (reading && !open) this._focusFallback();
       // Closed, not only hidden: a rule that is long again later starts closed.
       if (!cut) {
         delete this._nav.cur?.summary;
@@ -4922,7 +4946,9 @@ class FrameCuratorCard extends HTMLElement {
     const active = root.activeElement?.closest?.(".builder button[data-act]");
     const focused = active ? { ...active.dataset } : null;
     const menu = root.activeElement?.matches?.(".rotation-edit summary");
-    const top = bar.querySelector(".rule-text")?.scrollTop ?? 0;
+    const old = bar.querySelector(".rule-text");
+    const reading = !!old && root.activeElement === old;
+    const top = old?.scrollTop ?? 0;
     const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
     const singles = node.querySelector(".singles");
     node.innerHTML = parts.editor;
@@ -4946,6 +4972,10 @@ class FrameCuratorCard extends HTMLElement {
     this._fitWindow();
     if (menu) node.querySelector(".manager-overflow summary")?.focus({ preventScroll: true });
     else if (focused) this._restoreManagerButton(focused);
+    else if (reading) {
+      if (this._nav.cur?.summary) rule?.focus({ preventScroll: true });
+      else this._focusFallback();
+    }
     return true;
   }
 
@@ -5065,9 +5095,21 @@ class FrameCuratorCard extends HTMLElement {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)
-      ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
-    (same || group)?.focus({ preventScroll: true });
+    if (same) same.focus({ preventScroll: true });
+    else if (focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)) {
+      this._focusFallback();
+    }
+  }
+
+  // Where the focus goes when its control is gone: the selected tab, else (on a
+  // narrow window another pane hides the tabs) the pressed pane button, else the
+  // window.
+  _focusFallback() {
+    const root = this.shadowRoot;
+    const target = ['.builder [role="tab"][aria-selected="true"]', '.builder .manager-sections button[aria-pressed="true"]']
+      .map((selector) => root.querySelector(selector))
+      .find((el) => el && el.getClientRects?.().length !== 0);
+    (target || this._windowNode())?.focus({ preventScroll: true });
   }
 
   _onManagerTabKey(event) {
@@ -6652,7 +6694,8 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     if (!this._lightbox) return;
-    if (path.some((el) => el && el.classList && el.classList.contains("cropwin"))) return;
+    // In the crop window the arrows nudge; in an opened rule they are its own.
+    if (path.some((el) => el?.classList && (el.classList.contains("cropwin") || el.classList.contains("rule-text")))) return;
     if (this._stepLightbox(event.key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
   }
 

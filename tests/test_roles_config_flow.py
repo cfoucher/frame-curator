@@ -345,6 +345,7 @@ async def test_options_add_key_shows_secret_once(hass):
         "client_keys_add",
         "client_keys_revoke",
         "recreate_internal_key",
+        "notifications",
     ]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "client_keys_add"}
@@ -439,7 +440,7 @@ async def test_client_options_menu(hass, aioclient_mock):
     )
     entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["menu_options"] == ["source", "cache"]
+    assert result["menu_options"] == ["source", "cache", "notifications"]
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "cache"}
