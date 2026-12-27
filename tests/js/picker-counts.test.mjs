@@ -32,12 +32,12 @@ function edited(c, key, sign) {
   return count;
 }
 
-function assertEveryCount(c, group) {
+function assertEveryCount(c, group, names = NAMES) {
   for (const sign of ["inc", "exc"]) {
     const { now, after } = c._pickerCounts(sign);
     assert.equal(now, c._groupCounts()[group]);
     const terms = c._cur();
-    for (const key of [...NAMES, c.constructor.FAV_VIEW]) {
+    for (const key of [...names, c.constructor.FAV_VIEW]) {
       const on = key === c.constructor.FAV_VIEW ? (sign === "inc" ? terms.fav : terms.favExc) : terms[sign].has(key);
       if (on) { assert.equal(after.has(key), false, `${String(key)} is in the section`); continue; }
       assert.equal(after.get(key), edited(c, key, sign), `${sign} ${String(key)}`);
@@ -56,6 +56,9 @@ const RULES = [
   ["the second group", "a, b-c+d", 1],
   ["only excluded tags", "a, -c", 1],
   ["photos excluded by hand", `a-b, -#${pid(0)}, -#${pid(6)}`, 0],
+  // Several terms on both sides: each can move over to the other section.
+  ["several terms on both sides", "a+b-c-d-favorites", 0],
+  ["favorites required and several excluded", "favorites+b-c-d", 0],
 ];
 
 for (const [name, rule, group] of RULES) {
@@ -88,18 +91,45 @@ test("a tag is counted under its lower-case name, once per photo", async () => {
   assert.deepEqual(Object.fromEntries(c._pickerCounts("exc").after), { snow: 1, winter: 0, [fav]: 2 });
 });
 
-test("the counts come from one pass over the photos of the group", async () => {
-  const { c } = await card("a-b");
+// One photo with "Snow" and "snow", two without a picture ID.
+const SNOW = [["Snow", "snow", "Winter"], ["Snow", "Winter"], ["snow"], ["Winter", "Sea"], ["Sea", "Winter", "snow"], ["Sea"]]
+  .map((tags, i) => ({ id: `p${i}.jpg`, title: `p${i}`, ...(i === 2 || i === 3 ? {} : { pid: pid(i) }), tags }));
+const SNOW_LIBRARY = { items: SNOW, tags: tagList("Snow", "snow", "Winter", "Sea"), favorites: ["p0.jpg", "p3.jpg"] };
+
+test("the count of every tag equals a real edit: one name in two cases, photos without a picture ID", async () => {
+  const hand = `-#${pid(4)}`;
+  for (const rule of ["winter-snow", "snow-winter", `winter+sea-snow-favorites, ${hand}`, `favorites+snow-sea, ${hand}`, "snow+winter", "-snow"]) {
+    const { c } = await card(rule, SNOW_LIBRARY);
+    act(c, "builder");
+    assertEveryCount(c, 0, ["snow", "winter", "sea"]);
+  }
+  // Snow moves over: the two winter photos that only it keeps out.
+  const { c } = await card("winter-snow", SNOW_LIBRARY);
   act(c, "builder");
-  let calls = 0;
-  const matches = c._groupMatches.bind(c);
-  c._groupMatches = (...args) => { calls += 1; return matches(...args); };
-  c._pickerCounts("inc");
-  // One pass for the group, and one for b, the excluded term that moves over.
-  assert.ok(calls > 0 && calls <= 2 * ITEMS.length, `${calls} calls`);
-  const first = calls;
-  c._pickerCounts("inc");
-  assert.equal(calls, first, "the second call makes none");
+  assert.equal(c._pickerCounts("inc").after.get("snow"), 3);
+});
+
+test("the counts come from one pass over the photos, also for the terms that move over", async () => {
+  for (const [rule, sign] of [["a-b-c-d-favorites", "inc"], ["a+b+c+favorites", "exc"]]) {
+    const { c } = await card(rule);
+    act(c, "builder");
+    let calls = 0;
+    const matches = c._groupMatches.bind(c);
+    c._groupMatches = (...args) => { calls += 1; return matches(...args); };
+    c._pickerCounts(sign);
+    assert.ok(calls > 0 && calls <= ITEMS.length, `${sign}: ${calls} calls`);
+    const first = calls;
+    c._pickerCounts(sign);
+    assert.equal(calls, first, "the second call makes none");
+  }
+});
+
+test("with no required term left, a term that moves over gives 0", async () => {
+  for (const [rule, key] of [["a-b", "a"], ["favorites-b", null]]) {
+    const { c } = await card(rule);
+    act(c, "builder");
+    assert.equal(c._pickerCounts("exc").after.get(key ?? c.constructor.FAV_VIEW), 0, rule);
+  }
 });
 
 test("the counts follow an edit, a change of favorites and a change of group", async () => {
@@ -128,7 +158,7 @@ const LINES = [
   ["b-favorites", 0, `${n((t) => t.includes("b"))} have b − ${n((t, fav) => fav && t.includes("b"))} with an excluded tag = <b>${n((t, fav) => !fav && t.includes("b"))} photos</b>`],
   // A part that takes no photo away is not named.
   ["a-favorites", 0, `${n((t) => t.includes("a"))} have a = <b>${n((t) => t.includes("a"))} photos</b>`],
-  ["favorites", 0, `${FAVORITES.length} have favorites = <b>${FAVORITES.length} photos</b>`],
+  ["favorites", 0, `${FAVORITES.length} are favorites = <b>${FAVORITES.length} photos</b>`],
   [`a-b, -#${pid(0)}, -#${pid(6)}`, 0,
     // By hand counts only photos that no excluded tag has taken already.
     `${n((t) => t.includes("a"))} have a − ${n((t) => t.includes("a") && t.includes("b"))} with an excluded tag − ${n((t, fav, i) => (i === 0 || i === 6) && t.includes("a") && !t.includes("b"))} excluded by hand = <b>${n((t, fav, i) => i !== 0 && i !== 6 && t.includes("a") && !t.includes("b"))} photos</b>`],
@@ -169,6 +199,15 @@ test("the count line is made once per draft and group", async () => {
   assert.equal(c._groupMath(), first);
   act(c, "g-select", { i: "1" });
   assert.equal(c._groupMath().left, ITEMS.filter((item) => item.tags.includes("b")).length);
+});
+
+test("one favorite is singular; with a required tag, favorites is a required tag like the others", async () => {
+  const items = [{ id: "p0.jpg", title: "p0", pid: pid(0), tags: ["a"] }];
+  for (const [rule, line] of [["favorites", "1 is a favorite = <b>1 photo</b>"], ["favorites+a", "1 has every required tag = <b>1 photo</b>"]]) {
+    const { c } = await card(rule, { items, tags: tagList("a"), favorites: ["p0.jpg"] });
+    act(c, "builder");
+    assert.equal(c._groupMath().html, line, rule);
+  }
 });
 
 test("one photo is singular, and the tag is escaped", async () => {

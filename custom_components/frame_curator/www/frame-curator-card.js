@@ -2193,13 +2193,32 @@ class FrameCuratorCard extends HTMLElement {
     return n === 1 ? "1 photo" : `${n} photos`;
   }
 
-  // Each photo not excluded by hand that matches the group `wanted`.
-  _eachMatch(wanted, visit) {
+  // Each photo not excluded by hand that matches the group `wanted`; `miss`
+  // gets the others.
+  _eachMatch(wanted, visit, miss) {
     const lower = this._lowerTags();
     (this._index?.items || []).forEach((item, n) => {
       if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
       if (this._groupMatches(wanted, lower[n], !!item.fav)) visit(lower[n], !!item.fav);
+      else miss?.(lower[n], !!item.fav);
     });
+  }
+
+  // For a photo that does not match: the one term it fails, when that term is
+  // in the section other than `sign`; else null. Only moving that term over
+  // to `sign` takes the photo in.
+  _onlyFailed(group, sign, tags, fav) {
+    const inc = sign === "inc";
+    // The terms of `sign` stay, so the photo must pass all of them.
+    if (inc ? group.fav && !fav : group.favExc && fav) return null;
+    for (const tag of group[sign]) if (tags.includes(tag) !== inc) return null;
+    let only = (inc ? group.favExc && fav : group.fav && !fav) ? FrameCuratorCard.FAV_VIEW : null;
+    for (const tag of group[inc ? "exc" : "inc"]) {
+      if (tags.includes(tag) !== inc) continue;
+      if (only !== null) return null;
+      only = tag;
+    }
+    return only;
   }
 
   // For section `sign` ("inc" or "exc") of the selected group: its photo count
@@ -2211,12 +2230,18 @@ class FrameCuratorCard extends HTMLElement {
       const now = this._groupCounts()[this._group];
       // One pass: how many of the group's photos have each tag. A group without
       // a required tag has no photos yet, so the pass is over every photo its
-      // exclusions leave: what a first required tag would give.
+      // exclusions leave: what a first required tag would give. The same pass
+      // counts, for each term of the other section, the photos that only it
+      // keeps out: they come in when it moves over.
       const have = new Map();
-      const add = (key) => have.set(key, (have.get(key) || 0) + 1);
+      const back = new Map();
+      const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
       this._eachMatch(group, (tags, fav) => {
-        for (const tag of tags) add(tag);
-        if (fav) add(FrameCuratorCard.FAV_VIEW);
+        for (const tag of tags) add(have, tag);
+        if (fav) add(have, FrameCuratorCard.FAV_VIEW);
+      }, (tags, fav) => {
+        const key = this._onlyFailed(group, sign, tags, fav);
+        if (key !== null) add(back, key);
       });
       const required = group.inc.size > 0 || group.fav;
       const [other, mineFav, otherFav] = sign === "inc" ? ["exc", "fav", "favExc"] : ["inc", "favExc", "fav"];
@@ -2225,14 +2250,9 @@ class FrameCuratorCard extends HTMLElement {
         const fav = key === FrameCuratorCard.FAV_VIEW;
         if (fav ? group[mineFav] : group[sign].has(key)) continue;
         if (fav ? group[otherFav] : group[other].has(key)) {
-          // A term that moves over changes the group: its own pass. There are
-          // only as many as the group has terms.
-          const moved = { inc: new Set(group.inc), exc: new Set(group.exc), fav: group.fav, favExc: group.favExc };
-          if (fav) { moved[otherFav] = false; moved[mineFav] = true; }
-          else { moved[other].delete(key); moved[sign].add(key); }
-          let count = 0;
-          if (moved.inc.size || moved.fav) this._eachMatch(moved, () => { count += 1; });
-          after.set(key, count);
+          // A term that moves over. Without a required term left, no photo.
+          const left = sign === "inc" || (fav ? group.inc.size > 0 : group.inc.size > 1 || group.fav);
+          after.set(key, left ? back.get(key) || 0 : 0);
           continue;
         }
         const n = have.get(key) || 0;
@@ -2261,7 +2281,11 @@ class FrameCuratorCard extends HTMLElement {
         else if (this._pidExc.has(String(item.pid || "").toLowerCase())) hand += 1;
       });
       const left = required - lost - hand;
-      const html = `${required} ${required === 1 ? "has" : "have"} ${terms.length === 1 ? this._esc(terms[0]) : "every required tag"}`
+      // Favorites alone is no tag that a photo "has".
+      const what = group.fav && !group.inc.size
+        ? (required === 1 ? "is a favorite" : "are favorites")
+        : `${required === 1 ? "has" : "have"} ${terms.length === 1 ? this._esc(terms[0]) : "every required tag"}`;
+      const html = `${required} ${what}`
         + (lost ? ` − ${lost} with an excluded tag` : "")
         + (hand ? ` − ${hand} excluded by hand` : "")
         + ` = <b>${this._photoCount(left)}</b>`;
