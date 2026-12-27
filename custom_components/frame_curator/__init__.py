@@ -64,6 +64,7 @@ from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .targets import async_resolve_action_targets
+from .tv_repairs import async_remove_tv_repairs, async_start_tv_repairs
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -549,6 +550,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     matte=matte,
                     source_file=source_file,
                     tags=tags,
+                    on_displayed=partial(client.health.rotation, True),
+                    require_awake=True,  # this action can be sent to a sleeping TV
                 )
                 if content_id:
                     successes.append((host, str(content_id)))
@@ -1426,6 +1429,10 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
         await client.async_disconnect()
         raise ConfigEntryNotReady("library entry not loaded")
 
+    # TV faults become Repairs. Before the connect loop: it reports outcomes too.
+    tv_repairs = await async_start_tv_repairs(hass, entry, client.health)
+    entry.async_on_unload(tv_repairs.stop)
+
     # 2.1.0: the entry never waits on the TV. Validate the saved token in the
     # background (no pairing flow) and give it a short probe: an awake TV is
     # usually connected before the platforms start; an asleep one is retried
@@ -1716,13 +1723,15 @@ async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear library Repairs even if setup never completed."""
+    """Clear the entry's Repairs even if setup never completed."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_delete_cache_issue
         from .source_health import async_clear_source_issues
 
         async_delete_cache_issue(hass)
         async_clear_source_issues(hass)
+    else:
+        await async_remove_tv_repairs(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:

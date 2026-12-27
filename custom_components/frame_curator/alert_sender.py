@@ -48,6 +48,7 @@ from .alerts import (
 from .const import (
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_TV_FAULTS,
     CONF_ROLE,
     CONF_SYNC_INTERVAL,
     DEFAULT_SYNC_INTERVAL_MIN,
@@ -55,6 +56,8 @@ from .const import (
     ROLE_CLIENT,
 )
 from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, NotStarted  # noqa: F401
+from .tv_repairs import TV_GROUP_PREFIX
+from .tv_repairs import entry_id_of as tv_entry_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,6 +107,11 @@ _HA_DOMAIN = "homeassistant"
 _REAUTH_PREFIX = f"config_entry_reauth_{DOMAIN}_"
 _REPAIRS_URL = "/config/repairs"
 _TEST_TAG = "frame_curator_test"
+
+
+def _client_group(group: str) -> bool:
+    """Whether a client home hears of this group. TV faults have one group per TV."""
+    return group in CLIENT_GROUPS or group.startswith(TV_GROUP_PREFIX)
 
 
 class _Placeholders(dict):
@@ -437,7 +445,9 @@ class AlertSender:
         else:
             client = library.data.get(CONF_ROLE) == ROLE_CLIENT
             if client:  # no "Solved" for what only the main home watches
-                self._engine.restrict(CLIENT_GROUPS)
+                state = self._engine.state
+                groups = {*state["groups"], *(record["group"] for record in state["problems"].values())}
+                self._engine.restrict({group for group in groups if _client_group(group)})
             seen = self._read_registry(accepted, texts, client)
             self._note_owners(seen)
             messages = self._engine.step(
@@ -449,7 +459,11 @@ class AlertSender:
                 can_send=bool(available),
             )
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
-            self._prune_retries(chosen, client, now)
+            # Without the switch TV faults are tracked (the problem sensor) but not sent.
+            tv_faults = library.options.get(CONF_NOTIFY_TV_FAULTS) is True
+            if not tv_faults:
+                messages = [m for m in messages if not m.group.startswith(TV_GROUP_PREFIX)]
+            self._prune_retries(chosen, client, tv_faults, now)
             for group in self._unsent.keys() - self._engine.state["groups"].keys():
                 del self._unsent[group]
         self._domains = {
@@ -505,12 +519,15 @@ class AlertSender:
             key = f"{domain}|{issue_id}"
             # An inactive Repair has no data, so nothing can be read from it.
             item = self._read_issue(key, issue, accepted, texts, client) if issue.active else None
-            if item and (not client or item.group in CLIENT_GROUPS):
+            if item and (not client or _client_group(item.group)):
                 seen[key] = item
             elif key in known:
                 # Still there, but no longer readable (inactive, or raised again
                 # with another key or mark): keep it, or it would look ended.
-                seen[key] = Seen(key, False, None, None, "", "", False)
+                # A TV Repair stays without its mark for longer than the engine
+                # remembers an inactive one, and its end must still be told.
+                tv = domain == DOMAIN and tv_entry_id(issue_id) is not None
+                seen[key] = Seen(key, False, None, None, "", "", False, keep=tv)
         return seen
 
     def _switched_off(self, registry: ir.IssueRegistry, issue: ir.IssueEntry) -> bool:
@@ -598,6 +615,8 @@ class AlertSender:
         if domain == DOMAIN:
             if issue_id.startswith(f"{ISSUE_NOT_STARTED}_"):
                 return self._not_started.owner(issue_id)
+            if entry_id := tv_entry_id(issue_id):  # also when that TV entry is removed
+                return _entry_state(self.hass.config_entries.async_get_entry(entry_id))
             return _entry_state(library)
         if entry_id := self._owners.get(key):
             return _entry_state(self.hass.config_entries.async_get_entry(entry_id))
@@ -726,7 +745,7 @@ class AlertSender:
         else:  # the engine returns the message again
             self._note_unsent(message, now)
 
-    def _prune_retries(self, chosen: list, client: bool, now: datetime) -> None:
+    def _prune_retries(self, chosen: list, client: bool, tv_faults: bool, now: datetime) -> None:
         """Forget waiting messages that nobody should get any more."""
         groups = self._engine.state["groups"]
         for (group, action), (message, _, tried_at) in list(self._retry.items()):
@@ -735,7 +754,8 @@ class AlertSender:
             else:  # its episode is gone, or a new one that was not sent has taken its place
                 record = groups.get(group)
                 outdated = record is None or record["sent_at"] is None
-            if outdated or action not in chosen or (client and group not in CLIENT_GROUPS):
+            unwanted = (client and not _client_group(group)) or (not tv_faults and group.startswith(TV_GROUP_PREFIX))
+            if outdated or unwanted or action not in chosen:
                 del self._retry[group, action]
 
     def _true_now(self, message: Outgoing) -> bool:

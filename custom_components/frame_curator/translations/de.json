@@ -288,10 +288,12 @@
         "description": "Wähle, wer eine Meldung bekommt, wenn etwas deine Aufmerksamkeit braucht, zum Beispiel wenn keine neue Kunst ankommt. Nachts warten Meldungen bis 08:00 Uhr. Ohne Auswahl gibt es keine Meldungen; Probleme stehen weiter unter Einstellungen > System > Reparaturen.",
         "data": {
           "notify_actions": "Meldungen senden an",
+          "notify_tv_faults": "Auch Meldungen zu TV-Störungen senden",
           "notify_photos": "Meldung senden, wenn neue Fotos ankommen",
           "send_test": "Jetzt eine Testmeldung senden"
         },
         "data_description": {
+          "notify_tv_faults": "Aus: TV-Störungen stehen nur unter Einstellungen > System > Reparaturen. An: Du bekommst auch eine Meldung, wenn eine Störung nach einer Stunde noch besteht oder später am Tag wiederkommt. Eine Störung, die vorher verschwindet und wegbleibt, meldet nichts.",
           "notify_photos": "Die gewählten Telefone bekommen eine Meldung mit der Anzahl neuer Fotos, 10 bis 15 Minuten nachdem die letzten angekommen sind; ein Client-Zuhause wartet länger. Fotos, die zwischen 22:00 und 08:00 Uhr ankommen, werden gezählt und kurz nach 08:00 Uhr in einer Meldung gemeldet.",
           "send_test": "Einschalten und Absenden wählen. Die gewählten Telefone bekommen sofort eine Testmeldung."
         }
@@ -385,6 +387,22 @@
     "entry_not_started": {
       "title": "{name} ist nicht gestartet",
       "description": "{name} läuft seit mehr als einer Stunde nicht. Starte Home Assistant neu. Wenn diese Meldung wiederkommt, öffne Einstellungen > Geräte & Dienste, wähle {name} und lies den dort gezeigten Fehler."
+    },
+    "tv_upload": {
+      "title": "{name}: Probleme beim Senden neuer Kunst an den TV",
+      "description": "Frame Curator hatte Probleme, Bilder an {name} zu senden. Prüfe, ob der TV eingeschaltet und verbunden ist. Wenn ja, trenne ihn eine Minute vom Strom.\n\nDiese Reparatur verschwindet von selbst, sobald ein Upload wieder geklappt hat und 24 Stunden lang nichts fehlgeschlagen ist."
+    },
+    "tv_rotation": {
+      "title": "{name}: Probleme beim Bildwechsel",
+      "description": "Frame Curator hatte Probleme, das Bild auf {name} zu wechseln. Prüfe, ob der TV eingeschaltet und verbunden ist. Wenn ja, trenne ihn eine Minute vom Strom.\n\nDiese Reparatur verschwindet von selbst, sobald ein Bildwechsel wieder geklappt hat und 24 Stunden lang nichts fehlgeschlagen ist."
+    },
+    "tv_art_connection": {
+      "title": "{name}: Probleme mit der Verbindung zum Art-Modus",
+      "description": "{name} war an, aber die Verbindung zum Art-Modus hatte mindestens 15 Minuten lang Probleme. Trenne den TV eine Minute vom Strom und schalte ihn wieder ein.\n\nDiese Reparatur verschwindet von selbst, sobald die Verbindung wieder geklappt hat und 24 Stunden lang nichts fehlgeschlagen ist."
+    },
+    "tv_remote_connection": {
+      "title": "{name}: Probleme mit Fernbedienungsbefehlen",
+      "description": "{name} war an, aber Fernbedienungsbefehle hatten mindestens 15 Minuten lang Probleme. Trenne den TV eine Minute vom Strom und schalte ihn wieder ein.\n\nDiese Reparatur verschwindet von selbst, sobald ein Befehl wieder geklappt hat und 24 Stunden lang nichts fehlgeschlagen ist."
     },
     "source_key_refused": {
       "title": "Der Frame-Curator-Schlüssel dieses Hauses wird nicht mehr akzeptiert",
