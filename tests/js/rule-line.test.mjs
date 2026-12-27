@@ -114,6 +114,17 @@ test("the caret shows only when the rule is cut", async () => {
   assert.equal(fits.caret.hidden, true);
 });
 
+test("a rule cut by one pixel has its caret, and a rule that just fits has none", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const cut = fakeLine(c, { scrollWidth: 301 });
+  c._fitRuleLines();
+  assert.equal(cut.caret.hidden, false, "it ends in an ellipsis, so the caret shows");
+  const fits = fakeLine(c, { scrollWidth: 300 });
+  c._fitRuleLines();
+  assert.equal(fits.caret.hidden, true);
+});
+
 test("an open line stays open while the rule is cut, and closes for good when the rule fits", async () => {
   const { c } = await card();
   act(c, "builder");

@@ -4603,7 +4603,7 @@ class FrameCuratorCard extends HTMLElement {
       const focused = root.activeElement === caret;
       line.classList.remove("open");
       caret.hidden = true;
-      const cut = rule.scrollWidth > rule.clientWidth + 1;
+      const cut = rule.scrollWidth > rule.clientWidth;
       caret.hidden = !cut;
       const open = cut && !!this._nav.cur?.summary;
       line.classList.toggle("open", open);
