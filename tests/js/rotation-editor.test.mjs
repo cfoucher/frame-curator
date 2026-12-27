@@ -206,7 +206,7 @@ test("Now says that the previous rotation keeps playing when the applied rule ma
 test("without an index the bar says 0 photos, not no matches", async () => {
   const { c } = await card("winter");
   c._loadDraft("winter");
-  assert.match(c._rotationDraftHtml({ changed: false }), /<span class="summary-count">1 photos<\/span>/, "winter: a.jpg");
+  assert.match(c._rotationDraftHtml({ changed: false }), /<span class="summary-count">1 photo<\/span>/, "winter: a.jpg");
   c._loadDraft("nosuchtag");
   assert.match(c._rotationDraftHtml({ changed: true }), /<span class="summary-count"><span class="warn">no matches<\/span><\/span>/);
   c._index = null;             // as when the index could not be read: nothing is known about matches
@@ -571,12 +571,12 @@ test("saved photo tags change the counts and both lines at once, before the libr
   await flush();
   assert.deepEqual([...photo.tags], ["snow"]);
   assert.equal(c._index, index, "no refresh yet");
-  assert.equal(count(), "1 photos", "the bar of Manage rotation");
+  assert.equal(count(), "1 photo", "the bar of Manage rotation");
   act(c, "nav-back");
   const parts = c._editorParts();
   assert.match(parts.editor, /1 of 3 photos in the rotation/, "now");
   assert.match(parts.after, /1 of 3 photos in the rotation/, "after Apply");
-  assert.match(parts.draft, /class="summary-count">1 → 1 photos</);
+  assert.match(parts.draft, /class="summary-count">1 → 1 photo</);
   c.disconnectedCallback();
 });
 

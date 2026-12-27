@@ -5168,7 +5168,7 @@ class FrameCuratorCard extends HTMLElement {
     // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">
       <div class="rule-line${expanded ? " open" : ""}"${changed ? " data-edited" : ""}>
-        <span class="rl-label">${label}</span><b class="rule-text" id="manager-rule">${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
+        <span class="rl-label">${label}</span><b class="rule-text" id="manager-rule">${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? this._photoCount(count) : `<span class="warn">no matches</span>`}</span>
         <button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}" aria-label="${more}" title="${more}"${expanded ? "" : " hidden"}>${FrameCuratorCard.ICON_CARET}</button>
       </div>
       <div class="row">
