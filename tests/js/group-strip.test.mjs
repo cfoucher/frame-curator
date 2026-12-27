@@ -99,6 +99,34 @@ test("the counts of all tabs are computed once per draft, favorites and index", 
   assert.equal(made, 3, "a change of favorites counts again, once");
 });
 
+test("an edit counts the groups without lower-casing the tags of every photo again", async () => {
+  const items = ITEMS.map((item) => ({ ...item, tags: item.tags.map((tag) => tag.toUpperCase()) }));
+  const { c } = await card("snow, winter", { items });
+  act(c, "builder");
+  assert.deepEqual(c._groupCounts(), [3, 1], "tags match without regard to case");
+  let read = 0;
+  for (const item of c._index.items) {
+    const map = item.tags.map.bind(item.tags);
+    item.tags.map = (fn) => { read += 1; return map(fn); };
+  }
+  c._editTerm("tag", "mountains", "inc"); // the edit alone: no repaint, which reads tags of its own
+  assert.deepEqual(c._groupCounts(), [1, 1]);
+  assert.equal(read, 0);
+});
+
+test("the counts follow tags that a photo edit changes in place", async () => {
+  const { c, hass } = await card("snow, winter");
+  act(c, "builder");
+  assert.deepEqual(c._groupCounts(), [3, 1]);
+  c._openTile("d.jpg");
+  await flush();
+  hass.callService = async () => ({ response: { tags: ["winter", "snow"] } });
+  const edit = { name: "d.jpg", tags: new Set(), original: new Set() };
+  c._photoTags = edit;
+  await c._requestPhotoTags(edit, { add: ["winter", "snow"] });
+  assert.deepEqual(c._groupCounts(), [4, 2]);
+});
+
 test("+ goes to a group that is still empty instead of adding a second one", async () => {
   const { c } = await card("snow, winter");
   act(c, "builder");

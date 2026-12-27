@@ -2163,14 +2163,17 @@ class FrameCuratorCard extends HTMLElement {
   // without a required tag has none yet.
   _groupCounts() {
     return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
+      const items = this._index?.items || [];
+      // Lower case once per index: every edit counts again.
+      const lower = this._kept("lowerTags", [this._index],
+        () => items.map((item) => item.tags.map((tag) => tag.toLowerCase())));
       const counts = this._groups.map(() => 0);
-      for (const item of this._index?.items || []) {
-        if (this._pidExc.has(String(item.pid || "").toLowerCase())) continue;
-        const tags = item.tags.map((tag) => tag.toLowerCase());
+      items.forEach((item, n) => {
+        if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
         this._groups.forEach((group, i) => {
-          if ((group.inc.size || group.fav) && this._groupMatches(group, tags, !!item.fav)) counts[i] += 1;
+          if ((group.inc.size || group.fav) && this._groupMatches(group, lower[n], !!item.fav)) counts[i] += 1;
         });
-      }
+      });
       return counts;
     });
   }
