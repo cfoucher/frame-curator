@@ -7,6 +7,18 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Changed
+
+- The rotation views are named **Manage Rotation** and **Current Rotation**,
+  also on a phone.
+- The rule line at the bottom shows an arrow only when the rule is too long for
+  the line. The arrow opens the same line, and the rest of the line is no
+  longer a button.
+- Each group tab shows the required tags of the group and its number of photos.
+  It no longer shows the numbers of required and excluded tags.
+- **+** follows the last group tab and stays in view while the tabs scroll. It
+  goes to a group that is still empty instead of adding a second one.
+
 ### Fixed
 
 - After **Save** or **Update** of a saved rotation, the frame that the change
@@ -23,6 +35,11 @@ smoke checks and historical release notes.
   on a wall tablet: Chrome or Edge before 129, Firefox before 133 and Safari
   before 18.4. Before, it was laid out inside the card and could open off the
   screen. This applies to the galleries, the photo view and Manage Rotation.
+- On a phone, a tap on the top edge of **Discard all edits** or **Apply to
+  rotation** no longer opens the rule line.
+- The selected group tab scrolls into view after an edit, **Discard all edits**
+  and the removal of a group.
+- The rule line says "1 photo", not "1 photos".
 
 No action is needed.
 

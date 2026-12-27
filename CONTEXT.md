@@ -23,7 +23,7 @@ project's domain); the product and display name is **Frame Curator**.
 | **Saved rotation** | A named rule with a permanent `id` in the box's saved-rotations store, shared by its frames, never synced between boxes. **Apply to frame** sets it as the frame's rule. |
 | **Linked rotation** | The saved rotation a frame's rule came from, stored in the frame's own database (`saved_id`) with the rule. The card shows `Saved: Xmas`, `Xmas, edited` (rule differs from the saved one) or `Not saved`. **Update** makes unchanged frames on a saved rotation follow its new rule. |
 | **Window** | The card's single overlay (3.4.0): a view stack of grids, a picture and the builder, with Back and Forward. Replaces the separate viewer and photo popup (*lightbox* in code). |
-| **Playlist** | A frame's ordered list of artwork names, built from its rule. The **cursor** marks the current item. The card calls it *Current rotation*. |
+| **Playlist** | A frame's ordered list of artwork names, built from its rule. The **cursor** marks the current item. The card calls it *Current Rotation*. |
 | **Rotation** | The frame's advance through its playlist: each picture moves on after it has been **seen** (Art Mode on, that picture on screen) for the **rotation interval** minutes, with at least 5 minutes per Art Mode session (3.3.0). Called *slideshow* before 3.1; code and option keys still say `slideshow_*`. |
 | **TV window / HA window** | How many playlist items ahead of the cursor are uploaded to the TV, and further cached on the box. Since 3.1 their entities are named **Cache on TV** and **Cache in HA**. |
 | **Fill / Trim** | Uploading the TV window's missing items; deleting tracked uploads the frame no longer needs. |

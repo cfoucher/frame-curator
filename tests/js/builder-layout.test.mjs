@@ -132,7 +132,7 @@ test("active term chips remove only their own term and Clear tags keeps the othe
   const c = await builder();
   c._loadDraft("sea-winter+favorites, winter");
   act(c, "g-select", { i: "0" });
-  assert.match(action(c, "g-select"), /data-i="0"[\s\S]*aria-selected="true"[^>]*aria-label="Group 1, 2 required · 1 excluded"/);
+  assert.match(action(c, "g-select"), /data-i="0"[\s\S]*aria-selected="true"[^>]*aria-label="Group 1, 2 required · 1 excluded, 0 photos"/);
   const active = html(c).match(/<div class="condition-columns">[\s\S]*?<\/section>/)?.[0] ?? "";
   assert.match(active, /data-act="b-inc" data-tag="sea"[^>]*aria-label="Remove required tag sea"/);
   assert.match(active, /data-act="b-exc" data-tag="winter"[^>]*aria-label="Remove excluded tag winter"/);
@@ -245,7 +245,7 @@ test("case, tag order, group order, favorite aliases and blank tabs do not creat
   });
   c._loadDraft("favorites, Winter+Sea-antique-etchings, -#bbbbbbbb, +#aaaaaaaa");
   act(c, "g-add");
-  assert.match(status(c), /Current rotation · Saved as Winter holidays/);
+  assert.match(status(c), /Current Rotation · Saved as Winter holidays/);
   assert.match(pane(c, "saved"), /Applied to this frame/);
   assert.match(action(c, "apply"), /\bdisabled\b/);
   assert.match(action(c, "discard-draft"), /\bdisabled\b/);
@@ -264,7 +264,7 @@ test("a different picture exception enables edits even if the photo count stays 
   assert.doesNotMatch(action(c, "discard-draft"), /\bdisabled\b/);
   assert.match(html(c), /Edited — not applied[\s\S]*?2 photos/);
   act(c, "discard-draft");
-  assert.match(status(c), /Current rotation isn't saved.*data-act="saved-save".*Save as…/);
+  assert.match(status(c), /Current Rotation isn't saved.*data-act="saved-save".*Save as…/);
   assert.match(action(c, "apply"), /\bdisabled\b/);
 });
 

@@ -176,8 +176,8 @@ test("edits, groups and panes repaint the manager around its tag list", async ()
     same();
   };
   step("b-inc", { tag: "sea" });
-  assert.match(part(w, ".manager-group"), /aria-label="Group 1, 2 required · 0 excluded"[\s\S]*aria-label="Remove required tag sea"/);
-  assert.match(part(w, ".rotation-draft"), /Edited — not applied<\/span><b>winter\+sea<\/b>/);
+  assert.match(part(w, ".manager-group"), /aria-label="Group 1, 2 required · 0 excluded, 0 photos" title="winter \+ sea"[\s\S]*aria-label="Remove required tag sea"/);
+  assert.match(part(w, ".rotation-draft"), /Edited — not applied<\/span><b class="rule-text" id="manager-rule">winter\+sea<\/b>/);
   step("b-exc", { tag: "sea" });
   step("fav-inc");
   assert.deepEqual(w.live.list.buttons.filter((b) => b.attrs["aria-pressed"] === "true").map((b) => [b.dataset.act, b.dataset.tag, [...b.classes].join()]),

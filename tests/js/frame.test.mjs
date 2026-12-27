@@ -93,7 +93,7 @@ test("single frame needs no config", async () => {
   assert.match(html, /<span class="lbl">All<\/span><span class="c">3<\/span>/);
   assert.match(html, /<span class="lbl">Favorites<\/span><span class="c">1<\/span>/);
   // A one-item playlist still gets the chip: no 3-match minimum.
-  assert.match(html, /<span class="lbl">Current rotation<\/span><span class="c">1<\/span>/);
+  assert.match(html, /<span class="lbl">Current Rotation<\/span><span class="c">1<\/span>/);
 });
 
 test("current rotation view lists the playlist in play order", async () => {
