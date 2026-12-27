@@ -132,7 +132,7 @@ test("active term chips remove only their own term and Clear tags keeps the othe
   const c = await builder();
   c._loadDraft("sea-winter+favorites, winter");
   act(c, "g-select", { i: "0" });
-  assert.match(action(c, "g-select"), /data-i="0"[\s\S]*aria-selected="true"[^>]*aria-label="Group 1, 2 required · 1 excluded"/);
+  assert.match(action(c, "g-select"), /data-i="0"[\s\S]*aria-selected="true"[^>]*aria-label="Group 1, 2 required · 1 excluded, 0 photos"/);
   const active = html(c).match(/<div class="condition-columns">[\s\S]*?<\/section>/)?.[0] ?? "";
   assert.match(active, /data-act="b-inc" data-tag="sea"[^>]*aria-label="Remove required tag sea"/);
   assert.match(active, /data-act="b-exc" data-tag="winter"[^>]*aria-label="Remove excluded tag winter"/);

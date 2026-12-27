@@ -56,9 +56,9 @@ test("group tabs carry a mark only when asked, as a sign and a word", async () =
   const plainTabs = c._managerGroupHtml(c._cur());
   assert.doesNotMatch(plainTabs, /class="match/);
   const marked = c._managerGroupHtml(c._cur(), marks, "photo");
-  assert.match(marked, /aria-label="Group 1, 1 required · 0 excluded, excludes this photo">\s*<strong>Group 1 <span class="match no" aria-hidden="true">✕<span class="wide-only"> excludes this photo<\/span><\/span><\/strong>/);
-  assert.match(marked, /aria-label="Group 2, 2 required · 0 excluded, has this photo">\s*<strong>Group 2 <span class="match" aria-hidden="true">✓<span class="wide-only"> has this photo<\/span><\/span><\/strong>/);
-  assert.match(c._managerGroupHtml(c._cur(), marks, "tag"), /, has this tag">/);
+  assert.match(marked, /aria-label="Group 1, 1 required · 0 excluded, 1 photo, excludes this photo" title="winter">\s*<strong>Group 1 <span class="match no" aria-hidden="true">✕<span class="wide-only"> excludes this photo<\/span><\/span><\/strong>/);
+  assert.match(marked, /aria-label="Group 2, 2 required · 0 excluded, 1 photo, has this photo" title="snow \+ mountains">\s*<strong>Group 2 <span class="match" aria-hidden="true">✓<span class="wide-only"> has this photo<\/span><\/span><\/strong>/);
+  assert.match(c._managerGroupHtml(c._cur(), marks, "tag"), /, has this tag" title="[^"]*">/);
   assert.equal(marked.replace(/, (has|excludes) this photo(?=")| <span class="match[\s\S]*?<\/span><\/span>/g, ""), plainTabs, "nothing else changes");
 });
 
@@ -85,7 +85,7 @@ test("a tag gallery opens its editor above the photos with Edit rotation, and ca
   const page = html(c);
   assert.match(page, /aria-controls="manager-rotation" aria-expanded="true"/);
   assert.match(page, /<div class="membership"><p class="member in">[\s\S]*?<span>2 of 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\)<\/span>/);
-  assert.match(page, /aria-label="Group 2, 2 required · 0 excluded, has this tag">/);
+  assert.match(page, /aria-label="Group 2, 2 required · 0 excluded, 1 photo, has this tag" title="snow \+ mountains">/);
   assert.match(page, /<h2>This tag<\/h2><span class="manager-hint">Edits go to group 1<\/span>/);
   assert.match(page, /<div class="taglist"><div class="brow" role="group" aria-label="snow" data-library-tag="snow">\s*<span class="bt"><span class="tag-name">snow<\/span>\s*<span class="c">3<\/span><\/span>/);
   assert.match(page, /<div class="builder rotation-bar">\s*<div class="after-apply" role="status" data-key=""><\/div>/);
@@ -414,7 +414,7 @@ test("an edit in the tag gallery repaints the editor and the bar, and shows what
   };
   step("gallery-expand");
   step("b-inc", { tag: "snow" });
-  assert.match(w.edit.html, /aria-label="Group 1, 2 required · 0 excluded, has this tag"/);
+  assert.match(w.edit.html, /aria-label="Group 1, 2 required · 0 excluded, 1 photo, has this tag"/);
   assert.match(w.after.html, /After Apply<\/strong> 2 of 3 photos in the rotation: group 1 \(winter \+ snow\), group 2 \(snow \+ mountains\)/);
   step("b-exc", { tag: "snow" });
   step("g-add");
@@ -724,16 +724,18 @@ test("the new group button stands beside the sentence, gets a row of its own on 
 
 test("on a phone the + of the group tabs stays at the right edge", async () => {
   const { c } = await card();
-  assert.match(css(c), /\.builder \.group-add \{[^}]*position: sticky; inset-inline-end: 0; margin-inline-start: auto;/);
+  const always = css(c).replace(/@media[^{]*\{(?:[^{}]|\{[^{}]*\})*\}/g, "");
+  assert.match(always, /\.group-strip \{[^}]*flex: 0 1 auto; min-width: 0; overflow-x: auto/);
+  assert.match(always, /\.group-add \{[^}]*flex: none/);
 });
 
 test("the selected tab scrolls clear of the + at the end of the strip", async () => {
   const { c } = await card();
-  const strip = { scrollLeft: 0, getBoundingClientRect: () => ({ left: 0, right: 300 }), querySelector: (s) => (s === ".group-add" ? { offsetWidth: 44 } : null) };
+  const strip = { scrollLeft: 0, getBoundingClientRect: () => ({ left: 0, right: 300 }) };
   const tab = { closest: () => strip, getBoundingClientRect: () => ({ left: 220, right: 290 }), focus() {} };
   c.shadowRoot.querySelector = (s) => (s === '.group-tab[aria-selected="true"]' ? tab : null);
   c._revealManagerTab();
-  assert.equal(strip.scrollLeft, 290 - (300 - 44 - 8));
+  assert.equal(strip.scrollLeft, 290 - (300 - 36));
 });
 
 test("an edit that leaves the single photos as they are keeps the section's node; x and Undo bring a new one", async () => {
@@ -861,7 +863,7 @@ test("below the photo: the sentence, Include and Exclude, the groups, the photo'
   assert.ok(at.every((place) => place >= 0), JSON.stringify(at));
   assert.match(page, /<p class="member in">[\s\S]*?<span>In the rotation: group 1 \(winter\)<\/span>/);
   assert.match(page, /<div class="this-photo" role="group" aria-label="This photo"><span>This photo<\/span>\s*<button class="pill" data-act="pic-include"[^>]*>＋ Include<\/button>\s*<button class="pill" data-act="pic-exclude"[^>]*>− Exclude<\/button><\/div>/);
-  assert.match(page, /aria-label="Group 1, 1 required · 0 excluded, has this photo"/);
+  assert.match(page, /aria-label="Group 1, 1 required · 0 excluded, 1 photo, has this photo"/);
   assert.match(page, /<span class="manager-hint">Edits go to group 1<\/span>/);
   const rows = [...page.matchAll(/data-library-tag="([^"]*)"/g)].map((m) => m[1]);
   assert.deepEqual(rows, ["favorites", "snow", "winter"], "favorites first, then the photo's tags in their order");
@@ -894,14 +896,14 @@ test("the sentence under the photo says what is, the bar says what will be", asy
   assert.match(page, /<strong class="member-when">Now<\/strong> Not in the rotation: no group matches this photo/);
   assert.match(page, /<div class="builder rotation-bar changed">\s*<div class="after-apply" role="status" data-key="true\|In the rotation: group 3 \(snow\)">/);
   assert.match(page, /<span class="summary-count">2 → 3 photos<\/span>/);
-  assert.match(page, /aria-label="Group 3, 1 required · 0 excluded, has this photo"/, "the marks follow the draft");
+  assert.match(page, /aria-label="Group 3, 1 required · 0 excluded, 3 photos, has this photo"/, "the marks follow the draft");
   act(c, "pic-exclude");
   assert.match(html(c), /After Apply<\/strong> Not in the rotation: this photo is excluded/);
   assert.match(html(c), /<button class="pill on" data-act="pic-exclude"[^>]*>✓ Excluded/);
   const { c: kept } = await photo("a.jpg");
   act(kept, "b-exc", { tag: "snow" });
   assert.match(html(kept), /data-library-tag="snow">(?:(?!data-library-tag)[\s\S])*?<span class="match no">✕ group 1<\/span>/);
-  assert.match(html(kept), /aria-label="Group 1, 1 required · 1 excluded, excludes this photo"/);
+  assert.match(html(kept), /aria-label="Group 1, 1 required · 1 excluded, 0 photos, excludes this photo"/);
   assert.deepEqual(hass.calls.services, []);
 });
 
@@ -942,7 +944,7 @@ test("below a photo, After Apply names the right group after an edit that leaves
   act(c, "g-confirm");              // group 1 is gone, snow is group 1; the rule's text did not change
   const parts = c._editorParts();
   assert.match(parts.after, /After Apply<\/strong> In the rotation: group 1 \(snow\)/);
-  assert.match(parts.editor, /aria-label="Group 1, 1 required · 0 excluded, has this photo"/);
+  assert.match(parts.editor, /aria-label="Group 1, 1 required · 0 excluded, 3 photos, has this photo"/);
   c._keptFacts = {};
   assert.deepEqual(c._editorParts(), parts, "kept facts equal fresh ones");
 });

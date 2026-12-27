@@ -9,12 +9,13 @@ export const ITEMS = [
   { id: "c.jpg", title: "c", pid: "cccccccc", tags: ["snow"] },
   { id: "d.jpg", title: "d", pid: "dddddddd", tags: ["summer"] },
 ];
-const TAGS = ["mountains", "snow", "summer", "winter"].map((tag) => ({ tag, count: 1 }));
+const tagList = (...names) => names.map((tag) => ({ tag, count: 1 }));
+const TAGS = tagList("mountains", "snow", "summer", "winter");
 
-async function card(rule = "winter, snow+mountains", { items = ITEMS, favorites = [], load = {} } = {}) {
+async function card(rule = "winter, snow+mountains", { items = ITEMS, tags = TAGS, favorites = [], load = {} } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({ display: a.display, full: a.full,
-    indexes: { entryA: () => makeIndex("entryA", { items, tags: TAGS, frame: { rule, favorites, playlist: ["a.jpg"] } }) } });
+    indexes: { entryA: () => makeIndex("entryA", { items, tags, frame: { rule, favorites, playlist: ["a.jpg"] } }) } });
   const { card: c } = await mountCard(hass, {}, load);
   return { c, hass };
 }
@@ -56,4 +57,248 @@ test("the status lines of the manager say Current Rotation", async () => {
   act(c, "builder");
   c._saved = [];
   assert.match(c._managerStatusHtml(c._rotationComparison()), /^Current Rotation isn't saved /);
+});
+
+const tabs = (c) => c._managerGroupHtml(c._cur());
+
+test("a tab is Group N over its required tags and its photo count", async () => {
+  // snow without mountains: a and c; c is excluded by hand. winter with favorites: a.
+  const { c } = await card("snow-mountains, winter+favorites, -#cccccccc", { favorites: ["a.jpg"] });
+  act(c, "builder");
+  assert.deepEqual(c._groupCounts(), [1, 1]);
+  assert.match(tabs(c), /aria-label="Group 1, 1 required · 1 excluded, 1 photo" title="snow">\s*<strong>Group 1<\/strong><span class="tab-sub"><span class="tab-tags">snow<\/span><span class="tab-count">· 1<\/span><\/span>/);
+  assert.match(tabs(c), /aria-label="Group 2, 2 required · 0 excluded, 1 photo" title="winter \+ favorites">\s*<strong>Group 2<\/strong><span class="tab-sub"><span class="tab-tags">winter \+ favorites<\/span><span class="tab-count">· 1<\/span>/);
+  assert.doesNotMatch(tabs(c), /compact-counts|required · \d+ excluded<\/span>/);
+});
+
+test("a group without a required tag says no tag yet and counts no photo", async () => {
+  const { c } = await card("snow, -summer");
+  act(c, "builder");
+  act(c, "g-add");
+  assert.deepEqual(c._groupCounts(), [3, 0, 0]);
+  assert.match(tabs(c), /aria-label="Group 1, 1 required · 0 excluded, 3 photos" title="snow">/);
+  assert.match(tabs(c), /aria-label="Group 2, 0 required · 1 excluded, 0 photos" title="no tag yet">[\s\S]*?<span class="tab-tags">no tag yet<\/span><span class="tab-count">· 0<\/span>/);
+  assert.match(tabs(c), /id="manager-tab-2"[\s\S]*?<span class="tab-tags">no tag yet<\/span>/);
+});
+
+test("the counts of all tabs are computed once per draft, favorites and index", async () => {
+  const { c } = await card("snow, winter, summer");
+  act(c, "builder");
+  // Count how often the fact is made. (Calls of _groupMatches do not show it:
+  // the rule line's count, _draftCount, uses that method too.)
+  let made = 0;
+  const kept = c._kept.bind(c);
+  c._kept = (slot, key, make) => kept(slot, key, slot === "groupCounts" ? () => { made += 1; return make(); } : make);
+  c._keptFacts = {};
+  tabs(c); tabs(c); act(c, "g-select", { i: "1" }); c._render();
+  assert.equal(made, 1, "one computation for every tab and every repaint");
+  act(c, "b-inc", { tag: "mountains" });
+  assert.equal(made, 2, "an edit counts again, once");
+  c._favRev = (c._favRev || 0) + 1;
+  tabs(c); tabs(c);
+  assert.equal(made, 3, "a change of favorites counts again, once");
+});
+
+test("+ goes to a group that is still empty instead of adding a second one", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  act(c, "g-add");
+  assert.deepEqual([c._groups.length, c._group], [3, 2]);
+  act(c, "g-select", { i: "0" });
+  act(c, "g-add");
+  assert.deepEqual([c._groups.length, c._group], [3, 2], "the empty group is selected, none is added");
+  assert.equal(c._draftText(), "snow, winter", "no edit");
+  act(c, "b-exc", { tag: "summer" });            // a group with any term is not empty
+  act(c, "g-select", { i: "0" });
+  act(c, "g-add");
+  assert.deepEqual([c._groups.length, c._group], [4, 3]);
+});
+
+test("the row above the tabs is gone and + follows the tabs, with its name and tooltip", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  assert.doesNotMatch(win(c), /manager-group-head|<h2>Rotation groups<\/h2>/);
+  assert.match(tabs(c), /<div class="group-bar">\s*<div class="group-strip"><div class="group-tabs" role="tablist" aria-label="Rotation groups">[\s\S]*?<\/div><\/div>\s*<button class="group-add" data-act="g-add" aria-label="Add group" title="Add group: a photo plays if it matches any group">\+<\/button>\s*<\/div>/);
+  assert.equal((tabs(c).match(/data-act="g-add"/g) || []).length, 1);
+});
+
+test("the tab strip is the same in a tag view and below a photo", async () => {
+  const same = (editor, tab) => {
+    assert.match(editor, /class="group-bar"/);
+    assert.match(editor, /class="tab-count">· 1</);
+    assert.match(editor, tab);
+    assert.doesNotMatch(editor, /manager-group-head|compact-counts/);
+  };
+  const { c } = await card();
+  act(c, "tag", { tag: "snow" });
+  act(c, "gallery-expand");
+  await flush();
+  same(c._editorParts().editor, /<strong>Group 2 <span class="match" aria-hidden="true">✓<span class="wide-only"> has this tag<\/span><\/span><\/strong><span class="tab-sub">/);
+  const { c: below } = await card();
+  act(below, "all");
+  below._openTile("a.jpg");
+  await flush();
+  same(below._photoEditorParts().editor, /<strong>Group 1 <span class="match" aria-hidden="true">✓<span class="wide-only"> has this photo<\/span><\/span><\/strong><span class="tab-sub">/);
+});
+
+test("tag names are escaped in the tab and its title", async () => {
+  const tag = 'snow & "ice"';
+  const { c } = await card(tag, { items: [{ ...ITEMS[0], tags: [tag] }], tags: tagList(tag) });
+  act(c, "builder");
+  // The name of a tab says numbers only, so it has no tag name to escape.
+  assert.match(tabs(c), /aria-label="Group 1, 1 required · 0 excluded, 1 photo" title="snow &amp; &quot;ice&quot;">/);
+  assert.match(tabs(c), /<span class="tab-tags">snow &amp; &quot;ice&quot;<\/span>/);
+  assert.doesNotMatch(tabs(c).split('class="group-conditions"')[0], /"ice"|& "/);
+});
+
+test("a rule of single photos only has one empty tab", async () => {
+  const { c } = await card("+#aaaaaaaa");
+  act(c, "builder");
+  assert.deepEqual(c._groupCounts(), [0]);
+  assert.match(tabs(c), /<span class="tab-tags">no tag yet<\/span><span class="tab-count">· 0<\/span>/);
+  act(c, "g-add");
+  assert.deepEqual([c._groups.length, c._group], [1, 0]);
+  assert.equal((tabs(c).match(/role="tab"/g) || []).length, 1);
+});
+
+// The strip and a tab as nodes with measures: the fake DOM has no layout.
+function fakeStrip({ scrollLeft = 0, clientWidth = 300, scrollWidth = 900 } = {}) {
+  const classes = new Set();
+  return { classes, scrollLeft, clientWidth, scrollWidth,
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) || name === "group-strip" },
+    getBoundingClientRect: () => ({ left: 0, right: 300 }) };
+}
+function fakeTab(strip, left, right, onFocus = () => {}) {
+  return { closest: (s) => (s === ".group-strip" ? strip : null), getBoundingClientRect: () => ({ left, right }),
+    focused: [], focus(options) { this.focused.push(options); onFocus(); } };
+}
+function show(c, strip, tab) {
+  c.shadowRoot.querySelectorAll = (s) => (s === ".group-strip" ? [strip] : []);
+  c.shadowRoot.querySelector = (s) => (s === '.group-tab[aria-selected="true"]' ? tab : null);
+}
+
+test("+ moves the focus to the tab it selects", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  act(c, "g-add");
+  act(c, "g-select", { i: "0" });
+  const strip = fakeStrip();
+  const at = [];
+  const tab = fakeTab(strip, 100, 200, () => at.push(c._group));
+  show(c, strip, tab);
+  act(c, "g-add");
+  assert.deepEqual(tab.focused, [{ preventScroll: true }]);
+  assert.deepEqual(at, [2], "the empty group was selected first");
+});
+
+test("the fade shows where tabs are cut", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const strip = fakeStrip();
+  show(c, strip, null);
+  const at = (scrollLeft) => { strip.scrollLeft = scrollLeft; c._fadeStrips(); return [...strip.classes].sort(); };
+  assert.deepEqual(at(0), ["fade-r"]);
+  assert.deepEqual(at(2), ["fade-r"], "2 px is not a cut");
+  assert.deepEqual(at(300), ["fade-l", "fade-r"]);
+  assert.deepEqual(at(598), ["fade-l"], "2 px is not a cut");
+  assert.deepEqual(at(600), ["fade-l"]);
+  strip.scrollWidth = 300;
+  assert.deepEqual(at(0), []);
+});
+
+test("the fade follows the scroll of the strip and each check of the widths", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const strip = fakeStrip();
+  show(c, strip, null);
+  c.shadowRoot.dispatch("scroll", { target: { classList: { contains: () => false } } });
+  assert.deepEqual([...strip.classes], [], "another scroll box");
+  c.shadowRoot.dispatch("scroll", { target: strip });
+  assert.deepEqual([...strip.classes], ["fade-r"]);
+  assert.equal(c.shadowRoot.listenerOptions.scroll, true, "a scroll does not bubble: the listener captures");
+  strip.classes.clear();
+  c._fitWindow();
+  assert.deepEqual([...strip.classes], ["fade-r"]);
+});
+
+test("a new width of a strip is checked as a rule line's is", async () => {
+  class RO {
+    static all = [];
+    constructor(callback) { this.callback = callback; this.observed = []; RO.all.push(this); }
+    observe(el) { this.observed.push(el); }
+    disconnect() { this.observed = []; }
+  }
+  const { c } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  const strip = fakeStrip();
+  c.shadowRoot.querySelectorAll = (s) => (s === ".group-strip" ? [strip] : []);
+  act(c, "builder");
+  const observer = RO.all.at(-1);
+  assert.deepEqual(observer.observed, [strip]);
+  observer.callback([{ target: strip, contentRect: { width: 300 } }], observer);
+  strip.classes.clear();
+  observer.callback([{ target: strip, contentRect: { width: 280 } }], observer);
+  assert.deepEqual([...strip.classes], ["fade-r"]);
+});
+
+test("the selected tab is revealed clear of both fades, and a new tab gets the focus", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const strip = fakeStrip({ scrollLeft: 100 });
+  const tab = fakeTab(strip, 10, 80);
+  show(c, strip, tab);
+  c._revealManagerTab(true);
+  assert.equal(strip.scrollLeft, 100 - 26);
+  assert.deepEqual(tab.focused, [{ preventScroll: true }]);
+  assert.deepEqual([...strip.classes].sort(), ["fade-l", "fade-r"], "the fades follow the reveal");
+});
+
+test("a tab clicked under the fade comes clear of it", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const strip = fakeStrip({ scrollLeft: 0 });
+  show(c, strip, fakeTab(strip, 260, 340));
+  act(c, "g-select", { i: "1" });
+  assert.equal(c._group, 1);
+  assert.equal(strip.scrollLeft, 340 - (300 - 36));
+});
+
+test("the strip has its styles on every width", async () => {
+  const { c } = await card();
+  const style = html(c).match(/<style>([\s\S]*?)<\/style>/)[1].replace(/\/\*[\s\S]*?\*\//g, "");
+  // The rules outside every @media block, and those for up to 600 px.
+  let outside = "";
+  let narrow = "";
+  for (let at = 0; at < style.length;) {
+    const media = style.indexOf("@media", at);
+    if (media < 0) { outside += style.slice(at); break; }
+    outside += style.slice(at, media);
+    let end = style.indexOf("{", media) + 1;
+    for (let depth = 1; depth; end += 1) depth += style[end] === "{" ? 1 : style[end] === "}" ? -1 : 0;
+    if (style.slice(media, end).startsWith("@media (max-width: 600px)")) narrow += style.slice(media, end);
+    at = end;
+  }
+  const rule = (selector, from = outside) => from.match(new RegExp(`${selector.replace(/[.[\]"=]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
+  assert.match(rule(".group-bar"), /display: flex;[^}]*border-bottom: 1px solid var\(--divider-color\)/);
+  assert.match(rule(".group-strip"), /flex: 0 1 auto; min-width: 0; overflow-x: auto/);
+  assert.match(rule(".group-add"), /flex: none/);
+  assert.match(rule(".group-add"), /width: 44px; height: 44px; margin-inline-start: 6px; padding: 0; border: 0;/);
+  const fades = {
+    ".group-strip.fade-l": "linear-gradient(90deg, #0000, #000 32px)",
+    ".group-strip.fade-r": "linear-gradient(270deg, #0000, #000 32px)",
+    ".group-strip.fade-l.fade-r": "linear-gradient(90deg, #0000, #000 32px, #000 calc(100% - 32px), #0000)",
+  };
+  for (const [selector, mask] of Object.entries(fades)) {
+    // Chrome up to 119 knows only the prefixed property.
+    assert.equal(rule(selector).trim(), `-webkit-mask-image: ${mask}; mask-image: ${mask};`, selector);
+  }
+  assert.match(rule(".group-tab"), /max-width: 190px/);
+  assert.match(rule(".group-tab"), /min-height: 52px/);
+  assert.match(rule(".group-tab", narrow), /max-width: 150px/);
+  assert.match(rule(".tab-tags"), /overflow: hidden; text-overflow: ellipsis/);
+  // A long mark is cut inside its tab: the words never stick out of it.
+  assert.match(rule(".group-tab strong"), /display: flex/);
+  assert.match(rule(".group-tab .match"), /flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis/);
+  assert.match(rule(".tab-count"), /flex: none/);
+  assert.doesNotMatch(style, /\.manager-group-head|\.compact-counts/);
+  assert.doesNotMatch(style, /\.group-add[^{}]*\{[^}]*position: sticky/);
 });

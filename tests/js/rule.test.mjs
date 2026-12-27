@@ -386,6 +386,7 @@ test("the first edit of an empty draft writes no leading comma", () => {
 test("gallery Add reuses the first blank group and preserves its picture exceptions", () => {
   const card = vectorCard({ rule: "x", known_tags: ["winter", "sea", "black-and-white"], rows: [] });
   card._loadDraft("Winter, sea-#DEADBEEF");
+  card._addGroup();
   card._group = 1;
   card._clearGroup();
   card._addGroup();

@@ -2096,8 +2096,14 @@ class FrameCuratorCard extends HTMLElement {
     return this._takeEdit(items, expected);
   }
 
+  // One group without any term is enough: with one there, "+" goes to it.
   _addGroup() {
     this._ensureSelection();
+    const empty = this._groups.findIndex((g) => !(g.inc.size || g.exc.size || g.fav || g.favExc));
+    if (empty >= 0) {
+      this._group = empty;
+      return;
+    }
     this._items = [...this._items, { text: "", slot: true }];
     this._syncDraft();
     this._group = this._groups.length - 1;
@@ -2149,6 +2155,26 @@ class FrameCuratorCard extends HTMLElement {
     const value = make();
     this._keptFacts[slot] = { key, value };
     return value;
+  }
+
+  // Per group of the draft: its photos, without those excluded by hand. A group
+  // without a required tag has none yet.
+  _groupCounts() {
+    return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
+      const counts = this._groups.map(() => 0);
+      for (const item of this._index?.items || []) {
+        if (this._pidExc.has(String(item.pid || "").toLowerCase())) continue;
+        const tags = item.tags.map((tag) => tag.toLowerCase());
+        this._groups.forEach((group, i) => {
+          if ((group.inc.size || group.fav) && this._groupMatches(group, tags, !!item.fav)) counts[i] += 1;
+        });
+      }
+      return counts;
+    });
+  }
+
+  _photoCount(n) {
+    return n === 1 ? "1 photo" : `${n} photos`;
   }
 
   // The draft's rotation size: its usable groups and its picture exceptions
@@ -3943,7 +3969,9 @@ class FrameCuratorCard extends HTMLElement {
         .builder .this-photo .on { border: 2px solid currentColor; }
         .match { flex: none; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--member-green); white-space: nowrap; }
         .match.no { color: var(--rotation-red); }
-        .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
+        /* A tab has a maximum width: a long mark is cut inside its pill, and "Group N" stays whole. */
+        .group-tab strong { display: flex; align-items: center; gap: 4px; }
+        .group-tab .match { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-block: -4px; line-height: 14px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
         .panel.window {
           --rotation-padding: 22px;
@@ -3975,11 +4003,11 @@ class FrameCuratorCard extends HTMLElement {
           fill: none; stroke: currentColor; stroke-width: 1.7; }
         :is(.builder, .manager-pane) .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
         :is(.builder, .manager-pane) :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
-        .builder :is(.compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
+        .builder :is(.manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
         .manager-head strong { font-size: 21px; }
         .manager-head .close { min-width: 36px; min-height: 36px; }
-        .manager-tools, .manager-disclosures, .manager-group-head, .conditions-head, .manager-find, .manager-actions, .now-playing,
+        .manager-tools, .manager-disclosures, .conditions-head, .manager-find, .manager-actions, .now-playing,
         .saved-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
         .manager-tools { padding: 12px 2px 16px; justify-content: space-between; }
         .manager-context { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.15; }
@@ -3993,14 +4021,23 @@ class FrameCuratorCard extends HTMLElement {
         .manager-hint { line-height: 1.3; }
         .builder p.manager-hint { margin-top: 2px; }
         .manager-group { margin-bottom: 18px; }
-        .manager-group-head { justify-content: space-between; margin-bottom: 10px; }
-        .group-strip { display: flex; align-items: center; gap: 8px; overflow-x: auto;
-          overscroll-behavior-inline: contain; border-bottom: 1px solid var(--divider-color); }
-        .group-tabs { display: flex; flex: 0 0 auto; align-items: stretch; gap: 12px; }
-        .group-tab { display: grid; gap: 4px; text-align: start; padding: 5px 12px 8px; min-height: 52px;
-          border: 0; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent;
+        /* "+" stands after the last tab, outside the strip: it stays in view while the tabs scroll. */
+        .group-bar { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--divider-color); }
+        .group-strip { flex: 0 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+        /* Chrome up to 119 knows only the prefixed mask. */
+        .group-strip.fade-l { -webkit-mask-image: linear-gradient(90deg, #0000, #000 32px); mask-image: linear-gradient(90deg, #0000, #000 32px); }
+        .group-strip.fade-r { -webkit-mask-image: linear-gradient(270deg, #0000, #000 32px); mask-image: linear-gradient(270deg, #0000, #000 32px); }
+        .group-strip.fade-l.fade-r { -webkit-mask-image: linear-gradient(90deg, #0000, #000 32px, #000 calc(100% - 32px), #0000); mask-image: linear-gradient(90deg, #0000, #000 32px, #000 calc(100% - 32px), #0000); }
+        .group-tabs { display: flex; align-items: stretch; gap: 4px; }
+        .group-tab { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; gap: 4px; max-width: 190px; min-height: 52px;
+          padding: 5px 14px 6px; text-align: start; border: 0; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent;
           background: transparent; color: var(--secondary-text-color); font: inherit; white-space: nowrap; cursor: pointer; }
-        .group-tab span { font-size: 12px; }
+        .tab-sub { display: flex; gap: 4px; font-size: 12px; }
+        .tab-tags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .tab-count { flex: none; font-variant-numeric: tabular-nums; }
+        .group-add { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-inline-start: 6px; padding: 0; border: 0;
+          border-radius: 10px; background: none; color: var(--rotation-blue); font: inherit; font-size: 24px; line-height: 1; cursor: pointer; }
+        .group-add:hover { background: var(--rotation-muted); }
         .group-tab[aria-selected="true"] { color: var(--rotation-blue); border-color: currentColor; background: var(--rotation-muted); }
         .builder .group-tab:focus-visible { outline-offset: -3px; }
         .group-conditions { margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
@@ -4208,15 +4245,7 @@ class FrameCuratorCard extends HTMLElement {
           .membership > .pill { flex: 1 0 100%; min-height: 44px; }
           .light .rotation-bar { margin-top: 12px; }
           .group-tab .match { padding: 0 3px; }
-          .manager-group-head { margin-bottom: 10px; }
-          .group-tabs { gap: 4px; }
-          .group-tab { padding: 3px 9px 6px; min-height: 46px; text-align: center; }
           .group-tab[aria-selected="true"] { background: var(--rotation-blue-tint); }
-          .builder .compact-counts { display: flex; gap: 4px; justify-content: center; font-weight: 700; }
-          .compact-counts span { padding: 0 4px; border-radius: 5px; line-height: 1.2; }
-          .compact-counts span:first-child { color: var(--rotation-blue); background: var(--rotation-blue-tint); }
-          .compact-counts span:last-child { color: var(--rotation-red); background: var(--rotation-red-tint); }
-          .builder .group-add { display: block; flex: none; position: sticky; inset-inline-end: 0; margin-inline-start: auto; box-shadow: -8px 0 0 var(--rotation-surface); min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
           .group-conditions { margin-top: 8px; }
           .conditions-head { padding: 0 0 0 10px; }
           .condition-columns { grid-template-columns: minmax(0, 1fr); }
@@ -4259,6 +4288,7 @@ class FrameCuratorCard extends HTMLElement {
           .saved-apply svg { margin: 0; width: 22px; height: 22px; }
         }
         @media (max-width: 600px) {
+          .group-tab { max-width: 150px; padding-inline: 10px; }
           .panel.window.builder { --rotation-padding: 16px; width: 100%; height: 100%; height: 100dvh;
             max-height: 100%; border-radius: 0; }
           .overlay:has(> .builder) { padding: 0; }
@@ -4360,6 +4390,7 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("keydown", (event) => this._onCropKey(event));
       root.addEventListener("keydown", (event) => this._onSavedKey(event));
       root.addEventListener("keydown", (event) => this._onManagerTabKey(event));
+      root.addEventListener("scroll", (event) => this._onInnerScroll(event), true);
       root.addEventListener("pointercancel", () => {
         this._backdropPress = null;
         this._onPointerCancel();
@@ -4582,6 +4613,22 @@ class FrameCuratorCard extends HTMLElement {
   // What depends on a width, after every repaint and after a change of width.
   _fitWindow() {
     this._fitRuleLines();
+    this._fadeStrips();
+  }
+
+  // A strip of tabs fades at each edge where tabs are cut.
+  _fadeStrips() {
+    for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) {
+      // A hidden strip cannot be measured, as with a rule line.
+      if (!strip.clientWidth) continue;
+      strip.classList.toggle("fade-l", strip.scrollLeft > 2);
+      strip.classList.toggle("fade-r", strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2);
+    }
+  }
+
+  // Scroll does not bubble: one capturing listener on the shadow root.
+  _onInnerScroll(event) {
+    if (event.target?.classList?.contains("group-strip")) this._fadeStrips();
   }
 
   // A rule line has its caret only when the rule is cut. Each line is measured
@@ -4639,6 +4686,7 @@ class FrameCuratorCard extends HTMLElement {
       if (changed) this._fitWindow();
     });
     for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
+    for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) this._fitObserver.observe(strip);
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -4840,10 +4888,11 @@ class FrameCuratorCard extends HTMLElement {
     if (focus) tab?.focus({ preventScroll: true });
     const bounds = strip.getBoundingClientRect();
     const selected = tab.getBoundingClientRect();
-    if (selected.left < bounds.left) strip.scrollLeft += selected.left - bounds.left;
-    // "+" stays at the end of the strip, over the tabs.
-    const end = bounds.right - (strip.querySelector?.(".group-add")?.offsetWidth || -8) - 8;
-    if (selected.left >= bounds.left && selected.right > end) strip.scrollLeft += selected.right - end;
+    // The tab stays clear of the fade at each edge.
+    const clear = 36;
+    if (selected.left < bounds.left + clear) strip.scrollLeft += selected.left - bounds.left - clear;
+    else if (selected.right > bounds.right - clear) strip.scrollLeft += selected.right - bounds.right + clear;
+    this._fadeStrips();
   }
 
   _managerRemovalPending() {
@@ -5314,14 +5363,15 @@ class FrameCuratorCard extends HTMLElement {
     const required = group.inc.size + Number(group.fav);
     const excluded = group.exc.size + Number(group.favExc);
     const label = `Group ${index + 1}`;
-    const counts = `${required} required · ${excluded} excluded`;
+    const count = this._groupCounts()[index];
+    const counts = `${required} required · ${excluded} excluded, ${this._photoCount(count)}`;
+    const tags = this._esc([...group.inc, ...(group.fav ? ["favorites"] : [])].join(" + ") || "no tag yet");
     // A mark is a word and a sign, never the look of the selected tab.
     const [mark, match] = marks?.groups.has(index) ? ["✓", `has this ${noun}`]
       : marks?.blocked.has(index) ? ["✕", `excludes this ${noun}`] : [];
     return `<button class="group-tab" role="tab" id="manager-tab-${index}" data-act="g-select" data-i="${index}"
-      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}${match ? `, ${match}` : ""}">
-      <strong>${label}${match ? ` <span class="match${mark === "✓" ? "" : " no"}" aria-hidden="true">${mark}<span class="wide-only"> ${match}</span></span>` : ""}</strong><span class="wide-only">${counts}</span>
-      <span class="compact-counts" aria-hidden="true"><span>+${required}</span><span>−${excluded}</span></span>
+      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}${match ? `, ${match}` : ""}" title="${tags}">
+      <strong>${label}${match ? ` <span class="match${mark === "✓" ? "" : " no"}" aria-hidden="true">${mark}<span class="wide-only"> ${match}</span></span>` : ""}</strong><span class="tab-sub"><span class="tab-tags">${tags}</span><span class="tab-count">· ${count}</span></span>
     </button>`;
   }
 
@@ -5342,15 +5392,11 @@ class FrameCuratorCard extends HTMLElement {
     const number = this._group + 1;
     const confirm = this._managerRemovalPending();
     return `<div class="manager-group">
-      <div class="manager-group-head">
-        <div><h2>Rotation groups</h2><p class="manager-hint">A photo qualifies if it matches any group.</p></div>
-        <button class="pill wide-only" data-act="g-add"><span aria-hidden="true">+</span> Add group</button>
-      </div>
-      <div class="group-strip">
-        <div class="group-tabs" role="tablist" aria-label="Rotation groups">
+      <div class="group-bar">
+        <div class="group-strip"><div class="group-tabs" role="tablist" aria-label="Rotation groups">
           ${this._groups.map((g, index) => this._managerGroupTabHtml(g, index, marks, noun)).join("")}
-        </div>
-        <button class="pill group-add" data-act="g-add" data-compact aria-label="Add group">+</button>
+        </div></div>
+        <button class="group-add" data-act="g-add" aria-label="Add group" title="Add group: a photo plays if it matches any group">+</button>
       </div>
       <section class="group-conditions" id="manager-conditions" role="tabpanel" aria-labelledby="manager-tab-${this._group}">
         <div class="conditions-head">
@@ -6448,6 +6494,8 @@ class FrameCuratorCard extends HTMLElement {
         this._group = Number(button.dataset.i) || 0;
         delete this._nav.cur.removeGroup;
         this._renderDraftControls();
+        // The manager's repaint keeps the strip's place: the clicked tab may stand under a fade.
+        this._revealManagerTab();
         return;
       }
       if (act === "g-add") {
