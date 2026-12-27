@@ -586,6 +586,20 @@ async def test_leftovers_of_4_2_0_clear_with_one_photo(hass, tmp_path, gate, mon
     assert issue(hass) is None
 
 
+async def test_leftover_of_an_entry_with_another_spelling_clears(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    private = await private_leftover(api, inbox, library)
+    with api._get_db(write=True) as conn:
+        conn.execute("UPDATE local_art SET name = 'Art.png', file_path = ?", (str(library / "Art.png"),))
+        conn.commit()
+    mock_case_insensitive_lookup(monkeypatch, library / "Art.png", library / "art.png")
+    before = rows(api), files(library)
+    hold(gate)
+    assert await check(hass, primary, gate) == READY
+    assert not private.parent.exists() and issue(hass) is None
+    assert (rows(api), files(library)) == before
+
+
 @pytest.mark.parametrize("why", [
     "not-in-library", "entry-lacks-tag", "inbox-tag-has-more", "other-file-in-folder", "subfolder", "cut-recovery-copy",
 ])

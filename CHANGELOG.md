@@ -39,6 +39,10 @@ smoke checks and historical release notes.
 - With shared Inbox coordination, a full disk at the start of an import no
   longer blocks all later imports. Before, someone had to restore a file by
   hand ([#65](https://github.com/cfoucher/frame-curator/issues/65)).
+- An import finds a photo that is already in the library also when its entry and
+  its file differ in upper and lower case. Before, a share that ignores case
+  could get a second copy
+  ([#66](https://github.com/cfoucher/frame-curator/issues/66)).
 
 No action is needed.
 

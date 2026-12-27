@@ -13,8 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from . import curator, library_db
 from . import inbox_coordination as gate
-from . import library_db
 from .ai import MAX_NORMALIZED_TAG_CHARS, _unique_keys, normalize_analysis_tags
 from .file_access import is_enrolled_image_name
 from .library_guard import async_run_library_job, curator_lock
@@ -455,7 +455,9 @@ class _Publication:
     def _check_final_library(self):
         expected = dict(self.library)
         for name, saved in self.batch.registrations.items():
-            expected[saved.path.name] = self.batch.confirm_output(name, saved)
+            version = self.batch.confirm_output(name, saved)
+            stored = curator._stored_path(saved.path) or saved.path
+            expected[stored.name] = version
         _check_directory(self.imports.storage, self.imports.library, "library", expected)
 
     async def verify(self, scope):

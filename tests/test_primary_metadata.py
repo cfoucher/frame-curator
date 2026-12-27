@@ -30,6 +30,7 @@ from tests.test_primary_writer import (
     enrolled_service,
     pytestmark,
 )
+from tests.test_tag_files import mock_case_insensitive_lookup
 
 assert pytestmark and enrolled_fixture and enrolled_service
 BOX = {"v": 1, "source": "ai", "box": [0.1, 0.2, 0.8, 0.9]}
@@ -141,6 +142,25 @@ async def test_enrolled_inbox_merges_a_duplicate_without_creating_a_row(hass, en
     assert _row(storage, "tags, specified_tags") == ("collection", "collection")
     assert _row(storage, "name", name="duplicate.png") is None
     assert storage.generation.read_bytes() == _generation(8)
+    assert storage.state.read_bytes() == READY
+
+
+async def test_enrolled_inbox_merges_into_an_entry_with_another_spelling(hass, enrolled_service, monkeypatch):
+    storage, entry, image, _ = enrolled_service
+    registered = image.with_name("Art.png")
+    _edit(storage, "UPDATE local_art SET name=?, file_path=? WHERE name='art.png'", (registered.name, str(registered)))
+    duplicate = storage.inbox / "duplicate.png"
+    duplicate.write_bytes(image.read_bytes())
+    duplicate.with_name("duplicate.png.tags.json").write_text('{"tags":["collection"]}')
+    before = sorted(storage.library.iterdir())
+    mock_case_insensitive_lookup(monkeypatch, registered, image)
+    monkeypatch.setattr(ContentCurator, "_build_analyzer", lambda _: (None, "", None))
+
+    result = await ContentCurator(hass, entry, None).async_process_inbox()
+    assert (result["count"], result.get("merged_duplicates"), result["skipped"]) == (1, 1, 0)
+    assert not duplicate.exists()
+    assert sorted(storage.library.iterdir()) == before
+    assert _row(storage, "specified_tags", name="Art.png") == ("collection",)
     assert storage.state.read_bytes() == READY
 
 

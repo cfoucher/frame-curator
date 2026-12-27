@@ -181,6 +181,10 @@ class EnrolledImports:
         finally:
             os.close(parent)
 
+    def _require_registered_image(self, path, version):
+        """Like ``_require_image``, for a row whose name can differ in case from the stored one."""
+        self._require_image(curator._stored_path(path) or path, version)
+
     async def _commit(self, function, *args, require_options=False):
         def apply():
             self.evidence.check_roots(self.hass, self.roots, False)
@@ -362,7 +366,7 @@ class EnrolledImports:
     def _merge_duplicate(self, pair, image, duplicate):
         pair.require_current()
         self._require_image(pair.path, pair.version)
-        self._require_image(duplicate.path, duplicate.version)
+        self._require_registered_image(duplicate.path, duplicate.version)
         return curator._merge_inbox_duplicate(
             self.hass, lambda *, write: self._database(write=write, admitted=True),
             duplicate, pair.path, image, pair.tags, recheck=pair.require_current,
@@ -370,7 +374,7 @@ class EnrolledImports:
 
     def _confirm_duplicate_cleanup(self, result):
         match = result.duplicate
-        self._require_image(match.path, match.version)
+        self._require_registered_image(match.path, match.version)
         if any(not _same_entry(path, None) for path in result.absent):
             raise OSError("The duplicate Inbox pair did not settle as planned")
 

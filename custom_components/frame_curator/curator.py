@@ -205,6 +205,16 @@ def _is_registered_image_alias(
     return is_alias
 
 
+def _stored_path(registered: Path) -> Path | None:
+    """The directory entry behind a registered name: the name itself, or another spelling on a share that ignores case."""
+    with os.scandir(registered.parent) as entries:
+        names = {entry.name for entry in entries if entry.name.casefold() == registered.name.casefold()}
+    if registered.name in names:
+        return registered
+    spellings = map(registered.with_name, sorted(names))
+    return next((path for path in spellings if _is_registered_image_alias(path, registered, path.lstat())), None)
+
+
 def _analyzer_limits(analyzer) -> tuple[int, int, int]:
     """Return provider limits while supporting simple analyzer test adapters."""
     return (
@@ -948,9 +958,11 @@ def _find_inbox_duplicate(hass, candidates: _InboxCandidates, source: Path, imag
         return None
     digest = _ImportDigest.from_bytes(image.original)
     for path, version in sorted(matches.items()):
-        if path.parent == source.parent or not has_exact_entry_name(path):
+        if path.parent == source.parent:
             continue
         try:
+            if _stored_path(path) is None:
+                continue
             version = _verify_import_transition(hass, path, digest)
         except (_ImportFileChangedError, FileNotFoundError):
             continue  # A changed or missing Library photo is not a duplicate.
