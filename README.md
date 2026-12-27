@@ -200,7 +200,7 @@ Select **Configure** on the library entry:
 - **Primary:** **AI tagging**, **Library and inbox folders**, **Add a client key**, **Revoke client keys**, **Recreate the internal key**.
 - **Client:** **Primary URL and key**.
 - **Both roles:** **Cache and sync**. Set the cache cap to 1–100 GB (default 4 GB) and the sync interval to 1–1,440 minutes (default 15 minutes). A primary in advanced writer mode without local frame support does not use this cache.
-- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, send a test message, and switch on a message for new photos. See [Phone notifications](#-phone-notifications).
+- **Both roles:** **Notifications**. Choose the phones that get a message when something needs you, decide whether TV faults are sent too, switch on a message for new photos, and send a test message. See [Phone notifications](#-phone-notifications).
 
 #### Cloud tagging providers
 
@@ -235,8 +235,9 @@ Frame Curator can send a short message to your phone when something fails that y
 1. Open **Settings → Devices & services → Frame Curator**.
 2. On the **Frame Curator library** entry, select **Configure**, then **Notifications**.
 3. Under **Send messages to**, tick your phone. A phone with the Home Assistant app shows as `notify.mobile_app_<name of the phone>`.
-4. To try it, switch on **Send a test message now**.
-5. Select **Submit**.
+4. To get messages about TV faults too, switch on **Also send messages about TV faults**. It is off by default. See [TV faults](#tv-faults).
+5. To try it, switch on **Send a test message now**.
+6. Select **Submit**.
 
 The test message is called **Frame Curator test message**. It goes out at once, also at night. If it cannot be sent, the page names the phone and nothing is saved.
 
@@ -258,6 +259,7 @@ On the **primary**:
 | The library folder is unusable, the frame cache is not writable, or the library export failed | after 1 hour |
 | A TV needs to be approved again | after 1 hour |
 | The library or a TV did not start | after 1 hour |
+| A [TV fault](#tv-faults), only with **Also send messages about TV faults** on | after 1 hour |
 | A problem from a companion integration that marks its Repairs | when that integration says |
 
 On a **client**:
@@ -268,6 +270,7 @@ On a **client**:
 | The library or a TV did not start | after 1 hour |
 | The key of this home is no longer accepted, so new art cannot arrive: get a new key from the person who runs the primary, and enter it under **Configure → Primary URL and key** | after 1 hour |
 | Frame Curator here is too old to receive new art: install its update in this home under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
+| A [TV fault](#tv-faults), only with **Also send messages about TV faults** on | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
 
 The hour for a refused key starts only after two syncs were refused, so with a long sync interval the message comes much later than 1 hour after the key stopped working.
@@ -287,11 +290,28 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing.
 - **Not at night.** From 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. Only the test message does not wait.
 - **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
-- **Similar problems share one message.** These three are each one group: the library folder, cache and export problems; all TVs that need approval; everything that did not start. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
+- **Similar problems share one message.** These three are each one group: the library folder, cache and export problems; all TVs that need approval; everything that did not start. The [TV faults](#tv-faults) of one TV are one group too, and each TV has its own. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
 - **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
 - **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
+
+### TV faults
+
+Frame Curator notices when a TV stops doing its work, from the commands it sends anyway. A TV fault always shows as a Repair under **Settings → System → Repairs**. A phone message about it is opt-in: switch on **Also send messages about TV faults** on the **Notifications** page. It is off by default. Each TV has at most one Repair of each kind:
+
+| Fault | When the Repair appears |
+|---|---|
+| New art does not reach the TV | two uploads in a row failed, or repeated upload timeouts paused the uploads |
+| The picture does not change | two changes of picture in a row failed |
+| Art Mode does not answer | the TV was known to be on for at least 15 minutes and the Art Mode connection still failed |
+| Remote control commands fail | the TV was known to be on for at least 15 minutes and remote control commands still failed |
+
+Standby alone is not a fault: rotation and filling the TV run only while Art Mode is on, and the two connection faults need the TV to be known to be on. An `upload_art` action sent to a TV that is switched off does count as a failed upload. An error or an empty reply from the TV is not a connection fault. To tell a dead Art Mode connection from a sleeping TV, Frame Curator reads the TV's REST power state while the Art Mode poll fails twice or more in a row, and while the connection made at Home Assistant start (or integration reload) keeps failing on the Art Mode channel.
+
+**Faults are grouped over 24 hours.** A Repair goes away only when the last failure is at least 24 hours old and the TV has done the same thing correctly since then. A fault that comes and goes is therefore one message, and **Solved** comes at the earliest 24 hours after the last failure. A restart keeps this: the open faults are stored and their Repairs are raised again. Removing the TV removes its Repairs without a message.
+
+A full TV storage is not detected. TV faults stay in the home of the TV: the share API does not send them to other households.
 
 ### New photos
 
@@ -312,7 +332,7 @@ New photos are not a problem: they open no Repair and do not turn on the **Probl
 
 ### The Problem sensor
 
-The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open. It works also when no phone is chosen, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
+The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open, TV faults included. It works also when no phone is chosen or the TV fault switch is off, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
 
 ### What is not covered
 
@@ -352,7 +372,8 @@ Rules:
 
 - A mark from a domain that did not register is ignored. So is a mark with a missing or invalid value in one of the three keys.
 - Problems with the same group share one message, also across integrations.
-- A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`.
+- A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`, and groups that start with `tv:`.
+- Groups that start with `tv:` belong to the [TV faults](#tv-faults) and are sent only with their switch on. Do not use them for another integration.
 - The message is the title of the Repair and the first paragraph of its description (at most 300 characters), from the integration's translations, with the placeholders filled. Without a description, a general sentence is used. Without a title, the message shows the issue ID.
 - If the Repair names a config entry (`config_entry_id`), or its issue ID ends with `_<config entry id>`, the problem belongs to that entry: **Solved** waits until the entry is loaded, and removing or disabling the entry ends the problem without a message. Otherwise one loaded entry of the integration is enough.
 - A Repair that is not persistent is inactive after a restart. Raise it again within 24 hours if the problem is still there; otherwise the problem is forgotten without **Solved**. The same happens when a Repair is raised again without a valid mark: **Solved** comes only when the Repair is deleted.

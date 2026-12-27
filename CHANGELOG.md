@@ -19,6 +19,19 @@ smoke checks and historical release notes.
   phones get one message with the number of new photos, 10 to 15 minutes after
   the last ones arrive; a client home waits longer. Photos that arrive between
   22:00 and 08:00 are counted and reported in one message shortly after 08:00.
+- Frame Curator reports TV faults as Repairs, one for each TV and kind of fault:
+  uploads fail, the picture does not change, or Art Mode or remote control
+  commands do not work while the TV is on.
+- Phone messages about TV faults are a new switch on the **Notifications** page,
+  **Also send messages about TV faults**. It is off by default.
+- A TV fault stays open until its last failure is at least 24 hours old and the
+  TV has done the same thing correctly since then, also across a restart. A
+  fault that comes and goes is therefore one message.
+- While the Art Mode poll fails twice or more in a row, or the first connection
+  keeps failing on the Art Mode channel, Frame Curator reads the TV's REST power
+  state, to tell a dead Art channel from a sleeping TV.
+
+A full TV storage is not detected.
 
 ### Changed
 

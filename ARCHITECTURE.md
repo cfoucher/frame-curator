@@ -132,6 +132,8 @@ custom_components/frame_curator/
 ├── alerts.py          # Pure rules for problem messages (no HA imports)
 ├── alert_sender.py    # Registry scan, texts, saved state and notify calls
 ├── not_started.py     # Repair for an entry not loaded for one hour
+├── health.py          # FrameHealth: failure streaks of one TV (no HA imports)
+├── tv_repairs.py      # TV fault Repairs and their 24-hour hold
 ├── binary_sensor.py   # Library "Problem" sensor
 ├── io_abort.py        # Abort a worker thread's TV I/O from the event loop
 ├── preview_deadline.py # Bounded preview receive loops
@@ -274,6 +276,8 @@ ARCHITECTURE.md         # (this file)
 | `alerts.py` | Pure rules (no Home Assistant imports): the mark in a Repair's `data`, quiet hours, groups, the reminder and the end of a problem. |
 | `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. Also counts new photos and sends the number. |
 | `not_started.py` | Raises a marked Repair for a config entry that has not been loaded for one hour, and deletes it when that is over. |
+| `health.py` | `FrameHealth`, one per TV client, in memory only: counts the final outcomes of uploads, picture changes and Art and remote commands, and tells one callback. A channel failure counts only while the TV is known to be awake. |
+| `tv_repairs.py` | Turns those outcomes into one marked Repair per TV and cause (`tv_<cause>_<entry_id>`, group `tv:<entry_id>`), and ends it only 24 hours after the last failure and after a success since then. Keeps the open faults in the `frame_curator.tv_faults` Store and raises them again at setup. An unload leaves the Repairs; removing the entry deletes them. |
 
 ### Frame modules
 
@@ -747,9 +751,11 @@ has started. One scan:
 2. The sender reads the registry: marked Repairs of Frame Curator and of the
    registered companion domains, the watched Repairs of its own (primary only)
    and the TV reauthentication Repairs. A client keeps only the groups `tv`,
-   `setup`, `key_refused` and `update_needed`.
+   `setup`, `key_refused`, `update_needed` and those that start with `tv:`.
 3. `AlertEngine.step()` returns the messages that are due; `delivered()` notes
-   a message once the first phone has it.
+   a message once the first phone has it. Unless the library option
+   `notify_tv_faults` is on, messages of `tv:` groups are dropped here, after
+   the engine, so that the **Problem** sensor still lists TV faults.
 4. The state goes to the Store, and the **Problem** sensor is told to update.
 
 The chosen phones are the `notify_actions` option of the library entry. Saving
