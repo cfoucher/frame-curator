@@ -1803,6 +1803,57 @@ async def test_sync_confirms_stale_removal_and_registered_sidecar_cleanup(hass, 
     assert (gate / "gate.state").read_bytes() == READY
 
 
+@pytest.mark.parametrize("content", [b"", b"{}", b'{"tags":["fix'], ids=["empty", "no-tags", "damaged"])
+@pytest.mark.parametrize("enabled", [True, False], ids=["coordination", "no-coordination"])
+@pytest.mark.parametrize("action", ACTIONS)
+async def test_ignored_tag_file_does_not_fail_the_import(
+    hass, tmp_path, gate, monkeypatch, caplog, action, enabled, content,
+):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch, enabled=enabled)
+    source = inbox if action == "process_inbox" else library
+    picture = image(source / "art.png")
+    sidecar = tags(source / "art.png")
+    sidecar.write_bytes(content)
+    before = sidecar.stat()
+
+    await call(hass, action)
+
+    assert (library / "art.png").read_bytes() == picture
+    assert rows(api) == {str(library / "art.png"): ("", "")}
+    after = sidecar.stat()
+    assert sidecar.read_bytes() == content
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert any(
+        "Ignoring invalid tag file 'art.png.tags.json'" in record.getMessage() for record in caplog.records
+    )
+    assert (gate / "gate.state").read_bytes() == READY
+
+
+@pytest.mark.parametrize(
+    ("action", "stuck"),
+    [("sync_library", "library"), ("process_inbox", "library"), ("process_inbox", "inbox")],
+)
+async def test_valid_tag_file_that_cannot_be_deleted_still_fails(hass, tmp_path, gate, monkeypatch, action, stuck):
+    _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    source = inbox if action == "process_inbox" else library
+    image(source / "art.png")
+    tags(source / "art.png").write_text('{"tags":["fixture"]}')
+    kept = tags((inbox if stuck == "inbox" else library) / "art.png")
+    remove = curator._remove_import_file
+
+    def refuse(hass, path, *args, **kwargs):
+        if path == kept:
+            raise OSError(errno.EACCES, "fixture tag file removal refused")
+        return remove(hass, path, *args, **kwargs)
+
+    monkeypatch.setattr(curator, "_remove_import_file", refuse)
+    with pytest.raises(HomeAssistantError, match="Reconcile"):
+        await call(hass, action)
+    assert rows(api) == {str(library / "art.png"): ("fixture", "")}
+    assert kept.read_text() == '{"tags":["fixture"]}'
+    assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+
+
 @pytest.mark.parametrize("fault", ["before-rename", "after-rename", "invalidate"])
 async def test_ready_failure_keeps_completed_result_and_fences(hass, tmp_path, gate, monkeypatch, fault):
     _, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
@@ -2535,9 +2586,8 @@ async def test_unconfirmed_step_stops_the_batch(hass, tmp_path, gate, monkeypatc
         assert (gate / "gate.state").read_bytes() == READY
     else:   # an empty tag file is kept on purpose: no failed cleanup, the batch goes on
         tags(inbox / "art-00.png").write_bytes(b"")
-        with pytest.raises(HomeAssistantError, match="Reconcile"):
-            await call(hass, "process_inbox")
+        await call(hass, "process_inbox")
         assert set(rows(api)) == {str(library / name) for name in originals}
         assert tags(inbox / "art-00.png").read_bytes() == b""
         assert "Photos left in the Inbox" not in caplog.text
-        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        assert (gate / "gate.state").read_bytes() == READY

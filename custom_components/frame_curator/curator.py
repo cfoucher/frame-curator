@@ -224,11 +224,16 @@ def _analyzer_limits(analyzer) -> tuple[int, int, int]:
     )
 
 
-def _load_import_tags(hass, image: Path, operation: str) -> TagFile | None:
+def _load_import_tags(hass, image: Path, operation: str, ignored: set[Path] | None = None) -> TagFile | None:
+    """Return None for no tag file and for an invalid one. Only an invalid one goes into ``ignored``."""
     try:
         return read_tag_file_snapshot(hass, image)
     except InvalidTagFile as err:
-        _LOGGER.warning("%s: Ignoring invalid tag file for '%s': %s", operation, image.name, err)
+        _LOGGER.warning(
+            "%s: Ignoring invalid tag file '%s'; it stays in place: %s", operation, tag_file_path(image).name, err,
+        )
+        if ignored is not None:
+            ignored.add(tag_file_path(image))
         return None
 
 
@@ -302,7 +307,7 @@ def _check_import_pair(hass, path: Path, image: ValidatedImage, tag_file: TagFil
 
 
 def _read_import_pair(
-    hass, path: Path, operation: str,
+    hass, path: Path, operation: str, ignored: set[Path] | None = None,
 ) -> tuple[ValidatedImage, TagFile | None]:
     """Blocking: validate the image before taking a snapshot of its tag file."""
     image = _read_library_image(hass, path)
@@ -311,7 +316,7 @@ def _read_import_pair(
     if operation != "Reserved Inbox":
         with BytesIO(image.original) as source, open_image(source, render_size=(1, 1)) as decoded:
             decoded.load()
-    tag_file = _load_import_tags(hass, path, operation)
+    tag_file = _load_import_tags(hass, path, operation, ignored)
     _check_import_pair(hass, path, image, tag_file)
     return image, tag_file
 
@@ -327,9 +332,10 @@ def _check_sync_import_pair(
 
 def _read_sync_import_pair(
     hass, path: Path, scanned_version: os.stat_result, case_variants: tuple[Path, ...],
+    ignored: set[Path] | None = None,
 ) -> tuple[ValidatedImage, TagFile | None]:
     """Match the opened image to the one selected by the scan."""
-    image, tag_file = _read_import_pair(hass, path, "Sync Library")
+    image, tag_file = _read_import_pair(hass, path, "Sync Library", ignored)
     if not same_file_version(scanned_version, image.version):
         raise _ImportFileChangedError(f"File changed since the scan: {path.name}")
     if case_variants:
@@ -1125,6 +1131,7 @@ class _CoordinationEvidence:
     roots: dict[Path, os.stat_result] = field(default_factory=dict)
     committed: dict[str, frozenset[str]] = field(default_factory=dict)
     absent: set[Path] = field(default_factory=set)
+    ignored: set[Path] = field(default_factory=set)  # Invalid tag files. They stay in place.
     removed: set[str] = field(default_factory=set)
     expected_paths: dict[str, int] | None = None
 
@@ -1167,7 +1174,7 @@ class _CoordinationEvidence:
         self.roots = current
 
     def check_files(self, hass, configured_roots) -> None:
-        for path in self.absent:
+        for path in self.absent - self.ignored:
             try:
                 path.lstat()
             except FileNotFoundError:
@@ -1685,6 +1692,10 @@ class ContentCurator:
         return self._evidence.effects if self._evidence is not None else None
 
     @property
+    def _ignored_tag_files(self) -> set[Path] | None:
+        return self._evidence.ignored if self._evidence is not None else None
+
+    @property
     def _effect_count(self):
         return self._effects.count if self._effects is not None else 0
 
@@ -1820,7 +1831,7 @@ class ContentCurator:
             # Validate the original and check for duplicates before any AI call.
             try:
                 image, tag_file = await async_executor_job(
-                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox"
+                    self.hass, _read_import_pair, self.hass, source_path, "Process Inbox", self._ignored_tag_files
                 )
                 if await self._async_merge_inbox_duplicate(db_path, candidates, source_path, image, tag_file):
                     processed_count += 1
@@ -2281,7 +2292,8 @@ class ContentCurator:
                 before = self._effect_count
                 try:
                     image, tag_file = await async_executor_job(
-                        self.hass, _read_sync_import_pair, self.hass, path, version, variants
+                        self.hass, _read_sync_import_pair, self.hass, path, version, variants,
+                        self._ignored_tag_files,
                     )
 
                     result = {}
