@@ -5888,6 +5888,7 @@ class FrameCuratorCard extends HTMLElement {
   // What will be, the photos before and after, Discard and Apply. The first
   // child is a live region: it stays mounted and only its content changes.
   _rotationBarHtml({ open, changed, after, afterKey, draft }) {
+    if (!changed) delete this._nav.cur?.barLift;
     const lift = this._lightbox && Number(this._nav.cur?.barLift);
     return `<div class="builder rotation-bar${changed ? " changed" : ""}"${lift ? ` style="--bar-lift: ${lift}px"` : ""}${open ? "" : " hidden"}>
         <div class="after-apply" role="status" data-key="${this._esc(afterKey)}">${after}</div>
@@ -7294,6 +7295,7 @@ class FrameCuratorCard extends HTMLElement {
       document.removeEventListener("keydown", this._onKeyBound);
       if (win) win.removeEventListener("popstate", this._onPopBound);
       if (win) win.removeEventListener("resize", this._onResizeBound);
+      this._dropBarLift(); // a detached card does not see a resize
       this._keysBound = false;
     }
   }
@@ -7491,8 +7493,7 @@ class FrameCuratorCard extends HTMLElement {
   // That empty place belongs to the edit that made the bar appear: it goes when
   // no edit is left, and at another window size, where the buttons moved.
   _dropBarLift() {
-    if (this._nav.cur?.barLift === undefined) return;
-    delete this._nav.cur.barLift;
+    delete this._nav.cur?.barLift;
     this.shadowRoot.querySelector(".photo-editor > .rotation-bar")?.style.removeProperty("--bar-lift");
   }
 

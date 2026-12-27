@@ -1245,6 +1245,28 @@ test("Back to a photo with an edit shows no empty place", async () => {
   assert.match(c._lightboxHtml(), NO_LIFT);
 });
 
+test("a full repaint without an edit drops the empty place", async () => {
+  const { c } = await photo("c.jpg");
+  const applied = c._ruleText();
+  measured(c).click("pic-include", [1400, 568]);
+  const edited = c._ruleText();
+  assert.match(c._lightboxHtml(), /--bar-lift: 44px/, "the same edit keeps it");
+  c._loadDraft(applied);
+  assert.doesNotMatch(c._lightboxHtml(), /--bar-lift/);
+  c._loadDraft(edited);
+  assert.match(c._lightboxHtml(), NO_LIFT, "a later edit does not bring it back");
+});
+
+test("a card that leaves the page drops the empty place: it does not see a resize", async () => {
+  const { c } = await photo("c.jpg");
+  const m = measured(c);
+  m.click("pic-include", [1400, 568]);
+  assert.equal(m.lift(), 44);
+  c.disconnectedCallback();
+  assert.equal(m.lift(), 0);
+  assert.match(c._lightboxHtml(), NO_LIFT);
+});
+
 test("a resize drops the empty place, and only while the window is open", async () => {
   const listeners = new Set();
   const window = {
