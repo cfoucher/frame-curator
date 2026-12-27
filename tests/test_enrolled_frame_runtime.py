@@ -28,6 +28,7 @@ from custom_components.frame_curator.const import AI_PROVIDER_NONE, CONF_AI_PROV
 from custom_components.frame_curator.database import entry_database_path
 from custom_components.frame_curator.media_source import ArtLibraryMediaSource
 from custom_components.frame_curator.playlist import Playlist
+from custom_components.frame_curator.primary_writer import WriterBlocked
 from custom_components.frame_curator.share_auth import keys_to_options, new_key
 from custom_components.frame_curator.verified_artwork import get_verified_artwork
 from tests import test_primary_writer as primary_tests
@@ -609,9 +610,9 @@ async def test_shutdown_reports_a_retired_follower_after_store_commit(
     assert follower.rule() == "blue"
 
 
-async def test_an_unloaded_origin_is_reported_once(
-    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch,
-):
+async def _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, meanwhile):
+    """Save a frame's edited rule over its rotation, run ``meanwhile(origin, frame)``
+    once that is stored, and return the reply."""
     _storage, entry, store = _enable(hass, enrolled_fixture)
     store.write_text(json.dumps({
         "version": 2, "minor_version": 1, "key": store.name,
@@ -648,14 +649,44 @@ async def test_an_unloaded_origin_is_reported_once(
     }))
     try:
         await asyncio.wait_for(committed.wait(), 5)
-        # Back on the old rule and unloaded: an admitted follower, if it were not the origin.
-        assert await origin.set_rule("blue", link="stable") is None
-        assert await hass.config_entries.async_unload(frame.entry_id)
+        await meanwhile(origin, frame)
     finally:
         finish.set()
     await asyncio.wait_for(command, 5)
-    assert replies[1]["followed"] == []
-    assert replies[1]["failed"] == [{"title": frame.title, "error": "The frame was unloaded"}]
+    return replies[1]
+
+
+async def test_an_unloaded_origin_is_reported_once(
+    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch,
+):
+    async def unload(origin, frame):
+        # Back on the old rule and unloaded: an admitted follower, if it were not the origin.
+        assert await origin.set_rule("blue", link="stable") is None
+        assert await hass.config_entries.async_unload(frame.entry_id)
+
+    reply = await _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, unload)
+    assert reply["followed"] == []
+    assert reply["failed"] == [{"title": "Synthetic Frame", "error": "The frame was unloaded"}]
+
+
+@pytest.mark.parametrize("step", ["link", "follow"])
+async def test_storage_that_refuses_the_origin_is_reported_and_not_raised(
+    hass, enrolled_fixture, synthetic, aioclient_mock, monkeypatch, caplog, step,
+):
+    async def block(origin, _frame_entry):
+        if step == "follow":  # back on the old rule, so it cannot be linked
+            assert await origin.set_rule("blue", link="stable") is None
+
+        def refuse(*_args, **_kwargs):
+            raise WriterBlocked("synthetic refusal")
+
+        monkeypatch.setattr(type(origin.library.frame_storage), "validate_frame", refuse)
+
+    reply = await _save_from_an_origin(hass, enrolled_fixture, aioclient_mock, monkeypatch, block)
+    assert [item["rule"] for item in reply["rotations"]] == ["blue, favorites"]
+    assert reply["followed"] == []
+    assert reply["failed"] == [{"title": "Synthetic Frame", "error": "synthetic refusal"}]
+    assert "Synthetic Frame did not follow the saved rotation: synthetic refusal" in caplog.text
 
 
 @pytest.mark.parametrize("child_fails", [False, True], ids=["child-succeeds", "child-fails"])

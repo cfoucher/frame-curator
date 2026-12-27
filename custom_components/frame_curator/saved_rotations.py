@@ -630,8 +630,9 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
     With ``entry_id`` (the frame it was saved from) that frame is linked to the
     result when its applied rule is exactly the saved rule. Overwriting a rule
     with a different one makes the unchanged frames on it follow. The editor
-    can set ``follow_origin`` false to leave its own applied rule intact. Replies
-    ``{rotations, id, followed, failed}``.
+    can set ``follow_origin`` false to leave its own applied rule intact;
+    otherwise that frame follows too if it went back to the old rule during the
+    write. Replies ``{rotations, id, followed, failed}``.
     """
     from .saved_links import async_follow, async_settle_origin, may_control
 
@@ -700,7 +701,8 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
 
     The frame must still be linked to it (``not_linked`` otherwise: an
     automation may have moved it to another rule since the button was shown).
-    Every other loaded frame on it, unchanged, follows. Replies
+    Every other loaded frame on it, unchanged, follows, and so does this one if
+    it went back to the old rule during the write. Replies
     ``{rotations, id, followed, failed}``.
     """
     from .saved_links import async_follow, async_settle_origin, may_control

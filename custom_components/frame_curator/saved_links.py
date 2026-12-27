@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from . import targets
 from .frame_runtime import FrameRuntime
@@ -79,18 +80,22 @@ async def async_settle_origin(
         return False, {"title": entry.title, "error": "The frame was unloaded"}
     if not may_control(hass, user, target.entry):
         return False, {"title": entry.title, "error": "Not permitted"}
-    problem = await async_link_origin(
-        target, saved_id, expect_rule=new_rule, expect_link=expect_link
-    )
-    if problem and may_follow and old_rule is not None and old_rule != new_rule:
-        state, error = await target.runtime.frame.follow_saved(
-            saved_id, old_rule, new_rule, permitted=may_control(hass, user, target.entry)
+    state, error = FrameRuntime.FOLLOW_SKIPPED, None
+    try:
+        problem = await async_link_origin(
+            target, saved_id, expect_rule=new_rule, expect_link=expect_link
         )
-        if state == FrameRuntime.FOLLOW_DONE:
-            return True, None
-        if state == FrameRuntime.FOLLOW_FAILED:
-            _LOGGER.warning("%s did not follow the saved rotation: %s", target.entry.title, error)
-            return False, {"title": entry.title, "error": error or ""}
+        if problem and may_follow and old_rule is not None and old_rule != new_rule:
+            state, error = await target.runtime.frame.follow_saved(
+                saved_id, old_rule, new_rule, permitted=may_control(hass, user, target.entry)
+            )
+    except HomeAssistantError as err:  # enrolled storage refused the frame's database
+        state, error = FrameRuntime.FOLLOW_FAILED, str(err)
+    if state == FrameRuntime.FOLLOW_DONE:
+        return True, None
+    if state == FrameRuntime.FOLLOW_FAILED:
+        _LOGGER.warning("%s did not follow the saved rotation: %s", target.entry.title, error)
+        return False, {"title": entry.title, "error": error or ""}
     return False, problem
 
 

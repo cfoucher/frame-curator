@@ -2241,3 +2241,33 @@ async def test_an_origin_that_changed_otherwise_during_the_write_is_left_alone(
         assert a.rule() == OLD and a.stored_link() == wanted
     finally:
         await _unload(hass, living, hall)
+
+
+async def test_an_origin_moved_to_another_rotation_with_the_new_rule_is_left_alone(hass, client, ws):
+    living, hall, xmas = await _origin_on_new_rule(hass, client, ws)
+    try:
+        a = living.runtime_data.frame
+        twin = (await ws.full("save", name="Twin", rule=NEW))["id"]
+
+        async def meanwhile():
+            assert await a.set_rule(NEW, link=twin) is None
+
+        reply = await _during_the_write(client, ws, _press(ws, "update", xmas, living), meanwhile)
+
+        assert reply["success"], reply
+        assert reply["result"]["failed"] == [ORIGIN_CHANGED]
+        assert reply["result"]["followed"] == ["Hall"]
+        assert a.rule() == NEW and a.stored_link() == twin
+    finally:
+        await _unload(hass, living, hall)
+
+
+async def test_an_overwrite_with_the_same_rule_reports_a_failed_link_and_follows_nobody(hass, client, ws):
+    (living, hall), _xmas = await _linked_pair(hass, client, ws)
+    try:
+        with _fail_link_on(living.runtime_data.frame):
+            reply = await ws.full("save", name="Xmas", rule=OLD, overwrite=True, entry_id=living.entry_id)
+        assert reply["failed"] == [{"title": "Living", "error": "Cannot save the link: disk I/O error"}]
+        assert reply["followed"] == []
+    finally:
+        await _unload(hass, living, hall)
