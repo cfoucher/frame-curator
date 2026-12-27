@@ -20,19 +20,23 @@ from custom_components.frame_curator.health import CAUSES, FrameHealth
 from custom_components.frame_curator.tv_repairs import STORE_KEY, async_start_tv_repairs, entry_id_of
 from tests.ha_helpers import async_fire_time_changed
 from tests.test_alert_sender import (
+    OTHER,
     PHONE,
     SECOND,
     Phone,
     clock,
+    companion,
     entry,
     flush,
     library,
+    mark,
     repair,
     restart,
     scan_after,
     senders,
     settle,
     start,
+    stored,
     title_of,
     tv_entry,
 )
@@ -246,7 +250,7 @@ async def test_after_a_restart_the_hold_still_needs_a_success(hass, hass_storage
     await later(hass, clock, hours=30)
 
     await tv.load()
-    assert (tv.issue().active, tv.issue().data) == (True, None)  # too old to be sent
+    assert parse_mark(tv.issue().data) is not None  # old, but still failing
     tv.work()
     assert tv.issue() is None
     await flush(hass)
@@ -385,29 +389,123 @@ async def test_a_fault_stays_marked_when_a_reload_restarts_the_streak(hass, cloc
     assert parse_mark(tv.issue().data) is not None
 
 
-async def test_an_old_failure_is_not_sent_after_a_restart(hass, hass_storage, clock, start):
-    """The sender no longer knows it, so a mark would send it as a new problem."""
+async def test_a_fault_still_failing_after_a_long_stop_is_not_sent_twice(hass, hass_storage, clock, start):
+    """The mark stays, the sender remembers what it sent, and the reminder works."""
     phone = Phone(hass)
+    sender = await home(hass, start)
     tv = await Tv(hass, clock).load()
     tv.fail()
-    await restart_tv(hass, hass_storage, tv)
-    clock.forward(days=21)
-
-    sender = await home(hass, start)
-    await tv.load()
-    assert (tv.issue().active, tv.issue().data) == (True, None)
     await sender.async_scan()
     await scan_after(sender, clock, minutes=61)
-    assert phone.calls == []
-    assert sender.problems() == []
+    await restart_tv(hass, hass_storage, tv)
+    sender = await restart(hass, sender, start)
+    clock.forward(days=2)
 
-    tv.health.rotation(False)  # one failure after the restart
-    assert tv.issue().data is None
-    tv.health.rotation(False)  # it is a fault again: a current problem
+    await tv.load()
     assert parse_mark(tv.issue().data) is not None
     await sender.async_scan()
     await scan_after(sender, clock, minutes=61)
     assert titles(phone) == [PROBLEM]
+    assert len(sender.problems()) == 1
+
+    await scan_after(sender, clock, days=6)
+    assert titles(phone) == [PROBLEM, f"Still not solved: {PROBLEM}"]
+
+
+@pytest.mark.parametrize("returns", [False, True], ids=["stays away", "returns at 30h"])
+async def test_one_failure_inside_the_hold_keeps_one_message_and_one_solved(hass, clock, start, returns):
+    """The new failure restarts the hold, so it lasts longer than the sender's 24 hours."""
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()  # 0h
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    tv.work()
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=11)
+    tv.health.rotation(False)  # 12h: not a fault, no mark
+    await sender.async_scan()
+    tv.work()
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=14)  # more than 24h after the first success
+    assert titles(phone) == [PROBLEM]
+
+    if returns:
+        await scan_after(sender, clock, hours=4)  # 30h
+        tv.fail()
+        await sender.async_scan()
+        await scan_after(sender, clock, minutes=61)
+        assert titles(phone) == [PROBLEM]
+        tv.work()
+        await sender.async_scan()
+    await later(hass, clock, hours=24)
+    assert tv.issue() is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+
+    assert titles(phone) == [PROBLEM, "Solved"]
+
+
+async def test_a_reload_during_a_long_fault_keeps_it(hass, clock, start):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()  # 0h
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    await scan_after(sender, clock, hours=39)  # 40h: the last failure is old
+    tv.unload()
+    await tv.load()
+
+    assert parse_mark(tv.issue().data) is not None
+    await sender.async_scan()
+    await scan_after(sender, clock, hours=30)  # 70h
+    assert len(sender.problems()) == 1
+    tv.work()
+    assert tv.issue() is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=16)
+    await scan_after(sender, clock, hours=2)  # 70h is at night: sent after 08:00
+
+    assert titles(phone) == [PROBLEM, "Solved"]
+
+
+async def test_a_recovered_fault_older_than_the_hold_is_gone_after_a_restart(hass, hass_storage, clock, start):
+    phone = Phone(hass)
+    sender = await home(hass, start)
+    tv = await Tv(hass, clock).load()
+    tv.fail()
+    await sender.async_scan()
+    tv.work()  # before the message
+    await sender.async_scan()
+    await restart_tv(hass, hass_storage, tv)
+    sender = await restart(hass, sender, start)
+    clock.forward(hours=25)
+
+    await tv.load()
+    assert tv.issue() is None
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=61)
+    await scan_after(sender, clock, minutes=16)
+
+    assert phone.calls == []
+    assert sender.problems() == []
+
+
+async def test_an_unreadable_repair_of_a_companion_is_still_forgotten(hass, hass_storage, clock, start):
+    """Only the TV Repairs of this integration are kept, whatever an id looks like."""
+    sender = await home(hass, start)
+    companion(hass)
+    mark(hass, OTHER, "tv_rotation_example", "downloads")
+    await sender.async_scan()
+    assert len((await stored(hass, hass_storage))["problems"]) == 1
+    repair(hass, "tv_rotation_example", domain=OTHER)  # raised again without a mark
+    await sender.async_scan()
+
+    await scan_after(sender, clock, hours=25)
+
+    assert (await stored(hass, hass_storage))["problems"] == {}
 
 
 async def test_several_causes_of_one_tv_are_one_message_and_one_solved(hass, clock, start):

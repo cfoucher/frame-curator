@@ -12,10 +12,14 @@ which is needed to delete it. ``failing``: the mark for the phone is on it.
 - ``failing`` True: ``FrameHealth`` called the cause a fault (its streak rule)
   and the operation has not worked since.
 - ``failing`` False: not marked. The operation has worked since, or one new
-  failure is not yet a fault again, or the failure was already 24 hours old when
-  the entry was set up. The alert sender keeps what it knows of the problem but
-  sends nothing and shows none; it does not count as ended until the Repair is
-  deleted.
+  failure is not yet a fault again. The alert sender keeps what it knows of the
+  problem but sends nothing and shows none; it does not count as ended until the
+  Repair is deleted. The hold can last longer than the sender's 24 hours for an
+  inactive problem, so the sender does not forget a TV Repair that is still in
+  the registry.
+
+A restart or a reload does not change the mark: a fault that is still failing
+keeps it, however old its last failure is.
 
 So a fault that clears before it has lasted an hour sends nothing, one that
 comes and goes is one message, and "Solved" follows the end of the hold only
@@ -144,12 +148,7 @@ class TvFaultRepairs:
                 self._note_failure(cause, failing=False)
         for cause in list(self._records):
             self._evaluate(cause)  # first: a fault that is over is not raised again
-            if record := self._records.get(cause):
-                # No message about an old failure: the sender forgets a problem
-                # after a day and would send it as new.
-                if record["failing"] and self._now() - dt_util.parse_datetime(record["last_failure"]) >= HOLD:
-                    record["failing"] = False
-                    self._faults.save()
+            if cause in self._records:
                 self._raise(cause)
         self._health = health
         health.on_outcome = self._outcome

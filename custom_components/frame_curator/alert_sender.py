@@ -524,7 +524,10 @@ class AlertSender:
             elif key in known:
                 # Still there, but no longer readable (inactive, or raised again
                 # with another key or mark): keep it, or it would look ended.
-                seen[key] = Seen(key, False, None, None, "", "", False)
+                # A TV Repair stays without its mark for longer than the engine
+                # remembers an inactive one, and its end must still be told.
+                tv = domain == DOMAIN and tv_entry_id(issue_id) is not None
+                seen[key] = Seen(key, False, None, None, "", "", False, keep=tv)
         return seen
 
     def _switched_off(self, registry: ir.IssueRegistry, issue: ir.IssueEntry) -> bool:

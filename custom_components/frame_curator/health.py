@@ -23,7 +23,8 @@ class FrameHealth:
     A cause opens after two failed uploads or display changes in a row, when the
     upload breaker pauses uploads, or when a channel still fails after 15 minutes
     in which the TV was known to be awake; two failures more than an hour apart do
-    not count together. A success of the same operation closes it. ``on_outcome(cause, ok, failing)`` is called for every counted outcome.
+    not count together. A success of the same operation closes it.
+    ``on_outcome(cause, ok, failing)`` is called for every counted outcome.
     """
 
     def __init__(self, *, monotonic: Callable[[], float] = monotonic) -> None:
