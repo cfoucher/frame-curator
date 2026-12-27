@@ -19,12 +19,13 @@ from homeassistant.loader import IntegrationNotFound, async_get_integration
 
 from . import roles
 from .alerts import ALERT_DATA_KEY, ALERT_VERSION, Owner
-from .const import CONF_ROLE, DOMAIN, KIND_LIBRARY, ROLE_CLIENT
+from .const import CONF_ROLE, DOMAIN, KIND_FRAME, KIND_LIBRARY, ROLE_CLIENT
 
 _LOGGER = logging.getLogger(__name__)
 
 ISSUE_NOT_STARTED = "entry_not_started"
 NOT_STARTED_AFTER = timedelta(hours=1)
+TV_SETUP_GROUP_PREFIX = "setup_"
 
 _PREFIX = f"{ISSUE_NOT_STARTED}_"
 _HA_DOMAIN = "homeassistant"
@@ -129,6 +130,9 @@ class NotStarted:
         return issue is not None and issue.active
 
     def _raise(self, entry: ConfigEntry) -> None:
+        group = "setup"
+        if entry.domain == DOMAIN and roles.entry_kind(entry) == KIND_FRAME:
+            group = f"{TV_SETUP_GROUP_PREFIX}{entry.entry_id.lower()}"
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -138,5 +142,5 @@ class NotStarted:
             severity=ir.IssueSeverity.ERROR,
             translation_key=ISSUE_NOT_STARTED,
             translation_placeholders={"name": entry.title},
-            data={ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": 0, "group": "setup"},
+            data={ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": 0, "group": group},
         )

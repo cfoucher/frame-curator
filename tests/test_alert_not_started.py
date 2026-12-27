@@ -88,7 +88,7 @@ async def test_own_entry_not_loaded_for_an_hour_raises_and_sends(hass, clock, st
     await helpers.scan_after(sender, clock, minutes=1)
 
     issue = issue_of(hass, frame)
-    assert issue.data == {"frame_curator_alert": 1, "after_minutes": 0, "group": "setup"}
+    assert issue.data == {"frame_curator_alert": 1, "after_minutes": 0, "group": f"setup_{frame.entry_id.lower()}"}
     assert (issue.is_persistent, issue.is_fixable, issue.severity) == (False, False, ir.IssueSeverity.ERROR)
     assert issue.translation_key == "entry_not_started"
     assert issue.translation_placeholders == {"name": "Living room"}
@@ -97,7 +97,7 @@ async def test_own_entry_not_loaded_for_an_hour_raises_and_sends(hass, clock, st
         "Living room has not been running for more than an hour. Restart Home Assistant. If this message "
         "comes back, open Settings > Devices & services, select Living room and read the error shown there."
     )
-    assert phone.tags == ["frame_curator_setup"]
+    assert phone.tags == [f"frame_curator_setup_{frame.entry_id.lower()}"]
 
 
 @pytest.mark.parametrize("state", NOT_LOADED_STATES)
@@ -136,14 +136,14 @@ async def test_library_entry_not_loaded_still_sends(hass, clock, start):
 
 async def test_other_home_gets_the_message(hass, clock, start):
     library(hass, "client")
-    tv(hass)
+    frame = tv(hass)
     phone = helpers.Phone(hass)
     sender = await start()
 
     await watch(sender, clock, minutes=60)
 
     assert titles(phone) == ["Living room did not start"]
-    assert phone.tags == ["frame_curator_setup"]
+    assert phone.tags == [f"frame_curator_setup_{frame.entry_id.lower()}"]
 
 
 # --- what does not count ----------------------------------------------------
@@ -211,7 +211,7 @@ async def test_reauth_entry_is_not_counted_twice(hass, clock, start):
     await helpers.scan_after(sender, clock, minutes=60)
 
     assert issue_of(hass, frame) is None
-    assert phone.tags == ["frame_curator_tv"]
+    assert phone.tags == [f"frame_curator_reauth_{frame.entry_id.lower()}"]
 
 
 async def test_an_inactive_reauth_repair_does_not_hide_the_entry(hass, clock, start):

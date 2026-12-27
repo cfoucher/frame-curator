@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 
@@ -53,9 +53,10 @@ from .const import (
     CONF_SYNC_INTERVAL,
     DEFAULT_SYNC_INTERVAL_MIN,
     DOMAIN,
+    KIND_FRAME,
     ROLE_CLIENT,
 )
-from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, NotStarted  # noqa: F401
+from .not_started import ISSUE_NOT_STARTED, NOT_STARTED_AFTER, TV_SETUP_GROUP_PREFIX, NotStarted  # noqa: F401
 from .tv_repairs import TV_GROUP_PREFIX
 from .tv_repairs import entry_id_of as tv_entry_id
 
@@ -75,6 +76,8 @@ PARTIAL_RETRIES = len(RETRY_GAPS) - 1
 RETRY_EARLY = timedelta(seconds=30)  # the 5-minute timer can fire a moment early
 ISSUE_NOTIFY_ACTION_MISSING = "notify_action_missing"
 CLIENT_GROUPS = frozenset({"key_refused", "update_needed", "tv", "setup"})
+REAUTH_GROUP_PREFIX = "reauth_"
+_TV_EPISODES = "tv_episodes"  # precise state that older Store readers can ignore
 REAUTH_TITLE = "The TV needs to be approved again"
 REAUTH_BODY = (
     "Frame Curator can no longer control {name}. Open Settings > System > Repairs, "
@@ -105,13 +108,40 @@ OWN_REPAIRS: dict[tuple[str, str], str] = {
 _AFTER_MINUTES = 60  # for the Repairs that carry no mark
 _HA_DOMAIN = "homeassistant"
 _REAUTH_PREFIX = f"config_entry_reauth_{DOMAIN}_"
+_REAUTH_KEY_PREFIX = f"{_HA_DOMAIN}|{_REAUTH_PREFIX}"
+_TV_GROUPS = {
+    _REAUTH_KEY_PREFIX: (REAUTH_GROUP_PREFIX, "tv"),
+    f"{DOMAIN}|{ISSUE_NOT_STARTED}_": (TV_SETUP_GROUP_PREFIX, "setup"),
+}
 _REPAIRS_URL = "/config/repairs"
 _TEST_TAG = "frame_curator_test"
 
 
 def _client_group(group: str) -> bool:
-    """Whether a client home hears of this group. TV faults have one group per TV."""
+    """Whether a client home accepts the group without a per-entry key check."""
     return group in CLIENT_GROUPS or group.startswith(TV_GROUP_PREFIX)
+
+
+def _legacy_group(key: str, group: str | None) -> str | None:
+    """Return the old name only for a per-TV group with the matching Repair key."""
+    for repair_prefix, (group_prefix, old) in _TV_GROUPS.items():
+        if key.startswith(repair_prefix) and (entry_id := key.removeprefix(repair_prefix)):
+            if group == f"{group_prefix}{entry_id.lower()}":
+                return old
+    return None
+
+
+def _tv_aliases(state: dict) -> dict[str, str]:
+    """Find real per-TV groups, including those with only a pending Solved."""
+    aliases = {
+        record["group"]: old for key, record in state["problems"].items()
+        if (old := _legacy_group(key, record["group"])) is not None
+    }
+    aliases.update({
+        group: old for group, record in state["groups"].items() for key in record["ended_keys"]
+        if (old := _legacy_group(key, group)) is not None
+    })
+    return aliases
 
 
 class _Placeholders(dict):
@@ -128,15 +158,18 @@ def _fill(text: str, placeholders: dict[str, str] | None) -> str:
         return text  # braces that are not placeholders
 
 
-def _marked_texts(issue: ir.IssueEntry, texts: dict[str, str]) -> tuple[str, str]:
+def _marked_texts(
+    issue: ir.IssueEntry, texts: dict[str, str], fallback: tuple[str, str] | None = None,
+) -> tuple[str, str]:
     """Title and first paragraph of a Repair, from its integration's texts."""
     prefix = f"component.{issue.domain}.issues.{issue.translation_key}."
     title = texts.get(f"{prefix}title")
+    fallback_title, fallback_body = fallback or (issue.issue_id, FIXED_BODY)
     if title is None:
-        return issue.issue_id, FIXED_BODY
+        return fallback_title, fallback_body
     body = first_paragraph(texts.get(f"{prefix}description", ""))
     placeholders = issue.translation_placeholders
-    return _fill(title, placeholders), _fill(body, placeholders) or FIXED_BODY
+    return _fill(title, placeholders), _fill(body, placeholders) or fallback_body
 
 
 def _notify_data(title: str, body: str, tag: str) -> dict:
@@ -222,6 +255,16 @@ class _Unsent:
     tried_at: datetime | None = None
 
 
+@dataclass(frozen=True)
+class _Retry:
+    """A delivery another phone missed, with the Repair keys at send time."""
+
+    message: Outgoing
+    keys: frozenset[str]
+    tries: int
+    tried_at: datetime
+
+
 def _unpack(data: object) -> tuple[dict, set[str], dict[str, str]] | None:
     """Engine state, companion domains and owners from the Store, or None."""
     state = load_state(data)
@@ -234,7 +277,54 @@ def _unpack(data: object) -> tuple[dict, set[str], dict[str, str]] | None:
         return None
     if not all("|" in key for key in state["problems"]):  # "domain|issue_id"
         return None
+    if (episodes := load_state(data.get(_TV_EPISODES))) is not None:
+        # The version-1 view holds the same problem keys, grouped as before.
+        # Restore the precise groups and remove any synthetic legacy groups.
+        for old in _tv_aliases(episodes).values():
+            state["groups"].pop(old, None)
+        state["groups"].update(episodes["groups"])
+        state["problems"].update({k: r for k, r in episodes["problems"].items() if k in state["problems"]})
     return state, set(domains), dict(owners)
+
+
+def _store_state(state: dict) -> dict:
+    """Write the version-1 view plus the exact state for groups split by TV.
+
+    An older reader sees one episode per kind and does not restart a delivered
+    problem just because its group name changed. Its next write drops the overlay.
+    """
+    groups = state["groups"]
+    aliases = {name: old for name, old in _tv_aliases(state).items() if name in groups}
+    if not aliases:
+        return state
+    problems = state["problems"]
+    exact_problems = {k: r for k, r in problems.items() if r["group"] in aliases and _legacy_group(k, r["group"]) is not None}
+    old_problems = {**problems, **{k: {**r, "group": aliases[r["group"]]} for k, r in exact_problems.items()}}
+    alive = {r["group"] for r in old_problems.values()}
+    old_groups = {name: r for name, r in groups.items() if name not in aliases or name in alive}
+    exact_groups = {name: groups[name] for name in aliases}
+
+    def latest(values: Iterable[str | None]) -> str | None:
+        return max((v for v in values if v is not None), key=datetime.fromisoformat, default=None)
+
+    for old in set(aliases.values()):
+        sources = [groups[name] for name, alias in aliases.items() if alias == old]
+        if old in groups:
+            exact_groups[old] = groups[old]
+            sources.insert(0, groups[old])
+        sent_at = latest(r["sent_at"] for r in sources)
+        last_sent = next(r for r in sources if r["sent_at"] == sent_at)
+        old_groups[old] = {
+            **last_sent,  # keep the reminder stamp with the delivery it belongs to
+            "pending": [],  # the old engine computes this again from the registry
+            "ended_at": None if old in alive else latest(r["ended_at"] for r in sources),
+            "ended_keys": {key: stamp for r in sources for key, stamp in r["ended_keys"].items()},
+        }
+    return {
+        "problems": old_problems,
+        "groups": old_groups,
+        _TV_EPISODES: {"problems": exact_problems, "groups": exact_groups},
+    }
 
 
 class AlertSender:
@@ -250,9 +340,8 @@ class AlertSender:
         self._not_started = NotStarted(hass)
         self._domains: set[str] = set()  # companions, remembered across restarts
         self._owners: dict[str, str] = {}  # problem key -> companion entry id
-        # (group, action) -> (message, tries, time of the last try): others got
-        # it, this phone did not.
-        self._retry: dict[tuple[str, str], tuple[Outgoing, int, datetime]] = {}
+        # (group, action) -> a message others got, but this phone did not.
+        self._retry: dict[tuple[str, str], _Retry] = {}
         self._unsent: dict[str, _Unsent] = {}  # group -> nobody got its message
         self._chosen: list = []
         self._available: list = []
@@ -415,7 +504,7 @@ class AlertSender:
 
     @callback
     def _data_to_save(self) -> dict:
-        data = {"domains": sorted(self._domains), "owners": self._owners, **self._engine.state}
+        data = {"domains": sorted(self._domains), "owners": self._owners, **_store_state(self._engine.state)}
         if self._photos:  # without one the file is as before
             data["photos"] = self._photos
         return deepcopy(data)
@@ -453,10 +542,9 @@ class AlertSender:
         else:
             client = library.data.get(CONF_ROLE) == ROLE_CLIENT
             if client:  # no "Solved" for what only the main home watches
-                state = self._engine.state
-                groups = {*state["groups"], *(record["group"] for record in state["problems"].values())}
-                self._engine.restrict({group for group in groups if _client_group(group)})
+                self._restrict_client()
             seen = self._read_registry(accepted, texts, client)
+            self._keep_legacy_episodes(seen)
             self._note_owners(seen)
             messages = self._engine.step(
                 now=now,
@@ -466,6 +554,7 @@ class AlertSender:
                 owner=partial(self._owner, library=library),
                 can_send=bool(available),
             )
+            messages = [self._name_solved_tv(message) for message in messages]
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
             # Without the switch TV faults are tracked (the problem sensor) but not sent.
             tv_faults = library.options.get(CONF_NOTIFY_TV_FAULTS) is True
@@ -516,6 +605,16 @@ class AlertSender:
             for (domain, issue_id), issue in ir.async_get(self.hass).issues.items()
         )
 
+    def _restrict_client(self) -> None:
+        """Keep client groups and only the owned Repairs in per-TV groups."""
+        state = self._engine.state
+        state["problems"] = {
+            key: r for key, r in state["problems"].items()
+            if _client_group(r["group"]) or _legacy_group(key, r["group"]) is not None
+        }
+        groups = {*state["groups"], *(r["group"] for r in state["problems"].values())}
+        self._engine.restrict({group for group in groups if _client_group(group)} | _tv_aliases(state).keys())
+
     def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
         """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
         known = self._engine.state["problems"]
@@ -527,7 +626,7 @@ class AlertSender:
             key = f"{domain}|{issue_id}"
             # An inactive Repair has no data, so nothing can be read from it.
             item = self._read_issue(key, issue, accepted, texts, client) if issue.active else None
-            if item and (not client or _client_group(item.group)):
+            if item and (not client or _client_group(item.group) or _legacy_group(key, item.group) is not None):
                 seen[key] = item
             elif key in known:
                 # Still there, but no longer readable (inactive, or raised again
@@ -576,12 +675,16 @@ class AlertSender:
             if not (entry := self._reauth_entry(issue.issue_id)):
                 return None
             body = REAUTH_BODY.format(name=entry.title)
-            return Seen(key, True, "tv", _AFTER_MINUTES, REAUTH_TITLE, body, ignored)
+            group = f"{REAUTH_GROUP_PREFIX}{entry.entry_id.lower()}"
+            return Seen(key, True, group, _AFTER_MINUTES, REAUTH_TITLE, body, ignored)
         if issue.domain not in accepted:
             return None
         if mark := parse_mark(issue.data):
             after, group = mark
-            title, body = _marked_texts(issue, texts)
+            fallback = None
+            if _legacy_group(key, group) == "setup" and (name := (issue.translation_placeholders or {}).get("name")):
+                fallback = (f"{name} did not start", f"{name}: {FIXED_BODY}")
+            title, body = _marked_texts(issue, texts, fallback)
             return Seen(key, True, group, after, title, body, ignored)
         if client or issue.domain != DOMAIN:
             return None
@@ -590,12 +693,51 @@ class AlertSender:
         title, _ = _marked_texts(issue, texts)
         return Seen(key, True, group, _AFTER_MINUTES, title, FIXED_BODY, ignored)
 
+    def _keep_legacy_episodes(self, seen: dict[str, Seen]) -> None:
+        """Let messages sent before the upgrade finish on their original tag."""
+        groups, problems = self._engine.state["groups"], self._engine.state["problems"]
+        split = set()
+        for key, item in seen.items():
+            if not item.active or (old := _legacy_group(key, item.group)) is None or old not in groups:
+                continue
+            episode = groups[old]
+            record = problems.get(key)
+            if (record and record["group"] == old and record["told"]) or (
+                record is None and episode["sent_at"] and key in episode["ended_keys"]
+            ):
+                seen[key] = replace(item, group=old)
+            elif record and record["group"] == old:
+                # No delivery to keep. Change groups without starting its wait again.
+                record["group"] = item.group
+                split.add(old)
+        for old in split - {r["group"] for r in problems.values()}:
+            episode = groups[old]
+            # The last unsent problem may have kept an otherwise ended legacy
+            # episode open. Keep its confirmed end, not the time of the upgrade.
+            if episode["sent_at"] and not episode["ended_at"] and episode["ended_keys"]:
+                episode["ended_at"] = max(episode["ended_keys"].values(), key=datetime.fromisoformat)
+
+    def _name_solved_tv(self, message: Outgoing) -> Outgoing:
+        """Approval has a shared title, so name the TV in its Solved message."""
+        if message.kind != "solved":
+            return message
+        keys = self._engine.state["groups"][message.group]["ended_keys"]
+        names = dict.fromkeys(
+            entry.title for key in keys
+            if key.startswith(_REAUTH_KEY_PREFIX)
+            and (message.group == "tv" or _legacy_group(key, message.group) == "tv")
+            and (entry := self._reauth_entry(key.removeprefix(f"{_HA_DOMAIN}|"))) is not None
+        )
+        if names:
+            return replace(message, body=f"{', '.join(names)}: {message.body}")
+        return message
+
     def _reauth_entry(self, issue_id: str) -> ConfigEntry | None:
         """The Frame Curator entry that a reauthentication Repair is for."""
         if not issue_id.startswith(_REAUTH_PREFIX):
             return None
         entry = self.hass.config_entries.async_get_entry(issue_id.removeprefix(_REAUTH_PREFIX))
-        if entry is None or entry.domain != DOMAIN or entry.source == SOURCE_IGNORE:
+        if entry is None or entry.domain != DOMAIN or entry.source == SOURCE_IGNORE or roles.entry_kind(entry) != KIND_FRAME:
             return None
         return entry
 
@@ -734,6 +876,15 @@ class AlertSender:
 
     async def _async_deliver(self, message: Outgoing, actions: list[str], now: datetime) -> None:
         """Send one message to every phone and note it when the first may have it."""
+        if message.kind == "solved":
+            keys = frozenset(self._engine.state["groups"][message.group]["ended_keys"])
+        elif message.kind == "reminder":
+            keys = frozenset(
+                key for key, r in self._engine.state["problems"].items()
+                if r["group"] == message.group and r["present"] and r["told"] and not r["ignored"]
+            )
+        else:
+            keys = frozenset(self._message_keys(message))
         failed, sent = [], False
         for action in actions:
             self._retry.pop((message.group, action), None)  # a newer message replaces it
@@ -749,20 +900,30 @@ class AlertSender:
             # old now, so that phone gets this message instead.
             away = [action for group, action in self._retry if group == message.group]
             for action in [*failed, *away]:
-                self._retry[message.group, action] = (message, 0, now)
+                self._retry[message.group, action] = _Retry(message, keys, 0, now)
         else:  # the engine returns the message again
             self._note_unsent(message, now)
 
     def _prune_retries(self, chosen: list, client: bool, tv_faults: bool, now: datetime) -> None:
         """Forget waiting messages that nobody should get any more."""
         groups = self._engine.state["groups"]
-        for (group, action), (message, _, tried_at) in list(self._retry.items()):
-            if message.kind == "solved":  # as old as an unsent one that the engine drops
-                outdated = now - tried_at >= ENDED_FORGET
+        problems = self._engine.state["problems"]
+        for (group, action), retry in list(self._retry.items()):
+            if retry.message.kind == "solved":  # as old as an unsent one that the engine drops
+                outdated = now - retry.tried_at >= ENDED_FORGET
+                if group in ("tv", "setup"):
+                    # A TV from an old episode can return in its new group.
+                    outdated |= any(
+                        problem["present"] and _legacy_group(key, problem["group"]) == group
+                        for key in retry.keys if (problem := problems.get(key)) is not None
+                    )
             else:  # its episode is gone, or a new one that was not sent has taken its place
                 record = groups.get(group)
                 outdated = record is None or record["sent_at"] is None
-            unwanted = (client and not _client_group(group)) or (not tv_faults and group.startswith(TV_GROUP_PREFIX))
+            client_group = _client_group(group) or (
+                bool(retry.keys) and all(_legacy_group(key, group) is not None for key in retry.keys)
+            )
+            unwanted = (client and not client_group) or (not tv_faults and group.startswith(TV_GROUP_PREFIX))
             if outdated or unwanted or action not in chosen:
                 del self._retry[group, action]
 
@@ -774,23 +935,22 @@ class AlertSender:
         return record is not None and record["ended_at"] is None  # not while it is over
 
     async def _async_retry(
-        self, waiting: dict[tuple[str, str], tuple[Outgoing, int, datetime]], now: datetime
+        self, waiting: dict[tuple[str, str], _Retry], now: datetime
     ) -> None:
         """Try again for the phones that did not get what others got."""
         for key, item in waiting.items():
             _, action = key
             if self._retry.get(key) is not item or not self._exists(action):
                 continue  # replaced by a newer message, or the phone is away
-            message, tries, tried_at = item
-            if not self._true_now(message) or not _waited(now, tried_at, tries):
+            if not self._true_now(item.message) or not _waited(now, item.tried_at, item.tries):
                 continue  # held, without using up a try
-            if await self._async_try(action, message):
+            if await self._async_try(action, item.message):
                 del self._retry[key]
-            elif tries + 1 >= PARTIAL_RETRIES:
+            elif item.tries + 1 >= PARTIAL_RETRIES:
                 del self._retry[key]
                 _LOGGER.warning("Gave up sending a message with %s after %s more tries", action, PARTIAL_RETRIES)
             else:
-                self._retry[key] = (message, tries + 1, now)
+                self._retry[key] = replace(item, tries=item.tries + 1, tried_at=now)
 
     # --- new photos ---------------------------------------------------------
 

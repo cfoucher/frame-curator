@@ -752,11 +752,20 @@ has started. One scan:
    registered companion domains, the watched Repairs of its own (primary only)
    and the TV reauthentication Repairs. A client keeps only the groups `tv`,
    `setup`, `key_refused`, `update_needed` and those that start with `tv:`.
+   It also keeps `reauth_<entry_id>` and `setup_<entry_id>` for matching Frame
+   Curator TV Repairs. These groups do not use the TV fault switch.
 3. `AlertEngine.step()` returns the messages that are due; `delivered()` notes
    a message once the first phone has it. Unless the library option
    `notify_tv_faults` is on, messages of `tv:` groups are dropped here, after
    the engine, so that the **Problem** sensor still lists TV faults.
 4. The state goes to the Store, and the **Problem** sensor is told to update.
+
+Already notified `tv` and `setup` groups finish on their original tags after
+an upgrade. An unsent TV problem keeps its first-seen time and moves to its
+own group. The version-1 Store gives 4.9.0 and 4.8.0 a shared view of the TV
+groups, with their delivered flags intact. The optional `tv_episodes` field
+keeps their exact state for the current sender. Older senders ignore that
+field and resume shared delivery and reminder rules after rollback.
 
 The chosen phones are the `notify_actions` option of the library entry. Saving
 them does not reload the library. The user-facing rules are in the
