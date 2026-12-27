@@ -16,7 +16,7 @@ import logging
 from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from functools import partial
 
 from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntry, ConfigEntryState
@@ -35,6 +35,7 @@ from .alerts import (
     ENDED_FORGET,
     FIXED_BODY,
     QUIET_END,
+    QUIET_START,
     STARTUP_GRACE,
     AlertEngine,
     Outgoing,
@@ -48,6 +49,9 @@ from .alerts import (
 from .const import (
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_QUIET_END,
+    CONF_NOTIFY_QUIET_HOURS,
+    CONF_NOTIFY_QUIET_START,
     CONF_NOTIFY_TV_FAULTS,
     CONF_ROLE,
     CONF_SYNC_INTERVAL,
@@ -199,6 +203,16 @@ def _wants_photos(library: ConfigEntry | None) -> bool:
     return library.options.get(CONF_NOTIFY_PHOTOS) is True and bool(_chosen_actions(library))
 
 
+def quiet_hours(library: ConfigEntry | None) -> tuple[bool, time, time]:
+    """The quiet hours saved for this home, with defaults for unusable values."""
+    options = library.options if library is not None else {}
+    return (
+        options.get(CONF_NOTIFY_QUIET_HOURS) is not False,
+        dt_util.parse_time(options.get(CONF_NOTIFY_QUIET_START)) or QUIET_START,
+        dt_util.parse_time(options.get(CONF_NOTIFY_QUIET_END)) or QUIET_END,
+    )
+
+
 def _load_photos(data: object) -> dict | None:
     """The pending count of new photos in stored ``data``, or None."""
     if not isinstance(data, dict):
@@ -210,7 +224,7 @@ def _load_photos(data: object) -> dict | None:
         times = [datetime.fromisoformat(data[name]) for name in ("first_at", "last_at")]
     except (KeyError, TypeError, ValueError):
         return None
-    if any(time.tzinfo is None for time in times):
+    if any(stamp.tzinfo is None for stamp in times):
         return None
     return {"count": count, "first_at": data["first_at"], "last_at": data["last_at"]}
 
@@ -511,6 +525,11 @@ class AlertSender:
 
     # --- one scan -----------------------------------------------------------
 
+    def _is_quiet(self, now: datetime) -> bool:
+        """Whether to hold messages in this home at the current time."""
+        on, start, end = quiet_hours(roles.library_entry(self.hass))
+        return on and is_quiet(dt_util.as_local(now), start, end)
+
     async def _async_evaluate(self) -> None:
         accepted = self._accepted_domains()
         broken = await self._not_started.async_find_removed(accepted - {DOMAIN})
@@ -526,7 +545,7 @@ class AlertSender:
         now = self._now()
         if self.started_at is not None and self.started_at > now:  # the clock was set back
             self.started_at = now  # else the startup grace would last as long as the jump
-        local_now = dt_util.as_local(now)
+        quiet = self._is_quiet(now)
         self._not_started.check(  # first: a Repair it raises is read below
             accepted,
             now=now,
@@ -548,7 +567,7 @@ class AlertSender:
             self._note_owners(seen)
             messages = self._engine.step(
                 now=now,
-                local_now=local_now,
+                quiet=quiet,
                 started_at=self.started_at,
                 seen=seen,
                 owner=partial(self._owner, library=library),
@@ -573,7 +592,7 @@ class AlertSender:
         for message in messages:
             if self._due_again(message, now):
                 await self._async_deliver(message, available, now)
-        if not is_quiet(local_now):
+        if not quiet:
             await self._async_retry(waiting, now)
         try:
             await self._async_send_photos()
@@ -973,13 +992,19 @@ class AlertSender:
     def _photos_due(self, library: ConfigEntry, now: datetime) -> bool:
         """Whether the pending count should go out now, after the start grace."""
         local_now = dt_util.as_local(now)
-        if is_quiet(local_now):
+        if self._is_quiet(now):
             return False
         if now - datetime.fromisoformat(self._photos["last_at"]) >= _photos_pause(library):
             return True
-        # Batches that never pause. A night import gets the 2 hours from 08:00.
-        morning = datetime.combine(local_now.date(), QUIET_END, tzinfo=local_now.tzinfo)
-        return now - max(datetime.fromisoformat(self._photos["first_at"]), morning) >= PHOTOS_MAX_WAIT
+        # Batches that never pause get two hours from the end of quiet hours.
+        since = datetime.fromisoformat(self._photos["first_at"])
+        on, start, end = quiet_hours(library)
+        if on and start != end:
+            ended = datetime.combine(local_now.date(), end, tzinfo=local_now.tzinfo)
+            if ended > local_now:
+                ended -= timedelta(days=1)
+            since = max(since, ended)
+        return now - since >= PHOTOS_MAX_WAIT
 
     async def _async_send_photos(self) -> None:
         """Send the number of new photos when it is due. No Repair, no tag."""

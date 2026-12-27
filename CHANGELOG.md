@@ -7,6 +7,17 @@ smoke checks and historical release notes.
 
 ## Unreleased
 
+### Added
+
+- Quiet hours for phone messages can be set on the **Notifications** page, in
+  each home on its own: the switch **Quiet hours**, **Quiet hours start** and
+  **Quiet hours end**. The default is on, from 22:00 to 08:00, as before, so
+  you need to do nothing. Quiet hours delay messages. The usual expiry rules
+  still apply. With the switch off, problem messages and the new photos message
+  also go out at night. A change applies at the next check, normally within
+  five minutes. If you go back to 4.9.0 or 4.8.0, the setting is kept but not
+  used: messages wait from 22:00 to 08:00 again.
+
 ### Fixed
 
 - Each TV gets its own approval and **Did not start** messages. A message for

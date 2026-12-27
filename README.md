@@ -239,7 +239,7 @@ Frame Curator can send a short message to your phone when something fails that y
 5. To try it, switch on **Send a test message now**.
 6. Select **Submit**.
 
-The test message is called **Frame Curator test message**. It goes out at once, also at night. If it cannot be sent, the page names the phone and nothing is saved.
+The test message is called **Frame Curator test message**. It goes out at once, also during quiet hours. If it cannot be sent, the page names the phone and nothing is saved.
 
 To stop all messages, untick every phone and select **Submit**.
 
@@ -288,7 +288,7 @@ A message has the name of the problem and a short text. On a phone with the Home
 ### When messages arrive
 
 - **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing. A [TV fault](#tv-faults) that comes back within a day is the same problem: see there.
-- **Not at night.** From 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. Only the test message does not wait.
+- **Not during quiet hours.** By default, from 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. On the **Notifications** page you can change **Quiet hours start** and **Quiet hours end**, or switch **Quiet hours** off; then messages also go out at night. Each home has its own setting. The start can be later than the end (over midnight) or earlier (during the day). If both are the same, there are no quiet hours. A change applies at the next check, normally within five minutes. Quiet hours delay messages. The usual expiry rules still apply. Only the test message does not wait. If you go back to 4.9.0 or 4.8.0, the setting is kept but not used: messages wait from 22:00 to 08:00 again.
 - **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
 - **Each TV gets its own messages.** Approval and **Did not start** are separate for each TV. Each has its own reminder and **Solved**. Messages sent before the upgrade keep their old group until the problem ends.
 - **Similar problems share one message.** The library folder, cache and export problems share a group. **Did not start** problems outside the TVs share another. The [TV faults](#tv-faults) of one TV are one group too. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
@@ -312,7 +312,7 @@ Standby alone is not a fault: rotation and filling the TV run only while Art Mod
 
 **A short fault sends nothing.** A fault that works again before it has lasted an hour gives no message and no **Solved**, and the **Problem** sensor turns off as soon as the TV works.
 
-**Faults are grouped over 24 hours.** The Repair stays until the last failure is at least 24 hours old and the TV has done the same thing correctly since then. While it stays, Frame Curator treats a new fault as the same one: a fault that comes and goes is one message, and **Solved** comes at the earliest 24 hours after the last failure, only if a message was sent. A fault is back only when it meets its rule again, for example two failed changes of picture in a row; one new failure sends nothing. This has a second effect: a fault that cleared before its message, and returns within that time an hour or more after its first failure, sends its message at once (at night, at 08:00). A restart or a reload keeps the open faults: they are stored and their Repairs are raised again. A fault that is still there sends no second message. One exception: when Home Assistant restarts or the TV is reloaded, a fault that no message covered and whose last failure is more than 24 hours old sends nothing, and the **Problem** sensor does not list it, until it fails again. Its Repair is there all the same. If **Also send messages about TV faults** was never on (it is off by default), this applies to every fault that old. Removing the TV removes its Repairs without a message.
+**Faults are grouped over 24 hours.** The Repair stays until the last failure is at least 24 hours old and the TV has done the same thing correctly since then. While it stays, Frame Curator treats a new fault as the same one: a fault that comes and goes is one message, and **Solved** comes at the earliest 24 hours after the last failure, only if a message was sent. A fault is back only when it meets its rule again, for example two failed changes of picture in a row; one new failure sends nothing. This has a second effect: a fault that cleared before its message, and returns within that time an hour or more after its first failure, sends its message at once (during quiet hours, after they end). A restart or a reload keeps the open faults: they are stored and their Repairs are raised again. A fault that is still there sends no second message. One exception: when Home Assistant restarts or the TV is reloaded, a fault that no message covered and whose last failure is more than 24 hours old sends nothing, and the **Problem** sensor does not list it, until it fails again. Its Repair is there all the same. If **Also send messages about TV faults** was never on (it is off by default), this applies to every fault that old. Removing the TV removes its Repairs without a message.
 
 A full TV storage is not detected. TV faults stay in the home of the TV: the share API does not send them to other households.
 
@@ -323,8 +323,8 @@ On the **Notifications** page you can switch on **Send a message when new photos
 - **One message with the number.** Frame Curator counts the photos that each library sync adds. When no more photos have arrived for 10 minutes, the chosen phones get one message, for example **New photos: 90 in Frame Curator library**. It comes 10 to 15 minutes after the last photos. The message names no files, shows no pictures and has no link.
 - **What the number means.** It is the sum of what the syncs added, not the number of those photos that are in the library now. A photo that was deleted again before the message still counts, and a renamed photo counts as new.
 - **In a client home** the wait is longer: the sync interval and 5 minutes more, at least 10 minutes. With the default interval of 15 minutes, the message comes 20 to 25 minutes after the last photos.
-- **Not at night.** Photos that arrive between 22:00 and 08:00 are counted. You get one message with the total shortly after 08:00, or later if photos are still arriving then.
-- **Photos that keep arriving.** If there is never a long enough pause, you get a message about 2 hours after the first photos, or about 2 hours after 08:00 if they started at night. Later photos go into the next message.
+- **Not during quiet hours.** Photos that arrive during quiet hours (by default 22:00 to 08:00) are counted. You get one message with the total after quiet hours end, or later if photos are still arriving then.
+- **Photos that keep arriving.** If there is never a long enough pause, the 2-hour wait starts at the first batch or the last end of quiet hours, whichever comes later. Later photos go into the next message.
 - **After a restart.** The count is kept. Nothing is sent for 15 minutes after Home Assistant starts.
 - **If sending fails.** One phone that takes the message is enough. If no phone takes it, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours. A count is dropped 24 hours after its first photos.
 - **When you get nothing.** For the first import, after the library was rebuilt, and when a sync adds nothing. While this is switched off or no phone is chosen, photos are not counted. Switching it off drops a count that was waiting at once; choosing other phones does not.
@@ -335,7 +335,7 @@ New photos are not a problem: they open no Repair and do not turn on the **Probl
 
 ### The Problem sensor
 
-The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open, TV faults included. It works also when no phone is chosen or the TV fault switch is off, and it does not wait for night to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. A TV fault counts only while the operation is failing, also while its Repair stays. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
+The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open, TV faults included. It works also when no phone is chosen or the TV fault switch is off, and it does not wait for quiet hours to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. A TV fault counts only while the operation is failing, also while its Repair stays. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
 
 ### What is not covered
 
@@ -1746,7 +1746,7 @@ A client counts new photos at its own next successful sync. The first sync and a
 | "No … API key" warning | Select a provider and add its API key under the library entry's **Configure → AI tagging**. |
 | The card shows no images | On the primary, put new images in the Inbox and run **Process inbox**. If the files already sit in the Library folder, run **Sync library**. Then check the **Library sync** sensor on the affected Home Assistant. |
 | Rate limit (429) during inbox processing | Provider tiers have request limits. Wait a few minutes and try again. |
-| No message arrives on the phone | Under the library entry's **Configure → Notifications**, check the chosen phone and send a test message. A message waits at night, for 15 minutes after a start, and until the problem has lasted long enough. See [When messages arrive](#when-messages-arrive). |
+| No message arrives on the phone | Under the library entry's **Configure → Notifications**, check the chosen phone and send a test message. A message waits during quiet hours, for 15 minutes after a start, and until the problem has lasted long enough. See [When messages arrive](#when-messages-arrive). |
 
 Check HA logs filtered by `frame_curator` for detailed error messages.
 

@@ -41,6 +41,10 @@ CONF_NOTIFY_ACTIONS = "notify_actions"
 CONF_NOTIFY_PHOTOS = "notify_photos"
 # Library entry option: send messages about TV faults too (off by default).
 CONF_NOTIFY_TV_FAULTS = "notify_tv_faults"
+# Missing means on, 22:00 to 08:00. Times are "HH:MM:SS".
+CONF_NOTIFY_QUIET_HOURS = "notify_quiet_hours"
+CONF_NOTIFY_QUIET_START = "notify_quiet_start"
+CONF_NOTIFY_QUIET_END = "notify_quiet_end"
 CONF_EXPORT_DIR = "export_dir"
 CONF_THUMBS_DIR = "thumbs_dir"
 DEFAULT_LOOPBACK_PORT = 8123

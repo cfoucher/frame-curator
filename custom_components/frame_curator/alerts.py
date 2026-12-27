@@ -59,9 +59,12 @@ def parse_mark(data: object) -> tuple[int, str] | None:
     return after, group
 
 
-def is_quiet(local: datetime) -> bool:
+def is_quiet(local: datetime, start: time = QUIET_START, end: time = QUIET_END) -> bool:
     """True during quiet hours on the local wall clock."""
-    return local.time() >= QUIET_START or local.time() < QUIET_END
+    at = local.time()
+    if start <= end:
+        return start <= at < end
+    return at >= start or at < end
 
 
 def first_paragraph(text: str) -> str:
@@ -220,7 +223,7 @@ class AlertEngine:
         self,
         *,
         now: datetime,
-        local_now: datetime,
+        quiet: bool,
         started_at: datetime | None,
         seen: Mapping[str, Seen],
         owner: Callable[[str], Owner],
@@ -243,7 +246,7 @@ class AlertEngine:
         self._record_active(now, seen, grace)
         ended = self._update_missing(now, started, grace, seen, owner)
         self._update_groups(now, ended)
-        return self._due(now, grace, is_quiet(local_now) or not can_send)
+        return self._due(now, grace, quiet or not can_send)
 
     def delivered(self, group: str, kind: str, now: datetime) -> None:
         """Note that the message of this kind for the group was sent."""

@@ -282,16 +282,22 @@
       },
       "notifications": {
         "title": "Notifications",
-        "description": "Choose who gets a message when something needs your attention, for example when new art cannot arrive. Messages wait until 08:00 at night. Choose nothing to get no messages; problems still show under Settings > System > Repairs.",
+        "description": "Choose who gets a message when something needs your attention, for example when new art cannot arrive. During quiet hours messages wait: by default from 22:00 to 08:00. Choose nothing to get no messages; problems still show under Settings > System > Repairs.",
         "data": {
           "notify_actions": "Send messages to",
           "notify_tv_faults": "Also send messages about TV faults",
           "notify_photos": "Send a message when new photos arrive",
+          "notify_quiet_hours": "Quiet hours",
+          "notify_quiet_start": "Quiet hours start",
+          "notify_quiet_end": "Quiet hours end",
           "send_test": "Send a test message now"
         },
         "data_description": {
           "notify_tv_faults": "Off: TV faults show only under Settings > System > Repairs. On: you also get a message when a fault is still there after an hour, or comes back later that day. A fault that clears sooner and stays away sends nothing.",
-          "notify_photos": "The chosen phones get one message with the number of new photos, 10 to 15 minutes after the last ones arrive; a client home waits longer. Photos that arrive between 22:00 and 08:00 are counted and reported in one message shortly after 08:00.",
+          "notify_photos": "The chosen phones get one message with the number of new photos, 10 to 15 minutes after the last ones arrive; a client home waits longer. Photos that arrive during quiet hours are counted and reported in one message after quiet hours end.",
+          "notify_quiet_hours": "On: messages wait during quiet hours and go out after they end. Off: messages also go out at night; the two times stay saved. The test message never waits.",
+          "notify_quiet_start": "Messages wait from this time. Default: 22:00.",
+          "notify_quiet_end": "Messages go out again from this time. Default: 08:00. If start and end are the same, there are no quiet hours.",
           "send_test": "Switch this on and select Submit. The chosen phones get one test message at once."
         }
       }

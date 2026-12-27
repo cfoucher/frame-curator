@@ -788,7 +788,7 @@ its own `try`, sends the count. It waits for the start grace, and changes no
 saved time before that. Then it waits for the end of
 quiet hours, and for a pause in the batches: 10 minutes in the main home, the
 sync interval and 5 minutes in a client home. Without a pause it sends 2 hours
-after the later of the first batch and 08:00. The first phone that accepts the
+after the later of the first batch and the last end of quiet hours. The first phone that accepts the
 message ends it: the sent count is subtracted at once, so a batch that arrived
 during the send stays. If no phone accepts it, the step tries again on
 `RETRY_GAPS` until the count is 24 hours old. No Repair, no `AlertEngine` group

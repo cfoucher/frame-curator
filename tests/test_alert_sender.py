@@ -36,7 +36,14 @@ from custom_components.frame_curator.alert_sender import (
     async_setup_alert_sender,
 )
 from custom_components.frame_curator.alerts import ALERT_DOMAINS_KEY, FIXED_BODY, AlertEngine, Seen, load_state
-from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, CONF_NOTIFY_PHOTOS, DOMAIN
+from custom_components.frame_curator.const import (
+    CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_QUIET_END,
+    CONF_NOTIFY_QUIET_HOURS,
+    CONF_NOTIFY_QUIET_START,
+    DOMAIN,
+)
 from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 OTHER = "companion_example"
@@ -1284,7 +1291,7 @@ async def test_every_state_the_engine_writes_loads_again(hass):
     def step(minutes, items):
         now = at + timedelta(minutes=minutes)
         return engine.step(
-            now=now, local_now=now, started_at=at - timedelta(hours=1), seen=items,
+            now=now, quiet=False, started_at=at - timedelta(hours=1), seen=items,
             owner=lambda _key: "loaded", can_send=True,
         )
 
@@ -2704,3 +2711,124 @@ async def test_a_photo_error_changes_nothing_for_the_problem(
     assert data["photos"]["count"] == 3
     assert "Could not check the new photos message" in caplog.text
     assert "Could not check the problems" not in caplog.text
+
+
+# --- quiet hours ------------------------------------------------------------
+
+SENT = ["downloads_failed", PHOTOS_TITLE]
+
+
+def set_quiet(hass, lib, on=True, start="22:00:00", end="08:00:00") -> None:
+    hass.config_entries.async_update_entry(lib, options={
+        **lib.options, CONF_NOTIFY_QUIET_HOURS: on, CONF_NOTIFY_QUIET_START: start, CONF_NOTIFY_QUIET_END: end})
+
+
+async def waiting_at(hass, clock, start_sender, at, **quiet):
+    """A due problem and three new photos, and one scan 15 minutes later."""
+    clock.at(f"2026-05-04T{at}")
+    lib = photo_library(hass)
+    if quiet:
+        set_quiet(hass, lib, **quiet)
+    companion(hass)
+    phone = Phone(hass)
+    sender = await start_sender()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    sender.async_note_photos(3)
+    await scan_after(sender, clock, minutes=15)
+    return phone, sender
+
+
+async def test_default_quiet_hours_hold_both_messages_until_eight(hass, clock, start):
+    phone, sender = await waiting_at(hass, clock, start, "23:00")
+    clock.at("2026-05-05T07:59")
+    await sender.async_scan()
+    assert phone.calls == []
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+    assert titles_of(phone) == SENT
+
+
+async def test_quiet_hours_off_sends_both_messages_at_night(hass, clock, start):
+    phone, _ = await waiting_at(hass, clock, start, "23:00", on=False)
+    assert titles_of(phone) == SENT
+
+
+@pytest.mark.parametrize(("start_at", "end_at", "inside", "before_end", "at_end"), [
+    ("23:30:00", "06:30:00", "23:40", "2026-05-05T06:29", "2026-05-05T06:30"),
+    ("13:00:00", "15:00:00", "13:10", "2026-05-04T14:59", "2026-05-04T15:00"),
+])
+async def test_custom_window_holds_and_releases(hass, clock, start, start_at, end_at, inside, before_end, at_end):
+    phone, sender = await waiting_at(hass, clock, start, inside, start=start_at, end=end_at)
+    clock.at(before_end)
+    await sender.async_scan()
+    assert phone.calls == []
+    clock.at(at_end)
+    await sender.async_scan()
+    assert titles_of(phone) == SENT
+
+
+async def test_moving_the_end_while_both_messages_wait_sends_each_once(hass, clock, start):
+    phone, sender = await waiting_at(hass, clock, start, "23:00")
+    clock.at("2026-05-05T01:00")
+    await sender.async_scan()
+    assert phone.calls == []
+
+    set_quiet(hass, hass.config_entries.async_entries(DOMAIN)[0], end="00:30:00")
+    await sender.async_scan()
+    assert titles_of(phone) == SENT
+
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+    await scan_after(sender, clock, minutes=20)
+    assert titles_of(phone) == SENT
+
+
+async def test_equal_start_and_end_mean_no_quiet_hours(hass, clock, start):
+    phone, _ = await waiting_at(hass, clock, start, "23:00", start="22:00:00", end="22:00:00")
+    assert titles_of(phone) == SENT
+
+
+async def test_bad_saved_quiet_hours_are_the_default(hass, clock, start):
+    phone, _ = await waiting_at(hass, clock, start, "23:00", on="yes", start="25:00", end=7)
+    assert phone.calls == []
+
+
+async def test_retry_goes_out_at_night_when_quiet_hours_are_off(hass, clock, start):
+    set_quiet(hass, library(hass, actions=(PHONE, SECOND)), on=False)
+    companion(hass)
+    Phone(hass)
+    second = Phone(hass, "second_example")
+    second.failures = 1
+    sender = await start()
+    mark(hass, OTHER, "downloads_failed", "downloads")
+    await sender.async_scan()
+    clock.at("2026-05-04T23:00")
+    await sender.async_scan()
+    assert len(second.calls) == 2
+
+
+@pytest.mark.parametrize(("first", "end_at"), [
+    ("13:00", "15:00:00"),  # last check at 16:55, message at 17:00
+    ("21:00", "23:00:00"),  # last check at 00:55, message at 01:00
+])
+async def test_photos_that_never_pause_get_two_hours_from_the_last_end_of_quiet_hours(hass, clock, start, first, end_at):
+    clock.at(f"2026-05-04T{first}")
+    set_quiet(hass, photo_library(hass), start="13:00:00", end=end_at)
+    phone = Phone(hass)
+    sender = await start()
+    for _ in range(47):
+        sender.async_note_photos(1)
+        await scan_after(sender, clock, minutes=5)
+    assert phone.calls == []
+
+    sender.async_note_photos(1)
+    await scan_after(sender, clock, minutes=5)
+    assert photo_messages(phone) == [new_photos(48)]
+
+
+async def test_quiet_hours_are_not_in_the_store(hass, hass_storage, clock, start):
+    phone, _ = await waiting_at(hass, clock, start, "23:00", start="21:00:00", end="09:00:00")
+    assert phone.calls == []
+    await flush(hass)
+    assert hass_storage[STORE_KEY]["version"] == 1
+    assert set(hass_storage[STORE_KEY]["data"]) == {"domains", "owners", "problems", "groups", "photos"}

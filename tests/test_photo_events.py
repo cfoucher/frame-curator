@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 from contextlib import closing
 from datetime import timedelta
+from unittest.mock import MagicMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -26,6 +27,7 @@ from custom_components.frame_curator.const import (
     CONF_KIND,
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_QUIET_HOURS,
     DOMAIN,
     KIND_FRAME,
     LIBRARY_UNIQUE_ID,
@@ -534,4 +536,24 @@ async def test_saving_the_switch_off_drops_a_waiting_count_at_once(hass, source)
 
     assert sender._photos is None
     assert await _counts_after_the_wait(hass, phone) == []
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_quiet_hours_switched_off_send_a_waiting_count_at_the_next_scan_without_a_reload(hass, source, monkeypatch):
+    entry, phone = await _library_with_phone(hass, source)
+    _fake_clock(hass)
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    sender._now.at("2026-05-04T23:00")
+    await _set_up(hass, entry)
+    assert await _counts_after_the_wait(hass, phone) == []  # 23:40: quiet
+    reload = MagicMock()
+    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_NOTIFY_QUIET_HOURS: False})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert phone.calls == []  # the save does not schedule a scan
+    await sender.async_scan()
+
+    assert [call["title"] for call in phone.calls] == [PHOTOS_TITLE]
+    reload.assert_not_called()
     assert await hass.config_entries.async_unload(entry.entry_id)
