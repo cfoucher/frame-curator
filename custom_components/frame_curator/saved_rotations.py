@@ -662,21 +662,24 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
         rotations, saved_id, old_rule = await saved.async_save_item(
             msg["name"], msg["rule"], msg["overwrite"], check_origin
         )
+        followed: list[str] = []
         failed: list[dict] = []
         if origin is not None:
-            _followed, problem = await async_settle_origin(
+            origin_followed, problem = await async_settle_origin(
                 hass, user, pressed.entry, saved_id, old_rule=old_rule, new_rule=msg["rule"],
                 expect_link=prior_link, may_follow=follow_origin,
             )
+            if origin_followed:
+                followed.append(pressed.entry.title)
             if problem:
                 failed.append(problem)
-        followed: list[str] = []
         if old_rule is not None and old_rule != msg["rule"]:
             skip = origin if follow_origin else entry_id
-            followed, more = await async_follow(
+            others, more = await async_follow(
                 hass, saved_id, old_rule, msg["rule"], skip, lambda t: may_control(hass, user, t.entry),
                 admitted=saved._admitted_followers,
             )
+            followed += others
             failed += more
         return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
 
@@ -729,19 +732,22 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
             return frame.rule()
 
         rotations, old_rule, rule = await saved.async_update_rule(saved_id, read_rule)
+        followed: list[str] = []
         failed: list[dict] = []
-        _followed, problem = await async_settle_origin(
+        origin_followed, problem = await async_settle_origin(
             hass, user, entry, saved_id, old_rule=old_rule, new_rule=rule,
             expect_link=saved_id, may_follow=True,
         )
+        if origin_followed:
+            followed.append(entry.title)
         if problem:
             failed.append(problem)
-        followed: list[str] = []
         if old_rule != rule:
-            followed, more = await async_follow(
+            others, more = await async_follow(
                 hass, saved_id, old_rule, rule, entry_id, lambda t: may_control(hass, user, t.entry),
                 admitted=saved._admitted_followers,
             )
+            followed += others
             failed += more
         return {"rotations": rotations, "id": saved_id, "followed": followed, "failed": failed}
 

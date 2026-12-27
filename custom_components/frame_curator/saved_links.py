@@ -71,15 +71,27 @@ async def async_settle_origin(
     Runs after the store write, so it reports a problem and never raises. The
     frame is looked up, and ``user``'s permission on it checked, now: the entry
     may have reloaded during the write. A reload still running is not waited for.
+    A frame that cannot be linked because it went back to ``old_rule`` during
+    the write follows, if ``may_follow``, by the same test as other followers.
     """
     target = targets.loaded_frame_target(hass, entry.entry_id)
     if target is None:
         return False, {"title": entry.title, "error": "The frame was unloaded"}
     if not may_control(hass, user, target.entry):
         return False, {"title": entry.title, "error": "Not permitted"}
-    return False, await async_link_origin(
+    problem = await async_link_origin(
         target, saved_id, expect_rule=new_rule, expect_link=expect_link
     )
+    if problem and may_follow and old_rule is not None and old_rule != new_rule:
+        state, error = await target.runtime.frame.follow_saved(
+            saved_id, old_rule, new_rule, permitted=may_control(hass, user, target.entry)
+        )
+        if state == FrameRuntime.FOLLOW_DONE:
+            return True, None
+        if state == FrameRuntime.FOLLOW_FAILED:
+            _LOGGER.warning("%s did not follow the saved rotation: %s", target.entry.title, error)
+            return False, {"title": entry.title, "error": error or ""}
+    return False, problem
 
 
 async def async_follow(
