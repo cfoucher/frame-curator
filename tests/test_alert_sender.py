@@ -38,6 +38,7 @@ from custom_components.frame_curator.alert_sender import (
 from custom_components.frame_curator.alerts import ALERT_DOMAINS_KEY, FIXED_BODY, AlertEngine, Seen, load_state
 from custom_components.frame_curator.const import (
     CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTO_TAGS,
     CONF_NOTIFY_PHOTOS,
     CONF_NOTIFY_QUIET_END,
     CONF_NOTIFY_QUIET_HOURS,
@@ -2832,3 +2833,241 @@ async def test_quiet_hours_are_not_in_the_store(hass, hass_storage, clock, start
     await flush(hass)
     assert hass_storage[STORE_KEY]["version"] == 1
     assert set(hass_storage[STORE_KEY]["data"]) == {"domains", "owners", "problems", "groups", "photos"}
+
+
+# --- photo tag counts -------------------------------------------------------
+
+TAGGED_BATCH = ("city-museum,blue", "holiday", "blue")
+TAGGED_MESSAGE = "New photos: 3 — 1 City Museum, 1 Holiday, 1 other"
+
+
+def tagged_library(hass, **kwargs):
+    return photo_library(hass, **{CONF_NOTIFY_PHOTO_TAGS: ["city-museum", "holiday"]}, **kwargs)
+
+
+async def test_photo_message_counts_the_chosen_tags(hass, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+    assert "data" not in phone.calls[0]
+
+
+@pytest.mark.parametrize(("tags", "expected"), [
+    (TAGGED_BATCH, "Neue Fotos: 3 — 1 City Museum, 1 Holiday, 1 weiteres"),
+    ((*TAGGED_BATCH, "blue"), "Neue Fotos: 4 — 1 City Museum, 1 Holiday, 2 weitere"),
+])
+async def test_photo_message_with_tags_in_german(hass, clock, start, tags, expected):
+    hass.config.language = "de"
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(len(tags), tags)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [expected]
+
+
+@pytest.mark.parametrize("options", [{}, {"notify_photo_tags": []}, {"notify_photo_tags": "holiday"}, {"notify_photo_tags": [5]}])
+async def test_no_chosen_tags_is_todays_text(hass, hass_storage, clock, start, options):
+    photo_library(hass, **options)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) == batch(3, clock)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_no_photo_with_a_chosen_tag_is_todays_text(hass, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3, ("blue",) * 3)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_a_photo_with_two_chosen_tags_counts_as_other(hass, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(2, ("city-museum,holiday", "holiday"))
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == ["New photos: 2 — 1 Holiday, 1 other"]
+
+
+async def test_one_photo_and_zero_photos(hass, hass_storage, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(0)
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) is None
+    assert phone.calls == []
+    sender.async_note_photos(1, ("holiday",))
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == ["New photos: 1 — 1 Holiday"]
+
+
+async def test_counts_are_fixed_when_the_batch_arrives(hass, clock, start):
+    lib = tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    hass.config_entries.async_update_entry(lib, options={**lib.options, CONF_NOTIFY_PHOTO_TAGS: ["blue"]})
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+
+
+async def test_breakdown_is_saved_and_loaded(hass, hass_storage, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) == {**batch(3, clock), "by_tag": {"city-museum": 1, "holiday": 1}}
+    sender = await restart(hass, sender, start)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+
+
+def set_stored_photo_batch(hass, hass_storage, photos):
+    hass_storage[STORE_KEY] = stored_file({"problems": {}, "groups": {}, "photos": photos})
+    get_internal_store_manager(hass).async_invalidate(STORE_KEY)
+
+
+@pytest.mark.parametrize("chosen", [[], ["holiday"]])
+async def test_a_4_9_0_store_loads_without_a_breakdown(hass, hass_storage, clock, start, chosen):
+    photo_library(hass, **{CONF_NOTIFY_PHOTO_TAGS: chosen})
+    phone = Phone(hass)
+    set_stored_photo_batch(hass, hass_storage, batch(4, clock))
+    sender = await start()
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(4)]
+
+
+async def test_invalid_stored_breakdown_keeps_the_total(hass, hass_storage, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    set_stored_photo_batch(hass, hass_storage, {**batch(90, clock), "by_tag": {"holiday": 99}})
+    sender = await start()
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [new_photos(90)]
+
+
+async def test_quiet_time_batches_send_one_message_with_all_tags(hass, clock, start):
+    lib = tagged_library(hass, role="client")
+    set_quiet(hass, lib, start="13:00:00", end="15:00:00")
+    clock.at("2026-05-04T13:00")
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(1, ("city-museum,blue",))
+    await scan_after(sender, clock, minutes=30)
+    sender.async_note_photos(2, ("holiday", "blue"))
+    await scan_after(sender, clock, hours=1)
+    assert phone.calls == []
+    await scan_after(sender, clock, minutes=30)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+
+
+async def test_arrivals_during_the_send_stay_pending_with_their_tags(hass, hass_storage, clock, start):
+    tagged_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    late = {}
+
+    def add():
+        clock.forward(seconds=20)
+        sender.async_note_photos(3, ("holiday", "holiday", "blue"))
+        late.update(batch(3, clock), by_tag={"holiday": 2})
+
+    phone.on_call = add
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+    assert await pending(hass, hass_storage) == late
+
+
+async def test_snapshot_is_subtracted_once_with_two_phones(hass, hass_storage, clock, start):
+    tagged_library(hass, actions=(PHONE, SECOND))
+    phone, second = Phone(hass), Phone(hass, "second_example")
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await scan_after(sender, clock, minutes=10)
+    assert photo_messages(phone) == photo_messages(second) == [TAGGED_MESSAGE]
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_no_answer_counts_as_told(hass, hass_storage, clock, start, monkeypatch):
+    monkeypatch.setattr(alert_sender, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+    tagged_library(hass)
+    phone = Phone(hass)
+    phone.hang = True
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await asyncio.wait_for(scan_after(sender, clock, minutes=10), 5)
+    assert photo_messages(phone) == [TAGGED_MESSAGE]
+    assert await pending(hass, hass_storage) is None
+
+
+async def test_all_phones_failing_keeps_the_count_and_the_tags(hass, hass_storage, clock, start):
+    tagged_library(hass, actions=(PHONE, SECOND))
+    phones = Phone(hass), Phone(hass, "second_example")
+    for phone in phones:
+        phone.failures = 1
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    first = batch(3, clock)
+    await scan_after(sender, clock, minutes=10)
+    assert await pending(hass, hass_storage) == {**first, "by_tag": {"city-museum": 1, "holiday": 1}}
+    await scan_after(sender, clock, minutes=5)
+    for phone in phones:
+        assert photo_messages(phone) == [TAGGED_MESSAGE, TAGGED_MESSAGE]
+    assert await pending(hass, hass_storage) is None
+
+
+@pytest.mark.parametrize("off", [True, False])
+async def test_switch_off_and_expiry_drop_the_tags_too(hass, hass_storage, clock, start, off):
+    lib = tagged_library(hass)
+    sender = await start()
+    sender.async_note_photos(3, TAGGED_BATCH)
+    await sender.async_scan()
+    assert (await pending(hass, hass_storage))["by_tag"] == {"city-museum": 1, "holiday": 1}
+    if off:
+        hass.config_entries.async_update_entry(lib, options={**lib.options, CONF_NOTIFY_PHOTOS: False})
+        sender.async_options_changed()
+        await sender.async_scan()
+    else:
+        await scan_after(sender, clock, hours=24)
+    assert await pending(hass, hass_storage) is None
+
+
+@pytest.mark.parametrize("prior", [False, True])
+async def test_batch_without_a_chosen_tag_adds_no_by_tag_key(hass, hass_storage, clock, start, prior):
+    tagged_library(hass)
+    sender = await start()
+    if prior:
+        sender.async_note_photos(1, ("holiday",))
+    sender.async_note_photos(2, ("blue", "blue"))
+    await sender.async_scan()
+    expected = {**batch(3, clock), "by_tag": {"holiday": 1}} if prior else batch(2, clock)
+    assert await pending(hass, hass_storage) == expected
+
+
+async def test_store_with_a_problem_and_waiting_photos(hass, clock, start):
+    from tests.test_alert_unreachable import DOWN
+
+    tagged_library(hass, role="client")
+    Phone(hass)
+    sender = await start()
+    sender.async_note_sync(DOWN)
+    sender.async_note_photos(3, ("holiday", "holiday", "blue"))
+    await sender.async_scan()
+
+    data = sender._data_to_save()
+    assert data["photos"] == {**batch(3, clock), "by_tag": {"holiday": 2}}
+    assert list(data["problems"]) == ["frame_curator|source_unreachable"]
+    print("STORE: " + json.dumps(data))

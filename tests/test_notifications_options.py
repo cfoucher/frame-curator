@@ -1,15 +1,20 @@
 """The library options page "Notifications" and its test message."""
 import json
+import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.selector import TimeSelector
 
+from custom_components.frame_curator import config_flow, database
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, TEST_TITLE, AlertSender
 from custom_components.frame_curator.const import (
     CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTO_TAGS,
     CONF_NOTIFY_PHOTOS,
     CONF_NOTIFY_QUIET_END,
     CONF_NOTIFY_QUIET_HOURS,
@@ -17,6 +22,8 @@ from custom_components.frame_curator.const import (
     CONF_NOTIFY_TV_FAULTS,
     DOMAIN,
 )
+from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
+from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 from tests.test_alert_sender import GONE, PHONE, SECOND, Phone, entry
 
 COMPONENT = Path(__file__).parents[1] / "custom_components" / "frame_curator"
@@ -47,12 +54,14 @@ async def open_page(hass, mock):
     )
 
 
-async def submit(hass, result, actions, send_test=False, photos=None, tv_faults=None):
+async def submit(hass, result, actions, send_test=False, photos=None, tv_faults=None, tags=None):
     user_input = {CONF_NOTIFY_ACTIONS: actions, "send_test": send_test}
     if photos is not None:
         user_input[CONF_NOTIFY_PHOTOS] = photos
     if tv_faults is not None:
         user_input[CONF_NOTIFY_TV_FAULTS] = tv_faults
+    if tags is not None:
+        user_input[CONF_NOTIFY_PHOTO_TAGS] = tags
     return await hass.config_entries.options.async_configure(result["flow_id"], user_input)
 
 
@@ -131,6 +140,7 @@ async def test_save_keeps_other_options(hass):
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"] == {
         **old_options, "notify_actions": [PHONE], "notify_tv_faults": False, "notify_photos": False,
+        "notify_photo_tags": [],
         "notify_quiet_hours": True, "notify_quiet_start": "22:00:00", "notify_quiet_end": "08:00:00",
     }
 
@@ -267,6 +277,7 @@ async def test_both_switches_are_saved_together(hass, sender, send_test):
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert result["data"] == {
         **old_options, "notify_actions": [PHONE], "notify_tv_faults": True, "notify_photos": True,
+        "notify_photo_tags": [],
         "notify_quiet_hours": True, "notify_quiet_start": "22:00:00", "notify_quiet_end": "08:00:00",
     }
 
@@ -339,8 +350,12 @@ def test_page_texts(path, language):
     assert options["step"]["library"]["menu_options"]["notifications"] == title
     assert step["title"] == title
     assert step["description"].strip()
-    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, *QUIET, "send_test"}
-    assert set(step["data_description"]) == {CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, *QUIET, "send_test"}
+    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, CONF_NOTIFY_PHOTO_TAGS,
+                                 *QUIET, "send_test"}
+    assert set(step["data_description"]) == {CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, CONF_NOTIFY_PHOTO_TAGS,
+                                             *QUIET, "send_test"}
+    assert "City Museum" in step["data_description"][CONF_NOTIFY_PHOTO_TAGS]
+    assert "Holiday" in step["data_description"][CONF_NOTIFY_PHOTO_TAGS]
     assert "22:00" in step["description"] and "08:00" in step["description"]
     assert "08:00" not in step["data_description"][CONF_NOTIFY_PHOTOS]
     assert "22:00" in step["data_description"][CONF_NOTIFY_QUIET_START]
@@ -348,6 +363,12 @@ def test_page_texts(path, language):
     data = json.loads((COMPONENT / path).read_text(encoding="utf-8"))
     message = {"en": "New photos: {count} in {library}", "de": "Neue Fotos: {count} in {library}"}[language]
     assert data["exceptions"]["photos_added_message"] == {"message": message}
+    text = {
+        "en": ("New photos: {count} — {tags}", "{count} other", "{count} other"),
+        "de": ("Neue Fotos: {count} — {tags}", "{count} weitere", "{count} weiteres"),
+    }[language]
+    for suffix, expected in zip(("tags_message", "other", "other_one"), text, strict=True):
+        assert data["exceptions"][f"photos_added_{suffix}"] == {"message": expected}
     assert options["error"]["test_needs_phone"]
     assert "{failed}" in options["error"]["test_failed"]
 
@@ -358,3 +379,88 @@ def test_english_page_texts_are_the_same_in_both_files():
         for path in ("strings.json", "translations/en.json")
     ]
     assert steps[0] == steps[1]
+
+
+def offered_tags(monkeypatch, tags):
+    monkeypatch.setattr(config_flow, "async_library_tags", AsyncMock(return_value=tags), raising=False)
+
+
+@pytest.mark.parametrize("role", ["primary", "client"])
+async def test_tags_field_lists_the_tags_of_this_home(hass, monkeypatch, role):
+    tags = ["blue", "city-museum", "holiday"]
+    offered_tags(monkeypatch, tags)
+    marker, selector = field(await open_page(hass, library(hass, role)), CONF_NOTIFY_PHOTO_TAGS)
+    assert marker.default() == []
+    assert selector.config["options"] == tags
+    assert selector.config["multiple"] is True
+    assert selector.config["mode"] == "dropdown"
+
+
+async def test_a_saved_tag_that_left_the_library_stays_listed(hass, monkeypatch):
+    offered_tags(monkeypatch, ["holiday"])
+    mock = library(hass, notify_photo_tags=["gone"])
+    result = await open_page(hass, mock)
+    marker, selector = field(result, CONF_NOTIFY_PHOTO_TAGS)
+    assert marker.default() == ["gone"]
+    assert selector.config["options"] == ["gone", "holiday"]
+    assert (await submit(hass, result, [], tags=[]))["data"][CONF_NOTIFY_PHOTO_TAGS] == []
+
+
+@pytest.mark.parametrize("send_test", [False, True])
+async def test_chosen_tags_are_saved_on_both_save_paths(hass, sender, monkeypatch, send_test):
+    Phone(hass)
+    offered_tags(monkeypatch, ["city-museum", "holiday"])
+    result = await submit(hass, await open_page(hass, library(hass)), [PHONE], send_test=send_test,
+                          tags=["holiday", "city-museum"])
+    assert result["data"][CONF_NOTIFY_PHOTO_TAGS] == ["holiday", "city-museum"]
+
+
+async def test_empty_choice_is_saved_as_an_empty_list(hass, monkeypatch):
+    offered_tags(monkeypatch, ["holiday"])
+    result = await open_page(hass, library(hass, notify_photo_tags=["holiday"]))
+    assert (await submit(hass, result, [], tags=[]))["data"][CONF_NOTIFY_PHOTO_TAGS] == []
+
+
+async def test_unreadable_library_keeps_the_saved_tags(hass, monkeypatch):
+    offered_tags(monkeypatch, None)
+    result = await open_page(hass, library(hass, notify_photo_tags=["holiday"]))
+    marker, selector = field(result, CONF_NOTIFY_PHOTO_TAGS)
+    assert marker.default() == selector.config["options"] == ["holiday"]
+    assert (await submit(hass, result, []))["data"][CONF_NOTIFY_PHOTO_TAGS] == ["holiday"]
+
+
+async def test_writer_only_primary_keeps_the_saved_tags(hass, monkeypatch):
+    mock = library(hass, notify_photo_tags=["holiday"], **{ENROLLMENT_OPTION: {}})
+    hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(frame_storage=None, retiring=False)
+    menu = await hass.config_entries.options.async_init(mock.entry_id)
+    opened = MagicMock(wraps=database.sqlite_connection)
+    connects = MagicMock(wraps=sqlite3.connect)
+    jobs = MagicMock(wraps=hass.async_add_executor_job)
+    monkeypatch.setattr(database, "sqlite_connection", opened)
+    monkeypatch.setattr(sqlite3, "connect", connects)
+    monkeypatch.setattr(hass, "async_add_executor_job", jobs)
+    result = await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "notifications"})
+    marker, selector = field(result, CONF_NOTIFY_PHOTO_TAGS)
+    assert marker.default() == selector.config["options"] == ["holiday"]
+    assert (await submit(hass, result, []))["data"][CONF_NOTIFY_PHOTO_TAGS] == ["holiday"]
+    opened.assert_not_called()
+    connects.assert_not_called()
+    jobs.assert_not_called()
+
+
+async def test_a_failed_test_message_keeps_the_chosen_tags(hass, sender, monkeypatch):
+    offered_tags(monkeypatch, ["holiday"])
+    mock = library(hass, notify_actions=[GONE])
+    before = dict(mock.options)
+    result = await submit(hass, await open_page(hass, mock), [GONE], send_test=True, tags=["holiday"])
+    assert result["errors"] == {"base": "test_failed"}
+    assert field(result, CONF_NOTIFY_PHOTO_TAGS)[0].default() == ["holiday"]
+    assert dict(mock.options) == before
+
+
+async def test_other_pages_keep_the_option(hass):
+    mock = library(hass, "client", notify_photo_tags=["holiday"])
+    result = await hass.config_entries.options.async_init(mock.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "cache"})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"cache_cap_gb": 3, "sync_interval_min": 15})
+    assert result["data"][CONF_NOTIFY_PHOTO_TAGS] == ["holiday"]

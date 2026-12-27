@@ -24,6 +24,15 @@ smoke checks and historical release notes.
   hours again. No Repair is raised for it. A refused key and a Frame Curator
   that is too old keep their own messages.
 
+- New setting **Tags to count** on the **Notifications** page. Choose tags of
+  your library there, and the message for new photos says how many of them
+  have each tag, for example "New photos: 12 — 8 City Museum, 3 Holiday,
+  1 other". It names up to three tags. A photo with none of the chosen tags,
+  or with more than one, counts as other. Each home has its own choice. With
+  no tag chosen, the message reads as before; you need to do nothing. If you
+  go back to 4.9.0, the setting is kept but not used, and a waiting count
+  keeps its total.
+
 ### Fixed
 
 - Each TV gets its own approval and **Did not start** messages. A message for
