@@ -4589,7 +4589,11 @@ class FrameCuratorCard extends HTMLElement {
     const rule = root.querySelector(".builder .rule-text");
     if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
-    if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+    if (groupStrip?.clientWidth) {
+      this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+      // The place holds for this width only (see _afterWindow).
+      this._nav.cur.groupStripWidth = groupStrip.clientWidth;
+    }
     if (light) this._scroll.light = light.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
@@ -4623,8 +4627,14 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
-    // A manager just opened has no place of its own yet: show the selected group.
-    if (groupStrip && this._builder && this._nav.cur.groupScrollLeft === undefined) this._revealManagerTab();
+    // A manager just opened has no place of its own yet, and a place kept at
+    // another width is stale (the window changed while another pane hid the
+    // tabs): show the selected group.
+    if (groupStrip && this._builder) {
+      const { groupScrollLeft, groupStripWidth } = this._nav.cur;
+      const width = groupStrip.clientWidth;
+      if (groupScrollLeft === undefined || (width && width !== groupStripWidth)) this._revealManagerTab();
+    }
     // Another photo can select another group.
     if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
     this._syncFitObserver();

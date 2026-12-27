@@ -480,6 +480,27 @@ test("a refresh or another repaint keeps the user's own scroll of the strip", as
   assert.equal(strip.scrollLeft, 100);
 });
 
+test("back on Groups after the window changed, the selected tab is shown; at the same width the user's scroll stays", async () => {
+  const { c } = await card("snow, winter");
+  const { strip } = place(c);
+  act(c, "builder");
+  // A repaint brings a new node: of this width (0 while a pane hides it), not scrolled.
+  let width = 300;
+  const render = c._renderCard.bind(c);
+  c._renderCard = () => { render(); strip.clientWidth = width; strip.scrollLeft = 0; };
+  const pane = (name, wide) => { width = wide; act(c, "manager-section", { pane: name }); };
+  strip.scrollLeft = 100;
+  pane("playback", 0);
+  pane("groups", 300);
+  assert.equal(strip.scrollLeft, 100, "the same width");
+  pane("playback", 0);
+  pane("groups", 500);
+  assert.equal(strip.scrollLeft, 476, "the window changed while the strip was hidden");
+  strip.scrollLeft = 100;
+  c._render();
+  assert.equal(strip.scrollLeft, 100, "a later repaint at the new width keeps the user's scroll");
+});
+
 test("Back from a photo keeps the saved place of the strip", async () => {
   const { c } = await card("snow, winter");
   act(c, "builder");
