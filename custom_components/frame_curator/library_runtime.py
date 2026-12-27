@@ -81,7 +81,7 @@ from .share_auth import ClientKey, LastSeen, keys_from_options, verify
 from .share_client import ShareClient
 from .share_digest_cache import LibraryDigestCache
 from .source_health import SourceHealth, async_clear_source_issues
-from .sync import SIGNAL_SYNC_STATUS, FrameSyncView, LibrarySync, RevisionWatcher
+from .sync import SIGNAL_SYNC_STATUS, FrameSyncView, LibrarySync, RevisionWatcher, SyncStatus
 from .thumbs import PREVIEW_EDGES, async_backfill, previews_allowed
 from .verified_artwork import SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, VerifiedArtwork
 from .windows import needed_set
@@ -319,6 +319,13 @@ def _note_photos(hass: HomeAssistant, count: int) -> None:
         sender.async_note_photos(count)
 
 
+@callback
+def _note_sync(hass: HomeAssistant, status: SyncStatus | None) -> None:
+    """Hand this client's sync status to the phone messages."""
+    if sender := hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY):
+        sender.async_note_sync(status)
+
+
 async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the library entry for either role."""
     role = entry.data.get(CONF_ROLE)
@@ -410,6 +417,8 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         integration = await async_get_integration(hass, DOMAIN)
         health = SourceHealth(hass, own_version=str(integration.version))
         entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_SYNC_STATUS, health.observe))
+        entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_SYNC_STATUS, partial(_note_sync, hass)))
+        entry.async_on_unload(partial(_note_sync, hass, None))
 
     primary: PrimaryState | None = None
     last_seen: LastSeen | None = None

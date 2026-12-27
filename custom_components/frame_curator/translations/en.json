@@ -407,6 +407,14 @@
       "title": "{name}: trouble with remote control commands",
       "description": "{name} was on, but remote control commands have had trouble for at least 15 minutes. Unplug the TV for a minute, then switch it on again.\n\nThis repair clears by itself once a command has worked again and there has been no failure for 24 hours."
     },
+    "source_unreachable": {
+      "title": "No connection to the main home",
+      "description": "This home could not reach the main home for at least 24 hours. Photos may be out of date."
+    },
+    "source_reached": {
+      "title": "Solved",
+      "description": "This home can reach the main home again."
+    },
     "source_key_refused": {
       "title": "The Frame Curator key of this home is no longer accepted",
       "description": "New art cannot arrive. Ask the person who runs the main home for a new Frame Curator key and enter it in Frame Curator > Configure > Primary URL and key.\n\nThe full path is Settings > Devices & services > Frame Curator > Frame Curator library > Configure > Primary URL and key. Pictures that are already here stay."

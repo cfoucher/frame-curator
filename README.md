@@ -270,10 +270,13 @@ On a **client**:
 | The library or a TV did not start | after 1 hour |
 | The key of this home is no longer accepted, so new art cannot arrive: get a new key from the person who runs the primary, and enter it under **Configure → Primary URL and key** | after 1 hour |
 | Frame Curator here is too old to receive new art: install its update in this home under **Settings → System → Updates** and restart Home Assistant | after 1 hour |
+| The library sync has not reached the primary for 24 hours | after 24 hours |
 | A [TV fault](#tv-faults), only with **Also send messages about TV faults** on | after 1 hour |
 | A problem from a companion integration that marks its Repairs, if it is about a TV, setup, a refused key or a needed update | when that integration says |
 
 The hour for a refused key starts only after two syncs were refused, so with a long sync interval the message comes much later than 1 hour after the key stopped working.
+
+"No connection to the main home" means that the library sync could not connect to the primary, got no answer in time, or got one of the answers 502, 504, 521 to 526 or 530 from a proxy. Frame Curator notices this only when it syncs: every 15 minutes by default, or at your sync interval of 1 to 1440 minutes. The 24 hours start at the first such sync and go on across a restart. Before the message, any answer from the primary starts them again. After a restart or a reload, the message waits for the next sync that fails. After the message, **Solved** comes when a sync has worked and none has failed for 15 minutes; a refused key or an error of the primary keeps the problem open. If this home has no internet, the phone gets the message only if the Home Assistant app can be reached, or at a later try; the app can take a message that never arrives, so **Solved** can come alone.
 
 Other Repairs are not sent to the phone.
 
@@ -283,17 +286,17 @@ About "did not start":
 - A disabled entry does not count.
 - While the library is not running, TVs are not reported. The message about the library names the cause.
 
-A message has the name of the problem and a short text. On a phone with the Home Assistant app, a tap opens **Settings → System → Repairs**, where you see what to do. Some words in the messages are in English only.
+A message has the name of the problem and a short text. On a phone with the Home Assistant app, a tap opens **Settings → System → Repairs**, where you see what to do. Some words in the messages are in English only. **No connection to the main home** and its **Solved** have no link: this problem has no Repair.
 
 ### When messages arrive
 
-- **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing. A [TV fault](#tv-faults) that comes back within a day is the same problem: see there.
+- **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing. A [TV fault](#tv-faults) that comes back within a day is the same problem: see there. **No connection to the main home** must last 24 hours.
 - **Not during quiet hours.** By default, from 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. On the **Notifications** page you can change **Quiet hours start** and **Quiet hours end**, or switch **Quiet hours** off; then messages also go out at night. Each home has its own setting. The start can be later than the end (over midnight) or earlier (during the day). If both are the same, there are no quiet hours. A change applies at the next check, normally within five minutes. Quiet hours delay messages. The usual expiry rules still apply. Only the test message does not wait. If you go back to 4.9.0 or 4.8.0, the setting is kept but not used: messages wait from 22:00 to 08:00 again.
 - **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
 - **Each TV gets its own messages.** Approval and **Did not start** are separate for each TV. Each has its own reminder and **Solved**. Messages sent before the upgrade keep their old group until the problem ends.
 - **Similar problems share one message.** The library folder, cache and export problems share a group. **Did not start** problems outside the TVs share another. The [TV faults](#tv-faults) of one TV are one group too. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
 - **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
-- **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
+- **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**. **No connection to the main home** has no reminder.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
 - **Solved.** You get **Solved** when the problem has been gone for 15 minutes and the part that had it is running again. For a group, all its problems must be gone. You get no **Solved** if you removed or disabled that part, or if no message about the problem was sent. A phone that you added later, or that missed the message, can get **Solved** for a problem it did not hear about. If a TV must be approved again for IP Control, a reload while the TV is on can give **Solved** although you did not approve it.
 
@@ -335,7 +338,7 @@ New photos are not a problem: they open no Repair and do not turn on the **Probl
 
 ### The Problem sensor
 
-The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open, TV faults included. It works also when no phone is chosen or the TV fault switch is off, and it does not wait for quiet hours to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. A TV fault counts only while the operation is failing, also while its Repair stays. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable.
+The library device has a **Problem** sensor, `binary_sensor.frame_curator_library_problem`. It is on while one of the problems above is open, TV faults included. It works also when no phone is chosen or the TV fault switch is off, and it does not wait for quiet hours to end. It turns on as soon as the Repair appears. For "did not start", that is after the hour. A TV fault counts only while the operation is failing, also while its Repair stays. The attribute `problems` lists each open problem with its group, its name and the time it was first seen. If the library entry itself did not start, the sensor is unavailable. **No connection to the main home** does not turn it on.
 
 ### What is not covered
 

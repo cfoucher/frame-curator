@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import aiohttp
 import pytest
@@ -17,6 +18,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
+from custom_components.frame_curator import sync as sync_module
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.library_db import (
     ensure_revision_schema,
@@ -920,3 +922,68 @@ async def test_status_carries_source_min_client(hass, tmp_path, response):
 
     client.min_client_version = None
     assert (await sync.run()).source_min_client is None
+
+
+def _caused(cause: Exception) -> SourceError:
+    err = SourceError("library source unreachable")
+    err.__cause__ = cause
+    return err
+
+
+@pytest.mark.parametrize(
+    ("error", "unreachable"),
+    [
+        (_caused(aiohttp.ClientConnectionError()), True),
+        (_caused(aiohttp.ServerDisconnectedError()), True),
+        (_caused(TimeoutError()), True),
+        *((SourceError("x", code), True) for code in (502, 504, 521, 522, 523, 524, 525, 526, 530)),
+        *((SourceError("x", code), False) for code in (401, 403, 404, 500, 503, 520, 527)),
+        (_caused(ValueError("bad json")), False),
+        (SourceError("non-object change set"), False),
+        (KeyError("epoch"), False),
+    ],
+)
+async def test_only_a_library_request_without_connection_is_unreachable(hass, tmp_path, error, unreachable):
+    sync, _cache, _ = _sync(hass, tmp_path, FakeClient([error]), [FakeFrame([])])
+
+    status = await sync.run()
+
+    assert status.unreachable is unreachable
+    assert status.error_code == ("key_refused" if isinstance(error, SourceError) and error.status == 401 else "source")
+
+
+@pytest.mark.parametrize("answer", ["200", "304"])
+async def test_a_library_reply_that_was_read_is_reached_also_when_an_image_fails(hass, tmp_path, answer):
+    names = ["a.jpg", "b.jpg", "c.jpg"]
+    change = _change("E", 3, [_row(name, i + 1) for i, name in enumerate(names)], full=True)
+    client = FakeClient(
+        [change if answer == "200" else None],
+        files={"a.jpg": _caused(aiohttp.ClientConnectionError())},
+    )
+    sync, _cache, replica = _sync(hass, tmp_path, client, [FakeFrame(names)])
+    if answer == "304":
+        _seed_replica(replica, change)
+
+    status = await sync.run()
+
+    assert client.downloads == ["a.jpg"]
+    assert (status.unreachable, status.error_code) == (False, "file")
+
+
+async def test_an_image_refused_with_401_after_a_library_reply_is_a_refused_key(hass, tmp_path):
+    sync, _cache, _client = _three_file_sync(hass, tmp_path, {"a.jpg": SourceError("x", 401)})
+
+    status = await sync.run()
+
+    assert (status.unreachable, status.error_code) == (False, "key_refused")
+
+
+async def test_a_local_error_before_the_request_says_nothing_about_the_primary(hass, tmp_path, monkeypatch):
+    client = FakeClient([None])
+    sync, _cache, _ = _sync(hass, tmp_path, client, [FakeFrame([])])
+    monkeypatch.setattr(sync_module, "_read_state", Mock(side_effect=sqlite3.OperationalError("disk I/O error")))
+
+    status = await sync.run()
+
+    assert client.calls == []
+    assert (status.unreachable, status.error_code) == (False, "internal")
