@@ -58,6 +58,11 @@ fixture fails and names the requirement to add to the lock.
 
 ### Pull requests and auto-merge
 
+A branch name must not contain `tags/` or end in `tags`. HACS removes the text
+`tags/` from download URLs (`async_download_file` in its `base.py`). For a
+branch such as `feat/manager-photos-tags`, the URL of `hacs.json` then gives a
+404, and the `HACS` check reports an invalid `hacs.json`.
+
 `main` accepts changes only through a pull request that is up to date with
 `main`. Each pull request needs one approval (normally from Pullfrog) and seven
 passing checks: `Ruff`, `Card (node --test)`, `Pytest (minimum supported HA)`,

@@ -5277,6 +5277,7 @@ class FrameCuratorCard extends HTMLElement {
     const node = parts && root.querySelector(".rotation-edit");
     const bar = node && root.querySelector(".rotation-bar");
     if (!bar) return false;
+    if (!parts.changed) this._dropBarLift();
     if (!this._lightbox) {
       root.querySelector("#manager-rotation").hidden = !parts.open;
       root.querySelector('[data-act="gallery-expand"]').setAttribute("aria-expanded", String(parts.open));
@@ -5650,6 +5651,7 @@ class FrameCuratorCard extends HTMLElement {
       this._lightbox = item;
       this._lbList = cur.list;
       this._scroll.light = 0;
+      delete cur.barLift; // the caller paints
       this._preloadNeighbours();
     } else {
       this._lightbox = null;
@@ -5886,6 +5888,7 @@ class FrameCuratorCard extends HTMLElement {
   // What will be, the photos before and after, Discard and Apply. The first
   // child is a live region: it stays mounted and only its content changes.
   _rotationBarHtml({ open, changed, after, afterKey, draft }) {
+    if (!changed) delete this._nav.cur?.barLift;
     const lift = this._lightbox && Number(this._nav.cur?.barLift);
     return `<div class="builder rotation-bar${changed ? " changed" : ""}"${lift ? ` style="--bar-lift: ${lift}px"` : ""}${open ? "" : " hidden"}>
         <div class="after-apply" role="status" data-key="${this._esc(afterKey)}">${after}</div>
@@ -7269,7 +7272,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._stepLightbox(event.key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
   }
 
-  // Document keys and the window's popstate, while the window is open.
+  // Document keys and the window's popstate and resize, while the window is open.
   _syncWindowKeys() {
     const want = this._windowOpen() && !this._detached && !this._configError;
     const windows = FrameCuratorCard._keyWindows;
@@ -7279,16 +7282,20 @@ class FrameCuratorCard extends HTMLElement {
       if (active === this) this._onWindowKey(event);
     };
     if (!this._onPopBound) this._onPopBound = (event) => this._onPopState(event);
+    if (!this._onResizeBound) this._onResizeBound = () => this._dropBarLift();
     const win = typeof window !== "undefined" && window && typeof window.addEventListener === "function" ? window : null;
     if (want && !this._keysBound) {
       windows.add(this);
       document.addEventListener("keydown", this._onKeyBound);
       if (win) win.addEventListener("popstate", this._onPopBound);
+      if (win) win.addEventListener("resize", this._onResizeBound);
       this._keysBound = true;
     } else if (!want && this._keysBound) {
       windows.delete(this);
       document.removeEventListener("keydown", this._onKeyBound);
       if (win) win.removeEventListener("popstate", this._onPopBound);
+      if (win) win.removeEventListener("resize", this._onResizeBound);
+      this._dropBarLift(); // a detached card does not see a resize
       this._keysBound = false;
     }
   }
@@ -7481,6 +7488,13 @@ class FrameCuratorCard extends HTMLElement {
       .map((button) => button.getBoundingClientRect())
       .find((box) => x > box.left - near && x < box.right + near && y > box.top - near && y < box.bottom + near);
     if (hit) lift(Math.ceil(hit.bottom - y + near));
+  }
+
+  // That empty place belongs to the edit that made the bar appear: it goes when
+  // no edit is left, and at another window size, where the buttons moved.
+  _dropBarLift() {
+    delete this._nav.cur?.barLift;
+    this.shadowRoot.querySelector(".photo-editor > .rotation-bar")?.style.removeProperty("--bar-lift");
   }
 
   _handleClick(event) {

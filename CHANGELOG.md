@@ -83,6 +83,11 @@ A full TV storage is not detected.
   screen. This applies to the galleries, the photo view and Manage Rotation.
 - On a phone, a tap on the top edge of **Discard all edits** or **Apply to
   rotation** no longer opens the rule line.
+- The empty place below **Discard all edits** and **Apply to rotation** in an
+  opened photo goes away after **Discard all edits** or **Apply to rotation**,
+  when you come back to the photo with **Back**, and when the window changes its
+  size. Before, it could stay or come back
+  ([#77](https://github.com/cfoucher/frame-curator/issues/77)).
 - The selected group tab scrolls into view after an edit, **Discard all edits**
   and the removal of a group.
 - The rule line says "1 photo", not "1 photos".
