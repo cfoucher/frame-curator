@@ -891,3 +891,44 @@ test("a new rule that moves a hidden manager to its first group starts it at the
     assert.deepEqual([c._group, c._scroll.builder, dom.scroll.scrollTop], [0, top, top], `from group ${from}`);
   }
 });
+
+// ---- open tags and a rule that is not the manager's own edit ----
+
+async function onSea() {
+  const items = library(6).map((item, i) => ({ ...item, tags: i < 2 ? ["sea", "beach"] : ["sea"] }));
+  const made = await card(items);
+  made.emit("sea"); // the first sighting is no change
+  act(made.c, "builder");
+  act(made.c, "manager-pick", { sign: "inc" });
+  return made;
+}
+
+const tagOf = (c, name) => win(c).match(new RegExp(`<button class="tag-pick[^"]*"[^>]*data-library-tag="${name}"[^>]*>.*?</button>`))?.[0] ?? "";
+const countLine = (c) => win(c).match(/<p class="picker-count">(.*?)<\/p>/)?.[1];
+
+test("a rule from outside with the tags open builds the tag view anew", async () => {
+  const { c, emit } = await onSea();
+  assert.equal(countLine(c), "Group 1: <b>6 photos</b>");
+  emit("sea+beach");
+  c._render();
+  assert.equal(countLine(c), "Group 1: <b>2 photos</b>", "no number of the old rule before it");
+  assert.match(tagOf(c, "beach"), /<span class="tag-note">\u2713 Added<\/span>/);
+  assert.doesNotMatch(tagOf(c, "beach"), / hidden>/);
+});
+
+test("the user's own Apply leaves the frozen tag view as it was", async () => {
+  const { c, data, emit, hass } = await onSea();
+  act(c, "tag-pick", { tag: "beach" });
+  const frozen = c._nav.cur.snap.id;
+  let answer;
+  hass.callService = () => new Promise((resolve) => { answer = resolve; });
+  data.rule = c._draftText();
+  const applying = c._applyBuilder();
+  emit(data.rule); // the echo of the write, before set_rule answers
+  c._render();
+  assert.equal(c._nav.cur.snap.id, frozen);
+  assert.equal(countLine(c), "Group 1: <b>6 \u2192 2 photos</b>");
+  answer({ context: {}, response: { count: 2 } });
+  await applying;
+  assert.equal(c._nav.cur, null, "Apply closes the window, and the tags with it");
+});

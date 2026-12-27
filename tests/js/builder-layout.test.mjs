@@ -299,3 +299,13 @@ test("compact section controls keep a section selected and can return to Groups"
   act(c, "manager-section", { pane: "groups" });
   assert.equal(c._nav.cur.pane, null);
 });
+
+test("the photo editor's favorites name opens the favorites grid, and Back returns", async () => {
+  const c = await builder();
+  act(c, "open-photo", { id: "c.jpg" });
+  assert.match(html(c), /<button class="bt" data-act="open-favs">/);
+  act(c, "open-favs");
+  assert.deepEqual([c._nav.cur.kind, c._view], ["grid", c.constructor.FAV_VIEW]);
+  act(c, "nav-back");
+  assert.deepEqual([c._nav.cur.kind, c._lightbox.id], ["picture", "c.jpg"]);
+});

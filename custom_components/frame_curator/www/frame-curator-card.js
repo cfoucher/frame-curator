@@ -1802,6 +1802,8 @@ class FrameCuratorCard extends HTMLElement {
     this._group = 0;
     this._syncDraft();
     this._group = Math.min(keep ?? 0, this._groups.length - 1);
+    // A new rule: open tags must not keep the view and the count of the old one.
+    if (keep === undefined) delete this._nav.cur?.snap;
     if (this._builder && this._group !== before) this._resetGroupView(this._nav.cur);
     // Kept places of the tab strip are for other tabs: the selected one is revealed.
     for (const entry of [...this._nav.back, this._nav.cur, ...this._nav.fwd]) delete entry?.groupStripWidth;
