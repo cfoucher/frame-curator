@@ -457,3 +457,33 @@ async def test_a_refused_key_is_a_reply(http, hass, cache_root, aioclient_mock):
 def test_message_texts(path, title, body):
     issues = json.loads((COMPONENT / path).read_text(encoding="utf-8"))["issues"]
     assert issues["source_unreachable"] == {"title": title, "description": body}
+
+
+async def test_solved_says_that_the_main_home_is_reached_again(hass, clock, start):
+    sender, phone, _lib = await told(hass, clock, start)
+    await note(sender, UP)
+    await scan_after(sender, clock, minutes=15)
+
+    assert (phone.calls[-1]["title"], phone.calls[-1]["message"]) == (
+        "Solved", "This home can reach the main home again.",
+    )
+    assert phone.tags == [TAG, TAG]
+
+
+async def test_no_reminder_after_7_days(hass, clock, start):
+    sender, phone, _lib = await told(hass, clock, start)
+    await scan_after(sender, clock, days=8)
+    assert len(phone.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "title", "body"),
+    [
+        ("strings.json", "Solved", "This home can reach the main home again."),
+        ("translations/en.json", "Solved", "This home can reach the main home again."),
+        ("translations/de.json", "Behoben", "Dieser Haushalt kann den Haupthaushalt wieder erreichen."),
+    ],
+)
+def test_solved_texts(path, title, body):
+    issues = json.loads((COMPONENT / path).read_text(encoding="utf-8"))["issues"]
+    assert issues["source_reached"] == {"title": title, "description": body}

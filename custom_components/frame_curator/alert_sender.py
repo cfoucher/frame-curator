@@ -193,6 +193,11 @@ def _marked_texts(
     return _fill(title, placeholders), _fill(body, placeholders) or fallback_body
 
 
+def _connection_texts(texts: dict[str, str], key: str, title: str, body: str) -> tuple[str, str]:
+    prefix = f"component.{DOMAIN}.issues.{key}."
+    return texts.get(f"{prefix}title") or title, first_paragraph(texts.get(f"{prefix}description", "")) or body
+
+
 def _notify_data(title: str, body: str, tag: str, *, link: bool = True) -> dict:
     data = {"tag": tag}
     if link:
@@ -617,8 +622,7 @@ class AlertSender:
                 can_send=bool(available),
             )
             messages = [
-                self._name_solved_tv(message) for message in messages
-                if message.group != UNREACHABLE_GROUP or message.kind != "solved" or self._reach == "up"
+                prepared for message in messages if (prepared := self._prepare_message(message, texts)) is not None
             ]
             self._owners = {k: v for k, v in self._owners.items() if k in self._engine.state["problems"]}
             # Without the switch TV faults are tracked (the problem sensor) but not sent.
@@ -683,12 +687,21 @@ class AlertSender:
     def _see_unreachable(self, seen: dict[str, Seen], texts: dict[str, str]) -> None:
         """Give the engine one internal problem, with no corresponding Repair."""
         if self._reach == "down":
-            prefix = f"component.{DOMAIN}.issues.{UNREACHABLE_GROUP}."
-            title = texts.get(f"{prefix}title") or UNREACHABLE_TITLE
-            body = first_paragraph(texts.get(f"{prefix}description", "")) or UNREACHABLE_BODY
+            title, body = _connection_texts(texts, UNREACHABLE_GROUP, UNREACHABLE_TITLE, UNREACHABLE_BODY)
             seen[UNREACHABLE_KEY] = Seen(UNREACHABLE_KEY, True, UNREACHABLE_GROUP, UNREACHABLE_AFTER_MINUTES, title, body, False)
         elif self._reach != "up" and UNREACHABLE_KEY in self._engine.state["problems"]:
             seen[UNREACHABLE_KEY] = Seen(UNREACHABLE_KEY, False, None, None, "", "", False, keep=True)
+
+    def _prepare_message(self, message: Outgoing, texts: dict[str, str]) -> Outgoing | None:
+        """Use connection-specific recovery text and hold messages that are not due."""
+        if message.group != UNREACHABLE_GROUP:
+            return self._name_solved_tv(message)
+        if message.kind == "problem":
+            return message
+        if message.kind != "solved" or self._reach != "up":
+            return None
+        title, body = _connection_texts(texts, "source_reached", "Solved", "This home can reach the main home again.")
+        return replace(message, title=title, body=body)
 
     def _read_registry(self, accepted: set[str], texts: dict[str, str], client: bool) -> dict[str, Seen]:
         """The Repairs that matter for the phone, keyed ``domain|issue_id``."""
