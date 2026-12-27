@@ -5,6 +5,13 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
+## Unreleased
+
+### Fixed
+
+- Each TV gets its own approval and **Did not start** messages. A message for
+  one TV no longer hides another TV's message, reminder or **Solved**.
+
 ## 4.9.0 (2026-12-27)
 
 ### Added

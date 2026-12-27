@@ -290,7 +290,8 @@ A message has the name of the problem and a short text. On a phone with the Home
 - **After 1 hour.** A problem must last 1 hour. If it goes away sooner, you get nothing. A [TV fault](#tv-faults) that comes back within a day is the same problem: see there.
 - **Not at night.** From 22:00 to 08:00 (Home Assistant's time) a message waits until 08:00. Only the test message does not wait.
 - **After a restart.** Nothing is sent for 15 minutes after Home Assistant starts. For "did not start", the hour begins after these 15 minutes. A restart does not send an old message again.
-- **Similar problems share one message.** These three are each one group: the library folder, cache and export problems; all TVs that need approval; everything that did not start. The [TV faults](#tv-faults) of one TV are one group too, and each TV has its own. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
+- **Each TV gets its own messages.** Approval and **Did not start** are separate for each TV. Each has its own reminder and **Solved**. Messages sent before the upgrade keep their old group until the problem ends.
+- **Similar problems share one message.** The library folder, cache and export problems share a group. **Did not start** problems outside the TVs share another. The [TV faults](#tv-faults) of one TV are one group too. If a second problem of a group is due within 24 hours after the message, you get no second message. **Repairs** always shows the full list.
 - **If sending fails**, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours, then once a day while no phone got the message; a send that gives no answer in 30 seconds is not repeated.
 - **One reminder.** If the problem is still there 7 days after the message, you get one reminder that starts with **Still not solved**.
 - **Ignore.** Select **Ignore** on a Repair to get no reminder for it. This does not stop the first message.
@@ -374,7 +375,8 @@ Rules:
 
 - A mark from a domain that did not register is ignored. So is a mark with a missing or invalid value in one of the three keys.
 - Problems with the same group share one message, also across integrations.
-- A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`, and groups that start with `tv:`.
+- A client sends only the groups `tv`, `setup`, `key_refused` and `update_needed`, groups that start with `tv:`, and Frame Curator's own per-TV approval and **Did not start** groups.
+- Frame Curator uses `reauth_<entry_id>` and `setup_<entry_id>` for each TV's approval and **Did not start** messages. Their phone tags start with `frame_curator_reauth_` and `frame_curator_setup_`, respectively.
 - Groups that start with `tv:` belong to the [TV faults](#tv-faults) and are sent only with their switch on. Do not use them for another integration.
 - The message is the title of the Repair and the first paragraph of its description (at most 300 characters), from the integration's translations, with the placeholders filled. Without a description, a general sentence is used. Without a title, the message shows the issue ID.
 - If the Repair names a config entry (`config_entry_id`), or its issue ID ends with `_<config entry id>`, the problem belongs to that entry: **Solved** waits until the entry is loaded, and removing or disabling the entry ends the problem without a message. Otherwise one loaded entry of the integration is enough.

@@ -393,7 +393,7 @@ async def test_reauth_repair_matched_exactly(hass, clock, start):
     assert len(phone.calls) == 1
     assert phone.calls[0]["title"] == REAUTH_TITLE
     assert "Living room" in phone.calls[0]["message"]
-    assert phone.tags == ["frame_curator_tv"]
+    assert phone.tags == [f"frame_curator_reauth_{frame.entry_id.lower()}"]
 
 
 async def test_reauth_of_unknown_entry_or_other_domain_ignored(hass, clock, start):
