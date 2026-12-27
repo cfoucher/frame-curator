@@ -748,6 +748,135 @@ test("in a tag view Discard still selects the first group", async () => {
   assert.equal(c._group, 0);
 });
 
+// A library where an edit changes the group's count while one tag is hidden.
+const WIDE = {
+  items: [["sea"], ["sea", "antique-etchings"], ["winter"], ["winter", "sea"], ["winter", "sea", "harbor"], ["winter", "harbor"]]
+    .map((tags, i) => ({ id: `${"abcdef"[i]}.jpg`, title: "abcdef"[i], tags })),
+  tags: ["antique-etchings", "harbor", "sea", "winter"].map((tag) => ({ tag, count: 1 })),
+};
+
+// A tag's note as a node: text nodes and elements, as a browser parses them.
+function noteSpan(value, log) {
+  let nodes;
+  const parse = (html) => {
+    nodes = [...html.matchAll(/<(\w+)[^>]*>[^<]*<\/\1>|[^<]+/g)].map(([part, element]) => {
+      if (element) return { nodeType: 1, markup: () => part };
+      let data = part;
+      return { nodeType: 3, markup: () => data, get data() { return data; }, set data(next) { log("text"); data = next; } };
+    });
+  };
+  parse(value);
+  return {
+    get childNodes() { return nodes; },
+    get innerHTML() { return nodes.map((node) => node.markup()).join(""); },
+    set innerHTML(html) { log("note"); parse(html); },
+  };
+}
+
+// The open tag buttons as nodes that record what is written to them. A class
+// toggle that changes nothing writes nothing, as in a browser.
+function recorded(c) {
+  const writes = [];
+  const buttons = names(c).map((name) => {
+    const markup = tagButton(c, name);
+    const open = markup.slice(0, markup.indexOf(">"));
+    const attr = (key) => open.match(new RegExp(` ${key}="([^"]*)"`))?.[1]
+      ?.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    const log = (what) => writes.push(`${name} ${what}`);
+    const classes = new Set(attr("class").split(" "));
+    const attrs = { "aria-pressed": attr("aria-pressed") };
+    const span = noteSpan(markup.match(/<span class="tag-note">(.*?)<\/span><\/button>$/)[1], log);
+    let hidden = / hidden$/.test(open);
+    const dataset = new Proxy({ act: "tag-pick", libraryTag: attr("data-library-tag"), state: attr("data-state"),
+      ...(attr("data-tag") === undefined ? {} : { tag: attr("data-tag") }) },
+      { set: (target, key, value) => { log(key); target[key] = value; return true; } });
+    return {
+      dataset,
+      get hidden() { return hidden; },
+      set hidden(value) { log("hidden"); hidden = value; },
+      classList: { toggle: (key, on) => {
+        if (classes.has(key) === on) return;
+        log(`class ${key}`);
+        if (on) classes.add(key); else classes.delete(key);
+      } },
+      setAttribute: (key, value) => { log(key); attrs[key] = value; },
+      querySelector: (s) => (s === ".tag-note" ? span : null),
+      shows: () => [name, classes.has("on"), classes.has("nil"), attrs["aria-pressed"], span.innerHTML, dataset.state],
+    };
+  });
+  return { writes, buttons, querySelectorAll: () => buttons,
+    of: (name) => writes.filter((write) => write.startsWith(`${name} `)).map((write) => write.slice(name.length + 1)).sort() };
+}
+
+async function wide() {
+  const c = await builder(WIDE);
+  act(c, "manager-pick", { sign: "inc" });
+  const list = recorded(c);
+  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? list.buttons : []);
+  assert.deepEqual(hidden(c), ["antique-etchings"]);
+  return { c, list };
+}
+
+// The shown buttons against a render from nothing.
+function assertFresh(c, list, step) {
+  const key = c._tagRowsKey;
+  const markup = c._pickerTagsHtml();
+  c._tagRowsKey = key;
+  const fresh = new Map([...markup.matchAll(/<button class="tag-pick([^"]*)"[^>]*data-library-tag="([^"]*)" data-state="([^"]*)" aria-pressed="(\w+)"[^>]*>.*?<span class="tag-note">(.*?)<\/span><\/button>/g)]
+    .map(([, classes, name, state, pressed, html]) => [name,
+      [name, classes.split(" ").includes("on"), classes.split(" ").includes("nil"), pressed, html, state.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&")]]));
+  const shown = list.buttons.filter((button) => !button.hidden);
+  assert.ok(shown.length, step);
+  for (const button of shown) assert.deepEqual(button.shows(), fresh.get(button.dataset.libraryTag), `${step}: ${button.dataset.libraryTag}`);
+}
+
+test("an edit that changes the group's count writes no hidden button and counts no note for it", async () => {
+  const { c, list } = await wide();
+  const noted = [];
+  const note = c._pickerNote.bind(c);
+  c._pickerNote = (key, ...rest) => { noted.push(key); return note(key, ...rest); };
+  c._editTerm("tag", "sea", "inc"); // 4 photos become 2
+  c._patchPickerTags(list);
+  c._pickerFilter();
+  assert.deepEqual(list.of("antique-etchings"), []);
+  assert.equal(noted.includes("antique-etchings"), false);
+  assert.equal(noted.length, list.buttons.length - 1);
+});
+
+test("each part of a tag button is written only when it differs", async () => {
+  const { c, list } = await wide();
+  c._editTerm("tag", "sea", "inc");
+  c._patchPickerTags(list);
+  assert.deepEqual(list.of("winter"), [], "added before and after");
+  assert.deepEqual(list.of("harbor"), ["state", "text"], "only its counts changed");
+  assert.deepEqual(list.of("favorites"), ["class nil", "note", "state"]);
+  assert.deepEqual(list.of("sea"), ["aria-pressed", "class on", "note", "state"]);
+  list.writes.length = 0;
+  c._patchPickerTags(list);
+  c._pickerFilter();
+  assert.deepEqual(list.writes, []);
+});
+
+test("a tag that comes into view after edits shows what a fresh render shows", async () => {
+  const { c, list } = await wide();
+  const edit = (tag, sign) => { c._editTerm("tag", tag, sign); c._patchPickerTags(list); c._pickerFilter(); };
+  edit("sea", "inc");
+  c._pickerSearch("an");
+  assertFresh(c, list, "search");
+  c._pickerSearch("harbor"); // antique-etchings is hidden again
+  edit("sea", "inc"); // back to 4 photos
+  c._pickerSearch("an");
+  assertFresh(c, list, "a second search");
+  edit("harbor", "inc");
+  c._pickerSearch("");
+  assertFresh(c, list, "Clear search");
+  edit("harbor", "inc");
+  c._nav.cur.which = "all"; // the same nodes, as if the list were not built again
+  c._pickerFilter();
+  assert.equal(list.buttons.filter((button) => button.hidden).length, 0);
+  assertFresh(c, list, "All tags");
+});
+
 test("a switch of section while the index is missing freezes the tags again, with the first count", async () => {
   const c = await builder();
   act(c, "manager-pick", { sign: "inc" });
@@ -763,4 +892,24 @@ test("a switch of section while the index is missing freezes the tags again, wit
   assert.deepEqual([c._nav.cur.snap.sign, c._nav.cur.snap.base], ["exc", base]);
   assert.notEqual(c._nav.cur.snap.id, id);
   assert.match(win(c), /<h3>Add to Exclude any<\/h3>/);
+});
+
+test("a note's numbers go into its text nodes; a note of another shape is written as markup", async () => {
+  const c = await builder();
+  const zero = '<span class="zero">0</span>';
+  for (const [was, html, expected] of [
+    ["4 → 2", "12 → 1", ["text"]],
+    [`${zero} → 2`, `${zero} → 14`, ["text"]],
+    [`4 → ${zero}`, `2 → ${zero}`, ["text"]],
+    ["<i>Excluded</i> → 3", "<i>Excluded</i> → 1", ["text"]],
+    ["4 → 2", `4 → ${zero}`, ["note"]],
+    [`${zero} → 2`, "3 → 2", ["note"]],
+    ["4 → 2", "no change", ["note"]],
+    ["<i>Excluded</i> → 3", "<i>Required</i> → 3", ["note"]],
+  ]) {
+    const writes = [];
+    const span = noteSpan(was, (what) => writes.push(what));
+    c._writeNote(span, was, html);
+    assert.deepEqual([writes, span.innerHTML], [expected, html], `${was} to ${html}`);
+  }
 });

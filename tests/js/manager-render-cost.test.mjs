@@ -136,7 +136,7 @@ function fakeWindow(c, parsed) {
 }
 
 // `tags: false`: the window with the tags closed.
-async function manager(frame = {}, items, { tags = true } = {}) {
+async function manager(frame = {}, items, { tags = true, all = false } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const data = { tags: ["sea", "snow", "winter"].map((tag) => ({ tag, count: 1 })), cursor: 0, favorites: ["c.jpg"] };
   const brightness = a.ids.art_brightness;
@@ -157,6 +157,7 @@ async function manager(frame = {}, items, { tags = true } = {}) {
   const { card: c } = await mountCard(hass, {}, { globals: { document } });
   act(c, "builder");
   await flush();
+  if (all) c._nav.cur.which = "all"; // every tag shows, so every button is up to date
   if (tags) act(c, "manager-pick", { sign: "inc" });
   const w = fakeWindow(c, parsed);
   const opened = outside(c._builderHtml(""));
@@ -184,7 +185,7 @@ function act(c, name, dataset = {}) {
 const part = (w, name) => w.live.parts.filter((p) => p.name === name).map((p) => p.html).join("\n");
 
 test("edits, groups and panes repaint the manager around its tag list", async () => {
-  const { c, w, same } = await manager();
+  const { c, w, same } = await manager({}, undefined, { all: true });
   assert.deepEqual(w.live.parts.map((p) => p.name), FOUND, "every part is found");
   const step = (name, dataset, replaced = ONCE) => {
     w.replaced = [];
@@ -436,4 +437,21 @@ test("photo tiles show the hand pointer", async () => {
   const { c } = await manager();
   assert.match(c.shadowRoot.innerHTML, /\n\s*\.tile \{[^}]*cursor: pointer; \}/);
   assert.doesNotMatch(c.shadowRoot.innerHTML, /zoom-in|\.ptile \{/);
+});
+
+test("an edit does not filter the tags; other tag names, a search and a filter change do", async () => {
+  const { c, w, data } = await manager();
+  let calls = 0;
+  const filter = c._pickerFilter.bind(c);
+  c._pickerFilter = () => { calls += 1; return filter(); };
+  const calledBy = async (step) => { const before = calls; await step(); return calls - before; };
+  const load = (change) => () => { Object.assign(data, change); return c._load(); };
+  const type = (value) => () => c.shadowRoot.dispatch("input", { target: { value, classList: { contains: (name) => name === "manager-search" } } });
+  assert.equal(await calledBy(() => act(c, "tag-pick", { tag: "snow" })), 0, "an edit");
+  assert.equal(await calledBy(load({ favorites: ["b.jpg", "c.jpg"] })), 0, "a refresh with the same tag names");
+  assert.equal(await calledBy(load({ tags: [...data.tags, { tag: "tide", count: 1 }] })), 1, "other tag names");
+  assert.equal(await calledBy(type("se")), 1, "a search");
+  assert.equal(await calledBy(() => act(c, "picker-clear")), 1, "a cleared search");
+  assert.equal(await calledBy(() => act(c, "picker-which", { which: "all" })), 1, "the filter");
+  assert.equal(w.full, 0);
 });

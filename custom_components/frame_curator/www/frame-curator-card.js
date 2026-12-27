@@ -2236,15 +2236,16 @@ class FrameCuratorCard extends HTMLElement {
       const have = new Map();
       const back = new Map();
       const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+      const required = group.inc.size > 0 || group.fav;
+      const [other, mineFav, otherFav] = sign === "inc" ? ["exc", "fav", "favExc"] : ["inc", "favExc", "fav"];
+      const miss = (tags, fav) => {
+        const key = this._onlyFailed(group, sign, tags, fav);
+        if (key !== null) add(back, key);
+      };
       this._eachMatch(group, (tags, fav) => {
         for (const tag of tags) add(have, tag);
         if (fav) add(have, FrameCuratorCard.FAV_VIEW);
-      }, (tags, fav) => {
-        const key = this._onlyFailed(group, sign, tags, fav);
-        if (key !== null) add(back, key);
-      });
-      const required = group.inc.size > 0 || group.fav;
-      const [other, mineFav, otherFav] = sign === "inc" ? ["exc", "fav", "favExc"] : ["inc", "favExc", "fav"];
+      }, group[other].size || group[otherFav] ? miss : undefined);
       const after = new Map();
       for (const key of [...this._knownTags(), FrameCuratorCard.FAV_VIEW]) {
         const fav = key === FrameCuratorCard.FAV_VIEW;
@@ -5010,10 +5011,12 @@ class FrameCuratorCard extends HTMLElement {
         list.innerHTML = "";
         this._tagRowsKey = "";
       }
-    } else {
-      if (this._tagRowsKey !== this._pickerKey()) list.innerHTML = this._pickerTagsHtml();
-      else this._patchPickerTags(list);
+    } else if (this._tagRowsKey !== this._pickerKey()) {
+      list.innerHTML = this._pickerTagsHtml();
       this._pickerFilter();
+    } else {
+      // An edit does not change which tags show: the filter is frozen.
+      this._patchPickerTags(list);
     }
     const status = node.querySelector(".status");
     if (status && status.textContent !== this._status) status.textContent = this._status;
@@ -5705,13 +5708,18 @@ class FrameCuratorCard extends HTMLElement {
     return this._nav.cur?.which === "all" || !used || used.has(key === "favorites" ? FrameCuratorCard.FAV_VIEW : key);
   }
 
-  // Hide and show only; the order never changes. Returns how many show.
+  // Hide and show only; the order never changes. A button that an edit left
+  // out is brought up to date before it shows. Returns how many show.
   _pickerFilter() {
     let shown = 0;
+    let patch = null;
     for (const button of this.shadowRoot.querySelectorAll(".taglist .tag-pick")) {
       const hidden = !this._pickerShows(button.dataset.libraryTag);
+      if (!hidden) {
+        if (this._staleTags?.has(button)) (patch ||= this._tagPatcher())(button);
+        shown += 1;
+      }
       if (button.hidden !== hidden) button.hidden = hidden;
-      if (!hidden) shown += 1;
     }
     return shown;
   }
@@ -5776,20 +5784,52 @@ class FrameCuratorCard extends HTMLElement {
     }).join("");
   }
 
+  // Only the shown buttons: nearly every note holds the group's count, so an
+  // edit would write thousands. `_pickerFilter` does a hidden one when it shows.
   _patchPickerTags(list) {
+    const stale = (this._staleTags ||= new WeakSet());
+    const patch = this._tagPatcher();
+    for (const button of list.querySelectorAll(".tag-pick")) {
+      if (button.hidden) stale.add(button);
+      else patch(button);
+    }
+  }
+
+  // Brings one tag button up to date. `data-state` says what it shows, so each
+  // part is written only when it differs.
+  _tagPatcher() {
     const sign = this._pickerSign();
     const counts = this._pickerCounts(sign);
     const group = this._cur();
-    for (const button of list.querySelectorAll(".tag-pick")) {
-      const { tag } = button.dataset;
+    return (button) => {
+      this._staleTags?.delete(button);
+      const { tag, state } = button.dataset;
       const note = this._pickerNote(tag === undefined ? FrameCuratorCard.FAV_VIEW : tag.toLowerCase(), counts, group, sign);
-      if (button.dataset.state === note.state) continue;
-      button.classList.toggle("on", note.on);
-      button.classList.toggle("nil", note.nil);
-      button.setAttribute("aria-pressed", String(note.on));
-      button.querySelector(".tag-note").innerHTML = note.html;
+      if (state === note.state) return;
+      const cut = state.indexOf("|");
+      const was = state.slice(0, cut);
+      if ((was === "on") !== note.on) {
+        button.classList.toggle("on", note.on);
+        button.setAttribute("aria-pressed", String(note.on));
+      }
+      if ((was === "nil") !== note.nil) button.classList.toggle("nil", note.nil);
+      const html = state.slice(cut + 1);
+      if (html !== note.html) this._writeNote(button.querySelector(".tag-note"), html, note.html);
       button.dataset.state = note.state;
+    };
+  }
+
+  // When only the numbers of a note differ, its text nodes take them and the
+  // elements stay; else the markup is written.
+  _writeNote(span, was, html) {
+    const shape = (note) => note.replace(/\d+/g, "#");
+    const texts = [...(span.childNodes || [])].filter((node) => node.nodeType === 3);
+    const next = html.split(/<(?:i|span)\b[^>]*>[^<]*<\/(?:i|span)>/).filter(Boolean);
+    if (shape(was) !== shape(html) || texts.length !== next.length) {
+      span.innerHTML = html;
+      return;
     }
+    texts.forEach((node, i) => { if (node.data !== next[i]) node.data = next[i]; });
   }
 
   // The filter, the order and the letters; with a search text what it found.

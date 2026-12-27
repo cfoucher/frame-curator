@@ -221,3 +221,16 @@ test("one photo is singular, and the tag is escaped", async () => {
     assert.equal(c._photoCount(0), "0 photos");
   }
 });
+
+test("without a term in the other section, no photo is looked at for a term that moves over", async () => {
+  for (const [rule, sign, looked] of [["a", "inc", false], ["a", "exc", true], ["a-b", "inc", true], ["-a", "exc", false],
+    ["a-favorites", "inc", true], ["favorites", "exc", true]]) {
+    const { c } = await card(rule);
+    act(c, "builder");
+    let calls = 0;
+    const failed = c._onlyFailed.bind(c);
+    c._onlyFailed = (...args) => { calls += 1; return failed(...args); };
+    c._pickerCounts(sign);
+    assert.equal(calls > 0, looked, `${rule} ${sign}: ${calls} calls`);
+  }
+});
