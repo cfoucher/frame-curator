@@ -36,6 +36,9 @@ smoke checks and historical release notes.
 - The selected group tab scrolls into view after an edit, **Discard all edits**
   and the removal of a group.
 - The rule line says "1 photo", not "1 photos".
+- With shared Inbox coordination, a full disk at the start of an import no
+  longer blocks all later imports. Before, someone had to restore a file by
+  hand ([#65](https://github.com/cfoucher/frame-curator/issues/65)).
 
 No action is needed.
 

@@ -328,6 +328,13 @@ class ConsumerEffects:
             try:
                 _write_state(self.directory, CONSUMER_HOLD, standalone=True)
             except OSError as err:
+                try:
+                    # On a full disk nothing was replaced. Ready is still true, because no work ran.
+                    if _read_state(self.directory, _mount_id(self.directory)) == READY:
+                        os.fsync(self.directory)
+                        self.held = False
+                except (OSError, CoordinationBlocked):
+                    pass
                 raise CoordinationBlocked("unavailable") from err
             self.armed = True
 
