@@ -7,7 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from samsungtvws.async_rest import SamsungTVAsyncRest
 from samsungtvws.exceptions import ConnectionFailure, ResponseError
+from websocket import WebSocketTimeoutException
 
 from custom_components.frame_curator import TV_RECONNECT_DELAYS, _async_tv_connect_loop, api
 from custom_components.frame_curator.api import (
@@ -156,6 +158,11 @@ def command_tv(hass, health, monkeypatch):
     client.health = health
     monkeypatch.setattr(client, "_make_tv", lambda **_: tv)
     monkeypatch.setattr(client, "async_track_art", AsyncMock())
+
+    async def info(_rest):
+        return tv.rest_device_info()
+
+    monkeypatch.setattr(SamsungTVAsyncRest, "rest_device_info", info)
     return client, tv, art
 
 
@@ -308,6 +315,7 @@ def polled_tv(hass, command_tv, clock):
         for _ in range(times):
             clock.seconds += 30
             await coordinator.async_refresh()
+            await hass.async_block_till_done(wait_background_tasks=True)
 
     return client, tv, art, poll
 
@@ -318,6 +326,44 @@ def _art_channel_down(art):
 
 def _art_channel_up(art):
     art.get_artmode.side_effect = art.get_current.side_effect = None
+
+
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        pytest.param(TimeoutError, None, id="timeout"),
+        pytest.param(WebSocketTimeoutException, None, id="websocket-timeout"),
+        pytest.param(ConnectionFailure, WebSocketTimeoutException, id="wrapped-websocket-timeout"),
+    ],
+)
+async def test_art_status_timeout_does_not_ask_for_current_art(command_tv, error, cause):
+    client, _, art = command_tv
+    status_error = error("Art status did not answer")
+    if cause is not None:
+        status_error.__cause__ = cause("Websocket did not answer")
+    art.get_artmode.side_effect = status_error
+    art.get_current.side_effect = error("Current art did not answer")
+
+    with pytest.raises(DeviceUnavailableError) as raised:
+        await client.async_get_state()
+
+    assert isinstance(raised.value.__cause__, error)
+    art.get_current.assert_not_called()
+
+
+async def test_art_status_error_reply_still_asks_for_current_art(command_tv):
+    client, _, art = command_tv
+    art.get_artmode.side_effect = ResponseError("Art status error reply")
+
+    assert await client.async_get_state() == {"status": None, "content_id": "MY_A"}
+    art.get_current.assert_called_once_with()
+
+
+async def test_poll_power_question_returns_evidence_without_updating_health(command_tv):
+    client, _, _ = command_tv
+
+    assert await client._async_poll_power() is True
+    assert not client.health.awake
 
 
 async def test_full_art_outage_is_reported_through_the_real_poll(polled_tv):
@@ -385,10 +431,9 @@ async def test_a_successful_poll_resets_the_art_failure_streak(polled_tv):
 
 
 async def test_a_reset_that_stops_the_poll_is_not_a_tv_failure(polled_tv):
-    client, tv, _, _ = polled_tv
-    stopped = DeviceUnavailableError("State refresh failed")
-    stopped.__cause__ = TvOperationAborted("connection reset")
-    await client.async_record_lost_poll(stopped)
+    _, tv, art, poll = polled_tv
+    art.get_artmode.side_effect = art.get_current.side_effect = TvOperationAborted("connection reset")
+    await poll(2)
     tv.rest_device_info.assert_not_called()
 
 
@@ -473,6 +518,7 @@ def starting_tv(hass, command_tv, clock, monkeypatch):
                 while next_poll <= end:
                     clock.seconds = next_poll
                     await coordinator.async_refresh()
+                    await hass.async_block_till_done(wait_background_tasks=True)
                     next_poll += 31
                 clock.seconds = end
                 raise TimeoutError
