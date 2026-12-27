@@ -5,41 +5,6 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## Unreleased
-
-### Added
-
-- Quiet hours for phone messages can be set on the **Notifications** page, in
-  each home on its own: the switch **Quiet hours**, **Quiet hours start** and
-  **Quiet hours end**. The default is on, from 22:00 to 08:00, as before, so
-  you need to do nothing. Quiet hours delay messages. The usual expiry rules
-  still apply. With the switch off, problem messages and the new photos message
-  also go out at night. A change applies at the next check, normally within
-  five minutes. If you go back to 4.9.0 or 4.8.0, the setting is kept but not
-  used: messages wait from 22:00 to 08:00 again.
-
-- In a client home, the chosen phones get one message, **No connection to the
-  main home**, when the library sync has not reached the primary for 24 hours,
-  and **Solved** when the sync works again. A restart does not start the 24
-  hours again. No Repair is raised for it. A refused key and a Frame Curator
-  that is too old keep their own messages.
-
-- New setting **Tags to count** on the **Notifications** page. Choose tags of
-  your library there, and the message for new photos says how many of them
-  have each tag, for example "New photos: 12 — 8 City Museum, 3 Holiday,
-  1 other". It names up to three tags. A photo with none of the chosen tags,
-  or with more than one, counts as other. Each home has its own choice. With
-  no tag chosen, the message reads as before; you need to do nothing. If you
-  go back to 4.9.0, the setting is kept but not used, and a waiting count
-  keeps its total.
-
-### Fixed
-
-- Each TV gets its own approval and **Did not start** messages. A message for
-  one TV no longer hides another TV's message, reminder or **Solved**.
-- Art Mode refreshes stop after a status timeout and do not wait for a separate
-  power check. This avoids false Art Sources Repairs when the TV does not answer.
-
 ## 4.9.0 (2026-12-27)
 
 ### Added
@@ -52,8 +17,29 @@ smoke checks and historical release notes.
 - An optional phone message for new photos, off by default. Switch on **Send a
   message when new photos arrive** on the **Notifications** page. The chosen
   phones get one message with the number of new photos, 10 to 15 minutes after
-  the last ones arrive; a client home waits longer. Photos that arrive between
-  22:00 and 08:00 are counted and reported in one message shortly after 08:00.
+  the last ones arrive. A client home can wait longer. Photos that arrive during
+  quiet hours count toward one message after quiet hours end.
+- New setting **Tags to count** on the **Notifications** page. Choose tags of
+  your library there, and the message for new photos says how many of them
+  have each tag, for example "New photos: 12 — 8 City Museum, 3 Holiday,
+  1 other". It names up to three tags. A photo counts as other if it has no
+  chosen tag, more than one, or one that the message does not name.
+  Each home has its own choice. With no tag chosen, the message shows only the
+  total. If you go back to 4.8.0, that version does not send new-photo messages
+  or use a pending count.
+- Quiet hours for phone messages can be set on the **Notifications** page, in
+  each home on its own: the switch **Quiet hours**, **Quiet hours start** and
+  **Quiet hours end**. The default is on, from 22:00 to 08:00, as before, so
+  you need to do nothing. Quiet hours delay messages. The usual expiry rules
+  still apply. With the switch off, problem messages and the new photos message
+  also go out at night. A change applies at the next check, normally within
+  five minutes. If you go back to 4.8.0, that version keeps the setting but
+  ignores it. Messages wait from 22:00 to 08:00 again.
+- In a client home, the chosen phones get one message, **No connection to the
+  main home**, when the library sync has not reached the primary for 24 hours,
+  and **Solved** when the sync works again. A restart does not start the 24
+  hours again. No Repair is raised for it. A refused key and a Frame Curator
+  that is too old keep their own messages.
 - Frame Curator reports TV faults as Repairs, one for each TV and kind of fault:
   uploads fail, the picture does not change, or Art Mode or remote control
   commands do not work while the TV is on.
@@ -146,6 +132,11 @@ A full TV storage is not detected.
   **Sync library** or **Process inbox** report a failure after the import has
   finished. The file is still ignored and stays in place. The warning in the log
   now names it.
+- Each TV gets its own approval and **Did not start** messages. A message for
+  one TV no longer hides another TV's message, reminder or **Solved**.
+- Art Mode refreshes stop after a status timeout and do not wait for a separate
+  power check. This avoids false alerts from a refresh that takes too long when
+  the TV does not answer.
 
 No action is needed.
 
