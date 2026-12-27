@@ -57,7 +57,7 @@ test setup. Keep a copy of the test library and its export before you start.
 1. Confirm the card resource query `?v=` matches the installed Frame Curator
    version. Check that the card opens, image previews render, and Library Sync
    succeeds.
-2. Open **Manage rotation** and edit a rule. Confirm the preview says
+2. Open **Manage Rotation** and edit a rule. Confirm the preview says
    **Edited — not applied** and the playlist stays the same. Discard the
    edits and check that the applied rule returns. Make a new edit, apply it,
    and check that the playlist matches.

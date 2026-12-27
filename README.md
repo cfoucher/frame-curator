@@ -656,11 +656,11 @@ title: ""
 
 The card finds the frame's rule, cache and favorite entities through the frame's device, so `frame:` is the only line that differs between frames.
 
-**Views.** The header holds the **All**, **Favorites** and **Current rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
+**Views.** The header holds the **All**, **Favorites** and **Current Rotation** chips, the **Filter tags** box, the ⚙ panel and refresh. Below it are the tag chips with their counts.
 
 - **All**, **Favorites** and a tag open a library view. Each has a sort menu: **Newest first** (the default for All and Favorites), **Oldest first**, **Name A-Z** (the default for tag views), **Recently shown on this frame**, **Least recently shown** and **Favorites first**. The card remembers the choice per frame.
 - **S**, **M** and **L** in the header set the preview size in every view: Small, Medium or Large. Small and Medium show square previews. Large shows uncropped photos in 16:9 tiles. One choice applies to every view and frame. The device keeps it until you sign out.
-- **Current rotation** opens the frame's playlist as a view of the same kind. It is always in play order, so it has no sort menu. Its header has **Previous**, **Next** and **Shuffle**. **now 8** goes to the current photo, which is number 8 here. Each tile shows its position. Drag a tile to move it. On a touch screen, drag its ⠿ handle, and hold it near the top or bottom edge to scroll. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
+- **Current Rotation** opens the frame's playlist as a view of the same kind. It is always in play order, so it has no sort menu. Its header has **Previous**, **Next** and **Shuffle**. **now 8** goes to the current photo, which is number 8 here. Each tile shows its position. Drag a tile to move it. On a touch screen, drag its ⠿ handle, and hold it near the top or bottom edge to scroll. With a keyboard, press Tab to reach a photo, then Enter or Space to open it. Use **Play next** or **Move to end** to reorder it.
 - Every view shows the number of artworks beside its name, frames the frame's current photo and marks it *Now*. Each tile has at most one status chip: *Cached TV* when the image is on the TV, *Cached HA* when it is only cached on Home Assistant. Narrow tiles show *TV* and *HA*.
 - Every view loads more photos as you scroll.
 - On a cached first load, the card can show tags and photo names while it fetches images and photo editing controls.
@@ -668,51 +668,51 @@ The card finds the frame's rule, cache and favorite entities through the frame's
 - The editor keeps the rule text exactly as written. Each tag or picture action changes its own term. New terms go at the end of their group or rule. If a group contains both `+tag` and `-tag`, either button removes both terms. When an edit would combine neighboring terms into another known hyphenated tag, the editor keeps their original meaning. A tag whose name contains a picture ID (`#` and 8 hex characters) cannot be written as one term. The editor reports that error.
 - The library parts (views, tag chips and counts, photo details) are the same on every frame's dashboard; favorites, the playlist and the rule follow the card's frame.
 
-**The window.** Grids, single pictures and Manage rotation open in one window. On phones, Manage rotation fills the screen:
+**The window.** Grids, single pictures and Manage Rotation open in one window. On phones, Manage Rotation fills the screen:
 
 - **Back** and **Forward** (top left) work like a browser's. Back returns to the previous view, with its scroll position and the photos it had loaded; Forward returns to a view you went back from. The window keeps up to 50 previous views. Opening a new view after going back drops the Forward history. Each button is disabled when there is nowhere to go.
 - **Escape** and the browser's own back button act as Back; **×** closes the window and clears both histories. A tap on a dashboard **Now showing** picture (see [Open the photo popup from another card](#open-the-photo-popup-from-another-card)) starts a fresh history.
 - Clicking the text of a tag pill in a picture opens the grid of pictures with that tag as the next view, so Back returns to the picture. The pill's **+** and **−** still add that tag to, or exclude it from, the rule group being built.
 - Tab stays inside the window. When you close it, focus returns to its opener. Action feedback appears in the window.
 
-**Manage rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
+**Manage Rotation.** Open the gear on the card. Select a group tab to edit its required and excluded tags. A photo qualifies if it matches any group. Each tab shows the group's required tags and its number of photos. **+** after the last tab adds a group, or goes to a group that is still empty. When the tabs do not fit, scroll them sideways; **+** stays at the right. Use **Find a tag** to filter the library. Select **Require** or **Exclude** to edit the selected group. On phones and tablets, use **+** or **−**. Select a tag name to open its pictures without changing the rotation.
 
-Select a condition chip to remove that tag, or use **Clear tags** to clear the group. On phones and tablets, open **⋮** for group actions. Select the footer to expand the rule and photo count. The footer says **Current rotation:** when the rules match and **Edited — not applied** when they differ. **Discard all edits** restores the applied rule without a write. **Apply to rotation** writes your edits. Both buttons are disabled when the rules match.
+Select a condition chip to remove that tag, or use **Clear tags** to clear the group. On phones and tablets, open **⋮** for group actions. The footer shows the rule and its photo count. When the rule is too long for the line, an arrow shows beside it: select it to read the whole rule, and again to close it. The footer says **Current Rotation:** when the rules match and **Edited — not applied** when they differ. **Discard all edits** restores the applied rule without a write. **Apply to rotation** writes your edits. Both buttons are disabled when the rules match.
 
 Open **Saved rotations**, **Playback**, or **Frame settings** from the toolbar. On phones and tablets, use **Groups**, **Saved**, **Playback**, and **Frame**. Playback shows the current picture and position, with **Previous**, **Next**, and **Shuffle**. Frame settings groups controls under **Rotation**, **Display**, and **Cache**, with **Trim TV now** under Cache.
 
-**A tag gallery.** **Edit rotation** opens and closes the rotation groups above the photos. It never changes the rule. They are the groups of **Manage rotation**: select a group, then use **+** or **−** to require or exclude the tag in it. If the tag has a group of its own (a group that requires this tag and nothing else), that group is selected when the groups open. Otherwise **Add _tag_ as a new group** shows beside the first line. It adds the tag as a separate OR group, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
+**A tag gallery.** **Edit rotation** opens and closes the rotation groups above the photos. It never changes the rule. They are the groups of **Manage Rotation**: select a group, then use **+** or **−** to require or exclude the tag in it. If the tag has a group of its own (a group that requires this tag and nothing else), that group is selected when the groups open. Otherwise **Add _tag_ as a new group** shows beside the first line. It adds the tag as a separate OR group, or fills the first empty group. It keeps other edits and picture exceptions. If the rule cannot represent the tag exactly, the card shows an error and leaves the rule unchanged.
 
-A line says how many photos of the tag play and through which groups, and with unapplied edits a second line says what **Apply to rotation** will change. **Remove group** asks first. The gallery, pictures and Manage rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
+A line says how many photos of the tag play and through which groups, and with unapplied edits a second line says what **Apply to rotation** will change. **Remove group** asks first. The gallery, pictures and Manage Rotation share the same edits. **Discard all edits** restores the frame's applied rule, including edits from another view.
 
 **A picture.** Select a photo to open it:
 
 - **Previous** and **Next** buttons at the image's edges, the left and right arrow keys, and a horizontal swipe step through the view the picture was opened from, in its order. They don't add to the Back history. A counter such as *12 / 45* shows by the title.
-- **Show now** shows the photo on the TV; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** changes the frame's favorite without a Home Assistant notification. These actions and **Edit tags** stand in the header. Below the photo, a line says if and why the photo is in the rotation, and the groups of **Manage rotation** follow with the photo's tags: select a group, then use **+** or **−** on a tag.
+- **Show now** shows the photo on the TV; for a playlist item it also moves the rotation to it. The photo starts a fresh seen-time count. Playlist items also have **Play next** and **Move to end**. **Favorite** changes the frame's favorite without a Home Assistant notification. These actions and **Edit tags** stand in the header. Below the photo, a line says if and why the photo is in the rotation, and the groups of **Manage Rotation** follow with the photo's tags: select a group, then use **+** or **−** on a tag.
 - The picture's ID (for example `#3fa9c21b`) shows by its title. **Include** and **Exclude**, beside that line, add that picture to the rule as `+#id` or `-#id` (see [Picture exceptions](#picture-exceptions)); they read **Included** and **Excluded** while on, and **Apply to rotation** sets them. Each button adds or removes only its own term: turning Include off removes `+#id` and leaves a `-#id` in place, and turning one on doesn't remove the other. A picture both included and excluded stays out (the exclusion wins), and the card warns about it. **Apply to rotation** is disabled until there is an edit, and **Remove group** asks first.
 - The crop window is drawn over the image; on the primary you can move it and save it. See [Image fit and smart crop](#image-fit-and-smart-crop).
 - The page behind the window does not scroll, and opening it leaves the dashboard where it was.
 
-**Single photos.** When the rule includes or excludes pictures one by one (see [Picture exceptions](#picture-exceptions)), Manage rotation and the editor of a tag gallery show a **Single photos** section below the groups. It has an **Included** and an **Excluded** row, each with its count. Every picture shows with a thumbnail and its `#id`, the newest first. Select a picture to open it. **×** takes a picture out of its row. A picture of the applied rule stays in place as *removed*, with **Undo**, until you apply. A picture that you added and did not apply yet says *not applied*, and **×** takes it away at once. A picture that is no longer in the library shows **?** and *not in library*. A long row shows its first pictures and **Show all**. A picture that is both included and excluded gets a warning in this section. The rule line at the bottom opens only the text of the rule. The picture view shows the same section below the groups. There the opened picture comes first in its row, as *this photo*, and its **×** does what **Include** or **Exclude** does.
+**Single photos.** When the rule includes or excludes pictures one by one (see [Picture exceptions](#picture-exceptions)), Manage Rotation and the editor of a tag gallery show a **Single photos** section below the groups. It has an **Included** and an **Excluded** row, each with its count. Every picture shows with a thumbnail and its `#id`, the newest first. Select a picture to open it. **×** takes a picture out of its row. A picture of the applied rule stays in place as *removed*, with **Undo**, until you apply. A picture that you added and did not apply yet says *not applied*, and **×** takes it away at once. A picture that is no longer in the library shows **?** and *not in library*. A long row shows its first pictures and **Show all**. A picture that is both included and excluded gets a warning in this section. The rule line at the bottom shows only the text of the rule. The picture view shows the same section below the groups. There the opened picture comes first in its row, as *this photo*, and its **×** does what **Include** or **Exclude** does.
 
 #### Saved rotations
 
-**Manage rotation.** The **Saved rotations** section keeps rules under a name:
+**Manage Rotation.** The **Saved rotations** section keeps rules under a name:
 
 - **Save as…** asks for a name (1–40 characters) and saves the rule shown in the editor, including picture exceptions. It does not apply edits to this frame. A name already in use requires confirmation. Other loaded frames on the replaced rotation switch to the new rule if their rule has no edits. You cannot save an empty rule.
 - **Apply to frame** sets the frame's rule to the saved rule and loads it into the editor.
 - **Rename** keeps every frame's link. **Delete** asks for confirmation. On phones and tablets, they are the pencil and the bin in the row.
 - **Update** saves the frame's rule over its saved rotation. The button shows when the frame plays an edited saved rotation and the editor has no unapplied edits.
 
-Manage rotation compares rules without regard to case or tag and group order.
-Below the frame name, it shows **Current rotation · Saved as** with the matching
-name, **Current rotation · *name*, edited** when the rule differs from its
-saved rotation, **Current rotation isn't saved**, or **Edits match** with a name
+Manage Rotation compares rules without regard to case or tag and group order.
+Below the frame name, it shows **Current Rotation · Saved as** with the matching
+name, **Current Rotation · *name*, edited** when the rule differs from its
+saved rotation, **Current Rotation isn't saved**, or **Edits match** with a name
 when the draft matches a saved rule. Saved rows show **Applied to this frame**
 or **Matches edits** when their rules match, and **Edited on this frame** when
 the frame plays an edited version.
 
-**Current rotation playlist.** Each frame remembers which saved rotation its
+**Current Rotation playlist.** Each frame remembers which saved rotation its
 rule came from. The header of this view has one button with that state. It opens
 the same **Saved rotations** box, which works with the applied rule here:
 
@@ -727,17 +727,17 @@ reads **Saved** also without a link. After a change on another dashboard, the
 button can show the old state until you open the box, which reads the list again.
 
 - Each row has **Apply to frame**, **Rename** and **Delete**. Delete asks first. Frames keep their pictures and show **Not saved**.
-- **Apply to frame** also replaces edits that wait in the editor of Manage rotation, as it does there.
+- **Apply to frame** also replaces edits that wait in the editor of Manage Rotation, as it does there.
 - **Update Xmas** saves the current rule over it. Every other loaded frame that is on that rotation and unchanged switches to the new rule; edited frames keep their rule. A frame that can't take the new rule keeps its old one, and the card says "*frame* didn't follow: *error*". A frame that is not loaded when you update doesn't follow, and shows **edited** once it is loaded. If the frame has left Xmas since the button appeared (an automation set another rule), Update is refused and the view refreshes.
 - **Save as new…** and **Save as…** save the current rule under a new name and link the frame to it. Saving over an existing name (after confirmation) acts as Update.
 
 Saving or updating from a frame, and making other frames follow, needs the same permission as controlling those frames: a non-admin user must have control of the frame's media player, or the change is refused (and a follower they can't control stays as it is, reported as "Not permitted"); listing, renaming and deleting saved rotations need no frame permission.
 
-**Upgrading from 3.4.x:** the saved list and every frame's playlist stay intact. The Current rotation view shows **Not saved**, or **Saved:** and a name when the rule equals a saved one, until you apply a saved rotation or save the current rule from that frame.
+**Upgrading from 3.4.x:** the saved list and every frame's playlist stay intact. The Current Rotation view shows **Not saved**, or **Saved:** and a name when the rule equals a saved one, until you apply a saved rotation or save the current rule from that frame.
 
 A rule set by an automation (`frame_curator.set_rule`), the **Rotation rule** text entity or a repair drops the frame's saved-rotation name, unless the rule exactly equals a saved one (compared character for character).
 
-The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time Manage rotation or the **Saved rotations** box opens, so a change made from another frame's dashboard shows up there.
+The list belongs to the Home Assistant, not to one frame: every frame on that box sees the same list, a client box keeps its own, and lists are never synced between boxes. It is stored in Home Assistant's `.storage` (key `frame_curator.saved_rotations`), so removing and re-adding the library keeps it. The list is read again each time Manage Rotation or the **Saved rotations** box opens, so a change made from another frame's dashboard shows up there.
 
 A change counts only once Home Assistant has written it to storage; if the write fails, the card says so and the list stays as it was. A damaged saved-rotations file never stops the library from loading: the card starts with what it can read (or an empty list), and the file is left alone until the next change, which first copies it to `.storage/frame_curator.saved_rotations.corrupt-<time>`. One exception: when you upgrade from 3.4.x, Home Assistant rewrites the file once in the new format as it loads it, so a later `.corrupt-<time>` backup holds that converted file, not the original bytes.
 
