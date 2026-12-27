@@ -762,10 +762,8 @@ has started. One scan:
 
 Already notified `tv` and `setup` groups finish on their original tags after
 an upgrade. An unsent TV problem keeps its first-seen time and moves to its
-own group. The version-1 Store gives 4.9.0 and 4.8.0 a shared view of the TV
-groups, with their delivered flags intact. The optional `tv_episodes` field
-keeps their exact state for the current sender. Older senders ignore that
-field and resume shared delivery and reminder rules after rollback.
+own group. 4.8.0 reads shared TV groups and preserves delivery flags.
+4.9.0 restores separate TV groups from `tv_episodes`.
 
 The chosen phones are the `notify_actions` option of the library entry. Saving
 them does not reload the library. The user-facing rules are in the
