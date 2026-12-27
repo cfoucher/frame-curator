@@ -336,6 +336,34 @@ async def test_share_offline_gives_no_verdict(hass, tmp_path, gate, monkeypatch,
     assert issue(hass) is None
 
 
+@pytest.mark.parametrize("away", [("two.png",), ("one.png", "two.png")], ids=["one-photo", "all-photos"])
+@pytest.mark.parametrize("dropouts", [1, 2], ids=["once", "in-both-passes"])
+async def test_short_dropout_names_no_photo_as_missing(hass, tmp_path, gate, monkeypatch, dropouts, away):
+    """The share is away for some photos and back before the check ends."""
+    _, api, _, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    for name in ("one.png", "two.png"):
+        image(library / name)
+        await register(api, library / name)
+    before, open_file, looks = rows(api), os.open, []
+
+    def drop_out(path, *args, **kwargs):
+        if str(path) in {str(library / name) for name in away}:
+            looks.append(str(path))
+            if looks.count(str(path)) in (1, 3)[:dropouts]:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(path))
+        return open_file(path, *args, **kwargs)
+
+    hold(gate)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", drop_out)
+        assert await act(hass, gate) == (READY if dropouts == 1 else CONSUMER_HOLD)
+    if dropouts == 2:
+        assert "cannot check this yet" in details(hass) and "changed during the check" in details(hass)
+        assert "missing" not in details(hass) and "delete" not in details(hass)
+        assert await act(hass, gate) == READY
+    assert issue(hass) is None and rows(api) == before
+
+
 async def test_database_error_gives_no_verdict_and_shows_the_issue(hass, tmp_path, gate, monkeypatch):
     await setup_actions(hass, tmp_path, gate, monkeypatch)
     hold(gate)
@@ -413,6 +441,34 @@ async def test_failed_checks_do_not_pile_up_notifications(hass, tmp_path, gate, 
         assert await check(hass, primary, gate) == CONSUMER_HOLD
     [shown] = persistent_notification._async_get_or_create_notifications(hass).values()
     assert "Import check" in shown["message"] and "finalize" in shown["message"]
+
+
+def finalize_notes(hass):
+    found = persistent_notification._async_get_or_create_notifications(hass).values()
+    return [note["message"] for note in found if "finalize" in note["message"]]
+
+
+async def test_finalize_notification_goes_when_the_hold_has_cleared(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, _ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    image(inbox / "art.png")
+    persistent_notification.async_create(hass, "Not ours", notification_id="other")
+    replace_file = inbox_coordination._replace_gate_file
+
+    def full_disk(*args, **kwargs):
+        if state(gate) == CONSUMER_HOLD:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        replace_file(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(inbox_coordination, "_replace_gate_file", full_disk)
+        assert await act(hass, gate) == CONSUMER_HOLD
+        for _ in range(2):
+            assert await check(hass, primary, gate) == CONSUMER_HOLD
+        # The result of the import must stay readable beside the repeated check.
+        assert sorted("count: 1" in note for note in finalize_notes(hass)) == [False, True]
+    assert await check(hass, primary, gate) == READY
+    assert not finalize_notes(hass) and len(rows(api)) == 1
+    assert "other" in persistent_notification._async_get_or_create_notifications(hass)
 
 
 async def test_empty_library_without_entries_clears(hass, tmp_path, gate, monkeypatch):
@@ -584,6 +640,20 @@ async def test_leftovers_of_4_2_0_clear_with_one_photo(hass, tmp_path, gate, mon
     assert rows(api) == before and len(before) == 1
     assert (library / "art.png").read_bytes() == data
     assert issue(hass) is None
+
+
+async def test_leftover_of_an_entry_with_another_spelling_clears(hass, tmp_path, gate, monkeypatch):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    private = await private_leftover(api, inbox, library)
+    with api._get_db(write=True) as conn:
+        conn.execute("UPDATE local_art SET name = 'Art.png', file_path = ?", (str(library / "Art.png"),))
+        conn.commit()
+    mock_case_insensitive_lookup(monkeypatch, library / "Art.png", library / "art.png")
+    before = rows(api), files(library)
+    hold(gate)
+    assert await check(hass, primary, gate) == READY
+    assert not private.parent.exists() and issue(hass) is None
+    assert (rows(api), files(library)) == before
 
 
 @pytest.mark.parametrize("why", [
@@ -1098,6 +1168,33 @@ async def test_timer_removes_the_issue_of_a_private_folder_beside_a_ready_gate(
     await settle(hass)
     assert issue(hass) is None and state(gate) == READY
     assert os.path.samestat(ready, (gate / "gate.state").stat())
+
+
+@pytest.mark.parametrize("leftover", ["note", "finished-copy"])
+async def test_check_beside_a_ready_gate_reads_no_other_photo(hass, tmp_path, gate, monkeypatch, caplog, leftover):
+    primary, api, inbox, library = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    private = await private_leftover(api, inbox, library)
+    if leftover == "note":
+        private.with_name("note.txt").write_text("note")
+    for name, color in (("other.png", "blue"), ("third.png", "green")):
+        image(library / name, color)
+        await register(api, library / name)
+    await api.async_add_local_art(str(tmp_path.parent / "outside.png"), "", "", 4, 3, 10)
+    read, opened = curator.open_regular_local_file, []
+
+    def record(path, **kwargs):
+        opened.append(Path(path))
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(curator, "open_regular_local_file", record)
+    assert await check(hass, primary, gate) == READY
+    # Only a private copy needs its Library photo for a comparison.
+    assert {path for path in opened if path.parent == library} == (set() if leftover == "note" else {library / "art.png"})
+    assert private.exists() is (leftover == "note")
+    if leftover == "note":
+        assert str(private.parent) in details(hass) and "outside.png" not in details(hass)
+    else:
+        assert issue(hass) is None and "stay paused" not in caplog.text
 
 
 async def test_timer_removes_the_issue_after_a_manual_clear(hass, tmp_path, gate, monkeypatch, start_checks):
