@@ -418,3 +418,26 @@ test("without layout nothing moves and nothing throws", async () => {
     assert.equal(c._inPhotos, null);
   }
 });
+
+// With content-visibility a skipped tag is as high as it was at another width:
+// after a resize, tags above the photos would shrink after the fit.
+test("a tag has one height at each width, and it grows with the font", async () => {
+  const { c } = await open("sea", "inc");
+  const rules = [...css(c).matchAll(/\.taglist \.tag-pick \{([^}]*)\}/g)].map((m) => m[1]);
+  assert.equal(rules.length, 2, "the base rule and the phone one");
+  assert.match(rules[0], / height: max\(38px, 2\.7em\);/);
+  assert.match(rules[1], / height: max\(46px, 3\.25em\);/);
+});
+
+test("a width changed while a photo was open: the box is measured anew on Back", async () => {
+  const { c } = await open("sea", "inc");
+  const m = { width: 900, box: 156 };
+  const w = measured(c, m);
+  c._fitManager(null);
+  assert.equal(c._boxHeight, 156);
+  c._openTile("a.jpg");
+  Object.assign(m, { width: 1200, box: 120 });
+  act(c, "nav-back");
+  assert.equal(w.box.style.minHeight, "0px");
+  assert.equal(c._boxHeight, 120);
+});

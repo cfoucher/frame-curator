@@ -1819,6 +1819,8 @@ class FrameCuratorCard extends HTMLElement {
       this._resetGroupView(entry);
       entry.scrollTop = 0;
     }
+    // The shown manager's draft is loaded anew: a removal noted for it is history.
+    if (this._builder) delete this._nav.cur?.removal;
     // Edits replace the items array, even when a blank group adds no rule text.
     this._loadedDraftItems = this._items;
     this._builderLoaded = true;
@@ -4356,9 +4358,11 @@ class FrameCuratorCard extends HTMLElement {
         /* The conditions box shows the sections and their tags; one filter row is enough. */
         .picker-signs, .picker-chosen, .picker-bar.phone-bar { display: none; }
         .tag-picker .taglist { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; margin-top: 4px; }
-        /* A tag outside the view is not laid out: there is one button for every tag. */
+        /* A tag outside the view is not laid out: there is one button for every tag.
+           Its height is exact: a skipped tag would keep the height of another width,
+           shrink when it is laid out, and move the photos below. */
         .taglist .tag-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
-          box-sizing: border-box; min-height: 38px; padding: 2px 10px; border: 1px solid var(--divider-color); border-radius: 8px;
+          box-sizing: border-box; min-height: 38px; height: max(38px, 2.7em); padding: 2px 10px; border: 1px solid var(--divider-color); border-radius: 8px;
           background: var(--rotation-surface); color: inherit; font: inherit; text-align: start; cursor: pointer;
           content-visibility: auto; contain-intrinsic-size: auto 32px; }
         .taglist .tag-pick.on { border-color: var(--rotation-blue); background: var(--rotation-blue-tint); }
@@ -4681,7 +4685,7 @@ class FrameCuratorCard extends HTMLElement {
           .picking .manager-grid { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 5px; }
           /* The note stands below the name. */
           .taglist .tag-pick { display: grid; align-content: center; justify-content: stretch; gap: 0;
-            min-height: 46px; padding: 2px 10px; border: 1px solid var(--divider-color); box-sizing: border-box; line-height: 1.25;
+            min-height: 46px; height: max(46px, 3.25em); padding: 2px 10px; border: 1px solid var(--divider-color); box-sizing: border-box; line-height: 1.25;
             content-visibility: auto; contain-intrinsic-size: auto 40px; }
           /* An edit makes the label and the count long: the label takes a row, so the rule keeps a width. */
           .rule-line[data-edited] { flex-wrap: wrap; row-gap: 0; }
@@ -5192,7 +5196,8 @@ class FrameCuratorCard extends HTMLElement {
     if (!body?.getBoundingClientRect || body.clientWidth === 0) return;
     const open = !!this._pickerSign();
     const box = root.querySelector(".group-conditions");
-    if (!open) this._boxHeight = 0;
+    // At another width (a resize below an opened photo) the box is measured anew.
+    if (!open || body.clientWidth !== this._fitWidth) this._boxHeight = 0;
     if (box?.style) {
       if (!open) box.style.minHeight = "";
       else {

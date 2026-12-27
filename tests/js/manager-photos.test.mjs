@@ -869,6 +869,17 @@ test("the index remembered for a removal is dropped with another tab or another 
   assert.deepEqual([applied.c._groups.length, applied.c._group], [2, 1]);
 });
 
+test("Discard in the manager drops the index remembered for a removal", async () => {
+  const { c } = await onThree(2);
+  remove(c, 0);
+  back(c);
+  act(c, "discard-draft"); // the manager stays on its tab: group 2 of the rule
+  c._openTile("img0001.jpg");
+  act(c, "discard-draft");
+  back(c);
+  assert.equal(c._group, 1);
+});
+
 test("a new rule that moves a hidden manager to its first group starts it at the top", async () => {
   for (const [from, top] of [["5", 0], ["0", 900]]) {
     const { c, dom, emit } = await onGroup6();
