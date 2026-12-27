@@ -913,3 +913,111 @@ test("a note's numbers go into its text nodes; a note of another shape is writte
     assert.deepEqual([writes, span.innerHTML], [expected, html], `${was} to ${html}`);
   }
 });
+
+// ---- the layout on every width ----
+
+// The rules of the style block: those outside every @media block under "", the
+// others under their condition (two blocks of one condition are joined).
+async function styles() {
+  const style = css(await builder()).replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = { "": "" };
+  for (let at = 0; at < style.length;) {
+    const media = style.indexOf("@media", at);
+    if (media < 0) { blocks[""] += style.slice(at); break; }
+    blocks[""] += style.slice(at, media);
+    const open = style.indexOf("{", media);
+    let end = open + 1;
+    for (let depth = 1; depth; end += 1) depth += style[end] === "{" ? 1 : style[end] === "}" ? -1 : 0;
+    const condition = style.slice(media + "@media".length, open).trim();
+    blocks[condition] = (blocks[condition] || "") + style.slice(open + 1, end - 1);
+    at = end;
+  }
+  // Every declaration that the block gives this selector, in order.
+  return (condition, selector) => [...(blocks[condition] || "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .filter(([, list]) => list.split(/,(?![^(]*\))/).some((one) => one.trim() === selector))
+    .map(([, , body]) => body.trim().replace(/\s+/g, " ")).join(" ");
+}
+
+const WIDE_900 = "(max-width: 900px)";
+const PHONE = "(max-width: 600px)";
+const hides = /(^|; )display: none;/;
+
+test("layout, wide: one filter row in the sticky controls, no section switch and no chosen tags", async () => {
+  const rule = await styles();
+  for (const selector of [".picker-signs", ".picker-chosen", ".picker-bar.phone-bar"]) {
+    assert.match(rule("", selector), /display: none;$/, selector);
+  }
+  assert.doesNotMatch(rule("", ".picker-bar.wide-bar"), hides);
+  assert.match(rule("", ".picker-bar"), /display: flex;/);
+});
+
+test("layout, open tags on a wide window: each section of the conditions is one row", async () => {
+  const rule = await styles();
+  assert.match(rule("", ".picking .condition-columns > div"), /display: grid; grid-template-columns: auto minmax\(0, 1fr\);/);
+  assert.match(rule("", ".picking .condition-columns h4 small"), hides);
+  assert.equal(rule("", ".condition-columns > div").includes("display: grid"), false, "closed: the heading stands above the tags");
+});
+
+test("layout, up to 1000 px: no letters", async () => {
+  const rule = await styles();
+  assert.match(rule("(max-width: 1000px)", ".picker-letters"), hides);
+});
+
+test("layout, up to 900 px: the section switch and the chosen tags stand for the conditions", async () => {
+  const rule = await styles();
+  assert.match(rule(WIDE_900, ".picking .group-conditions"), hides);
+  assert.match(rule(WIDE_900, ".picking .picker-title h3"), hides);
+  assert.match(rule(WIDE_900, ".picker-signs"), /display: inline-flex;/);
+  assert.match(rule(WIDE_900, ".picker-chosen"), /display: flex;/);
+  assert.match(rule(WIDE_900, ".picker-chosen"), /flex-wrap: nowrap; overflow-x: auto;/);
+  assert.match(rule(WIDE_900, ".picker-chosen .term-chip"), /flex: none;.*white-space: nowrap;/);
+  // Count and chosen tags on one line below the title, the search and Done.
+  assert.match(rule(WIDE_900, ".picker-stick"), /display: grid;/);
+  assert.match(rule(WIDE_900, ".picker-head"), /display: contents;/);
+  assert.match(rule(WIDE_900, ".picker-count"), /grid-area: 2 \/ 1;/);
+  assert.match(rule(WIDE_900, ".picker-chosen"), /grid-area: 2 \/ 2 \/ 3 \/ 4;/);
+  assert.match(rule(WIDE_900, ".tag-picker .taglist"), /minmax\(176px, 1fr\)/);
+});
+
+test("layout, a phone with open tags: tabs, conditions, Discard and Apply go; the rule line stays", async () => {
+  const rule = await styles();
+  for (const selector of [".picking .group-bar", ".picking .group-conditions", ".picking .rotation-draft .row"]) {
+    assert.match(rule(PHONE, selector), hides, selector);
+  }
+  const style = css(await builder());
+  assert.doesNotMatch(style, /\.rule-line[^{},]*\{[^}]*display: none/);
+  assert.doesNotMatch(style, /\.rotation-draft \{[^}]*display: none/);
+});
+
+test("layout, a phone: the filter row scrolls away, and the controls are big enough", async () => {
+  const rule = await styles();
+  assert.match(rule(PHONE, ".picker-bar.wide-bar"), hides);
+  assert.match(rule(PHONE, ".picker-bar.phone-bar"), /display: flex;/);
+  for (const selector of [".hand-note", ".jump-word", ".add-word"]) assert.match(rule(PHONE, selector), hides, selector);
+  assert.match(rule(PHONE, ".jump-short"), /display: inline;/);
+  assert.match(rule(PHONE, ".manager-search"), /font-size: 16px;/);
+  assert.match(rule(PHONE, ".manager-search"), /min-height: 44px;/);
+  assert.match(rule(PHONE, ".taglist .tag-pick"), /min-height: 46px;/);
+  assert.match(rule(PHONE, ".picker-signs button"), /flex: 1;.*min-height: 38px;/);
+  assert.match(rule(PHONE, ".picker-bar button"), /min-height: 38px;/);
+});
+
+test("layout, a phone: each section of the manager's conditions is one row", async () => {
+  const rule = await styles();
+  assert.match(rule(PHONE, ".manager-top .condition-columns > div"), /display: grid; grid-template-columns: 82px minmax\(0, 1fr\);/);
+  assert.match(rule(PHONE, ".manager-top .condition-columns h4 small"), hides);
+  // The editor of a tag view and of a photo keeps its own.
+  assert.equal(rule(PHONE, ".condition-columns > div"), "");
+});
+
+test("layout, a low phone window: no count line", async () => {
+  const rule = await styles();
+  assert.match(rule("(max-width: 600px) and (max-height: 700px)", ".group-math"), hides);
+});
+
+test("layout, a touch screen: the chosen tags' touch areas fit their row, and nothing is 44 px there", async () => {
+  const rule = await styles();
+  assert.match(rule("(pointer: coarse)", ".picker-stick > .picker-chosen"), /padding-block: 8px;/);
+  const coarse = css(await builder()).split("@media (pointer: coarse)")[1].split(".missing {")[0];
+  assert.doesNotMatch(coarse, /(width|height): 44px/);
+});

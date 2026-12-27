@@ -4312,6 +4312,17 @@ class FrameCuratorCard extends HTMLElement {
         .tag-note .zero { color: var(--rotation-red); }
         .tag-picker[hidden], .taglist .tag-pick[hidden] { display: none; }
         .picking > .manager-tools, .picking .conditions-head, .picking .group-math { display: none; }
+        /* While the tags are open, a section of the conditions is one row: its name, then its tags. */
+        .picking .manager-group { margin-bottom: 10px; }
+        .picking .condition-columns { border-top: 0; }
+        .picking .condition-columns > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 7px 12px; }
+        .picking .condition-columns h4 { margin: 0; padding-top: 7px; }
+        .picking .condition-columns h4 small { display: none; }
+        .picking .tag-picker { margin-bottom: 8px; }
+        .picking .manager-photos { padding-bottom: 12px; }
+        @media (max-width: 1000px) {
+          .picker-letters { display: none; }
+        }
         /* The photos of the manager. Their header line stays at the top while they scroll. */
         .photos-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px;
           margin-bottom: 8px; border-bottom: 1px solid var(--divider-color); background: var(--rotation-surface); }
@@ -4379,6 +4390,7 @@ class FrameCuratorCard extends HTMLElement {
           .manager-head .close::after { inset: -3px -6px; }
           .manager-head .navb::after { inset: -5px; }
           .manager-sections button::after { inset: -5px 0; }
+          .picker-stick > .picker-chosen { padding-block: 8px; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
@@ -4479,6 +4491,21 @@ class FrameCuratorCard extends HTMLElement {
           .condition-columns > div { padding: 5px 10px 6px; }
           .term-chip { min-height: 28px; }
           .condition-columns > div:last-child { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
+          /* The section switch and the chosen tags stand in the tag controls, not in the conditions box. */
+          .picking .group-conditions, .picking .picker-title h3 { display: none; }
+          .picker-signs { display: inline-flex; }
+          /* Title, search and Done in one row; below it the count and the chosen tags. */
+          .picker-stick { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+          .picker-head { display: contents; }
+          .picker-title { grid-area: 1 / 1; }
+          .manager-search { grid-area: 1 / 2; width: 100%; max-width: none; }
+          .picker-head .pill { grid-area: 1 / 3; }
+          .picker-count { grid-area: 2 / 1; }
+          /* One row that scrolls sideways. The padding holds the chips' focus ring. */
+          .picker-chosen { grid-area: 2 / 2 / 3 / 4; display: flex; flex-wrap: nowrap; overflow-x: auto; min-width: 0; min-height: 30px; padding: 3px; scrollbar-width: none; }
+          .picker-chosen .term-chip { flex: none; max-width: none; white-space: nowrap; }
+          .picker-bar.wide-bar { grid-area: 3 / 1 / 4 / 4; }
+          .tag-picker .taglist { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
           .manager-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
           .manager-find h2 { font-size: 19px; }
           .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
@@ -4538,6 +4565,29 @@ class FrameCuratorCard extends HTMLElement {
           .add-word { display: none; }
           .add-term { min-width: 44px; font-size: 18px; }
           .tag-picker .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          /* One row per section of the manager's conditions. */
+          .manager-top .condition-columns > div { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 12px; }
+          .manager-top .condition-columns h4 { margin: 0; padding-top: 8px; }
+          .manager-top .condition-columns h4 small { display: none; }
+          .group-math { padding: 7px 12px; }
+          /* Open tags: the tags and the photos take the width; Done brings the rest back. */
+          .picking > .manager-body { padding-inline: 8px; }
+          .picking .group-bar, .picking .group-conditions, .picking .rotation-draft .row { display: none; }
+          .picking .manager-group { margin: 0; }
+          .picking .rotation-draft { padding-block: 2px max(6px, env(safe-area-inset-bottom)); }
+          .tag-picker { padding: 0 8px 8px; }
+          .picker-stick { gap: 6px 8px; padding: 8px 0 6px; }
+          .picker-title { grid-area: 1 / 1 / 2 / 3; }
+          .picker-signs { display: flex; flex: 1 1 100%; }
+          .picker-signs button { flex: 1; min-height: 38px; padding: 0 6px; }
+          .manager-search { grid-area: 2 / 1 / 3 / 4; min-height: 44px; font-size: 16px; }
+          .picker-count { grid-area: 3 / 1; }
+          .picker-chosen { grid-area: 3 / 2 / 4 / 4; }
+          /* The filter row is below the sticky controls, so it scrolls away. */
+          .picker-bar.wide-bar { display: none; }
+          .picker-bar.phone-bar { display: flex; gap: 6px; padding: 2px 0 6px; }
+          .picker-bar button { min-height: 38px; }
+          .picker-bar :is(.picker-which, .picker-order) button { padding: 0 8px; }
           .photos-head { gap: 0 14px; }
           .photo-scope { gap: 14px; }
           .photo-scope button { min-height: 44px; font-size: 14px; }
@@ -4557,6 +4607,9 @@ class FrameCuratorCard extends HTMLElement {
           .rule-line[data-edited]:not(.open) .rule-text { flex: 1 1 0; }
           /* The caret may reach up into the label, never down to Discard and Apply. */
           .rule-line[data-edited] .rule-caret { margin-bottom: 0; }
+        }
+        @media (max-width: 600px) and (max-height: 700px) {
+          .group-math { display: none; }
         }
         /* The title of the manager stands whole from 360 px on. */
         @media (max-width: 400px) {
