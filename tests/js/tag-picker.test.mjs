@@ -747,3 +747,20 @@ test("in a tag view Discard still selects the first group", async () => {
   act(c, "discard-draft");
   assert.equal(c._group, 0);
 });
+
+test("a switch of section while the index is missing freezes the tags again, with the first count", async () => {
+  const c = await builder();
+  act(c, "manager-pick", { sign: "inc" });
+  act(c, "tag-pick", { tag: "sea" });
+  const index = c._index;
+  const { id, base } = c._nav.cur.snap;
+  c._index = null;
+  c._render();
+  act(c, "picker-sign", { sign: "exc" });
+  assert.equal(c._nav.cur.snap.sign, "inc", "nothing to freeze without an index");
+  c._index = index;
+  c._render();
+  assert.deepEqual([c._nav.cur.snap.sign, c._nav.cur.snap.base], ["exc", base]);
+  assert.notEqual(c._nav.cur.snap.id, id);
+  assert.match(win(c), /<h3>Add to Exclude any<\/h3>/);
+});

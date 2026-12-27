@@ -5190,9 +5190,8 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The open grid's loaded count and scroll position into its entry.
-  // 3.4.1: the builder's tag list keeps its scroll in its entry too (a
-  // tag's name opens its grid, and Back returns to the builder where it was;
-  // a builder opened afresh starts at the top).
+  // 3.4.1: the builder keeps its scroll in its entry too, so Back and Forward
+  // return to the same place; a builder opened afresh starts at the top.
   _saveCur() {
     const cur = this._nav.cur;
     this._captureScrolls();
@@ -5687,7 +5686,8 @@ class FrameCuratorCard extends HTMLElement {
     const entry = this._nav.cur;
     const { snap } = entry;
     if (!snap || snap.group !== this._group || (snap.left && snap.left !== this._items)) this._pickerFreeze();
-    else if (snap.names !== this._tagNames()) this._pickerFreeze(true); // a refresh added or removed a tag
+    // A refresh added or removed a tag, or the section was switched while no index was there.
+    else if (snap.sign !== this._pickerSign() || snap.names !== this._tagNames()) this._pickerFreeze(true);
     delete entry.snap.left;
     return true;
   }
