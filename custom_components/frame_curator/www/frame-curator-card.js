@@ -372,6 +372,7 @@ class FrameCuratorCard extends HTMLElement {
     // one would swallow the next Back): _syncHistory adopts it then.
     this._syncHistory();
     this._syncObserver();
+    this._syncFitObserver();
     this._syncCustomAction();
     if (this._frame && this._entityRetryStep && this._entityRetryTimer == null
         && this._entityLookup?.frame !== this._frame) {
@@ -409,6 +410,7 @@ class FrameCuratorCard extends HTMLElement {
     this._releaseHistory();
     this._syncWindowKeys();
     this._syncObserver();
+    this._syncFitObserver();
     this._syncCustomAction();
     if (this._refreshKind === "library_sync") this._cancelScheduledRefresh({ keepKind: true });
     if (this._visBound && this._onVisible) {
@@ -4078,19 +4080,20 @@ class FrameCuratorCard extends HTMLElement {
         .builder .taglist button:focus-visible { outline-offset: -3px; }
         .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
           align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
-        .manager-summary { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 0;
-          min-width: 0; min-height: 28px; color: inherit; background: transparent; font: inherit;
-          text-align: start; cursor: pointer; }
-        .manager-summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .manager-summary .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
-        .manager-summary > .caret { flex: none; margin-inline-start: 2px; color: var(--secondary-text-color); }
-        .builder .draft-preview { grid-column: 1 / -1; order: 2; min-width: 0; max-height: min(20vh, 150px);
-          overflow: auto; overflow-wrap: anywhere; font-size: 13px; }
+        .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
+        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
+        .rule-line.open { align-items: flex-start; }
+        .rule-line.open .rule-text { white-space: normal; overflow-wrap: anywhere; max-height: 86px; overflow: auto; }
+        .rule-caret { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-block: -6px; padding: 0;
+          border: 0; border-radius: 8px; background: transparent; color: var(--rotation-blue); cursor: pointer; }
+        .rule-caret:hover { background: var(--rotation-muted); }
+        .rule-caret[hidden] { display: none; }
         .builder .rotation-draft .row { margin: 0; justify-content: flex-end; }
         .builder .rotation-draft .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         .builder .rotation-draft .primary:disabled { background: var(--rotation-muted); color: var(--secondary-text-color); }
         .builder .draft-feedback { grid-column: 1 / -1; order: 3; overflow-wrap: anywhere; }
-        .builder .draft-feedback:not(:empty), .builder .draft-preview:not([hidden]) { margin-top: 8px; }
+        .builder .draft-feedback:not(:empty) { margin-top: 8px; }
         .now-playing { flex-wrap: wrap; margin-top: 8px; }
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
@@ -4107,10 +4110,10 @@ class FrameCuratorCard extends HTMLElement {
           .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
           .ov.tv::after { inset-inline: -14px -4px; }
           .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
-          .term-chip, .manager-summary, .manager-head :is(.close, .navb), .manager-sections button { position: relative; }
-          .term-chip::after, .manager-summary::after, .manager-head .close::after, .manager-head .navb::after, .manager-sections button::after { content: ""; position: absolute; }
+          .term-chip, .rule-caret, .manager-head :is(.close, .navb), .manager-sections button { position: relative; }
+          .term-chip::after, .rule-caret::after, .manager-head .close::after, .manager-head .navb::after, .manager-sections button::after { content: ""; position: absolute; }
           .term-chip::after { inset: -8px -3px; }
-          .manager-summary::after { inset: -6px 0; }
+          .rule-caret::after { inset: -2px; }
           .manager-head .close::after { inset: -3px -6px; }
           .manager-head .navb::after { inset: -5px; }
           .manager-sections button::after { inset: -5px 0; }
@@ -4230,12 +4233,13 @@ class FrameCuratorCard extends HTMLElement {
           .taglist .b span:first-child { font-size: 22px; line-height: 1; }
           .builder .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
             padding: 4px var(--rotation-padding) max(8px, env(safe-area-inset-bottom)); }
-          .manager-summary { min-height: 32px; padding: 2px 0; }
-          .manager-summary .rl-label { font-weight: 650; }
+          .rule-line .rl-label { font-weight: 650; }
           .summary-count { margin-inline-start: auto; padding: 2px 7px; border-radius: 999px; background: var(--rotation-muted); }
-          .builder .rotation-draft .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2px; }
-          .builder .draft-preview { order: 0; }
-          .builder .draft-preview:not([hidden]) { margin: 0 0 6px; }
+          /* The open rule takes a row of its own, below the label, the count and the caret. */
+          .rule-line.open { flex-wrap: wrap; row-gap: 0; }
+          .rule-line.open .rule-text { order: 5; flex: 1 0 100%; max-height: 64px; }
+          /* 6 px: more than the 2 px that the caret's touch area reaches out. */
+          .builder .rotation-draft .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
           .sgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .setting { grid-template-columns: minmax(0, 1fr) min(48%, 144px); }
           .settings-section[data-setting-section="Cache"] { grid-column: 1 / -1; }
@@ -4524,8 +4528,8 @@ class FrameCuratorCard extends HTMLElement {
     const light = root.querySelector(".panel.light .scroll");
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
-    const preview = root.querySelector(".builder .draft-preview");
-    if (preview && !preview.hidden) this._nav.cur.previewScrollTop = preview.scrollTop;
+    const rule = root.querySelector(".builder .rule-text");
+    if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
     if (light) this._scroll.light = light.scrollTop;
@@ -4557,14 +4561,77 @@ class FrameCuratorCard extends HTMLElement {
       const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
     }
-    const preview = root.querySelector(".builder .draft-preview");
-    if (preview) preview.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
+    const rule = root.querySelector(".builder .rule-text");
+    if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
     // Another photo can select another group.
     if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
+    this._syncFitObserver();
+    this._fitWindow();
     this._shownEntry = this._nav.cur;
     this._shownPhotoId = this._lightbox?.id;
+  }
+
+  // What depends on a width, after every repaint and after a change of width.
+  _fitWindow() {
+    this._fitRuleLines();
+  }
+
+  // A rule line has its caret only when the rule is cut. Each line is measured
+  // closed and without the caret, so the answer does not depend on what it
+  // showed before. It changes classes, attributes and scroll, and never renders.
+  _fitRuleLines() {
+    const root = this.shadowRoot;
+    // A line closed for the measure makes its page lower: the browser may move the scroll.
+    const boxes = [".bgrid.scroll", ".panel.viewer .scroll", ".panel.light .scroll"]
+      .map((selector) => root.querySelector(selector)).filter(Boolean)
+      .map((box) => [box, box.scrollTop]);
+    for (const line of root.querySelectorAll(".rule-line")) {
+      const rule = line.querySelector?.(".rule-text");
+      // A line without a layout (in a hidden bar) has no width: it cannot be measured.
+      if (!rule?.clientWidth) continue;
+      const caret = line.querySelector(".rule-caret");
+      const top = rule.scrollTop;
+      const focused = root.activeElement === caret;
+      line.classList.remove("open");
+      caret.hidden = true;
+      const cut = rule.scrollWidth > rule.clientWidth + 1;
+      caret.hidden = !cut;
+      const open = cut && !!this._nav.cur?.summary;
+      line.classList.toggle("open", open);
+      const name = open ? "Show less" : "Show the whole rule";
+      caret.setAttribute("aria-expanded", String(open));
+      caret.setAttribute("aria-label", name);
+      caret.setAttribute("title", name);
+      if (open) rule.scrollTop = top;
+      if (focused) (cut ? caret : root.querySelector('.builder [role="tab"][aria-selected="true"]'))?.focus({ preventScroll: true });
+      // Closed, not only hidden: a rule that is long again later starts closed.
+      if (!cut) {
+        delete this._nav.cur?.summary;
+        delete this._nav.cur?.previewScrollTop;
+      }
+    }
+    for (const [box, top] of boxes) if (box.scrollTop !== top) box.scrollTop = top;
+  }
+
+  // One observer for the widths, made anew because a repaint brings new nodes.
+  // A node reports once when it is observed: that report only stores its width.
+  _syncFitObserver() {
+    this._fitObserver?.disconnect();
+    this._fitObserver = null;
+    if (!this._windowOpen() || this._detached || typeof ResizeObserver !== "function") return;
+    this._fitWidths ||= new WeakMap();
+    this._fitObserver = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const { target, contentRect } of entries) {
+        const last = this._fitWidths.get(target);
+        if (last !== undefined && last !== contentRect.width) changed = true;
+        this._fitWidths.set(target, contentRect.width);
+      }
+      if (changed) this._fitWindow();
+    });
+    for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -4605,7 +4672,7 @@ class FrameCuratorCard extends HTMLElement {
     const active = root.activeElement?.closest?.(".builder button[data-act]");
     const focused = active ? { ...active.dataset } : null;
     const menu = root.activeElement?.matches?.(".rotation-edit summary");
-    const top = bar.querySelector(".draft-preview")?.scrollTop ?? 0;
+    const top = bar.querySelector(".rule-text")?.scrollTop ?? 0;
     const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
     const singles = node.querySelector(".singles");
     node.innerHTML = parts.editor;
@@ -4620,11 +4687,13 @@ class FrameCuratorCard extends HTMLElement {
     const live = bar.querySelector(".draft-feedback");
     bar.querySelector(".bar-draft").innerHTML = parts.draft;
     this._keepFeedback(live, bar);
-    const preview = bar.querySelector(".draft-preview");
-    if (preview) preview.scrollTop = top;
+    const rule = bar.querySelector(".rule-text");
+    if (rule) rule.scrollTop = top;
     const strip = node.querySelector(".group-strip");
     if (strip) strip.scrollLeft = left;
     this._revealManagerTab();
+    this._syncFitObserver();
+    this._fitWindow();
     if (menu) node.querySelector(".manager-overflow summary")?.focus({ preventScroll: true });
     else if (focused) this._restoreManagerButton(focused);
     return true;
@@ -4720,15 +4789,20 @@ class FrameCuratorCard extends HTMLElement {
 
   _restoreManagerButton(focused) {
     const buttons = this.shadowRoot.querySelectorAll(".builder button[data-act]:not(:disabled)");
-    const same = [...buttons].find(({ dataset }) =>
-      Object.keys(focused).every((key) => dataset[key] === focused[key])
-      && dataset.term === focused.term && dataset.compact === focused.compact);
+    // A button that is hidden, or in a part that CSS hides, cannot take the
+    // focus. One in the closed three-dot menu counts: its summary gets it.
+    const shown = (el) => el.closest?.(".manager-overflow") || (!el.hidden && el.getClientRects?.().length !== 0);
+    const same = [...buttons].find((el) => {
+      const { dataset } = el;
+      return Object.keys(focused).every((key) => dataset[key] === focused[key])
+        && dataset.term === focused.term && dataset.compact === focused.compact && shown(el);
+    });
     const inMenu = same?.closest?.(".manager-overflow");
     if (inMenu) {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc"].includes(focused.act)
+    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)
       ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
     (same || group)?.focus({ preventScroll: true });
   }
@@ -5010,13 +5084,12 @@ class FrameCuratorCard extends HTMLElement {
     const expanded = !!this._nav.cur?.summary;
     const count = this._draftCount();
     const rule = this._esc(this._ruleText());
+    const more = expanded ? "Show less" : "Show the whole rule";
+    // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">
-      <button class="manager-summary" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}">
-        <span class="rl-label">${label}</span><b>${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
-        ${FrameCuratorCard.ICON_CARET}
-      </button>
-      <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
-        <b>${rule}</b>
+      <div class="rule-line${expanded ? " open" : ""}">
+        <span class="rl-label">${label}</span><b class="rule-text" id="manager-rule">${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
+        <button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}" aria-label="${more}" title="${more}"${expanded ? "" : " hidden"}>${FrameCuratorCard.ICON_CARET}</button>
       </div>
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>

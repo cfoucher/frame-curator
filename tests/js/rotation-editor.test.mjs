@@ -89,7 +89,7 @@ test("a tag gallery opens its editor above the photos with Edit rotation, and ca
   assert.match(page, /<h2>This tag<\/h2><span class="manager-hint">Edits go to group 1<\/span>/);
   assert.match(page, /<div class="taglist"><div class="brow" role="group" aria-label="snow" data-library-tag="snow">\s*<span class="bt"><span class="tag-name">snow<\/span>\s*<span class="c">3<\/span><\/span>/);
   assert.match(page, /<div class="builder rotation-bar">\s*<div class="after-apply" role="status" data-key=""><\/div>/);
-  assert.match(page, /<span class="rl-label">Current Rotation:<\/span><b>winter, snow\+mountains<\/b><span class="summary-count">2 photos<\/span>/);
+  assert.match(page, /<span class="rl-label">Current Rotation:<\/span><b class="rule-text" id="manager-rule">winter, snow\+mountains<\/b><span class="summary-count">2 photos<\/span>/);
   assert.match(page, /data-act="discard-draft" disabled>Discard all edits<\/button>\s*<button class="pill primary" data-act="apply" disabled>Apply to rotation/);
   assert.ok(page.indexOf('id="manager-rotation"') < page.indexOf('data-id="a.jpg"'), "the editor stands before the photos");
   assert.ok(page.indexOf('data-id="c.jpg"') < page.indexOf('class="builder rotation-bar"'), "the bar stands after them");
@@ -105,7 +105,7 @@ test("an edit in the tag gallery shows Now, After Apply and the photos before an
   assert.match(page, /<strong class="member-when">Now<\/strong> 2 of 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\)/);
   assert.match(page, /<div class="builder rotation-bar changed">\s*<div class="after-apply" role="status" data-key="true\|All 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\), group 3 \(snow\)">/);
   assert.match(page, /<strong class="member-when next">After Apply<\/strong> All 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\), group 3 \(snow\)/);
-  assert.match(page, /<span class="rl-label">Edited — not applied<\/span><b>winter, snow\+mountains, snow<\/b><span class="summary-count">2 → 3 photos<\/span>/);
+  assert.match(page, /<span class="rl-label">Edited — not applied<\/span><b class="rule-text" id="manager-rule">winter, snow\+mountains, snow<\/b><span class="summary-count">2 → 3 photos<\/span>/);
   assert.match(page, /<h2>This tag<\/h2><span class="manager-hint">Edits go to group 3<\/span>/);
   act(c, "manager-summary");
   assert.match(html(c), /data-act="manager-summary" aria-controls="manager-rule" aria-expanded="true"/);
@@ -361,11 +361,11 @@ function editorWindow(c) {
   w.preview = { hidden: false, scrollTop: 0 };
   w.draft = slot(opened.draft, (markup) => { w.feedback = feedback(markup); w.preview = { hidden: false, scrollTop: 0 }; });
   // What the bar holds; _patchManagerApply reads the same nodes through ".builder .rotation-draft".
-  const inBar = (s) => ({ ".draft-preview": w.preview, ".after-apply": w.after, ".bar-draft": w.draft, ".draft-feedback": w.feedback, '[data-act="apply"]': w.apply, '[data-act="discard-draft"]': w.discard })[s] || null;
+  const inBar = (s) => ({ ".rule-text": w.preview, ".after-apply": w.after, ".bar-draft": w.draft, ".draft-feedback": w.feedback, '[data-act="apply"]': w.apply, '[data-act="discard-draft"]': w.discard })[s] || null;
   w.bar = { hidden: !opened.open, classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)) }, querySelector: inBar };
   const mine = { ".rotation-edit": w.edit, ".rotation-bar": w.bar, ".builder .rotation-draft": { querySelector: inBar }, '.builder [data-act="apply"]': w.apply,
     '.builder [role="tab"][aria-selected="true"]': w.tab, '[data-act="g-cancel"]': w.cancel, ".group-strip": w.strip };
-  Object.defineProperty(mine, ".builder .draft-preview", { get: () => w.preview });
+  Object.defineProperty(mine, ".builder .rule-text", { get: () => w.preview });
   if (photo) {
     // The window's own node: a refresh paints into it. A write to it counts as a full render.
     w.window = { className: "", setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [] };
@@ -694,7 +694,7 @@ test("the editor outside Manage rotation has its styles, and the old tag panel h
   const { c } = await card();
   const style = css(c);
   for (const rule of [".rotation-bar {", ".rotation-bar.changed {", ".scroll > #manager-rotation {", ".scroll:has(> #manager-rotation) { overflow-anchor: none; }",
-    ".membership {", ".member-mark {", ".match {", ".builder .rotation-draft {", ".manager-summary > .caret {"]) assert.ok(style.includes(rule), rule);
+    ".membership {", ".member-mark {", ".match {", ".builder .rotation-draft {", ".rule-caret {"]) assert.ok(style.includes(rule), rule);
   assert.doesNotMatch(style, /\.gallery-edit|\.gallery-tag|\.gallery-draft|\.summary-arrow|\.photo-apply|\.builder > \.rotation-draft|\.gallery-split:has\(\[aria-expanded\]\)/);
   assert.doesNotMatch(style, /\.scroll(?::has\()?\s*> \.manager-pane/, "Saved, Playback and Settings of Manage rotation are panes in a .scroll too");
   assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stays in the part that the rule line opens");

@@ -196,8 +196,10 @@ for (const [where, open] of HOSTS) {
   test(`${where}: the opened rule line holds only the text of the rule`, async () => {
     const { c } = await open(`snow, +#${pid(8)}, -#${pid(5)}`);
     act(c, "manager-summary");
-    const opened = win(c).match(/<div class="draft-preview" id="manager-rule">([\s\S]*?)<\/div>/)[1];
-    assert.equal(opened.trim(), `<b>snow, +#${pid(8)}, -#${pid(5)}</b>`);
+    const text = `snow, +#${pid(8)}, -#${pid(5)}`;
+    const opened = win(c).match(/<b class="rule-text" id="manager-rule">([\s\S]*?)<\/b>/)[1];
+    assert.equal(opened, text);
+    assert.equal(win(c).split(text).length - 1, 1, "the rule text is in the window once");
     assert.doesNotMatch(win(c), /class="exrow|class="pidchip/);
   });
 

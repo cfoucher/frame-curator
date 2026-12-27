@@ -1247,7 +1247,7 @@ test("after a long-rule Switch to, the single photos and the count are right", a
     assert.equal((row.match(/<small>not in library/g) || []).length, 4);
   }
   // winter (b, c) + a - c = a, b.
-  assert.match(out, /class="manager-summary"[\s\S]*?<span class="summary-count">2 photos<\/span>/);
+  assert.match(out, /class="rule-line"[\s\S]*?<span class="summary-count">2 photos<\/span>/);
   assert.equal(c._previewCount(), 2);
   assert.equal(c._ruleText(), rule);
 });
