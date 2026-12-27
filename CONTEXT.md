@@ -12,6 +12,7 @@ project's domain); the product and display name is **Frame Curator**.
 | **Client** | The library role that reads a primary's share API with a client key and stores only what its frames need soon. |
 | **Share API** | The primary's read-only HTTP views under `/api/frame_curator/share/` (`library`, `image/<name>`, `thumb/<name>`). |
 | **Client key** | A per-household bearer key for the share API, shown once and stored as a SHA-256 digest. The **internal key** is the hidden one the primary uses over loopback. |
+| **Minimum client version** | The lowest Frame Curator version that a primary supports in a client, sent as the `X-Frame-Curator-Min-Client` header with each Share API `library` reply. Only a release that breaks older clients raises it. A client below it raises a marked Repair. |
 | **Replica** | Every box's local copy of the library table (`library_replica.db`), written only by the sync. |
 | **Frame cache** | `/media/frameart_cache`: the image files a box's frames need soon. |
 | **Sync** | One run that applies the library's change set to the replica and fills the frame cache. |
@@ -38,3 +39,5 @@ project's domain); the product and display name is **Frame Curator**.
 | **Focus** | An image's smart-crop data: the AI subject box (Gemini) and/or a manual crop or Show whole. |
 | **Back-fill** | The primary's background job that asks Gemini for the focus of images tagged before 2.0.4. |
 | **Art Mode on sequence** | Wake, wait, then verified Art Mode retries; one per frame at a time. |
+| **Marked Repair** | A Repair whose `data` asks for a phone message: `frame_curator_alert` (version 1), `after_minutes` and `group`. Repairs with the same group share one message. A companion integration registers its domain so that its marks count. |
+| **Problem message** | The message Frame Curator sends to the chosen `notify` actions for an open problem (a marked Repair, or one of the watched Repairs). It can be followed by one reminder after 7 days and by **Solved**. |

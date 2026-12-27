@@ -9,11 +9,6 @@ smoke checks and historical release notes.
 
 ### Fixed
 
-- For a damaged list of saved rotations, the log now says separately what will
-  be dropped on the next change and which saved rotations are kept and only get
-  a new id. Before, one message said that both would be dropped.
-- An unexpected error while a rotation is saved or updated is in the log once,
-  not twice.
 - After **Save** or **Update** of a saved rotation, the frame that the change
   came from is checked again when the change is stored. A frame that was
   reloaded meanwhile is linked to the saved rotation. Before, it was reported
@@ -26,6 +21,50 @@ smoke checks and historical release notes.
   same.
 
 No action is needed.
+
+## 4.8.0 (2026-12-27)
+
+### Added
+
+- Frame Curator can send a message to your phone when something fails that you
+  can fix. On the primary these are, for example, paused imports, storage
+  problems, a TV that needs to be approved again, and a TV or library that did
+  not start.
+- A client sends a message when a TV needs to be approved again or did not
+  start, when the primary no longer accepts the key of this home, or when
+  Frame Curator here is too old to receive new art.
+- A message goes out when a problem has lasted 1 hour, and not between 22:00
+  and 08:00. Similar problems share one message. One reminder follows after 7
+  days, and **Solved** when the problem is gone.
+- A new **Problem** sensor on the library device is on while one of these
+  problems is open, also when no phone is chosen.
+- Another integration can mark its own Repairs for the phone (see the README).
+
+### Changed
+
+- The **Library sync** sensor has a new `error_code` attribute that says why the
+  last sync failed.
+- The share API states the lowest client version that the primary supports.
+
+### Fixed
+
+- **Process inbox**, **Sync library** and **Tag untagged library images** work
+  on the library primary without a target and without a loaded TV, for example
+  while the TV rejects its saved token. Without a target they no longer use any
+  TV, and Developer Tools no longer asks for one.
+- For a damaged list of saved rotations, the log now says separately what will
+  be dropped on the next change and which saved rotations are kept and only get
+  a new id. Before, one message said that both would be dropped.
+- An unexpected error while a rotation is saved or updated is in the log once,
+  not twice.
+
+To get messages, choose a phone in each Home Assistant: open **Settings →
+Devices & services → Frame Curator**, select **Configure** on the **Frame
+Curator library** entry, then **Notifications**, tick your phone, switch on
+**Send a test message now** and select **Submit**. Until you choose a phone, no
+message is sent.
+
+The other changes need no action.
 
 ## 4.7.0 (2026-12-25)
 

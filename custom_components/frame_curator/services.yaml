@@ -306,23 +306,14 @@ process_inbox:
     without AI. If the Inbox and Library overlap, choose separate paths in the
     library folder options before you run this action.
     The optional response includes last_error.
-  target:
-    entity:
-      domain: media_player
 
 tag_untagged:
   name: "Tag untagged library images"
   description: "Runs once on the library primary. Sends smaller JPEG copies of unclassified images to the selected AI provider. Keeps specified tags, favorites and originals. Provider charges may apply. The optional response includes last_error."
-  target:
-    entity:
-      domain: media_player
 
 sync_library:
   name: "Sync library"
   description: "Runs once on the library primary. Registers untracked library images and imports specified tags from adjacent .tags.json files. An active AI provider adds AI tags. Sync does not reclassify registered images. The optional response includes last_error."
-  target:
-    entity:
-      domain: media_player
   fields:
     confirm_bulk_delete:
       name: "Confirm bulk delete"

@@ -300,6 +300,7 @@ class LibrarySyncSensor(SensorEntity):
             "cached_bytes": status.cached_bytes,
             "pending": status.pending,
             "last_error": status.last_error,
+            "error_code": status.error_code,
         }
 
     async def async_added_to_hass(self) -> None:
