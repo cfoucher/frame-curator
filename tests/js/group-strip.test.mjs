@@ -347,3 +347,135 @@ test("a swipe that starts on + or beside it does not step to another photo", asy
   swipe([".panel.light"]);
   assert.notEqual(c._lightbox.id, "b.jpg", "a swipe elsewhere still steps");
 });
+
+// The strip and its selected tab for the card's own queries. The tab has a
+// place in the strip's content, so a second reveal moves nothing. Revealing a
+// tab at 660 to 740 puts the strip at 476 (740 less the 264 clear px), one at
+// 40 to 140 seen from the far end puts it at 4 (40 less the 36 clear px).
+function place(c, at = [660, 740], strip = fakeStrip({ scrollWidth: 900 })) {
+  const tab = fakeTab(strip, 0, 0);
+  tab.at = at;
+  tab.getBoundingClientRect = () => ({ left: tab.at[0] - strip.scrollLeft, right: tab.at[1] - strip.scrollLeft });
+  c.shadowRoot.querySelector = (s) => (s === ".group-strip" ? strip : s === '.group-tab[aria-selected="true"]' ? tab : null);
+  c.shadowRoot.querySelectorAll = (s) => (s === ".group-strip" ? [strip] : []);
+  return { strip, tab };
+}
+
+test("after Discard the selected tab comes back into view", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  act(c, "b-exc", { tag: "summer" });
+  act(c, "g-select", { i: "1" });
+  const { strip } = place(c, [40, 140]);
+  strip.scrollLeft = 600;
+  act(c, "discard-draft");
+  assert.equal(c._group, 0);
+  assert.equal(strip.scrollLeft, 4);
+});
+
+test("after a confirmed Remove group the selected tab comes into view, and the question alone moves nothing", async () => {
+  const { c } = await card("snow, winter, summer");
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  const { strip } = place(c, [40, 140]);
+  strip.scrollLeft = 600;
+  act(c, "g-del");
+  assert.equal(strip.scrollLeft, 600, "a question is not an edit");
+  act(c, "g-confirm");
+  assert.equal(c._groups.length, 2);
+  assert.equal(strip.scrollLeft, 4);
+});
+
+test("after a draft edit in the manager the selected tab, now wider, is wholly in view", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  const { strip, tab } = place(c, [180, 264]);
+  act(c, "b-inc", { tag: "mountains" });
+  assert.equal(strip.scrollLeft, 0, "it still fits");
+  tab.at = [180, 300];
+  act(c, "b-inc", { tag: "summer" });
+  assert.equal(strip.scrollLeft, 36);
+});
+
+test("a manager that is opened or reopened shows its selected group", async () => {
+  const { c } = await card("snow, winter");
+  const { strip } = place(c);
+  act(c, "builder");
+  assert.equal(strip.scrollLeft, 476);
+  act(c, "close");
+  strip.scrollLeft = 0; // the new strip of a new window
+  act(c, "builder");
+  assert.equal(strip.scrollLeft, 476);
+});
+
+test("a refresh or another repaint keeps the user's own scroll of the strip", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  const { strip } = place(c);
+  strip.scrollLeft = 100;
+  await c._load();
+  await flush();
+  c._render();
+  act(c, "manager-summary");
+  assert.equal(strip.scrollLeft, 100);
+});
+
+test("Back from a photo keeps the saved place of the strip", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  const { strip } = place(c);
+  strip.scrollLeft = 100;
+  c._openTile("a.jpg");
+  await flush();
+  strip.scrollLeft = 0; // the strip below the photo is another node
+  c._back();
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.equal(strip.scrollLeft, 100);
+});
+
+test("a switch to a saved rotation shows its selected group", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  const { strip } = place(c, [40, 140]);
+  strip.scrollLeft = 600;
+  c._saved = [{ id: "s1", name: "Beach", rule: "summer, winter" }];
+  await c._switchSaved("Beach");
+  assert.equal(c._draftText(), "summer, winter");
+  assert.equal(c._group, 0);
+  assert.equal(strip.scrollLeft, 4);
+});
+
+test("+ takes away the question to remove a group also when it adds none", async () => {
+  const { c } = await card("snow, winter");
+  act(c, "builder");
+  act(c, "g-add");
+  act(c, "g-del");
+  assert.match(tabs(c), /Remove group 3\?/);
+  act(c, "g-add"); // to the empty group, which is this one: no edit
+  assert.deepEqual([c._groups.length, c._group], [3, 2]);
+  assert.doesNotMatch(tabs(c), /Remove group 3\?/);
+
+  // Asked on another group: the question does not come back with that group.
+  act(c, "g-select", { i: "0" });
+  act(c, "g-del");
+  act(c, "g-add");
+  assert.equal(c._nav.cur.removeGroup, undefined);
+});
+
+test("right to left, the fade shows the edge where tabs are cut", async () => {
+  const window = { getComputedStyle: () => ({ direction: "rtl" }) };
+  const { c } = await card("snow, winter", { load: { globals: { window } } });
+  act(c, "builder");
+  const strip = fakeStrip();
+  show(c, strip, null);
+  // Right to left, scrollLeft is 0 at the start and negative towards the end.
+  const at = (scrollLeft) => { strip.scrollLeft = scrollLeft; c._fadeStrips(); return [...strip.classes].sort(); };
+  assert.deepEqual(at(0), ["fade-l"]);
+  assert.deepEqual(at(-2), ["fade-l"], "2 px is not a cut");
+  assert.deepEqual(at(-300), ["fade-l", "fade-r"]);
+  assert.deepEqual(at(-598), ["fade-r"], "2 px is not a cut");
+  assert.deepEqual(at(-600), ["fade-r"]);
+  strip.scrollWidth = 300;
+  assert.deepEqual(at(0), []);
+});

@@ -2769,13 +2769,17 @@ class FrameCuratorCard extends HTMLElement {
     if (loadedSwitchDraft) this._loadDraft(item.rule);
     const confirmed = await this._refreshRuleWrite(request);
     if (this._applying !== request) return;
+    let loaded = loadedSwitchDraft;
     if (confirmed && this._appliedRuleOverride === confirmed && !loadedSwitchDraft && this._items === this._loadedDraftItems) {
       this._loadDraft(request.rule);
+      loaded = true;
     }
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     if (this._view === FrameCuratorCard.ROTATION_VIEW) this._resetPaging();
     this._render();
+    // The new draft selects its first group.
+    if (loaded && this._builder) this._revealManagerTab();
     const box = this._savedBox();
     if (box) box.scrollTop = 0;
     this._flasher(this._savedOk, 4000);
@@ -4610,6 +4614,8 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // A manager just opened has no place of its own yet: show the selected group.
+    if (groupStrip && this._builder && this._nav.cur.groupScrollLeft === undefined) this._revealManagerTab();
     // Another photo can select another group.
     if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
     this._syncFitObserver();
@@ -4629,8 +4635,13 @@ class FrameCuratorCard extends HTMLElement {
     for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) {
       // A hidden strip cannot be measured, as with a rule line.
       if (!strip.clientWidth) continue;
-      strip.classList.toggle("fade-l", strip.scrollLeft > 2);
-      strip.classList.toggle("fade-r", strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2);
+      const hidden = strip.scrollWidth - strip.clientWidth;
+      // Right to left, scrollLeft runs from 0 at the start down to -hidden.
+      const rtl = typeof window.getComputedStyle === "function"
+        && window.getComputedStyle(strip).direction === "rtl";
+      const left = rtl ? hidden + strip.scrollLeft : strip.scrollLeft;
+      strip.classList.toggle("fade-l", left > 2);
+      strip.classList.toggle("fade-r", left < hidden - 2);
     }
   }
 
@@ -6292,7 +6303,11 @@ class FrameCuratorCard extends HTMLElement {
 
   _onClick(event) {
     const bar = this._lightbox && this.shadowRoot.querySelector(".photo-editor > .rotation-bar:not(.changed)");
+    const draft = this._items;
     this._handleClick(event);
+    // A click that changed the draft in the manager (an edit, Discard, Remove
+    // group) can move or widen the selected tab. A refresh does not come here.
+    if (this._builder && this._items !== draft) this._revealManagerTab();
     if (bar?.isConnected && bar.classList.contains("changed")) this._showNewBar(bar, event);
   }
 
@@ -6507,6 +6522,8 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (act === "g-add") {
+        // Going to an empty group is no edit: the question would stay.
+        delete this._nav.cur.removeGroup;
         this._addGroup();
         this._renderDraftControls();
         this._revealManagerTab(true);
