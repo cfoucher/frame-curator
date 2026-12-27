@@ -1,0 +1,225 @@
+"""Report TV faults as Repairs, one per TV and cause, and hold their end.
+
+``FrameHealth`` decides when a TV has a fault. This module raises its Repair,
+marked for the phone, and keeps it until the last failure is 24 hours old and
+the TV has done the same operation correctly since then, so that a fault which
+comes and goes is one message. The open faults are stored: the hold also covers
+a restart, after which the Repair is raised again. An unload leaves the Repair.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from copy import deepcopy
+from datetime import datetime, timedelta
+from functools import partial
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, callback
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .alerts import ALERT_DATA_KEY, ALERT_VERSION
+from .const import DOMAIN
+from .health import CAUSES, FrameHealth
+
+_LOGGER = logging.getLogger(__name__)
+
+HOLD = timedelta(hours=24)
+AFTER_MINUTES = 60
+STORE_KEY = f"{DOMAIN}.tv_faults"  # also the hass.data key
+STORE_VERSION = 1
+SAVE_DELAY_SECONDS = 10
+TV_GROUP_PREFIX = "tv:"  # one group of phone messages per TV
+
+
+def issue_id(cause: str, entry_id: str) -> str:
+    return f"tv_{cause}_{entry_id}"
+
+
+def entry_id_of(tv_issue_id: str) -> str | None:
+    """The TV entry a Repair of this module belongs to, else None."""
+    for cause in CAUSES:
+        if tv_issue_id.startswith(prefix := issue_id(cause, "")):
+            return tv_issue_id.removeprefix(prefix)
+    return None
+
+
+def _usable(record: object) -> bool:
+    if not isinstance(record, dict) or not isinstance(record.get("succeeded"), bool):
+        return False
+    last = record.get("last_failure")
+    parsed = dt_util.parse_datetime(last) if isinstance(last, str) else None
+    return parsed is not None and parsed.tzinfo is not None
+
+
+class _Faults:
+    """The open faults of every TV: ``{entry_id: {cause: record}}``."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict] = Store(hass, STORE_VERSION, STORE_KEY, atomic_writes=True)
+        self._lock = asyncio.Lock()
+        self._entries: dict[str, dict[str, dict]] | None = None
+
+    async def async_load(self) -> dict[str, dict[str, dict]]:
+        async with self._lock:
+            if self._entries is None:
+                try:
+                    data = await self._store.async_load()
+                except Exception:  # noqa: BLE001 - a TV must still set up
+                    _LOGGER.warning("The stored TV faults cannot be read", exc_info=True)
+                    data = None
+                self._entries = {
+                    entry_id: {cause: r for cause, r in records.items() if cause in CAUSES and _usable(r)}
+                    for entry_id, records in (data.items() if isinstance(data, dict) else ())
+                    if isinstance(records, dict)
+                }
+        return self._entries
+
+    @callback
+    def save(self) -> None:
+        self._store.async_delay_save(lambda: deepcopy(self._entries), SAVE_DELAY_SECONDS)
+
+    async def async_remove(self, entry_id: str) -> None:
+        entries = await self.async_load()
+        if entries.pop(entry_id, None) is not None:
+            await self._store.async_save(deepcopy(entries))
+
+
+@callback
+def _faults(hass: HomeAssistant) -> _Faults:
+    """One for this Home Assistant, so that a reload sees what is not yet written."""
+    if STORE_KEY not in hass.data:
+        hass.data[STORE_KEY] = _Faults(hass)
+    return hass.data[STORE_KEY]
+
+
+class TvFaultRepairs:
+    """The fault Repairs of one loaded TV entry. Use it on the loop only."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        faults: _Faults,
+        records: dict[str, dict],
+        *,
+        now: Callable[[], datetime] = dt_util.utcnow,
+    ) -> None:
+        self.hass = hass
+        self.entry = entry
+        self._faults = faults
+        self._records = records  # the open faults of this TV, by cause
+        self._now = now
+        self._health: FrameHealth | None = None
+        self._timers: dict[str, CALLBACK_TYPE] = {}
+
+    @callback
+    def start(self, health: FrameHealth) -> None:
+        """Raise the open faults again and follow this client's outcomes."""
+        registry = ir.async_get(self.hass)
+        for cause in CAUSES:
+            if cause not in self._records and registry.async_get_issue(DOMAIN, issue_id(cause, self.entry.entry_id)):
+                # A Repair whose stored fault is lost: hold it from now.
+                self._note_failure(cause)
+        for cause in list(self._records):
+            self._evaluate(cause)  # first: a fault that is over is not raised again
+            if cause in self._records:
+                self._raise(cause)
+        self._health = health
+        health.on_outcome = self._outcome
+
+    @callback
+    def stop(self) -> None:
+        """Stop following the client. The Repairs stay."""
+        if self._health is not None:
+            self._health.on_outcome = None
+            self._health = None
+        for cause in list(self._timers):
+            self._cancel(cause)
+
+    @callback
+    def _outcome(self, cause: str, ok: bool, failing: bool) -> None:
+        record = self._records.get(cause)
+        if not ok:
+            if record is None and not failing:
+                return
+            self._note_failure(cause)
+            if failing:
+                self._raise(cause)
+        elif record is None:
+            return
+        elif not record["succeeded"]:
+            record["succeeded"] = True
+            self._faults.save()
+        self._evaluate(cause)
+
+    def _note_failure(self, cause: str) -> None:
+        self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False}
+        self._faults.save()
+
+    @callback
+    def _evaluate(self, cause: str) -> None:
+        """Delete the Repair when its hold is over and the operation has worked since."""
+        self._cancel(cause)
+        if (record := self._records.get(cause)) is None:
+            return
+        now = self._now()
+        last = dt_util.parse_datetime(record["last_failure"])
+        if last > now:  # the clock was set back: the hold must not last longer for it
+            record["last_failure"], last = now.isoformat(), now
+            self._faults.save()
+        if (left := last + HOLD - now) > timedelta():
+            job = HassJob(partial(self._hold_over, cause), cancel_on_shutdown=True)
+            self._timers[cause] = async_call_later(self.hass, left, job)
+        elif record["succeeded"]:
+            del self._records[cause]
+            self._faults.save()
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id(cause, self.entry.entry_id))
+
+    @callback
+    def _hold_over(self, cause: str, _now: datetime) -> None:
+        self._timers.pop(cause, None)
+        self._evaluate(cause)
+
+    def _cancel(self, cause: str) -> None:
+        if cancel := self._timers.pop(cause, None):
+            cancel()
+
+    def _raise(self, cause: str) -> None:
+        entry_id = self.entry.entry_id
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id(cause, entry_id),
+            config_entry_id=entry_id,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=f"tv_{cause}",
+            translation_placeholders={"name": self.entry.title},
+            # One group per TV: a second TV gets its own message.
+            data={ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": f"{TV_GROUP_PREFIX}{entry_id.lower()}"},
+        )
+
+
+async def async_start_tv_repairs(
+    hass: HomeAssistant, entry: ConfigEntry, health: FrameHealth, *, now: Callable[[], datetime] = dt_util.utcnow,
+) -> TvFaultRepairs:
+    """Start the fault Repairs of one TV entry. The caller stops them at unload."""
+    faults = _faults(hass)
+    entries = await faults.async_load()
+    repairs = TvFaultRepairs(hass, entry, faults, entries.setdefault(entry.entry_id, {}), now=now)
+    repairs.start(health)
+    return repairs
+
+
+async def async_remove_tv_repairs(hass: HomeAssistant, entry_id: str) -> None:
+    """Delete the Repairs and stored faults of a removed TV entry."""
+    for cause in CAUSES:
+        ir.async_delete_issue(hass, DOMAIN, issue_id(cause, entry_id))
+    await _faults(hass).async_remove(entry_id)

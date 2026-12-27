@@ -64,6 +64,7 @@ from .const import (
     CONF_LIBRARY_DIR,
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PHOTOS,
+    CONF_NOTIFY_TV_FAULTS,
     CONF_OPENAI_API_KEY,
     CONF_OPENAI_MODEL,
     CONF_RESIZE_MODE,
@@ -1021,6 +1022,7 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         stored = self._options().get(CONF_NOTIFY_ACTIONS)
         saved = [v for v in (stored if isinstance(stored, list) else [stored]) if isinstance(v, str)]
         chosen, send_test = saved, False
+        tv_faults = self._options().get(CONF_NOTIFY_TV_FAULTS) is True
         photos = self._options().get(CONF_NOTIFY_PHOTOS) is True
         errors: dict[str, str] = {}
         placeholders: dict[str, str] | None = None
@@ -1028,15 +1030,17 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
             chosen = user_input.get(CONF_NOTIFY_ACTIONS, [])
             send_test = user_input.get("send_test", False)
             photos = user_input.get(CONF_NOTIFY_PHOTOS, False) is True
+            tv_faults = user_input.get(CONF_NOTIFY_TV_FAULTS, False)
+            updates = {CONF_NOTIFY_ACTIONS: chosen, CONF_NOTIFY_TV_FAULTS: tv_faults, CONF_NOTIFY_PHOTOS: photos}
             if not send_test:
-                return self._save({CONF_NOTIFY_ACTIONS: chosen, CONF_NOTIFY_PHOTOS: photos})
+                return self._save(updates)
             if not chosen:
                 errors = {"base": "test_needs_phone"}
             else:
                 sender = self.hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY)
                 failed = await sender.async_send_test(chosen) if sender else chosen
                 if not failed:
-                    return self._save({CONF_NOTIFY_ACTIONS: chosen, CONF_NOTIFY_PHOTOS: photos})
+                    return self._save(updates)
                 errors = {"base": "test_failed"}
                 placeholders = {"failed": ", ".join(failed)}
 
@@ -1052,6 +1056,7 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(CONF_NOTIFY_ACTIONS, default=chosen): SelectSelector(
                     SelectSelectorConfig(options=actions, multiple=True, mode=SelectSelectorMode.LIST)
                 ),
+                vol.Optional(CONF_NOTIFY_TV_FAULTS, default=tv_faults): BooleanSelector(),
                 vol.Optional(CONF_NOTIFY_PHOTOS, default=photos): BooleanSelector(),
                 vol.Optional("send_test", default=send_test): BooleanSelector(),
             }

@@ -64,6 +64,7 @@ from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .targets import async_resolve_action_targets
+from .tv_repairs import async_remove_tv_repairs, async_start_tv_repairs
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -1431,6 +1432,10 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # background (no pairing flow) and give it a short probe: an awake TV is
     # usually connected before the platforms start; an asleep one is retried
     # with back-off while the frame DB, playlist and card work without it.
+    # TV faults become Repairs. Before the connect loop: it reports outcomes too.
+    tv_repairs = await async_start_tv_repairs(hass, entry, client.health)
+    entry.async_on_unload(tv_repairs.stop)
+
     probe = {
         "active": True, "stopped": False,
         "retiring": lambda: frame_path is not None and library.retiring,
@@ -1717,13 +1722,15 @@ async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear library Repairs even if setup never completed."""
+    """Clear the entry's Repairs even if setup never completed."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_delete_cache_issue
         from .source_health import async_clear_source_issues
 
         async_delete_cache_issue(hass)
         async_clear_source_issues(hass)
+    else:
+        await async_remove_tv_repairs(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:

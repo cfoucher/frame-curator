@@ -118,7 +118,7 @@ async def test_setup_migrates_legacy_database_into_entry_owned_database(
         patch.object(
             hass.config,
             "path",
-            side_effect=lambda relative_path: str(tmp_path / relative_path),
+            side_effect=lambda *parts: str(tmp_path.joinpath(*parts)),
         ),
         patch(
             "custom_components.frame_curator.api.SamsungFrameClient",

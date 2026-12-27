@@ -285,10 +285,12 @@
         "description": "Choose who gets a message when something needs your attention, for example when new art cannot arrive. Messages wait until 08:00 at night. Choose nothing to get no messages; problems still show under Settings > System > Repairs.",
         "data": {
           "notify_actions": "Send messages to",
+          "notify_tv_faults": "Also send messages about TV faults",
           "notify_photos": "Send a message when new photos arrive",
           "send_test": "Send a test message now"
         },
         "data_description": {
+          "notify_tv_faults": "Off: TV faults show only under Settings > System > Repairs. On: you also get a message when a fault has lasted an hour. A fault that comes and goes within 24 hours counts as one.",
           "notify_photos": "The chosen phones get one message with the number of new photos, 10 to 15 minutes after the last ones arrive; a client home waits longer. Photos that arrive between 22:00 and 08:00 are counted and reported in one message shortly after 08:00.",
           "send_test": "Switch this on and select Submit. The chosen phones get one test message at once."
         }
@@ -382,6 +384,22 @@
     "entry_not_started": {
       "title": "{name} did not start",
       "description": "{name} has not been running for more than an hour. Restart Home Assistant. If this message comes back, open Settings > Devices & services, select {name} and read the error shown there."
+    },
+    "tv_upload": {
+      "title": "{name}: new art does not reach the TV",
+      "description": "Frame Curator cannot send pictures to {name}. Check that the TV is on the network. If this stays, unplug the TV for a minute.\n\nThis repair clears by itself once an upload has worked again and there has been no failure for 24 hours."
+    },
+    "tv_rotation": {
+      "title": "{name}: the picture does not change",
+      "description": "Frame Curator cannot change the picture on {name}. Check that the TV is on the network. If this stays, unplug the TV for a minute.\n\nThis repair clears by itself once a change of picture has worked again and there has been no failure for 24 hours."
+    },
+    "tv_art_connection": {
+      "title": "{name}: Art Mode does not answer",
+      "description": "{name} is on, but its Art Mode connection has not worked for at least 15 minutes. Unplug the TV for a minute, then switch it on again.\n\nThis repair clears by itself once the connection has worked again and there has been no failure for 24 hours."
+    },
+    "tv_remote_connection": {
+      "title": "{name}: remote control commands fail",
+      "description": "{name} is on, but remote control commands have not worked for at least 15 minutes. Unplug the TV for a minute, then switch it on again.\n\nThis repair clears by itself once a command has worked again and there has been no failure for 24 hours."
     },
     "source_key_refused": {
       "title": "The Frame Curator key of this home is no longer accepted",
