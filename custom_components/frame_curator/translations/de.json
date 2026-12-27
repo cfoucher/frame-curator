@@ -290,6 +290,7 @@
           "notify_actions": "Meldungen senden an",
           "notify_tv_faults": "Auch Meldungen zu TV-Störungen senden",
           "notify_photos": "Meldung senden, wenn neue Fotos ankommen",
+          "notify_photo_tags": "Tags zum Zählen",
           "notify_quiet_hours": "Ruhezeiten",
           "notify_quiet_start": "Beginn der Ruhezeiten",
           "notify_quiet_end": "Ende der Ruhezeiten",
@@ -298,6 +299,7 @@
         "data_description": {
           "notify_tv_faults": "Aus: TV-Störungen stehen nur unter Einstellungen > System > Reparaturen. An: Du bekommst auch eine Meldung, wenn eine Störung nach einer Stunde noch besteht oder später am Tag wiederkommt. Eine Störung, die vorher verschwindet und wegbleibt, meldet nichts.",
           "notify_photos": "Die gewählten Telefone bekommen eine Meldung mit der Anzahl neuer Fotos, 10 bis 15 Minuten nachdem die letzten angekommen sind; ein Client-Zuhause wartet länger. Fotos, die während der Ruhezeiten ankommen, werden gezählt und nach deren Ende in einer Meldung gemeldet.",
+          "notify_photo_tags": "Die Meldung für neue Fotos sagt dann, wie viele davon jeweils einen dieser Tags haben, zum Beispiel \"Neue Fotos: 12 — 8 City Museum, 3 Holiday, 1 weiteres\". Ein Foto ohne einen dieser Tags oder mit mehr als einem zählt zu den weiteren Fotos. Ohne Auswahl bekommst du nur die Gesamtzahl.",
           "notify_quiet_hours": "An: Während der Ruhezeiten warten Meldungen und kommen danach. Aus: Meldungen kommen auch nachts; die beiden Zeiten bleiben gespeichert. Die Testmeldung wartet nie.",
           "notify_quiet_start": "Ab dieser Zeit warten Meldungen. Standard: 22:00 Uhr.",
           "notify_quiet_end": "Ab dieser Zeit kommen Meldungen wieder. Standard: 08:00 Uhr. Sind Beginn und Ende gleich, gibt es keine Ruhezeiten.",

@@ -29,6 +29,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
+from . import replica, roles
 from .alert_sender import ALERT_SENDER_KEY
 from .async_settlement import async_settle
 from .cache import CACHE_DIR, FrameCache
@@ -63,9 +64,9 @@ from .const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from .database import sqlite_connection
+from .database import sqlite_connection, sqlite_readonly
 from .discovery import async_offer_tvs
-from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage
+from .enrolled_frames import FRAME_RUNTIME_OPTION, FrameStorage, frame_library_available, frame_storage_for
 from .export import ExportScheduler
 from .file_access import library_folders_overlap
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
@@ -75,6 +76,7 @@ from .library_guard import curator_lock
 from .primary_writer import ENROLLMENT_OPTION, PrimaryWriter, WriterStorage, require_startup_mode
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
+from .rules import known_tags
 from .saved_rotations import SavedRotations
 from .share_api import SHARE_CONTEXT_KEY, ShareContext
 from .share_auth import ClientKey, LastSeen, keys_from_options, verify
@@ -317,6 +319,25 @@ def _note_photos(hass: HomeAssistant, count: int, tags: tuple[str | None, ...]) 
     """Hand the count and tags of new photos to the phone messages."""
     if sender := hass.data.get(DOMAIN, {}).get(ALERT_SENDER_KEY):
         sender.async_note_photos(count, tags)
+
+
+def _replica_tags(path: str, storage: FrameStorage | None) -> list[str]:
+    if storage is not None:
+        storage.validate_replica()
+    with sqlite_readonly(path) as conn:
+        return sorted(known_tags(row["tags"] for row in replica.all_rows(conn)))
+
+
+async def async_library_tags(hass: HomeAssistant) -> list[str] | None:
+    """Read the tags from this home's Replica, when it is available."""
+    try:
+        runtime = roles.library_runtime(hass)
+        if runtime is None or not frame_library_available(hass):
+            return None
+        return await hass.async_add_executor_job(_replica_tags, runtime.replica_path, frame_storage_for(runtime))
+    except Exception:  # noqa: BLE001 - the form must open without the list
+        _LOGGER.debug("The library tags cannot be read", exc_info=True)
+        return None
 
 
 @callback

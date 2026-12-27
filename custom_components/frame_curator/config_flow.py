@@ -65,6 +65,7 @@ from .const import (
     CONF_KIND,
     CONF_LIBRARY_DIR,
     CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTO_TAGS,
     CONF_NOTIFY_PHOTOS,
     CONF_NOTIFY_QUIET_END,
     CONF_NOTIFY_QUIET_HOURS,
@@ -119,6 +120,8 @@ from .ip_control import (
     IPControlUnavailableError,
 )
 from .ip_control_pairing import async_pair_ip_control
+from .library_runtime import async_library_tags
+from .photo_tags import clean_selection
 from .roles import entry_kind, frame_entries, library_entry
 from .share_auth import ClientKey, keys_from_options, keys_to_options, new_key
 from .share_client import ShareClient, SourceError
@@ -1029,6 +1032,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         chosen, send_test = saved, False
         tv_faults = self._options().get(CONF_NOTIFY_TV_FAULTS) is True
         photos = self._options().get(CONF_NOTIFY_PHOTOS) is True
+        saved_tags = clean_selection(self._options().get(CONF_NOTIFY_PHOTO_TAGS))
+        chosen_tags = saved_tags
         quiet_on, start, end = quiet_hours(self._entry)
         start_shown, end_shown = start.isoformat(), end.isoformat()
         errors: dict[str, str] = {}
@@ -1037,6 +1042,7 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
             chosen = user_input.get(CONF_NOTIFY_ACTIONS, [])
             send_test = user_input.get("send_test", False)
             photos = user_input.get(CONF_NOTIFY_PHOTOS, False) is True
+            chosen_tags = clean_selection(user_input.get(CONF_NOTIFY_PHOTO_TAGS, []))
             tv_faults = user_input.get(CONF_NOTIFY_TV_FAULTS, False)
             quiet_on = user_input.get(CONF_NOTIFY_QUIET_HOURS, quiet_on) is True
             start_shown = dt_util.parse_time(user_input.get(CONF_NOTIFY_QUIET_START, start_shown)).isoformat()
@@ -1045,6 +1051,7 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
                 CONF_NOTIFY_ACTIONS: chosen,
                 CONF_NOTIFY_TV_FAULTS: tv_faults,
                 CONF_NOTIFY_PHOTOS: photos,
+                CONF_NOTIFY_PHOTO_TAGS: chosen_tags,
                 CONF_NOTIFY_QUIET_HOURS: quiet_on,
                 CONF_NOTIFY_QUIET_START: start_shown,
                 CONF_NOTIFY_QUIET_END: end_shown,
@@ -1068,6 +1075,8 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         )
         # A saved or ticked action that is gone stays in the list, to be unticked.
         actions = list(dict.fromkeys([*actions, *saved, *chosen]))
+        library_tags = await async_library_tags(self.hass) or []
+        tag_options = sorted({*library_tags, *saved_tags, *chosen_tags})
         schema = vol.Schema(
             {
                 vol.Optional(CONF_NOTIFY_ACTIONS, default=chosen): SelectSelector(
@@ -1075,6 +1084,9 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
                 ),
                 vol.Optional(CONF_NOTIFY_TV_FAULTS, default=tv_faults): BooleanSelector(),
                 vol.Optional(CONF_NOTIFY_PHOTOS, default=photos): BooleanSelector(),
+                vol.Optional(CONF_NOTIFY_PHOTO_TAGS, default=chosen_tags): SelectSelector(
+                    SelectSelectorConfig(options=tag_options, multiple=True, mode=SelectSelectorMode.DROPDOWN)
+                ),
                 vol.Optional(CONF_NOTIFY_QUIET_HOURS, default=quiet_on): BooleanSelector(),
                 vol.Optional(CONF_NOTIFY_QUIET_START, default=start_shown): TimeSelector(),
                 vol.Optional(CONF_NOTIFY_QUIET_END, default=end_shown): TimeSelector(),
