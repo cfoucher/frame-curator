@@ -39,6 +39,7 @@ CONF_CLIENT_KEYS = "client_keys"
 CONF_NOTIFY_ACTIONS = "notify_actions"
 # Library entry option: True sends a message with the number of new photos.
 CONF_NOTIFY_PHOTOS = "notify_photos"
+CONF_NOTIFY_PHOTO_TAGS = "notify_photo_tags"
 # Library entry option: send messages about TV faults too (off by default).
 CONF_NOTIFY_TV_FAULTS = "notify_tv_faults"
 # Missing means on, 22:00 to 08:00. Times are "HH:MM:SS".
