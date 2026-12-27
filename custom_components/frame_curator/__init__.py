@@ -549,6 +549,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                     matte=matte,
                     source_file=source_file,
                     tags=tags,
+                    on_displayed=partial(client.health.rotation, True),
                 )
                 if content_id:
                     successes.append((host, str(content_id)))

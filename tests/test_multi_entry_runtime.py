@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
@@ -289,6 +289,7 @@ async def test_targeted_actions_use_only_the_selected_frames_runtime_and_options
         matte="shadowbox_polar",
         source_file="/media/frame/library/tracked.png",
         tags=None,
+        on_displayed=ANY,
     )
     second_client.async_read_local_art.assert_not_awaited()
     second_client.async_upload_image.assert_not_awaited()

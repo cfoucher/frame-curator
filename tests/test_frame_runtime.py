@@ -21,7 +21,7 @@ from homeassistant.components.persistent_notification.const import UpdateType
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from PIL import Image
-from samsungtvws.exceptions import ConnectionFailure
+from samsungtvws.exceptions import ConnectionFailure, ResponseError
 from websocket import WebSocketConnectionClosedException, WebSocketTimeoutException
 
 import custom_components.frame_curator as api_init
@@ -39,6 +39,7 @@ from custom_components.frame_curator.frame_runtime import (
     TICK_UNKNOWN,
     FrameRuntime,
 )
+from custom_components.frame_curator.health import FrameHealth
 from custom_components.frame_curator.library_runtime import LibraryRuntime
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import (
@@ -102,6 +103,7 @@ def frame_db(tmp_path):
 @pytest.fixture
 def tv():
     client = MagicMock(name="tv")
+    client.health = FrameHealth()
     client.host = "frame.local"
     client.async_get_artmode_status = AsyncMock(return_value="on")
     client.async_select_content = AsyncMock(return_value=True)
@@ -257,6 +259,49 @@ async def test_tick_with_nothing_available_holds_cursor(hass, frame, tv, library
 
     assert frame.playlist().cursor == 0
     assert _shown(frame) == []
+
+
+async def test_rotation_excludes_holds_skips_and_cancellation(frame, tv, library):
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 0)
+    frame.fill_and_trim = AsyncMock()
+
+    assert await frame.tick() == TICK_DONE  # No artwork could be fetched.
+    tv.uploads_paused = True
+    assert await frame.tick() == TICK_DONE  # No resident artwork.
+    tv.uploads_paused = False
+    _cache(library, "b.jpg", b"B")
+    tv.async_get_artmode_status.return_value = "off"
+    assert await frame.tick() == TICK_GATED
+    tv.async_upload_image.assert_not_awaited()
+    tv.async_get_artmode_status.return_value = "on"
+    tv.async_upload_image.side_effect = asyncio.CancelledError
+    with pytest.raises(asyncio.CancelledError):
+        await frame.tick()
+    assert tv.health.causes == set()
+
+    tv.async_upload_image.side_effect = UploadTimeoutError
+    assert await frame.show_now("b.jpg") is False
+    assert tv.health.causes == set()
+    assert await frame.show_now("b.jpg") is False
+    assert tv.health.causes == {"rotation"}
+
+
+async def test_rotation_excludes_single_item_and_previous_can_fail(frame, tv):
+    await _set_playlist(frame, ["a.jpg"], 0)
+    _mark_uploaded(frame, "a.jpg", "MY_A")
+    frame.fill_and_trim = AsyncMock()
+    tv.async_select_content.return_value = False
+
+    for _ in range(2):
+        await frame.previous()
+    assert tv.health.causes == set()
+
+    await _set_playlist(frame, ["a.jpg", "b.jpg"], 1)
+    await frame.previous()
+    assert tv.health.causes == set()
+    await frame.previous()
+    assert tv.health.causes == {"rotation"}
+    assert tv.async_select_content.await_count == 4
 
 
 async def test_oneoff_never_matches_library_item(hass, frame, tv, library):
@@ -1501,8 +1546,16 @@ class _FakeArt:
         self.state["available"].append("MY_NEW")
         return "MY_NEW"
 
-    def select_image(self, content_id, *, show=True, **_kwargs):
+    def select_image(self, content_id, category=None, show=True):
+        self.state["selection_attempts"].append(content_id)
+        if content_id in self.state.get("unselectable", ()):
+            raise ResponseError("TV rejected selection")
         self.state["selected"].append(content_id)
+
+    def change_matte(self, content_id, matte_id=None, portrait_matte=None):
+        self.state["matte_attempts"].append(content_id)
+        if error := self.state.get("matte_error"):
+            raise error
 
     def delete_list(self, ids):
         self.state["deleted"].extend(ids)
@@ -1529,7 +1582,15 @@ def _fake_tv(state):
 
 
 def _state(**kwargs):
-    state = {"current": "MY_A", "available": [], "uploads": 0, "selected": [], "deleted": []}
+    state = {
+        "current": "MY_A",
+        "available": [],
+        "uploads": 0,
+        "selected": [],
+        "deleted": [],
+        "selection_attempts": [],
+        "matte_attempts": [],
+    }
     state.update(kwargs)
     return state
 
@@ -1548,6 +1609,92 @@ def _rows(client):
             row[0]: (row[1], row[2])
             for row in conn.execute("SELECT content_id, on_tv, name FROM art_library")
         }
+
+
+@pytest.mark.parametrize("matte_error", [None, ResponseError("TV rejected matte")], ids=["matte-ok", "matte-error"])
+async def test_rotation_counts_each_walk_once_and_clears_on_fallback(hass, tmp_path, frame, library, matte_error):
+    client = await _client(hass, tmp_path)
+    client._tv_ready = True
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    runtime.fill_and_trim = AsyncMock()
+    await _set_playlist(runtime, ["a.jpg", "b.jpg", "c.jpg"], 0)
+    _mark_uploaded(runtime, "b.jpg", "MY_B")
+    _mark_uploaded(runtime, "c.jpg", "MY_C")
+    state = _state(available=["MY_B", "MY_C"], unselectable={"MY_B", "MY_C"})
+    try:
+        with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+            assert await runtime.tick() == TICK_DONE
+            assert state["selection_attempts"] == ["MY_B", "MY_C"]
+            assert client.health.causes == set()
+            await runtime.next()
+            assert client.health.causes == {"rotation"}
+            assert runtime.playlist().cursor == 0
+
+            state["unselectable"].remove("MY_C")
+            state["matte_error"] = matte_error
+            await runtime.next()
+            assert client.health.causes == set()
+            assert runtime.playlist().cursor == (0 if matte_error else 2)
+            client.health.rotation(False)
+            assert client.health.causes == set()
+        assert state["selection_attempts"] == ["MY_B", "MY_C"] * 3
+        assert state["selected"] == ["MY_C"]
+        assert state["uploads"] == 0
+    finally:
+        await runtime.async_shutdown()
+
+
+@pytest.mark.parametrize("source", ["resident", "transfer"])
+async def test_matte_error_after_display_preserves_rotation_recovery(hass, tmp_path, frame, library, source):
+    client = await _client(hass, tmp_path)
+    client._tv_ready = True
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    runtime.fill_and_trim = AsyncMock()
+    await _set_playlist(runtime, ["a.jpg", "b.jpg"], 0)
+    state = _state(matte_error=ResponseError("TV rejected matte"))
+    if source == "resident":
+        _mark_uploaded(runtime, "b.jpg", "MY_B")
+        state["available"].append("MY_B")
+        shown_id = "MY_B"
+    else:
+        _cache(library, "b.jpg", _jpeg())
+        shown_id = "MY_NEW"
+
+    client.health.rotation(False)
+    client.health.rotation(False)
+    assert client.health.causes == {"rotation"}
+    try:
+        with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+            assert not await runtime.show_now("b.jpg")
+        # A matte failure still leaves the old playlist and display history.
+        assert runtime.playlist().cursor == 0
+        assert _shown(runtime) == []
+        assert state["selected"] == state["matte_attempts"] == [shown_id]
+        assert state["selection_attempts"] == [shown_id]
+        assert state["uploads"] == int(source == "transfer")
+        assert client.health.causes == set()
+        client.health.rotation(False)
+        assert client.health.causes == set()
+    finally:
+        await runtime.async_shutdown()
+
+
+async def test_rotation_skips_an_upload_missing_from_the_tv(hass, tmp_path, frame, library):
+    client = await _client(hass, tmp_path)
+    client._tv_ready = True
+    runtime = FrameRuntime(hass, frame.entry, client, library, client._db_path)
+    await _set_playlist(runtime, ["a.jpg", "b.jpg"], 0)
+    _mark_uploaded(runtime, "b.jpg", "MY_B")
+    state = _state(available=["MY_A"])
+    try:
+        with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
+            for _ in range(2):
+                await runtime.tick()
+        assert client.health.causes == set()
+        assert state["selected"] == []
+        assert state["uploads"] == 0
+    finally:
+        await runtime.async_shutdown()
 
 
 async def test_fill_upload_tracking_shares_playlist_writer(hass, tmp_path, frame, library):
@@ -1684,10 +1831,15 @@ async def test_fresh_and_reused_upload_ack_before_tracking(hass, tmp_path, monke
 
     monkeypatch.setattr(client, "async_track_art", tracking)
     with patch.dict(sys.modules, {"samsungtvws": _fake_tv(state)}):
-        for _ in range(2):
-            assert await client.async_upload_image(
-                _jpeg(), source_file="/media/frameart_cache/sun.jpg", on_selected=selected
-            ) == "MY_NEW"
+        assert await client.async_upload_image(
+            _jpeg(), source_file="/media/frameart_cache/sun.jpg", on_selected=selected
+        ) == "MY_NEW"
+        client.health.upload("failed")
+        client.health.upload("failed")
+        assert await client.async_upload_image(
+            _jpeg(), source_file="/media/frameart_cache/sun.jpg", on_selected=selected
+        ) == "MY_NEW"
+    assert client.health.causes == {"upload"}
     assert state["uploads"] == 1
     assert order == [("ack", "MY_NEW"), ("track", "MY_NEW")] * 2
 

@@ -52,6 +52,7 @@ class FakeFrame:
         self.reads: list[str] = []
         self.polls = 0
         self.other: list[tuple] = []
+        self.power_probes = 0
         self.busy = 0
         self.overlap = False
         self.on_read = None
@@ -120,6 +121,13 @@ class FakeFrame:
 
             def art(self):
                 return FakeArt()
+
+            def rest_device_info(self):
+                # A failing poll asks REST whether the TV is awake. It reads only.
+                frame.power_probes += 1
+                if not frame.reachable:
+                    raise ConnectionError("no route to host")
+                return {"device": {"PowerState": "on"}}
 
             def close(self):
                 return None

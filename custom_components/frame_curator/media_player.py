@@ -18,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from .cache import check_name
 from .compat import create_entry_coordinator
 from .const import DOMAIN
+from .health import ART_POLL_SECONDS
 from .runtime import SamsungFrameConfigEntry, frame_device_info
 from .tv_entity import TvBackedEntity, tv_ready
 
@@ -63,7 +64,9 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         nonlocal failures
         if not tv_ready(client):
             # 2.1.0: asleep since startup; the entity is unavailable and the
-            # poll makes no TV call until the handshake finishes.
+            # poll makes no TV call until the handshake finishes. After an Art
+            # handshake failure it asks REST only, to time the outage.
+            await client.async_poll_before_connect()
             return {"status": None, "content_id": None, "fresh": True}
         try:
             data = await client.async_get_state()
@@ -73,6 +76,10 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             failures += 1
             lost = failures > 1 or coordinator.data is None
             runtime.tv_settings.observe(hass, entry, False if lost else None)
+            if failures > 1:
+                await client.async_record_lost_poll(err)
+            else:
+                client.health.power(None)
             if lost:
                 raise UpdateFailed(str(err)) from err
             _LOGGER.debug(
@@ -80,9 +87,12 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             )
             return {**coordinator.data, "fresh": False}
         failures = 0
-        status = (data or {}).get("status")
-        runtime.tv_settings.observe(hass, entry, None if status is None else status in ("on", "true", "1"))
-        return {**(data or {}), "fresh": True}
+        data = data or {}
+        status = data.get("status")
+        art_on = status in ("on", "true", "1")
+        runtime.tv_settings.observe(hass, entry, None if status is None else art_on)
+        client.health.power(True if art_on else None)
+        return {**data, "fresh": True}
 
     coordinator = create_entry_coordinator(
         hass,
@@ -90,7 +100,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         entry,
         name="frame_curator_art_mode",
         update_method=async_update_data,
-        update_interval=dt_util.dt.timedelta(seconds=30),
+        update_interval=dt_util.dt.timedelta(seconds=ART_POLL_SECONDS),
     )
     runtime.coordinator = coordinator
     return coordinator
