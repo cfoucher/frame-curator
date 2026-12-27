@@ -184,7 +184,7 @@ test("every popup is placed on the screen, also in an older browser", async () =
     const html = c.shadowRoot.innerHTML;
     assert.match(html, new RegExp(`class="panel window ${kind}"`));
     assert.deepEqual(openAt(html, '<div class="overlay"'), [], `${kind}: only the host is around the popup`);
-    const hosts = [...html.matchAll(/:host\s*\{([^}]*)\}/g)].map(([, body]) => body);
+    const hosts = [...html.matchAll(/:host(?:\([^)]*\))?\s*\{([^}]*)\}/g)].map(([, body]) => body);
     assert.ok(hosts.length, "the host has a rule");
     for (const body of hosts) assert.doesNotMatch(body, HOLDS_FIXED, `${kind}: the host does not hold the popup`);
     press("close");
