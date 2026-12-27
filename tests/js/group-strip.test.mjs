@@ -268,6 +268,38 @@ test("a new width of a strip is checked as a rule line's is", async () => {
   assert.deepEqual([...strip.classes], ["fade-r"]);
 });
 
+test("a new width of the strip shows the selected tab, without a focus change", async () => {
+  class RO {
+    static all = [];
+    constructor(callback) { this.callback = callback; RO.all.push(this); }
+    observe() {}
+    disconnect() {}
+  }
+  const { c } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  act(c, "builder");
+  const { strip, tab } = place(c);
+  const observer = RO.all.at(-1);
+  const report = (target, width) => observer.callback([{ target, contentRect: { width } }], observer);
+  const moved = (width) => { strip.scrollLeft = 100; report(strip, width); return strip.scrollLeft; };
+
+  assert.equal(moved(600), 100, "the first report of a node, as after a repaint");
+  assert.equal(moved(600), 100, "the same width");
+  assert.equal(moved(300), 476, "a new width");
+  assert.equal(moved(300), 100, "and no second time for it");
+
+  const line = { classList: { contains: () => false } };
+  report(line, 600);
+  strip.scrollLeft = 100;
+  report(line, 300);
+  assert.equal(strip.scrollLeft, 100, "a rule line's width is not the strip's");
+
+  assert.equal(moved(0), 100, "a hidden strip");
+  assert.equal(moved(300), 100, "shown again as wide as it was");
+  moved(0);
+  assert.equal(moved(280), 476, "shown again with another width");
+  assert.deepEqual(tab.focused, []);
+});
+
 test("the selected tab is revealed clear of both fades, and a new tab gets the focus", async () => {
   const { c } = await card();
   act(c, "builder");

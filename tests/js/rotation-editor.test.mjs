@@ -697,7 +697,7 @@ test("the editor outside Manage rotation has its styles, and the old tag panel h
     ".membership {", ".member-mark {", ".match {", ".builder .rotation-draft {", ".rule-caret {"]) assert.ok(style.includes(rule), rule);
   assert.doesNotMatch(style, /\.gallery-edit|\.gallery-tag|\.gallery-draft|\.summary-arrow|\.photo-apply|\.builder > \.rotation-draft|\.gallery-split:has\(\[aria-expanded\]\)/);
   assert.doesNotMatch(style, /\.scroll(?::has\()?\s*> \.manager-pane/, "Saved, Playback and Settings of Manage rotation are panes in a .scroll too");
-  assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stays in the part that the rule line opens");
+  assert.doesNotMatch(style, /\.builder \.exboth/, "the warning is no child of the bar's grid: it stands with the single photos");
 });
 
 test("the Edit rotation button has the header's height, and on a phone it fills its row at 44 px", async () => {
@@ -729,7 +729,7 @@ test("on a phone the + of the group tabs stays at the right edge", async () => {
   assert.match(always, /\.group-add \{[^}]*flex: none/);
 });
 
-test("the selected tab scrolls clear of the + at the end of the strip", async () => {
+test("the selected tab scrolls clear of the fade at the end of the strip", async () => {
   const { c } = await card();
   const strip = { scrollLeft: 0, getBoundingClientRect: () => ({ left: 0, right: 300 }) };
   const tab = { closest: () => strip, getBoundingClientRect: () => ({ left: 220, right: 290 }), focus() {} };

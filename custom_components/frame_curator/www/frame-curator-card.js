@@ -4700,14 +4700,26 @@ class FrameCuratorCard extends HTMLElement {
     this._fitObserver = null;
     if (!this._windowOpen() || this._detached || typeof ResizeObserver !== "function") return;
     this._fitWidths ||= new WeakMap();
+    this._stripWidths ||= new WeakMap();
     this._fitObserver = new ResizeObserver((entries) => {
       let changed = false;
+      let resized = false;
       for (const { target, contentRect } of entries) {
+        const { width } = contentRect;
         const last = this._fitWidths.get(target);
-        if (last !== undefined && last !== contentRect.width) changed = true;
-        this._fitWidths.set(target, contentRect.width);
+        if (last !== undefined && last !== width) changed = true;
+        this._fitWidths.set(target, width);
+        // A hidden strip has no width: compare with the last one that it had.
+        if (width && target.classList?.contains("group-strip")) {
+          const shown = this._stripWidths.get(target);
+          if (shown !== undefined && shown !== width) resized = true;
+          this._stripWidths.set(target, width);
+        }
       }
       if (changed) this._fitWindow();
+      // The selected tab can now stand outside. This only scrolls and toggles
+      // the fades, which change no width: the observer does not report again.
+      if (resized) this._revealManagerTab();
     });
     for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
     for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) this._fitObserver.observe(strip);
