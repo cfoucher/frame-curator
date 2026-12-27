@@ -4229,7 +4229,6 @@ class FrameCuratorCard extends HTMLElement {
         /* The rows of the tag view and the photo. One outside the view is not laid out. */
         .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px; content-visibility: auto; contain-intrinsic-size: auto 44px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
-        .taglist .brow[hidden] { display: none; }
         .taglist .bt { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 10px;
           border: 0; border-radius: 9px 0 0 9px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
         .taglist .bt:hover .tag-name { text-decoration: underline; }
@@ -5541,12 +5540,12 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // One tag with its + and −, for the selected group.
-  _tagRowHtml(name, note, inc, exc, { favorite = false, hidden = false, here = false } = {}) {
+  _tagRowHtml(name, note, inc, exc, { favorite = false, here = false } = {}) {
     const tag = this._esc(name);
     const dataTag = favorite ? "" : ` data-tag="${tag}"`;
     const edit = favorite ? "fav" : "b";
     const browse = favorite ? "open-favs" : "open-tag";
-    return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${hidden ? " hidden" : ""}>
+    return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}">
         ${here ? "<span class=\"bt\">" : `<button class="bt" data-act="${browse}"${dataTag}>`}<span class="tag-name">${tag}</span>
           ${note}${here ? "</span>" : "</button>"}
         <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">

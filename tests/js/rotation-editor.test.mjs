@@ -40,8 +40,8 @@ test("a tag row is one part: the name opens the tag, + and − edit the selected
   assert.match(row, /^<div class="brow" role="group" aria-label="snow &amp; ice" data-library-tag="snow &amp; ice">\s*<button class="bt" data-act="open-tag" data-tag="snow &amp; ice"><span class="tag-name">snow &amp; ice<\/span>\s*<span class="c">7<\/span><\/button>/);
   assert.match(row, /<button class="b inc" data-act="b-inc" data-tag="snow &amp; ice" aria-label="Require snow &amp; ice" aria-pressed="true">/);
   assert.match(row, /<button class="b " data-act="b-exc" data-tag="snow &amp; ice" aria-label="Exclude snow &amp; ice" aria-pressed="false">/);
-  const favorites = c._tagRowHtml("favorites", "", false, true, { favorite: true, hidden: true });
-  assert.match(favorites, /data-library-tag="favorites" hidden>\s*<button class="bt" data-act="open-favs">/);
+  const favorites = c._tagRowHtml("favorites", "", false, true, { favorite: true });
+  assert.match(favorites, /data-library-tag="favorites">\s*<button class="bt" data-act="open-favs">/);
   assert.match(favorites, /data-act="fav-exc" aria-label="Exclude favorites" aria-pressed="true"/);
   assert.doesNotMatch(favorites, /data-tag=/);
   const here = c._tagRowHtml("snow", "", false, false, { here: true });
