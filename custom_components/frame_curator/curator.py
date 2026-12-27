@@ -1292,8 +1292,11 @@ def _remove_hold_copy(hass, db_path, seen, photo, twin, data, tags, required=Non
     return True
 
 
-def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_HoldReport, bool]:
-    """Compare entries and files. The second value means: something was removed or changed, so judge again."""
+def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool, folders_only: bool) -> tuple[_HoldReport, bool]:
+    """Compare entries and files. The second value means: something was removed or changed, so judge again.
+
+    ``folders_only`` looks at the private folders alone and reads no other photo.
+    """
     library, inbox = ensure_allowed_local_path(hass, library_dir), ensure_allowed_local_path(hass, inbox_dir)
     if library_folders_overlap(library_dir, inbox_dir):
         return _HoldReport("the Inbox and Library folders overlap"), False
@@ -1301,28 +1304,36 @@ def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_Ho
         return _HoldReport(reason), False
     with metadata_connection(db_path) as conn:
         entries = conn.execute("SELECT name, file_path FROM local_art WHERE file_path IS NOT NULL").fetchall()
-    listed = library_image_files(library)
+    listed = [] if folders_only else library_image_files(library)
+
+    def has_content(path):
+        """Read one byte, decode nothing. None: not found. An offline share must not look like that, so other errors stay errors."""
+        with _naming(path):
+            try:
+                with open_regular_local_file(path) as file:
+                    return bool(os.read(file.fileno(), 1))
+            except (FileNotFoundError, UnsafeLocalPathError):
+                return None
 
     report, changed = _HoldReport(), False
     seen = {raw_path for _, raw_path in entries}
     registered: dict[str, set[Path]] = {}
-    expected, found_any, found_direct = [], False, False
+    expected, absent, found_any, found_direct = [], [], False, False
     for name, raw_path in entries:
         name = name or Path(raw_path).name
         try:
             path = ensure_allowed_local_path(hass, raw_path)
         except UnsafeLocalPathError:
-            report.missing.append(name)
+            report.missing += [] if folders_only else [name]
             continue
         registered.setdefault(str(path).casefold(), set()).add(path)
-        # Read one byte, decode nothing. An offline share must not look like deleted photos, so other errors stay errors.
-        with _naming(path):
-            try:
-                with open_regular_local_file(path) as file:
-                    found, empty = True, not os.read(file.fileno(), 1)
-            except (FileNotFoundError, UnsafeLocalPathError):
-                found = empty = False
-        report.missing += [name] if empty or not found else []
+        if folders_only:
+            continue
+        content = has_content(path)
+        found = content is not None
+        if not content:
+            report.missing.append(name)
+            absent.append(path)
         if path.is_relative_to(library):
             expected.append(name)
             found_any |= found
@@ -1332,7 +1343,7 @@ def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_Ho
         missing=expected,
     )
     if expected and not found_any:
-        return not_mounted, False
+        return not_mounted, any(map(has_content, absent))
 
     def is_registered(path):
         """An entry points to this file, also under another spelling on a share that ignores case."""
@@ -1399,16 +1410,19 @@ def _hold_pass(hass, inbox_dir, library_dir, db_path, remove: bool) -> tuple[_Ho
     # The share can go away during the check.
     if (reason := library_unreadable_reason(hass, library)) not in (None, NO_IMAGES_REASON):
         return _HoldReport(reason), changed
-    return not_mounted if reason is not None and found_direct else report, changed
+    if reason is not None and found_direct:
+        return not_mounted, changed
+    # A photo that is back was never missing: the share was away for a moment.
+    return report, changed or any(map(has_content, absent))
 
 
-def _check_hold(hass, inbox_dir, library_dir, db_path) -> _HoldReport:
+def _check_hold(hass, inbox_dir, library_dir, db_path, folders_only=False) -> _HoldReport:
     """Blocking: judge a found hold. A failed read gives no verdict, so the hold stays."""
     try:
-        report, changed = _hold_pass(hass, inbox_dir, library_dir, db_path, True)
+        report, changed = _hold_pass(hass, inbox_dir, library_dir, db_path, True, folders_only)
         if changed:  # Only a verdict on fresh data, with no removal in it, can be clean.
-            report, _ = _hold_pass(hass, inbox_dir, library_dir, db_path, False)
-        return report
+            report, changed = _hold_pass(hass, inbox_dir, library_dir, db_path, False, folders_only)
+        return _HoldReport("the Library folder changed during the check") if changed else report
     except sqlite3.Error as err:
         return _HoldReport(f"the library database cannot be read: {err}")
     except UnsafeLocalPathError as err:
@@ -1646,12 +1660,11 @@ class ContentCurator:
         try:
             report = await async_run_library_job(
                 self.hass, _check_hold, self.hass, self._inbox_dir, self._library_dir, self._primary.db_path,
+                not held,  # Only private folders stop an action beside a ready gate.
             )
         except Exception:  # A stuck hold must always be visible.
             _LOGGER.exception("Import check: unexpected error")
             report = _HoldReport("an unexpected error; the Home Assistant log has the details")
-        if not held and report.reason is None:  # Only private folders stop an action beside a ready gate.
-            report = _HoldReport(folders=report.folders)
         if report.clean:
             if held:
                 _LOGGER.warning("Import check: the Library folder and the library agree")
