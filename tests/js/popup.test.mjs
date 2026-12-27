@@ -155,3 +155,38 @@ test("two cards share one scroll lock: closing A keeps B locked", async () => {
   cardB._close();
   assert.equal(html.style.overflow, "auto");
 });
+
+// An element with one of these is the frame of reference for the "position:
+// fixed" elements inside it. For container-type that is so before Chrome 129,
+// Firefox 133 and Safari 18.4: there the popup covered the card, not the screen.
+const HOLDS_FIXED = /(?:^|[;\s])(?:container(?:-type)?|contain|content-visibility|transform|translate|rotate|scale|perspective|filter|backdrop-filter|will-change)\s*:/;
+
+// The elements that are open where `marker` starts, outermost first.
+function openAt(html, marker) {
+  const at = html.indexOf(marker);
+  assert.notEqual(at, -1, `${marker} is in the card`);
+  const open = [];
+  const before = html.slice(0, at).replace(/<style>[\s\S]*?<\/style>/g, "");
+  for (const [, end, tag, attributes] of before.matchAll(/<(\/?)([a-z][\w-]*)((?:"[^"]*"|[^">])*)>/g)) {
+    if (end) assert.equal(open.pop()?.tag, tag, `</${tag}> closes its own element`);
+    else if (!/\/$/.test(attributes) && !/^(?:br|img|input)$/.test(tag)) open.push({ tag, attributes });
+  }
+  return open.map(({ tag, attributes }) => tag + (attributes.match(/class="([^"]*)"/)?.[1] ?? "").replace(/^(?=.)|\s+/g, "."));
+}
+
+test("every popup is placed on the screen, also in an older browser", async () => {
+  const { card: c } = await card();
+  const press = (act) => c._onClick({
+    target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act } } : null), classList: { contains: () => false }, dataset: {} },
+  });
+  for (const [kind, open] of [["viewer", () => press("all")], ["light", () => tileClick(c, "a.jpg")], ["builder", () => press("builder")]]) {
+    open();
+    const html = c.shadowRoot.innerHTML;
+    assert.match(html, new RegExp(`class="panel window ${kind}"`));
+    assert.deepEqual(openAt(html, '<div class="overlay"'), [], `${kind}: only the host is around the popup`);
+    const hosts = [...html.matchAll(/:host(?:\([^)]*\))?\s*\{([^}]*)\}/g)].map(([, body]) => body);
+    assert.ok(hosts.length, "the host has a rule");
+    for (const body of hosts) assert.doesNotMatch(body, HOLDS_FIXED, `${kind}: the host does not hold the popup`);
+    press("close");
+  }
+});
