@@ -1802,11 +1802,17 @@ class FrameCuratorCard extends HTMLElement {
     for (const entry of [...this._nav.back, this._nav.cur, ...this._nav.fwd]) delete entry?.groupStripWidth;
     for (const entry of this._hiddenManagers()) {
       const at = entry.group ?? 0;
-      const group = keep === undefined ? 0 : Math.min(at, this._groups.length - 1);
-      if (group === at) continue;
+      // Discard brings back removed groups: the manager's own group has the
+      // index it had in that rule.
+      const noted = keep !== undefined && entry.removal?.rule === value && entry.removal.now === at;
+      const own = noted ? entry.removal.was : at;
+      delete entry.removal;
+      const group = keep === undefined ? 0 : Math.min(own, this._groups.length - 1);
       if (group) entry.group = group;
       else delete entry.group;
+      if (group === own) continue;
       this._resetGroupView(entry);
+      entry.scrollTop = 0;
     }
     // Edits replace the items array, even when a blank group adds no rule text.
     this._loadedDraftItems = this._items;
@@ -1900,6 +1906,8 @@ class FrameCuratorCard extends HTMLElement {
   _acceptEdit(items, model) {
     this._items = items;
     this._syncDraft(model);
+    // The tabs of a hidden manager change width: its kept place is stale.
+    for (const entry of this._hiddenManagers()) delete entry.groupStripWidth;
     return true;
   }
 
@@ -2174,14 +2182,18 @@ class FrameCuratorCard extends HTMLElement {
   _removeFromManagers(removed) {
     for (const entry of this._hiddenManagers()) {
       const at = entry.group ?? 0;
-      delete entry.groupStripWidth;
       if (at === removed) {
         this._leaveGroup(entry);
         delete entry.group;
+        delete entry.removal;
         entry.scrollTop = 0;
       } else if (at > removed) {
         if (at > 1) entry.group = at - 1;
         else delete entry.group;
+        // For a Discard: where its group stands in the applied rule.
+        const rule = this._appliedRule();
+        const was = entry.removal?.rule === rule && entry.removal.now === at ? entry.removal.was : at;
+        entry.removal = { rule, was, now: at - 1 };
       }
     }
   }

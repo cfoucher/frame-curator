@@ -808,3 +808,75 @@ test("a new rule also corrects a manager that Forward returns to", async () => {
   assert.equal(c._nav.cur.kind, "builder");
   assert.deepEqual(view(c), [0, undefined, undefined, 60]);
 });
+
+// ---- the hidden manager after the draft changes below a photo ----
+
+test("an edit below the photo reveals the manager's selected tab on Back; without one the strip stays", async () => {
+  const items = library(40).map((item, i) => ({ ...item, tags: [`t${i % 20}`, "x"] }));
+  const { c, dom } = await card(items, { rule: Array.from({ length: 20 }, (_, i) => `t${i}`).join(",") });
+  let wider = 0; // what the edits add to the tabs before the selected one
+  const classes = new Set();
+  const strip = { scrollLeft: 0, clientWidth: 300, scrollWidth: 2400,
+    classList: { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: (name) => classes.has(name) },
+    getBoundingClientRect: () => ({ left: 0, right: 300 }) };
+  const left = () => c._group * 100 + wider - strip.scrollLeft;
+  const tab = { closest: () => strip, focus() {}, getBoundingClientRect: () => ({ left: left(), right: left() + 80 }) };
+  c.shadowRoot.querySelector = (s) => ({ ".group-strip": strip, '.group-tab[aria-selected="true"]': tab, ".bgrid.scroll": dom.scroll })[s] ?? null;
+  c.shadowRoot.querySelectorAll = (s) => (s === ".group-strip" ? [strip] : []);
+  act(c, "builder");
+  act(c, "g-select", { i: "12" });
+  strip.scrollLeft = 1000; // the user's own place; a reveal would move it
+  c._openTile("img0012.jpg");
+  back(c);
+  assert.equal(strip.scrollLeft, 1000, "no edit: the user's place");
+  c._openTile("img0012.jpg");
+  for (let i = 0; i < 10; i += 1) {
+    act(c, "g-select", { i: String(i) });
+    act(c, "b-inc", { tag: "x" });
+  }
+  wider = 200;
+  back(c);
+  assert.equal(c._group, 12);
+  assert.ok(left() >= 0 && left() + 80 <= 300, `the tab stands in the strip, at ${left()}`);
+});
+
+test("Discard after a removal below the photo returns the manager to its own group", async () => {
+  const { c } = await onThree(2);
+  remove(c, 0);
+  act(c, "discard-draft");
+  back(c);
+  assert.equal(c._draftText(), "land, sea, land+sea");
+  assert.deepEqual(kept(c), [2, "exc", "all", "all", 100, 900]);
+});
+
+test("the index remembered for a removal is dropped with another tab or another applied rule", async () => {
+  const tab = await onThree(2);
+  remove(tab.c, 0);
+  back(tab.c);
+  act(tab.c, "g-select", { i: "0" });
+  tab.c._openTile("img0001.jpg");
+  act(tab.c, "discard-draft");
+  back(tab.c);
+  assert.equal(tab.c._group, 0, "the tab chosen since");
+
+  const applied = await onThree(2);
+  remove(applied.c, 0);
+  applied.data.rule = applied.c._draftText(); // Apply: the removal is the rule now
+  await applied.c._load();
+  act(applied.c, "b-exc", { tag: "land" });
+  act(applied.c, "discard-draft");
+  back(applied.c);
+  assert.deepEqual([applied.c._groups.length, applied.c._group], [2, 1]);
+});
+
+test("a new rule that moves a hidden manager to its first group starts it at the top", async () => {
+  for (const [from, top] of [["5", 0], ["0", 900]]) {
+    const { c, dom, emit } = await onGroup6();
+    if (from === "0") act(c, "g-select", { i: from });
+    dom.scroll.scrollTop = 900;
+    c._openTile(c._managerItems()[0].id);
+    emit("sea+land");
+    back(c);
+    assert.deepEqual([c._group, c._scroll.builder, dom.scroll.scrollTop], [0, top, top], `from group ${from}`);
+  }
+});
