@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [release runbook](docs/local/release.md) for current
 smoke checks and historical release notes.
 
-## Unreleased
+## 4.9.0 (2026-12-27)
 
 ### Added
 
@@ -28,6 +28,9 @@ smoke checks and historical release notes.
   stays until the last failure is at least 24 hours old and the TV has done the
   same thing correctly since then, also across a restart, so a fault that comes
   and goes is one message.
+- After a restart or a reload, a stored TV fault whose last failure is more
+  than 24 hours old, and that no message covered, sends nothing until it fails
+  again.
 - While the Art Mode poll fails twice or more in a row, or the first connection
   keeps failing on the Art Mode channel, Frame Curator reads the TV's REST power
   state, to tell a dead Art channel from a sleeping TV.

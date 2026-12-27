@@ -89,6 +89,12 @@ test setup. Keep a copy of the test library and its export before you start.
 8. Notifications: in the library's **Configure → Notifications**, choose a
    phone and send the test message. Confirm that it arrives, and check that the
    library device has the **Problem** sensor.
+9. New in 4.9.0: on the same page, switch on **Also send messages about TV
+   faults** and **Send a message when new photos arrive**, save, reopen the
+   page and check that both stay on. At least 15 minutes after a restart and
+   not between 22:00 and 08:00, put a new test image in the Inbox and run
+   **Process inbox**. Check that the library's **Photos added** event fires
+   with a count of 1 and that one message arrives within about 15 minutes.
 
 ### Additional 4.2.0 smoke checks
 
