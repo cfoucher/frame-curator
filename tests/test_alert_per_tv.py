@@ -9,7 +9,7 @@ from homeassistant.helpers.storage import get_internal_store_manager
 
 from custom_components.frame_curator import alert_sender
 from custom_components.frame_curator.alert_sender import REAUTH_TITLE, STORE_KEY
-from custom_components.frame_curator.alerts import AlertEngine, Seen, load_state
+from custom_components.frame_curator.alerts import AlertEngine, Seen, is_quiet, load_state
 from tests import test_alert_sender as helpers
 
 clock = helpers.clock
@@ -200,7 +200,7 @@ async def test_rollback_does_not_rename_or_replay_companion_with_tv_prefix(
     assert old.state["problems"][companion_key]["group"] == companion_group
     now = clock.now + timedelta(minutes=5)
     assert old.step(
-        now=now, local_now=now.astimezone(helpers.ZONE), started_at=now - timedelta(hours=1),
+        now=now, quiet=is_quiet(now.astimezone(helpers.ZONE)), started_at=now - timedelta(hours=1),
         seen={
             key(frame, kind): Seen(key(frame, kind), True, group, after, "TV", "TV", False),
             companion_key: Seen(companion_key, True, companion_group, 0, "Downloads", "Downloads", False),
@@ -231,7 +231,7 @@ def seed_legacy(hass, hass_storage, clock, frame, kind, *, delivered):
     first = clock.now - timedelta(hours=2)
     for now in (first, first + timedelta(hours=1)):
         engine.step(
-            now=now, local_now=now.astimezone(helpers.ZONE),
+            now=now, quiet=is_quiet(now.astimezone(helpers.ZONE)),
             started_at=first - timedelta(hours=1),
             seen={problem_key: Seen(problem_key, True, group, 60 if kind == "reauth" else 0, title, frame.title, False)},
             owner=lambda _: "loaded", can_send=True,
@@ -390,7 +390,7 @@ async def test_upgrade_keeps_legacy_solved_when_the_only_remaining_problem_moves
     def old_scan(minutes_ago, item):
         now = clock.now - timedelta(minutes=minutes_ago)
         return engine.step(
-            now=now, local_now=now.astimezone(helpers.ZONE), started_at=clock.now - timedelta(hours=4),
+            now=now, quiet=is_quiet(now.astimezone(helpers.ZONE)), started_at=clock.now - timedelta(hours=4),
             seen={item.key: item}, owner=lambda _: "loaded", can_send=True,
         )
 
@@ -434,7 +434,7 @@ async def test_rollback_reader_keeps_told_records_without_replaying_messages(
     assert {k: r["told"] for k, r in old.state["problems"].items()} == {key(frame, kind): True for frame in frames}
     now = clock.now + timedelta(hours=1)
     assert old.step(
-        now=now, local_now=now.astimezone(helpers.ZONE), started_at=clock.now,
+        now=now, quiet=is_quiet(now.astimezone(helpers.ZONE)), started_at=clock.now,
         seen={k: Seen(k, True, group, after, r["title"], r["body"], False)
               for k, r in old.state["problems"].items()},
         owner=lambda _: "loaded", can_send=True,
@@ -456,7 +456,7 @@ async def test_rollback_keeps_latest_delivery_reminder_due(hass, hass_storage, c
     group, after = ("tv", 60) if kind == "reauth" else ("setup", 0)
     now = clock.now + timedelta(hours=1)
     messages = old.step(
-        now=now, local_now=now.astimezone(helpers.ZONE), started_at=clock.now,
+        now=now, quiet=is_quiet(now.astimezone(helpers.ZONE)), started_at=clock.now,
         seen={k: Seen(k, True, group, after, r["title"], r["body"], False)
               for k, r in old.state["problems"].items()},
         owner=lambda _: "loaded", can_send=True,

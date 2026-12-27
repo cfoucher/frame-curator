@@ -1,7 +1,7 @@
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,7 +21,7 @@ def seen(key=KEY, *, group="downloads", after=60, title="Art downloads are not w
 def run(engine, at, seen_map, *, owner="loaded", can_send=True, started=START - timedelta(hours=1)):
     # The engine gets UTC for all arithmetic and the local wall clock only for quiet hours.
     utc = ZoneInfo("UTC")
-    return engine.step(now=at.astimezone(utc), local_now=at.astimezone(TZ),
+    return engine.step(now=at.astimezone(utc), quiet=is_quiet(at.astimezone(TZ)),
                        started_at=started.astimezone(utc) if started else None,
                        seen=seen_map, owner=lambda _key: owner, can_send=can_send)
 
@@ -48,6 +48,17 @@ def test_parse_mark_accepts_exact_contract():
 ])
 def test_quiet_hours_edges(hour, minute, quiet):
     assert is_quiet(datetime(2027, 1, 11, hour, minute, tzinfo=TZ)) is quiet
+
+
+@pytest.mark.parametrize(("start", "end", "hour", "minute", "quiet"), [
+    (time(13), time(15), 12, 59, False), (time(13), time(15), 13, 0, True),
+    (time(13), time(15), 14, 59, True), (time(13), time(15), 15, 0, False),
+    (time(23, 30), time(6, 30), 23, 29, False), (time(23, 30), time(6, 30), 23, 30, True),
+    (time(23, 30), time(6, 30), 6, 29, True), (time(23, 30), time(6, 30), 6, 30, False),
+    (time(22), time(22), 23, 0, False), (time(22), time(22), 3, 0, False),
+])
+def test_quiet_hours_custom_windows(start, end, hour, minute, quiet):
+    assert is_quiet(datetime(2027, 1, 11, hour, minute, tzinfo=TZ), start, end) is quiet
 
 
 def test_first_paragraph():
