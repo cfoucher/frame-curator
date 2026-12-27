@@ -322,7 +322,12 @@ class AlertSender:
         if not _wants_photos(roles.library_entry(self.hass)):
             self._drop_photos()
         else:
-            stamp = self._now().isoformat()
+            now = self._now()
+            stamp = now.isoformat()
+            # An old count goes first; it must not take this batch with it. A
+            # clock that is behind after a start makes no count look old.
+            if self._photos and now - datetime.fromisoformat(self._photos["first_at"]) >= PHOTOS_FORGET:
+                self._drop_photos()
             if self._photos is None:
                 self._photos = {"count": count, "first_at": stamp, "last_at": stamp}
             else:
@@ -331,6 +336,13 @@ class AlertSender:
                 if self._photos is self._photos_sending and self._photos_next is None:
                     self._photos_next = stamp
         self._schedule_scan()
+
+    @callback
+    def async_options_changed(self) -> None:
+        """Drop the count at once when the switch or the last phone is taken away."""
+        if self._photos and not _wants_photos(roles.library_entry(self.hass)):
+            self._drop_photos()
+            self._schedule_scan()
 
     # --- triggers -----------------------------------------------------------
 
@@ -377,7 +389,6 @@ class AlertSender:
         if "photos" in data:
             self._saved["photos"] = data["photos"]  # as in the file: a change is written
         self._photos = _load_photos(data.get("photos"))
-        self._check_photos_age(self._now())
 
     def _save(self) -> None:
         """Write the state, delayed, when it differs from what was last written."""
@@ -772,9 +783,7 @@ class AlertSender:
             self._drop_photos()
 
     def _photos_due(self, library: ConfigEntry, now: datetime) -> bool:
-        """Whether the pending count should go out now."""
-        if self.started_at is None or now - self.started_at < STARTUP_GRACE:
-            return False
+        """Whether the pending count should go out now, after the start grace."""
         local_now = dt_util.as_local(now)
         if is_quiet(local_now):
             return False
@@ -794,6 +803,9 @@ class AlertSender:
             self._drop_photos()
             return
         now = self._now()
+        # Until the grace is over the clock may be wrong: change no saved time.
+        if self.started_at is None or now - self.started_at < STARTUP_GRACE:
+            return
         self._check_photos_age(now)
         if self._photos is None or not self._photos_due(library, now):
             return

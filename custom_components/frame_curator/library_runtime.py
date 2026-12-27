@@ -810,6 +810,8 @@ async def _async_library_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         return
     primary = runtime.primary
     data = hass.data.get(DOMAIN, {})
+    if sender := data.get(ALERT_SENDER_KEY):
+        sender.async_options_changed()  # the phones or the new-photo switch
     context = data.get(SHARE_CONTEXT_KEY)
     if _snapshot(entry) != runtime.snapshot:
         if runtime.frame_storage is not None:

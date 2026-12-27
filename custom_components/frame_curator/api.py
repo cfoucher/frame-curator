@@ -2662,12 +2662,14 @@ class SamsungFrameClient:
         specified_tags: str = "",
         ai_succeeded: bool | None = None,
         insert_only: bool = False,
+        from_library_sync: bool = False,
     ):
         """Add local art, with ``tags`` from the AI and separate specified tags.
 
         Legacy callers can omit ``ai_succeeded`` to infer success from their
         tags or description. Imports explicitly report whether analysis ran
-        and reject a conflict with an existing row.
+        and reject a conflict with an existing row. ``from_library_sync``
+        marks a file that may only be back after a purge.
         """
         await self._ensure_db()
 
@@ -2677,7 +2679,29 @@ class SamsungFrameClient:
                     conn, file_path, tags, description, width, height, file_size, focus,
                     specified_tags=specified_tags, ai_succeeded=ai_succeeded, insert_only=insert_only,
                 )
+                if from_library_sync:
+                    library_db.note_rebuilt_row(conn)
         await self._db_write_job(_add)
+
+    async def async_library_rebuild_pending(self) -> bool:
+        """Whether a purged library is still being registered again."""
+        await self._ensure_db()
+
+        def _read():
+            with self._get_db() as conn:
+                return library_db.rebuild_pending(conn)
+
+        return await async_executor_job(self.hass, _read)
+
+    async def async_end_library_rebuild(self) -> None:
+        """Count additions as new photos again."""
+        await self._ensure_db()
+
+        def _end():
+            with self._get_db(write=True) as conn:
+                library_db.end_rebuild(conn)
+
+        await self._db_write_job(_end)
 
     async def async_get_untagged_local_art_paths(self) -> list[str]:
         """Return registered files the AI has not classified."""
@@ -2795,9 +2819,11 @@ class SamsungFrameClient:
             with self._get_db(write=True) as conn:
                 conn.execute("DELETE FROM art_library")
                 conn.execute("DELETE FROM local_art")
+                library_db.start_rebuild(conn)  # what comes back is not new
                 conn.commit()
 
         try:
+            await self._ensure_db()
             await self._db_write_job(_purge)
         except Exception as err:
             _LOGGER.error("Failed to purge database: %s", err)

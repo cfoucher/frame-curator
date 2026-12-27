@@ -304,7 +304,9 @@ On the **Notifications** page you can switch on **Send a message when new photos
 - **Photos that keep arriving.** If there is never a long enough pause, you get a message about 2 hours after the first photos, or about 2 hours after 08:00 if they started at night. Later photos go into the next message.
 - **After a restart.** The count is kept. Nothing is sent for 15 minutes after Home Assistant starts.
 - **If sending fails.** One phone that takes the message is enough. If no phone takes it, Frame Curator tries again after 5 minutes, 30 minutes and 2 hours. A count is dropped 24 hours after its first photos.
-- **When you get nothing.** For the first import, after the library was rebuilt, and when a sync adds nothing. While this is switched off or no phone is chosen, photos are not counted. Switching it off drops a count that was waiting; choosing other phones does not.
+- **When you get nothing.** For the first import, after the library was rebuilt, and when a sync adds nothing. While this is switched off or no phone is chosen, photos are not counted. Switching it off drops a count that was waiting at once; choosing other phones does not.
+- **After Purge Database.** The photos that **Sync library** registers again are not new: they give no message and no **Photos added** event, in every home. This lasts until a **Sync library** run has registered all it can: a run that skips no file, or that adds nothing more. The main home must run this version or a later one.
+- **One small gap.** If the library entry is reloaded or unloaded, or Home Assistant stops, just as a sync has saved new photos, those photos are not counted and fire no event.
 
 New photos are not a problem: they open no Repair and do not turn on the **Problem** sensor. The message does not need the **Photos added** event; it also comes when that entity is disabled.
 
@@ -1354,7 +1356,7 @@ issue instead. If the files really are gone, run it again with
 `confirm_bulk_delete: true`. If database cleanup fails, the sync summary reports the error.
 
 #### purge_database
-Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
+Wipe the library table (tags and descriptions) and this frame's upload records. **Does NOT delete image files.** Because the library propagates, every box then sees an empty library until **Sync library** registers the images again; they are not reported as new photos. Prefer [restoring from the export](#backup-and-restore-of-tags), which keeps the tags.
 
 It requires `confirm_bulk_delete: true`; without it nothing is deleted and a repair issue explains why. It first writes the library export, and deletes nothing if that export fails or is refused. The action raises an error if the database write fails.
 ```yaml
@@ -1683,7 +1685,7 @@ triggers:
 # trigger.to_state.attributes.count: how many photos were added
 ```
 
-A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Edits and removals do not count; a renamed file has a new name, so it can count as added. The event holds only the count, no file names or pictures. A primary with writer enrollment but without the enrolled Frame runtime does not sync its own copy, so its event does not fire.
+A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Photos that **Sync library** registers again after **Purge Database** do not count either. Edits and removals do not count; a renamed file has a new name, so it can count as added. A reload or a stop just as a sync has saved new photos loses that count. The event holds only the count, no file names or pictures. A primary with writer enrollment but without the enrolled Frame runtime does not sync its own copy, so its event does not fire.
 
 ---
 

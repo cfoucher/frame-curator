@@ -11,7 +11,9 @@ smoke checks and historical release notes.
 
 - A **Photos added** event on the library device. It fires once for each
   library sync that adds photos, with their count in the `count` attribute, so
-  you can build your own automations on it.
+  you can build your own automations on it. Photos that **Sync library**
+  registers again after **Purge Database** are not counted, also not for the
+  message below.
 - An optional phone message for new photos, off by default. Switch on **Send a
   message when new photos arrive** on the **Notifications** page. The chosen
   phones get one message with the number of new photos, 10 to 15 minutes after

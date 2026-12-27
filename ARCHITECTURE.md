@@ -201,7 +201,13 @@ ARCHITECTURE.md         # (this file)
   of `local_art` with a monotonically increasing `revision`; deletes leave a
   tombstone in `local_art_deleted`. Writers outside the integration are
   tracked too. `changes_since(epoch, revision)` produces a change set; a new
-  epoch (after a restore) forces a full resync.
+  epoch (after a restore or a purge) forces a full resync. A purge also sets
+  the mark `rebuild` in `library_meta`. While it is there, `published_epoch()`
+  adds a count to the epoch that replicas see, and each file that **Sync
+  library** registers moves it, so no replica calls the old photos new. The
+  stored epoch does not move, because the primary's own checks compare it. A
+  **Sync library** run that tries every file, and skips none or adds none,
+  removes the mark; so does a restore.
 - **`replica.py`** — `library_replica.db` on every box: one row per artwork
   name, written only by the sync, read by frames, the card index and the
   media browser.
@@ -754,13 +760,17 @@ them does not reload the library. The user-facing rules are in the
 
 The library runtime listens to `LibrarySync` for the count of each committed
 batch and hands it to `AlertSender.async_note_photos()`, which adds it to one
-pending count and asks for a scan, which saves it. The count lives under the
+pending count and asks for a scan, which saves it. A saved option calls
+`async_options_changed()`, so switching off drops the count at once. A batch
+whose sync is cancelled between the replica commit and the listener call is
+lost. The count lives under the
 top-level key `photos` of the sender's Store, with the times of its first and
 last batch. A bad value there resets only the count. 4.8.0 ignores the key, so
 a rollback loses only the count.
 
 The last step of each scan, after the problem messages and their retries and in
-its own `try`, sends the count. It waits for the start grace, for the end of
+its own `try`, sends the count. It waits for the start grace, and changes no
+saved time before that. Then it waits for the end of
 quiet hours, and for a pause in the batches: 10 minutes in the main home, the
 sync interval and 5 minutes in a client home. Without a pause it sends 2 hours
 after the later of the first batch and 08:00. The first phone that accepts the

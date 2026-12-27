@@ -2198,7 +2198,7 @@ async def test_a_count_is_dropped_24_hours_after_its_first_batch(hass, hass_stor
     assert phone.calls == []
 
 
-async def test_an_old_count_is_dropped_at_the_load(hass, hass_storage, clock, start):
+async def test_an_old_count_is_dropped_before_any_send(hass, hass_storage, clock, start):
     photo_library(hass)
     phone = Phone(hass)
     sender = await start()
@@ -2208,10 +2208,90 @@ async def test_an_old_count_is_dropped_at_the_load(hass, hass_storage, clock, st
 
     sender = await restart(hass, sender, start)
 
-    assert sender._photos is None
     await sender.async_scan()
     assert await pending(hass, hass_storage) is None
     assert phone.calls == []
+
+
+async def test_a_batch_in_the_start_grace_does_not_join_an_old_count(hass, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    sender.async_note_photos(90)
+    await sender.async_scan()
+    clock.forward(hours=25)
+    sender = await restart(hass, sender, start)
+    sender.started_at = clock.now
+
+    sender.async_note_photos(2)  # the sync at the start
+    await scan_after(sender, clock, minutes=16)
+
+    assert photo_messages(phone) == [new_photos(2)]
+
+
+async def test_no_saved_time_changes_in_the_start_grace(hass, hass_storage, clock, start):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    saved = batch(3, clock)
+    sender.async_note_photos(3)
+    await sender.async_scan()
+    clock.at("2026-05-01T09:00")  # no battery: the clock is days behind at the start
+    sender = await restart(hass, sender, start)
+    sender.started_at = clock.now
+
+    await sender.async_scan()
+    assert await pending(hass, hass_storage) == saved
+
+    clock.at("2026-05-04T09:20")  # synchronised
+    await sender.async_scan()
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+@pytest.mark.parametrize(("noted", "looked", "sent"), [("21:49", "21:59", True), ("21:50", "22:00", False)])
+async def test_no_photo_message_from_22(hass, clock, start, noted, looked, sent):
+    photo_library(hass)
+    phone = Phone(hass)
+    sender = await start()
+    clock.at(f"2026-05-04T{noted}")
+    sender.async_note_photos(3)
+
+    clock.at(f"2026-05-04T{looked}")
+    await sender.async_scan()
+    assert photo_messages(phone) == ([new_photos(3)] if sent else [])
+
+    clock.at("2026-05-05T08:00")
+    await sender.async_scan()
+    assert photo_messages(phone) == [new_photos(3)]
+
+
+async def test_a_disabled_library_collects_nothing(hass, clock, start):
+    mock = photo_library(hass)
+    mock.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    await hass.config_entries.async_set_disabled_by(mock.entry_id, ConfigEntryDisabler.USER)
+    Phone(hass)
+    sender = await start()
+
+    sender.async_note_photos(3)
+
+    assert sender._photos is None
+
+
+@pytest.mark.parametrize("change", [{CONF_NOTIFY_PHOTOS: False}, {CONF_NOTIFY_ACTIONS: []}])
+async def test_saving_the_switch_off_drops_the_count_at_once(hass, hass_storage, start, change):
+    mock = photo_library(hass)
+    Phone(hass)
+    sender = await start()
+    sender.async_note_photos(3)
+    old = dict(mock.options)
+
+    sender.async_options_changed()  # nothing to drop: still wanted
+    assert sender._photos["count"] == 3
+    hass.config_entries.async_update_entry(mock, options={**old, **change})
+    sender.async_options_changed()
+    hass.config_entries.async_update_entry(mock, options=old)
+
+    assert sender._photos is None
 
 
 _STAMP = "2026-05-04T07:00:00+00:00"
@@ -2300,6 +2380,7 @@ async def test_switch_off_or_no_phone_collects_nothing(hass, hass_storage, clock
     phone = Phone(hass)
     sender = await start()
     sender.async_note_photos(3)
+    assert sender._photos is None  # not even collected until the next scan
     await sender.async_scan()
     assert await pending(hass, hass_storage) is None
 

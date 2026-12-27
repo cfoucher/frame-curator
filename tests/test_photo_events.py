@@ -517,3 +517,21 @@ async def test_missing_sender_keeps_the_sync_and_the_event(hass, source, event_u
     assert phone.calls == []
     assert [state.attributes["count"] for state in event_updates] == [1]
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_saving_the_switch_off_drops_a_waiting_count_at_once(hass, source):
+    entry, phone = await _library_with_phone(hass, source)
+    _fake_clock(hass)
+    await _set_up(hass, entry)
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    assert sender._photos["count"] == 1
+    old = dict(entry.options)
+
+    hass.config_entries.async_update_entry(entry, options={**old, CONF_NOTIFY_PHOTOS: False})
+    await hass.async_block_till_done()
+    hass.config_entries.async_update_entry(entry, options=old)
+    await hass.async_block_till_done()
+
+    assert sender._photos is None
+    assert await _counts_after_the_wait(hass, phone) == []
+    assert await hass.config_entries.async_unload(entry.entry_id)

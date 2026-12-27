@@ -1737,6 +1737,15 @@ class ContentCurator:
         effects.record()
         return result
 
+    async def _async_end_library_rebuild(self) -> None:
+        try:
+            if await self.api.async_library_rebuild_pending():
+                await self._async_sync_db_write(self.api.async_end_library_rebuild)
+        except CoordinationBlocked:
+            raise
+        except Exception as err:  # noqa: BLE001 - the sync itself is done; the next one tries again
+            _LOGGER.warning("Sync Library: Could not end the rebuild after a purge: %s", err)
+
     async def _async_require_committed_tags(self, path, tag_file):
         """Keep the sidecar until a fresh read confirms its exact row."""
         if self._evidence is not None:
@@ -2183,6 +2192,7 @@ class ContentCurator:
 
         # ── Phase 3: Add untracked files (on disk but not in DB) ────────
         analyzer, api_key, analyzer_err = self._build_analyzer()
+        cut_short = False  # not every file was tried
 
         def _get_disk_files():
             library_dir = ensure_allowed_local_path(self.hass, self._library_dir)
@@ -2237,6 +2247,7 @@ class ContentCurator:
             self._mark_unconfirmed()
             _LOGGER.error("Sync Library: Rejected library directory: %s", err)
             missing_files, leftovers = [], {}
+            cut_short = True
         except OSError as err:
             return self._library_unusable(
                 f"the folder cannot be read: {err.strerror or err}", dupes_removed, stale_count,
@@ -2251,6 +2262,7 @@ class ContentCurator:
         failures = AnalysisFailures("Sync Library")
 
         if missing_files and analyzer_err:
+            cut_short = True
             _LOGGER.warning(
                 "Sync Library: Found %d untracked images but the AI analyzer is unavailable: %s "
                 "Stale/duplicate cleanup was completed, but new images cannot be tagged.",
@@ -2279,6 +2291,7 @@ class ContentCurator:
                     if "error" in result:
                         skipped_count += 1
                         if failures.record(path.name, result):
+                            cut_short = True
                             break
                         continue
                     failures.reset_streak()
@@ -2300,6 +2313,7 @@ class ContentCurator:
                         specified_tags=",".join(tag_file.tags) if tag_file is not None else "",
                         ai_succeeded=analyzer is not None,
                         insert_only=True,
+                        from_library_sync=True,
                     )
                     await self._async_require_committed_tags(path, tag_file)
                     added_count += 1
@@ -2321,6 +2335,9 @@ class ContentCurator:
         _LOGGER.info(
             "Sync Library: Finished. Added: %d, Stale removed: %d, Duplicates removed: %d", added_count, stale_count, dupes_removed
         )
+        # After a purge: over when nothing is left that this run could register.
+        if not cut_short and not remaining and (not skipped_count or not added_count):
+            await self._async_end_library_rebuild()
         summary = {
             "added": added_count,
             "skipped": skipped_count,
