@@ -4627,6 +4627,8 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // A hidden strip takes no scroll: the observer places it when it shows.
+    if (groupStrip && !groupStrip.clientWidth) (this._unplaced ||= new WeakSet()).add(groupStrip);
     // A manager just opened has no place of its own yet, and a place kept at
     // another width is stale (the window changed while another pane hid the
     // tabs): show the selected group.
@@ -4737,6 +4739,15 @@ class FrameCuratorCard extends HTMLElement {
         if (width && target.classList?.contains("group-strip")) {
           const shown = this._stripWidths.get(target);
           if (shown !== undefined && shown !== width) resized = true;
+          // Painted while a pane hid it, and now shown by CSS alone: it gets
+          // the kept place, or at another width the selected tab.
+          else if (shown === undefined && this._unplaced?.delete(target)) {
+            if (this._nav.cur.groupStripWidth !== target.clientWidth) resized = true;
+            else {
+              target.scrollLeft = this._nav.cur.groupScrollLeft;
+              this._fadeStrips();
+            }
+          }
           this._stripWidths.set(target, width);
         }
       }

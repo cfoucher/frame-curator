@@ -501,6 +501,63 @@ test("back on Groups after the window changed, the selected tab is shown; at the
   assert.equal(strip.scrollLeft, 100, "a later repaint at the new width keeps the user's scroll");
 });
 
+// A hidden strip has no scroll box: it takes no scroll.
+function hidable(strip) {
+  let left = 0;
+  return Object.defineProperty(strip, "scrollLeft", { get: () => left, set: (value) => { if (strip.clientWidth) left = value; } });
+}
+
+// Each repaint brings a new strip node of the width `wide`, 0 while a pane
+// hides it. `show(width)` is CSS alone showing the node, as the observer
+// reports it: no repaint.
+async function paneCard() {
+  const observers = [];
+  class RO {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  }
+  const { c } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  act(c, "builder");
+  let wide = 300;
+  let { strip, tab } = place(c);
+  const render = c._renderCard.bind(c);
+  c._renderCard = () => { render(); ({ strip, tab } = place(c, [660, 740], hidable(fakeStrip({ clientWidth: wide, scrollWidth: 900 })))); };
+  const report = (width) => observers.at(-1).callback([{ target: strip, contentRect: { width } }], observers.at(-1));
+  return {
+    c,
+    get strip() { return strip; },
+    get tab() { return tab; },
+    paint(width) { wide = width; c._render(); report(width); },
+    pane(name, width) { wide = width; act(c, "manager-section", { pane: name }); report(width); },
+    show(width) { strip.clientWidth = width; report(width); return strip.scrollLeft; },
+  };
+}
+
+test("a strip painted while a pane hid it shows the selected tab when CSS shows it at another width", async () => {
+  const s = await paneCard();
+  s.pane("playback", 0);
+  assert.equal(s.show(500), 476);
+  assert.deepEqual(s.tab.focused, []);
+  s.strip.scrollLeft = 100;
+  assert.equal(s.show(500), 100, "the same node again: the user's scroll stays");
+});
+
+test("a strip painted while a pane hid it gets the user's scroll back when CSS shows it at the kept width", async () => {
+  const s = await paneCard();
+  s.strip.scrollLeft = 100;
+  s.pane("playback", 0); // keeps 100 at 300 px
+  assert.equal(s.show(300), 100);
+  assert.deepEqual([...s.strip.classes].sort(), ["fade-l", "fade-r"], "with its fades");
+});
+
+test("an ordinary repaint of a shown strip reveals nothing when the observer reports the new node", async () => {
+  const s = await paneCard();
+  s.strip.scrollLeft = 100;
+  s.paint(300);
+  assert.equal(s.strip.scrollLeft, 100);
+});
+
 test("Back from a photo keeps the saved place of the strip", async () => {
   const { c } = await card("snow, winter");
   act(c, "builder");
