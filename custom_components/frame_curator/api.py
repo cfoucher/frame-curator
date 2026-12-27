@@ -19,7 +19,9 @@ from pathlib import Path
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import crop as crop_mod
 from . import frame_store, io_abort, library_db
@@ -44,6 +46,7 @@ from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_writ
 from .rules import normalize_tag
 
 if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 # Suppress local HTTPS cert warnings from TV endpoints during pairing/info calls
@@ -316,6 +319,16 @@ def _is_timeout(err: BaseException | None) -> bool:
     )
 
 
+def _rest_power(info: Any) -> tuple[bool, bool | None]:
+    """Return the permissive wake gate result and explicit power evidence."""
+    device = info.get("device") if isinstance(info, dict) else None
+    if not isinstance(device, dict) or not device:
+        return False, None
+    state = str(device.get("PowerState", "")).strip().lower()
+    awake = True if state == "on" else False if state in ("off", "standby") else None
+    return state in ("", "on"), awake
+
+
 def _is_channel_timeout_response(err: BaseException) -> bool:
     """Return whether samsungtvws reported the channel-timeout event."""
     if type(err).__name__ != "ConnectionFailure" or not err.args:
@@ -372,6 +385,7 @@ class SamsungFrameClient:
         # handshake has finished; listeners run then (entities, the frame).
         self._tv_ready = False
         self._art_handshake_failed = False
+        self._poll_probe: asyncio.Task[None] | None = None
         self._connection_listeners: list = []
         # Upload circuit breaker: per client instance, resets on reload.
         self._upload_failures = 0
@@ -396,9 +410,9 @@ class SamsungFrameClient:
         return _remove
 
     def _notify_connected(self) -> None:
-        for callback in list(self._connection_listeners):
+        for listener in list(self._connection_listeners):
             try:
-                callback()
+                listener()
             except Exception:  # noqa: BLE001 - one listener must not stop the rest
                 _LOGGER.exception("TV connection listener failed")
 
@@ -669,6 +683,7 @@ class SamsungFrameClient:
         """
         if close:
             self._closing = True
+        probe = self._cancel_poll_probe()
         ops = list(self._active_ops)
         for op in ops:
             op.abort.abort()
@@ -691,13 +706,15 @@ class SamsungFrameClient:
                     self._host,
                     monotonic() - stuck_since,
                 )
+        if probe is not None:
+            await asyncio.gather(probe, return_exceptions=True)
         _LOGGER.info(
             "TV connection reset on %s: %d operation(s) aborted%s",
             self._host,
-            len(ops),
+            len(ops) + int(probe is not None),
             ", lock released" if forced else "",
         )
-        return bool(ops) or forced
+        return bool(ops) or probe is not None or forced
 
     def _capture_token(self, tv) -> None:
         """Capture a token the TV may have (re)issued on this connection and
@@ -886,6 +903,10 @@ class SamsungFrameClient:
                     status = art.get_artmode()
                     replied = True
                 except Exception as err:  # noqa: BLE001
+                    if _is_timeout(err) or _is_timeout(err.__cause__):
+                        # Silence used the Art read budget. Do not let the
+                        # SDK start another request before the worker exits.
+                        raise
                     replied = _is_error_reply(err)
                     last_error = err
                 try:
@@ -916,17 +937,20 @@ class SamsungFrameClient:
                 self._connected = False
                 if isinstance(err, DeviceUnavailableError):
                     if err.tv_replied:
+                        self._cancel_poll_probe()
                         self.health.command("art", True)
                     raise
                 raise DeviceUnavailableError(
                     f"State refresh failed for {self._host}: {err}"
                 ) from err
             self._connected = True
+            self._cancel_poll_probe()
             self.health.command("art", True)
             return state
 
-    async def async_record_lost_poll(self, err: BaseException) -> None:
-        """Count a repeatedly failing status poll against the Art channel.
+    @callback
+    def async_probe_lost_poll(self, entry: ConfigEntry, err: BaseException) -> None:
+        """Check whether a repeatedly failing Art poll occurred while awake.
 
         A dead channel stops the poll from confirming that the TV is awake, and
         nothing else asks while it stays dead. Only an explicit REST
@@ -937,19 +961,59 @@ class SamsungFrameClient:
         cause = err.__cause__
         if cause is not None and not _is_command_transport_error(cause):
             return  # A deliberate reset, or not a TV transport failure.
-        await self.async_tv_awake()
-        self.health.command("art", False)
+        self._schedule_poll_probe(entry, count_art_failure=True)
 
-    async def async_poll_before_connect(self) -> None:
+    @callback
+    def async_poll_before_connect(self, entry: ConfigEntry) -> None:
         """Keep wake evidence current while the startup handshake fails on Art.
 
         The connect loop's retries are further apart than the evidence lasts.
         The retries supply the failures; this poll sends no websocket request.
         """
         if self._art_handshake_failed:
-            await self.async_tv_awake()
+            self._schedule_poll_probe(entry, count_art_failure=False)
         else:
             self.health.power(None)
+
+    def _schedule_poll_probe(self, entry: ConfigEntry, *, count_art_failure: bool) -> None:
+        if self._closing or (self._poll_probe is not None and not self._poll_probe.done()):
+            return
+        self._poll_probe = entry.async_create_background_task(
+            self.hass, self._async_apply_poll_power(count_art_failure), f"frame poll power {entry.entry_id}",
+            eager_start=False,
+        )
+
+    def _cancel_poll_probe(self) -> asyncio.Task[None] | None:
+        """Discard pending power evidence after an Art reply or a reset."""
+        probe = self._poll_probe
+        if probe is None or probe.done():
+            return None
+        if not probe.cancelling():
+            probe.cancel()
+        return probe
+
+    async def _async_apply_poll_power(self, count_art_failure: bool) -> None:
+        awake = await self._async_poll_power()
+        if self._poll_probe is not None and self._poll_probe.cancelling():
+            return  # An Art reply or a reset superseded this question.
+        self.health.power(awake)
+        if count_art_failure and awake is True:
+            self.health.command("art", False)
+
+    async def _async_poll_power(self) -> bool | None:
+        """Return REST power evidence without changing health."""
+        try:
+            from samsungtvws.async_rest import SamsungTVAsyncRest
+
+            tv = SamsungTVAsyncRest(
+                self._host, session=async_get_clientsession(self.hass), port=self._port or 8002,
+                timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS,
+            )
+            _, awake = _rest_power(await tv.rest_device_info())
+            return awake
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Client: poll power probe failed host=%s: %r", self._host, err)
+            return None
 
     async def async_get_artmode_setting(self, setting: str):
         """Return an art-mode setting value (motion_sensitivity, motion_timer,
@@ -1811,6 +1875,7 @@ class SamsungFrameClient:
                 port,
                 self._duid,
             )
+            self._cancel_poll_probe()
             self._art_handshake_failed = False
             self._tv_ready = True
             self._notify_connected()
@@ -1852,13 +1917,7 @@ class SamsungFrameClient:
 
         def _probe() -> tuple[bool, bool | None]:
             tv = self._make_tv(port=port, timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS)
-            info = tv.rest_device_info()
-            device = info.get("device") if isinstance(info, dict) else None
-            if not isinstance(device, dict) or not device:
-                return False, None
-            state = str(device.get("PowerState", "")).strip().lower()
-            awake = True if state == "on" else False if state in ("off", "standby") else None
-            return state in ("", "on"), awake
+            return _rest_power(tv.rest_device_info())
 
         try:
             ready, awake = await self._async_run_blocking_contained(

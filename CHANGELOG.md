@@ -28,6 +28,8 @@ smoke checks and historical release notes.
 
 - Each TV gets its own approval and **Did not start** messages. A message for
   one TV no longer hides another TV's message, reminder or **Solved**.
+- Art Mode refreshes stop after a status timeout and do not wait for a separate
+  power check. This avoids false Art Sources Repairs when the TV does not answer.
 
 ## 4.9.0 (2026-12-27)
 

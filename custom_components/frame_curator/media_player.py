@@ -63,10 +63,9 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
         """Fetch art-mode status + current artwork over a single connection."""
         nonlocal failures
         if not tv_ready(client):
-            # 2.1.0: asleep since startup; the entity is unavailable and the
-            # poll makes no TV call until the handshake finishes. After an Art
-            # handshake failure it asks REST only, to time the outage.
-            await client.async_poll_before_connect()
+            # No Art call until the handshake finishes. Any REST health check
+            # runs separately from the refresh.
+            client.async_poll_before_connect(entry)
             return {"status": None, "content_id": None, "fresh": True}
         try:
             data = await client.async_get_state()
@@ -77,7 +76,7 @@ def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) 
             lost = failures > 1 or coordinator.data is None
             runtime.tv_settings.observe(hass, entry, False if lost else None)
             if failures > 1:
-                await client.async_record_lost_poll(err)
+                client.async_probe_lost_poll(entry, err)
             else:
                 client.health.power(None)
             if lost:
