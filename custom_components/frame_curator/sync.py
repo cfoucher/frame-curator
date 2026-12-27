@@ -42,6 +42,7 @@ from datetime import datetime, timedelta
 from typing import Protocol
 from urllib.parse import quote
 
+import aiohttp
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -83,6 +84,7 @@ class SyncStatus:
     # None | "key_refused" | "source" | "file" | "cache" | "internal"
     error_code: str | None = None
     source_min_client: str | None = None  # lowest client version the source supports
+    unreachable: bool = False  # the library request did not reach the primary
 
 
 class FrameSyncView(Protocol):
@@ -183,6 +185,18 @@ def _source_down(err: SourceError) -> bool:
     if err.status is None:
         return not err.file_specific and err.__cause__ is not None
     return err.status in (401, 403) or err.status >= 500
+
+
+_NOT_REACHED = frozenset({502, 504, 521, 522, 523, 524, 525, 526, 530})
+
+
+def _unreachable(err: Exception) -> bool:
+    """True when no library reply arrived, or a gateway answered instead."""
+    if not isinstance(err, SourceError):
+        return False
+    if err.status is not None:
+        return err.status in _NOT_REACHED
+    return isinstance(err.__cause__, (aiohttp.ClientConnectionError, TimeoutError))
 
 
 def _missing(cache: FrameCache, names: list[str]) -> list[str]:
@@ -429,7 +443,9 @@ class LibrarySync:
         except (SourceError, ValueError, KeyError, TypeError) as err:
             _LOGGER.warning("Library sync: source not applied: %s", err)
             refused = isinstance(err, SourceError) and err.status == 401
-            return await self._summary(self._needed(), str(err), "key_refused" if refused else "source")
+            return await self._summary(
+                self._needed(), str(err), "key_refused" if refused else "source", unreachable=_unreachable(err),
+            )
 
         # Step 2: tell the frames.
         if result is not None and (result.added or result.updated or result.removed):
@@ -501,7 +517,7 @@ class LibrarySync:
         return needed_set([(frame.playlist(), frame.windows()) for frame in frames])
 
     async def _summary(
-        self, needed: list[str], last_error: str | None, error_code: str | None,
+        self, needed: list[str], last_error: str | None, error_code: str | None, *, unreachable: bool = False,
     ) -> SyncStatus:
         items = await self._job(_item_count, self._replica)
         cached = await self._job(_cached_bytes, self._cache)
@@ -514,6 +530,7 @@ class LibrarySync:
             last_error=last_error,
             error_code=error_code,
             source_min_client=getattr(self._client, "min_client_version", None),
+            unreachable=unreachable,
         )
 
 

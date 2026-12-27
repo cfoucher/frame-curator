@@ -410,6 +410,14 @@
       "title": "{name}: Probleme mit Fernbedienungsbefehlen",
       "description": "{name} war an, aber Fernbedienungsbefehle hatten mindestens 15 Minuten lang Probleme. Trenne den TV eine Minute vom Strom und schalte ihn wieder ein.\n\nDiese Reparatur verschwindet von selbst, sobald ein Befehl wieder geklappt hat und 24 Stunden lang nichts fehlgeschlagen ist."
     },
+    "source_unreachable": {
+      "title": "Keine Verbindung zum Haupthaushalt",
+      "description": "Dieser Haushalt konnte den Haupthaushalt mindestens 24 Stunden lang nicht erreichen. Fotos sind möglicherweise nicht aktuell."
+    },
+    "source_reached": {
+      "title": "Behoben",
+      "description": "Dieser Haushalt kann den Haupthaushalt wieder erreichen."
+    },
     "source_key_refused": {
       "title": "Der Frame-Curator-Schlüssel dieses Hauses wird nicht mehr akzeptiert",
       "description": "Es kommt keine neue Kunst an. Bitte die Person, die das Haupthaus betreut, um einen neuen Frame-Curator-Schlüssel und trage ihn unter Frame Curator > Konfigurieren > URL und Schlüssel des Primärsystems ein.\n\nDer ganze Weg ist Einstellungen > Geräte & Dienste > Frame Curator > Frame Curator library > Konfigurieren > URL und Schlüssel des Primärsystems. Bilder, die schon hier sind, bleiben."

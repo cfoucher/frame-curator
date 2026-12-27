@@ -18,6 +18,12 @@ smoke checks and historical release notes.
   five minutes. If you go back to 4.9.0 or 4.8.0, the setting is kept but not
   used: messages wait from 22:00 to 08:00 again.
 
+- In a client home, the chosen phones get one message, **No connection to the
+  main home**, when the library sync has not reached the primary for 24 hours,
+  and **Solved** when the sync works again. A restart does not start the 24
+  hours again. No Repair is raised for it. A refused key and a Frame Curator
+  that is too old keep their own messages.
+
 ### Fixed
 
 - Each TV gets its own approval and **Did not start** messages. A message for
