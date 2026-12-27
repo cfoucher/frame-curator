@@ -60,23 +60,14 @@ const rule = (c, selector) => {
   return m ? m[1] : null;
 };
 
-test("each builder tag name is a button that opens that tag's grid", async () => {
+test("no tag name in the manager opens a grid", async () => {
   const c = await builder();
   assert.equal(c._nav.cur.kind, "builder");
-  assert.match(html(c), /<button class="bt"[^>]*data-act="open-tag" data-tag="antique-etchings"[^>]*><span[^>]*>antique-etchings<\/span>\s*<span class="c">1<\/span><\/button>/);
-  act(c, "open-tag", { tag: "antique-etchings" });
-  assert.deepEqual([c._nav.cur.kind, c._view], ["grid", "antique-etchings"]);
-  act(c, "nav-back");
-  assert.equal(c._nav.cur.kind, "builder", "Back returns to the builder");
-});
-
-test("the builder's favorites name opens the favorites grid, and Back returns", async () => {
-  const c = await builder();
-  assert.match(html(c), /<button class="bt"[^>]*data-act="open-favs"[^>]*><span[^>]*>favorites<\/span>\s*<span class="c">1<\/span><\/button>/);
-  act(c, "open-favs");
-  assert.deepEqual([c._nav.cur.kind, c._view], ["grid", c.constructor.FAV_VIEW]);
-  act(c, "nav-back");
-  assert.equal(c._nav.cur.kind, "builder");
+  const window_ = () => html(c).slice(html(c).indexOf('data-panel="window"'));
+  assert.doesNotMatch(window_(), /data-act="open-tag"|data-act="open-favs"/);
+  act(c, "manager-pick", { sign: "inc" });
+  assert.match(window_(), /data-act="tag-pick"/);
+  assert.doesNotMatch(window_(), /data-act="open-tag"|data-act="open-favs"/);
 });
 
 test("a setting's label does not stretch, so its control sits next to it", async () => {
@@ -107,25 +98,33 @@ test("row buttons name their exact tag and expose which terms are active", async
   const c = await builder();
   act(c, "b-inc", { tag: "sea" });
   act(c, "b-exc", { tag: "antique-etchings" });
-  assert.match(html(c), /data-act="b-inc" data-tag="sea"[^>]*aria-label="Require sea" aria-pressed="true"/);
-  assert.match(html(c), /data-act="b-exc" data-tag="sea"[^>]*aria-label="Exclude sea" aria-pressed="false"/);
-  assert.match(html(c), /data-act="b-exc" data-tag="antique-etchings"[^>]*aria-label="Exclude antique-etchings" aria-pressed="true"/);
-  assert.match(html(c), /data-act="fav-inc"[^>]*aria-label="Require favorites" aria-pressed="false"/);
+  const button = (name) => html(c).match(new RegExp(`<button class="tag-pick[^"]*"[^>]*data-library-tag="${name}"[^>]*>.*?</button>`))?.[0] ?? "";
+  const added = '<span class="tag-note">✓ Added</span>';
+  act(c, "manager-pick", { sign: "inc" });
+  assert.match(button("sea"), /data-act="tag-pick" data-tag="sea"[^>]*aria-pressed="true"/);
+  assert.ok(button("sea").includes(added));
+  assert.match(button("antique-etchings"), /aria-pressed="false"/);
+  assert.match(button("favorites"), /data-act="tag-pick" data-library-tag="favorites"[^>]*aria-pressed="false"/);
+  act(c, "manager-pick", { sign: "exc" });
+  assert.match(button("sea"), /aria-pressed="false"/);
+  assert.match(button("antique-etchings"), /data-tag="antique-etchings"[^>]*aria-pressed="true"/);
+  assert.ok(button("antique-etchings").includes(added));
 });
 
 test("tag search updates visible rows in place and keeps their name and count", async () => {
   const c = await builder();
+  act(c, "manager-pick", { sign: "inc" });
   const rows = ["favorites", "antique-etchings", "sea", "winter"].map((tag) => ({
     dataset: { libraryTag: tag }, hidden: false,
   }));
-  c.shadowRoot.querySelectorAll = (selector) => selector === ".taglist .brow" ? rows : [];
+  c.shadowRoot.querySelectorAll = (selector) => selector === ".taglist .tag-pick" ? rows : [];
   const field = { value: "  SEA ", classList: { contains: (name) => name === "manager-search" } };
   c.shadowRoot.dispatch("input", { target: field });
   assert.deepEqual(rows.map((row) => row.hidden), [true, true, false, true]);
   act(c, "b-inc", { tag: "sea" });
   assert.match(html(c), /class="manager-search"[^>]*value="  SEA "/);
   assert.match(html(c), /data-library-tag="winter"[^>]* hidden/);
-  assert.match(html(c), /data-library-tag="sea"[^>]*>\s*<button[^>]*><span[^>]*>sea<\/span>\s*<span class="c">2<\/span>/);
+  assert.match(html(c), /data-library-tag="sea"[^>]*><b class="tag-name">sea<\/b><span class="tag-note">✓ Added<\/span>/);
 });
 
 test("active term chips remove only their own term and Clear tags keeps the other group", async () => {
