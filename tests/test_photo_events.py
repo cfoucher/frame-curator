@@ -550,7 +550,7 @@ async def test_quiet_hours_switched_off_send_a_waiting_count_at_the_next_scan_wi
     monkeypatch.setattr(hass.config_entries, "async_schedule_reload", reload)
 
     hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_NOTIFY_QUIET_HOURS: False})
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert phone.calls == []  # the save does not schedule a scan
     await sender.async_scan()
 
