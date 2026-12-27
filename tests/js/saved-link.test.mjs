@@ -66,7 +66,7 @@ async function openRotation(options) {
 test("a saved, unedited rotation: the button says Saved, the box offers Save as…", async () => {
   const { card: c } = await openRotation();
   const h = head(c);
-  assert.match(h, /<strong>Current rotation<\/strong>/);
+  assert.match(h, /<strong>Current Rotation<\/strong>/);
   assert.match(h, /aria-expanded="false"><span class="saved-label">.*<span>Saved: Xmas<\/span>/);
   assert.match(h, /data-act="pl-next"/);
   assert.doesNotMatch(h, /rot-update|rot-save|rot-delete|, edited/);

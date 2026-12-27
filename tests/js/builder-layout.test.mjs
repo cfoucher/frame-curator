@@ -245,7 +245,7 @@ test("case, tag order, group order, favorite aliases and blank tabs do not creat
   });
   c._loadDraft("favorites, Winter+Sea-antique-etchings, -#bbbbbbbb, +#aaaaaaaa");
   act(c, "g-add");
-  assert.match(status(c), /Current rotation · Saved as Winter holidays/);
+  assert.match(status(c), /Current Rotation · Saved as Winter holidays/);
   assert.match(pane(c, "saved"), /Applied to this frame/);
   assert.match(action(c, "apply"), /\bdisabled\b/);
   assert.match(action(c, "discard-draft"), /\bdisabled\b/);
@@ -264,7 +264,7 @@ test("a different picture exception enables edits even if the photo count stays 
   assert.doesNotMatch(action(c, "discard-draft"), /\bdisabled\b/);
   assert.match(html(c), /Edited — not applied[\s\S]*?2 photos/);
   act(c, "discard-draft");
-  assert.match(status(c), /Current rotation isn't saved.*data-act="saved-save".*Save as…/);
+  assert.match(status(c), /Current Rotation isn't saved.*data-act="saved-save".*Save as…/);
   assert.match(action(c, "apply"), /\bdisabled\b/);
 });
 

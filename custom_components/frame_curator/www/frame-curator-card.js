@@ -1392,7 +1392,7 @@ class FrameCuratorCard extends HTMLElement {
   _viewTitle() {
     if (this._view === FrameCuratorCard.ALL_VIEW) return "All art";
     if (this._view === FrameCuratorCard.FAV_VIEW) return "Favorites";
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) return "Current rotation";
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) return "Current Rotation";
     return this._view || "";
   }
 
@@ -3637,7 +3637,7 @@ class FrameCuratorCard extends HTMLElement {
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
-      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current rotation</span><span class="c">${rotationCount}</span></button>`,
+      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
@@ -3973,7 +3973,7 @@ class FrameCuratorCard extends HTMLElement {
           fill: none; stroke: currentColor; stroke-width: 1.7; }
         :is(.builder, .manager-pane) .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
         :is(.builder, .manager-pane) :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
-        .builder :is(.compact-only, .compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
+        .builder :is(.compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
         .manager-head strong { font-size: 21px; }
         .manager-head .close { min-width: 36px; min-height: 36px; }
@@ -4179,7 +4179,7 @@ class FrameCuratorCard extends HTMLElement {
         @media (max-width: 900px) {
           .panel.window.builder { --rotation-padding: 22px; width: min(100%, calc(100vw - 48px)); padding: 0; }
           :is(.builder, .manager-pane) :is(.wide-only, .manager-disclosures, .manager-actions) { display: none; }
-          .builder :is(.compact-only, .manager-overflow) { display: block; }
+          .builder .manager-overflow { display: block; }
           :is(.builder, .manager-pane) .pill { min-height: 44px; }
           .manager-head { display: grid; grid-template-columns: 36px 36px 1fr 36px 36px;
             padding: 6px var(--rotation-padding); min-height: 44px; gap: 8px; }
@@ -4259,6 +4259,7 @@ class FrameCuratorCard extends HTMLElement {
             max-height: 100%; border-radius: 0; }
           .overlay:has(> .builder) { padding: 0; }
           .manager-head { grid-template-columns: 38px 38px 1fr 38px 38px; gap: 8px; }
+          .manager-head strong { font-size: 18px; white-space: nowrap; }
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
           .bgrid.scroll { padding-top: 10px; }
@@ -4381,7 +4382,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _windowLabel() {
-    if (this._builder) return "Manage rotation";
+    if (this._builder) return "Manage Rotation";
     return this._lightbox ? this._lightbox.name : this._viewTitle();
   }
 
@@ -5004,7 +5005,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _rotationDraftHtml({ changed = this._rotationComparison().changed, before } = {}) {
-    const label = changed ? "Edited — not applied" : "Current rotation:";
+    const label = changed ? "Edited — not applied" : "Current Rotation:";
     const disabled = this._applying || !changed ? " disabled" : "";
     const expanded = !!this._nav.cur?.summary;
     const count = this._draftCount();
@@ -5141,9 +5142,9 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (this._saved === null) return "";
     const { kind, name } = this._savedState(rotation.applied);
-    if (kind === "saved") return `Current rotation · Saved as ${this._esc(name)}`;
-    if (kind === "edited") return `Current rotation · ${this._esc(name)}, edited`;
-    return `Current rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
+    if (kind === "saved") return `Current Rotation · Saved as ${this._esc(name)}`;
+    if (kind === "edited") return `Current Rotation · ${this._esc(name)}, edited`;
+    return `Current Rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
   }
 
   _managerToolbarHtml(rotation) {
@@ -5293,7 +5294,7 @@ class FrameCuratorCard extends HTMLElement {
   _builderHtml(tagRows) {
     const group = this._cur();
     const rotation = this._rotationComparison();
-    return `${this._windowHead('<strong><span class="wide-only">Manage rotation</span><span class="compact-only">Rotation</span></strong>', "manager-head")}
+    return `${this._windowHead('<strong>Manage Rotation</strong>', "manager-head")}
       ${this._managerToolbarHtml(rotation)}
       <div class="bgrid scroll manager-body" data-pane="${this._nav.cur?.pane || "groups"}">
         ${this._managerPanelsHtml(rotation)}
