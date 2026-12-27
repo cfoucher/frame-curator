@@ -4282,6 +4282,12 @@ class FrameCuratorCard extends HTMLElement {
           .singles .singles-more.phone-only { display: block; }
           .single-open { flex: 1; gap: 6px; padding-inline-end: 2px; }
           .single :is(img, .noimg) { width: 46px; }
+          /* An edit makes the label and the count long: the label takes a row, so the rule keeps a width. */
+          .rule-line[data-edited] { flex-wrap: wrap; row-gap: 0; }
+          .rule-line[data-edited] .rl-label { flex: 1 0 100%; }
+          .rule-line[data-edited]:not(.open) .rule-text { flex: 1 1 0; }
+          /* The caret may reach up into the label, never down to Discard and Apply. */
+          .rule-line[data-edited] .rule-caret { margin-bottom: 0; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -4588,9 +4594,10 @@ class FrameCuratorCard extends HTMLElement {
       .map((selector) => root.querySelector(selector)).filter(Boolean)
       .map((box) => [box, box.scrollTop]);
     for (const line of root.querySelectorAll(".rule-line")) {
-      const rule = line.querySelector?.(".rule-text");
-      // A line without a layout (in a hidden bar) has no width: it cannot be measured.
-      if (!rule?.clientWidth) continue;
+      // A line without a layout of its own (in a hidden bar) cannot be measured.
+      // A rule squeezed to 0 px in a line that has a width is cut.
+      if (!line.clientWidth) continue;
+      const rule = line.querySelector(".rule-text");
       const caret = line.querySelector(".rule-caret");
       const top = rule.scrollTop;
       const focused = root.activeElement === caret;
@@ -5087,7 +5094,7 @@ class FrameCuratorCard extends HTMLElement {
     const more = expanded ? "Show less" : "Show the whole rule";
     // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">
-      <div class="rule-line${expanded ? " open" : ""}">
+      <div class="rule-line${expanded ? " open" : ""}"${changed ? " data-edited" : ""}>
         <span class="rl-label">${label}</span><b class="rule-text" id="manager-rule">${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
         <button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}" aria-label="${more}" title="${more}"${expanded ? "" : " hidden"}>${FrameCuratorCard.ICON_CARET}</button>
       </div>

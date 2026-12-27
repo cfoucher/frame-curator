@@ -56,7 +56,7 @@ const button = (dataset, extra = {}) => {
 };
 
 // The line as nodes with measures: the fake DOM has no layout.
-function fakeLine(c, { scrollWidth, clientWidth = 300 }) {
+function fakeLine(c, { scrollWidth, clientWidth = 300, lineWidth = 300 }) {
   const open = / class="rule-line open"/.test(c._rotationDraftHtml());
   const classes = new Set(open ? ["open"] : []);
   const attrs = { "aria-expanded": String(open) };
@@ -68,6 +68,7 @@ function fakeLine(c, { scrollWidth, clientWidth = 300 }) {
   const rule = { width: scrollWidth, clientWidth, scrollTop: 0,
     get scrollWidth() { seen.push([caret.hidden, classes.has("open")]); return this.width; } };
   const line = {
+    clientWidth: lineWidth,
     // A closed line makes the page lower: the browser moves the scroll.
     classList: { remove: (n) => { if (classes.delete(n)) page.scrollTop = 0; }, toggle: (n, on) => (on ? classes.add(n) : classes.delete(n)), contains: (n) => classes.has(n) },
     querySelector: (s) => ({ ".rule-text": rule, ".rule-caret": caret })[s] || null,
@@ -138,9 +139,46 @@ test("the check keeps the focus on the caret, starts no render, and leaves a lin
   c.shadowRoot.activeElement = w.caret;
   c._fitRuleLines();
   assert.deepEqual([w.caret.focused, renders], [1, 0]);
-  const hidden = fakeLine(c, { scrollWidth: 0, clientWidth: 0 });
+  const hidden = fakeLine(c, { scrollWidth: 0, clientWidth: 0, lineWidth: 0 });
   c._fitRuleLines();
-  assert.equal(hidden.caret.hidden, true, "unchanged");
+  assert.deepEqual([hidden.caret.hidden, hidden.seen.length], [true, 0], "unchanged");
+});
+
+test("a rule squeezed to nothing in a line that has a width is cut", async () => {
+  const { c } = await card();
+  act(c, "builder");
+  const w = fakeLine(c, { scrollWidth: 200, clientWidth: 0 });
+  c._fitRuleLines();
+  assert.equal(w.caret.hidden, false, "text is hidden, so the caret shows");
+});
+
+test("an edited line is marked in all three places, and an unedited line is not", async () => {
+  for (const open of [["builder"], ["tag", "gallery-expand"], ["all"]]) {
+    const { c } = await card();
+    for (const name of open) act(c, name, { tag: "snow" });
+    if (open[0] === "all") c._openTile("a.jpg");
+    await flush();
+    assert.doesNotMatch(win(c), / data-edited/, open[0]);
+    act(c, "b-inc", { tag: "summer" });
+    assert.match(win(c), /<div class="rule-line" data-edited>\s*<span class="rl-label">Edited — not applied<\/span>/, open[0]);
+    act(c, "manager-summary");
+    assert.match(win(c), /<div class="rule-line open" data-edited>/, open[0]);
+    act(c, "discard-draft");
+    assert.doesNotMatch(win(c), / data-edited/, open[0]);
+  }
+});
+
+test("up to 600 px the label of an edited line takes a row of its own", async () => {
+  const { c } = await card();
+  const style = css(c);
+  const phone = (rule) => new RegExp(`@media \\(max-width: 600px\\) \\{(?:(?!@media)[\\s\\S])*?${rule.replace(/[.{}()[\]]/g, "\\$&")}`);
+  for (const rule of [".rule-line[data-edited] { flex-wrap: wrap; row-gap: 0; }",
+    ".rule-line[data-edited] .rl-label { flex: 1 0 100%; }",
+    ".rule-line[data-edited]:not(.open) .rule-text { flex: 1 1 0; }",
+    ".rule-line[data-edited] .rule-caret { margin-bottom: 0; }"]) {
+    assert.match(style, phone(rule), rule);
+    assert.equal(style.split(rule).length - 1, 1, `only there: ${rule}`);
+  }
 });
 
 test("the check runs after a full render, after an in-place repaint of the editor, and after a change of width only", async () => {
