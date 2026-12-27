@@ -106,6 +106,10 @@ A full TV storage is not detected.
   a tablet is rotated.
 
 No action is needed.
+- With the **Inbox coordination folder** set, an invalid tag file no longer makes
+  **Sync library** or **Process inbox** report a failure after the import has
+  finished. The file is still ignored and stays in place. The warning in the log
+  now names it.
 
 ## 4.8.0 (2026-12-27)
 
