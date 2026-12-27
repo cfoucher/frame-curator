@@ -1787,11 +1787,15 @@ class FrameCuratorCard extends HTMLElement {
   // A `slot` item is a builder group with no terms yet (+ Group, Clear); it
   // is left out of the text while blank.
 
-  // The builder's draft from a rule's text.
-  _loadDraft(value) {
+  // The builder's draft from a rule's text, with group `select` or the last
+  // one. A manager that shows another group than before starts that one anew.
+  _loadDraft(value, select = 0) {
+    const before = this._group;
     this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
     this._group = 0;
     this._syncDraft();
+    this._group = Math.min(select, this._groups.length - 1);
+    if (this._builder && this._group !== before) this._resetGroupView();
     // Edits replace the items array, even when a blank group adds no rule text.
     this._loadedDraftItems = this._items;
     this._builderLoaded = true;
@@ -5722,15 +5726,20 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  // Another group in the manager: the tags close, and the filter, the scope
-  // and the loaded photos start anew. The caller goes to the top after its render.
+  // Another group in the manager: the tags close, and the rest starts anew.
+  // The caller goes to the top after its render.
   _leaveGroup() {
     const entry = this._nav.cur;
     delete entry.pick;
     delete entry.search;
     delete entry.snap;
-    delete entry.which;
-    delete entry.scope;
+    this._resetGroupView();
+  }
+
+  // The filter, the scope and the loaded photos belong to the manager's group.
+  _resetGroupView() {
+    delete this._nav.cur.which;
+    delete this._nav.cur.scope;
     this._visible = this._config.page_size;
   }
 
@@ -7370,19 +7379,9 @@ class FrameCuratorCard extends HTMLElement {
           this._savedDialog = null;
           this._savedFocus = false;
         }
-        const group = this._group;
-        this._loadDraft(this._appliedRule());
         // The manager stays on its group, or the last one if that group is gone.
-        if (this._builder) {
-          this._group = Math.min(group, this._groups.length - 1);
-          // Its group is gone: the filter, the scope and the pages start anew, as with every change of group.
-          if (this._group !== group) {
-            delete this._nav.cur.which;
-            delete this._nav.cur.scope;
-            this._visible = this._config.page_size;
-          }
-          if (this._pickerSign()) this._pickerFreeze();
-        }
+        this._loadDraft(this._appliedRule(), this._builder ? this._group : 0);
+        if (this._builder && this._pickerSign()) this._pickerFreeze();
         this._applyError = "";
         this._applyOk = "";
         this._renderDraftControls();

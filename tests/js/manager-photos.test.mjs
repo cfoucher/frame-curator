@@ -62,15 +62,21 @@ async function card(items, { rule = "sea", io = true, favorites = [], globals = 
   FakeIO.all = [];
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const tags = [...new Set(items.flatMap((item) => item.tags))].sort().map((tag) => ({ tag, count: items.filter((item) => item.tags.includes(tag)).length }));
-  const data = { items, tags };
+  const data = { items, tags, rule };
   const hass = makeHass({
     display: a.display,
     full: a.full,
-    indexes: { entryA: () => makeIndex("entryA", { items: data.items, tags: data.tags, frame: { rule, playlist: [], cursor: 0, favorites } }) },
+    service: () => ({ context: {}, response: { count: 2 } }),
+    indexes: { entryA: () => makeIndex("entryA", { items: data.items, tags: data.tags, frame: { rule: data.rule, playlist: [], cursor: 0, favorites } }) },
   });
   const { card: c } = await mountCard(hass, {}, { globals: { ...(io ? { IntersectionObserver: FakeIO } : {}), ...globals } });
   const dom = fakeDom(c);
-  return { c, dom, data };
+  // The rule entity reports a value, as after a change of the rule.
+  const emit = (value) => {
+    hass.states[a.ids.rotation_rule] = { state: value, attributes: { full_rule: value } };
+    c.hass = hass;
+  };
+  return { c, dom, data, hass, emit };
 }
 
 function act(c, name, dataset = {}) {
@@ -308,6 +314,77 @@ test("Discard that keeps the manager's group keeps the filter, the scope and the
   act(c, "discard-draft");
   const cur = c._nav.cur;
   assert.deepEqual([c._group, cur.pick, cur.which, cur.scope, c._visible], [1, "exc", "all", "all", 180]);
+});
+
+// Group 6 of six on Whole rotation with four pages loaded and the filter on
+// "All tags": what a new rule with another selected group must not keep.
+async function onGroup6(options) {
+  const made = await card(library(500, 2), { rule: "sea, land, sea, land, sea, land", ...options });
+  const { c, emit } = made;
+  emit("sea, land, sea, land, sea, land"); // the first sighting is no change
+  act(c, "builder");
+  act(c, "g-select", { i: "5" });
+  act(c, "manager-pick", { sign: "inc" });
+  act(c, "picker-which", { which: "all" });
+  act(c, "manager-scope", { scope: "all" });
+  c._visible = 240;
+  return made;
+}
+
+const view = (c) => [c._group, c._nav.cur.which, c._nav.cur.scope, c._visible];
+
+const RELOADS = {
+  "Switch to": async ({ c }, rule) => {
+    c._saved = [{ id: "s", name: "New", rule }];
+    await c._switchSaved("New");
+  },
+  "a rule change from outside": async ({ emit }, rule) => emit(rule),
+  "an index refresh after an echo of an older write": async ({ c, data, emit }, rule) => {
+    // The card's own rule is applied; then the entity shows the text of an
+    // older write, and the index confirms that it is the rule now.
+    c._appliedRuleOverride = { rule: c._lastRule };
+    c._ruleEchoes.push({ rule, until: Date.now() + 60000 });
+    emit(rule);
+    assert.equal(c._draftText(), "sea, land, sea, land, sea, land", "an echo alone changes nothing");
+    data.rule = rule;
+    await c._load();
+  },
+};
+
+for (const [name, reload] of Object.entries(RELOADS)) {
+  test(`${name} that changes the manager's group starts the filter, the scope and the pages anew`, async () => {
+    const made = await onGroup6();
+    assert.deepEqual(view(made.c), [5, "all", "all", 240]);
+    await reload(made, "sea+land");
+    await flush();
+    assert.equal(made.c._draftText(), "sea+land", "the new rule is the draft");
+    assert.deepEqual(view(made.c), [0, undefined, undefined, 60]);
+    assert.deepEqual(["which" in made.c._nav.cur, "scope" in made.c._nav.cur], [false, false]);
+  });
+
+  test(`${name} that keeps the manager's group keeps the filter, the scope and the pages`, async () => {
+    const made = await onGroup6();
+    act(made.c, "g-select", { i: "0" });
+    act(made.c, "manager-pick", { sign: "inc" });
+    act(made.c, "picker-which", { which: "all" });
+    act(made.c, "manager-scope", { scope: "all" });
+    made.c._visible = 240;
+    await reload(made, "sea+land");
+    await flush();
+    assert.equal(made.c._draftText(), "sea+land");
+    assert.deepEqual(view(made.c), [0, "all", "all", 240]);
+  });
+}
+
+test("a new rule while a view is open leaves the view's loaded pages alone", async () => {
+  const made = await onGroup6();
+  act(made.c, "close");
+  act(made.c, "all");
+  made.c._group = 5;
+  made.c._visible = 180;
+  made.emit("sea+land");
+  made.c._ensureSelection();
+  assert.deepEqual([made.c._group, made.c._visible], [0, 180]);
 });
 
 test("a manager without an index has no photos", async () => {
