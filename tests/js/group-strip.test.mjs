@@ -517,7 +517,12 @@ async function paneCard() {
     observe() {}
     disconnect() {}
   }
-  const { c } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  const { c, hass } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  const emit = (rule) => {
+    hass.states["text.living_room_frame_rotation_rule"] = { state: rule, attributes: { full_rule: rule } };
+    c.hass = hass;
+  };
+  emit("snow, winter"); // the first sighting
   act(c, "builder");
   let wide = 300;
   let { strip, tab } = place(c);
@@ -531,8 +536,70 @@ async function paneCard() {
     paint(width) { wide = width; c._render(); report(width); },
     pane(name, width) { wide = width; act(c, "manager-section", { pane: name }); report(width); },
     show(width) { strip.clientWidth = width; report(width); return strip.scrollLeft; },
+    // CSS alone hides the node: no repaint.
+    hide() { wide = 0; strip.clientWidth = 0; },
+    // The user's scroll, or a scroll event that comes late.
+    scroll(left) {
+      if (left !== undefined) strip.scrollLeft = left;
+      c.shadowRoot.dispatch("scroll", { target: strip });
+    },
+    // A rule change from outside; its repaint keeps the strip hidden or shown.
+    emit,
   };
 }
+
+// The user has 100 on the strip at 300 px; then a pane hides it.
+async function hiddenAt100() {
+  const s = await paneCard();
+  s.scroll(100);
+  s.pane("playback", 0);
+  return s;
+}
+
+test("a rule change from outside under a hidden strip shows the selected tab when CSS shows it, not the old place", async () => {
+  const s = await hiddenAt100();
+  s.emit("summer, winter");
+  assert.equal(s.show(300), 476);
+  assert.deepEqual(s.tab.focused, []);
+});
+
+test("a rule change from outside under a hidden strip shows the selected tab on the way back to Groups", async () => {
+  const s = await hiddenAt100();
+  s.emit("summer, winter");
+  s.pane("groups", 300);
+  assert.equal(s.strip.scrollLeft, 476);
+});
+
+test("a switch to a saved rotation under a hidden strip shows the selected tab when CSS shows it", async () => {
+  const s = await hiddenAt100();
+  s.c._saved = [{ id: "s1", name: "Beach", rule: "summer, winter" }];
+  await s.c._switchSaved("Beach");
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.show(300), 476);
+});
+
+test("a scroll made before CSS alone hides the strip is the place that comes back", async () => {
+  const s = await paneCard();
+  s.paint(300);
+  s.scroll(400);
+  s.hide();
+  s.paint(0); // a refresh while hidden: it captures nothing
+  assert.equal(s.show(300), 400);
+});
+
+test("a late scroll event keeps no place: of a hidden strip, or of a view that is no longer shown", async () => {
+  const s = await paneCard();
+  const place = () => [s.c._nav.cur.groupScrollLeft, s.c._nav.cur.groupStripWidth];
+  s.scroll(400);
+  assert.deepEqual(place(), [400, 300]);
+  s.hide();
+  s.scroll();
+  assert.deepEqual(place(), [400, 300], "hidden");
+  s.strip.clientWidth = 500;
+  s.c._shownEntry = {}; // the next view is current and not painted yet
+  s.scroll(50);
+  assert.deepEqual(place(), [400, 300], "another view");
+});
 
 test("a strip painted while a pane hid it shows the selected tab when CSS shows it at another width", async () => {
   const s = await paneCard();
