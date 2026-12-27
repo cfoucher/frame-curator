@@ -25,7 +25,7 @@ import {
 
 const NAMES = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"];
 
-async function playlistCard() {
+async function playlistCard(extra = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const lib = librarySyncRegistry();
   const hass = makeHass({
@@ -38,6 +38,7 @@ async function playlistCard() {
         frame: { playlist: NAMES.slice(), cursor: 0, on_tv: [] },
       }),
     },
+    ...extra,
   });
   const { card } = await mountCard(hass);
   card._onClick({
@@ -50,9 +51,9 @@ async function playlistCard() {
   return { card, hass };
 }
 
-// A target inside the playlist tile at `pos` (the image, or the ⠿ handle).
-function inTile(card, pos, { handle = false } = {}) {
-  const tile = { dataset: { pos: String(pos), name: card._playlist()[pos] } };
+// A target inside the playlist tile drawn at `pos` (the image, or the ⠿ handle).
+function inTile(card, pos, { handle = false, name = card._playlist()[pos] } = {}) {
+  const tile = { dataset: { pos: String(pos), name } };
   return {
     closest: (s) => (s === ".ptile" ? tile : s === ".handle" ? (handle ? {} : null) : null),
   };
@@ -127,7 +128,7 @@ test("mouse drag survives the pointercancel that starts every HTML5 drag", async
   assert.ok(result.dataTransfer.getData("text/plain"), "Firefox needs setData in dragstart");
   assert.deepEqual(
     serviceCalls(hass, DOMAIN, "playlist_move").map((c) => c.data),
-    [{ name: "b.jpg", index: 3 }],
+    [{ name: "b.jpg", place_of: "d.jpg" }],
   );
   assert.deepEqual(card._playlist(), ["a.jpg", "c.jpg", "d.jpg", "b.jpg", "e.jpg"]);
   assert.equal(card._drag, null);
@@ -146,7 +147,7 @@ test("a re-render during the drag waits until the drop", async () => {
   await flush();
 
   assert.equal(result.dropped, true, result.reason);
-  assert.deepEqual(serviceCalls(hass, DOMAIN, "playlist_move").at(-1).data, { name: "a.jpg", index: 2 });
+  assert.deepEqual(serviceCalls(hass, DOMAIN, "playlist_move").at(-1).data, { name: "a.jpg", place_of: "c.jpg" });
   assert.notEqual(card.shadowRoot.innerHTML, before, "the deferred render ran");
 });
 
@@ -177,7 +178,7 @@ test("touch drag from the handle moves with pointer events", async () => {
 
   assert.deepEqual(
     serviceCalls(hass, DOMAIN, "playlist_move").map((c) => c.data),
-    [{ name: "e.jpg", index: 0 }],
+    [{ name: "e.jpg", place_of: "a.jpg" }],
   );
   assert.equal(card._drag, null);
 
@@ -192,3 +193,43 @@ test("touch drag from the handle moves with pointer events", async () => {
   await flush();
   assert.equal(serviceCalls(hass, DOMAIN, "playlist_move").length, 1);
 });
+
+// The tiles on the screen are from NAMES; the index is newer.
+async function dropAfterChange(kind, from, to, playlist, options = {}) {
+  const { card, hass } = await playlistCard(options);
+  const root = card.shadowRoot;
+  const tile = (pos, extra) => inTile(card, pos, { name: NAMES[pos], ...extra });
+  const mouse = kind === "mouse";
+  root.dispatch(mouse ? "dragstart" : "pointerdown", makeEvent(tile(from, { handle: !mouse }),
+    mouse ? { dataTransfer: new FakeDataTransfer() } : { pointerType: "touch", clientX: 1, clientY: 1 }));
+  Object.assign(card._index.frame, { playlist: playlist.slice(), cursor: 0 });
+  card._render();
+  root.elementFromPoint = () => tile(to);
+  root.dispatch(mouse ? "drop" : "pointerup", makeEvent(mouse ? tile(to) : null,
+    mouse ? { dataTransfer: new FakeDataTransfer() } : { pointerType: "touch", clientX: 5, clientY: 5 }));
+  const shown = card._playlist().slice();
+  await flush();
+  return { card, shown, moves: serviceCalls(hass, DOMAIN, "playlist_move").map((c) => c.data) };
+}
+
+for (const kind of ["mouse", "touch"]) {
+  test(`${kind}: a photo takes the place of the photo it was dropped on, also in a newer order`, async () => {
+    const { shown, moves, card } = await dropAfterChange(kind, 0, 3, ["b.jpg", "a.jpg", "d.jpg", "e.jpg"]);
+    assert.deepEqual(moves, [{ name: "a.jpg", place_of: "d.jpg" }]);
+    assert.deepEqual(shown, ["b.jpg", "d.jpg", "a.jpg", "e.jpg"]);
+    assert.equal(card._status, "Moved to position 3");
+  });
+
+  test(`${kind}: a drop on a photo that left the playlist moves nothing and says so`, async () => {
+    const left = ["a.jpg", "b.jpg", "c.jpg", "e.jpg"];
+    const { shown, moves, card } = await dropAfterChange(kind, 0, 3, left, {
+      service: async ({ service }) => {
+        if (service === "playlist_move") throw new Error("'d.jpg' is not in the playlist");
+        return { context: {} };
+      },
+    });
+    assert.deepEqual(moves, [{ name: "a.jpg", place_of: "d.jpg" }]);
+    assert.deepEqual(shown, left);
+    assert.match(card._status, /^Move failed: 'd\.jpg' is not in the playlist/);
+  });
+}

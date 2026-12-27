@@ -1592,6 +1592,10 @@ class FrameRuntime:
     async def move(self, name: str, index: int) -> None:
         await self._run_writer(self._change_playlist, pl.move, name, index)
 
+    async def move_to(self, name: str, place_of: str) -> None:
+        # The place is looked up under the writer, in the order that is saved.
+        await self._run_writer(self._change_playlist, pl.move_to, name, place_of)
+
     async def play_next(self, name: str) -> None:
         await self._run_writer(self._change_playlist, pl.play_next, name)
 

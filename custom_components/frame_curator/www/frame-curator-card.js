@@ -1498,21 +1498,26 @@ class FrameCuratorCard extends HTMLElement {
     );
   }
 
-  // Moves `name` to absolute position `index` of the full playlist, like
-  // playlist.py `move`: removed, then inserted; the cursor stays on the
-  // current item. The local order follows at once; a failure reloads.
-  _movePlaylist(name, index) {
+  // Moves `name` to the place of `placeOf`, like playlist.py `move_to`:
+  // removed, then inserted; the cursor stays on the current item. The names
+  // decide, because the order can be newer than the tiles, and on the server
+  // newer still. The local order follows at once; a failure reloads.
+  _movePlaylist(name, placeOf) {
+    if (name === placeOf) return;
     const playlist = [...this._playlist()];
     const from = playlist.indexOf(name);
-    if (from === -1 || !Number.isInteger(index) || index < 0 || index >= playlist.length) return;
-    if (from === index) return;
-    const frame = this._index.frame;
-    const head = Number.isInteger(frame.cursor) ? playlist[frame.cursor] : undefined;
-    playlist.splice(from, 1);
-    playlist.splice(index, 0, name);
-    frame.playlist = playlist;
-    if (head !== undefined) frame.cursor = playlist.indexOf(head);
-    this._playlistAction("playlist_move", { name, index }, "Move", `Moved to position ${index + 1}`);
+    const index = playlist.indexOf(placeOf);
+    // A photo that left the list: the server decides, and says why not.
+    const known = from !== -1 && index !== -1;
+    if (known) {
+      const frame = this._index.frame;
+      const head = Number.isInteger(frame.cursor) ? playlist[frame.cursor] : undefined;
+      playlist.splice(from, 1);
+      playlist.splice(index, 0, name);
+      frame.playlist = playlist;
+      if (head !== undefined) frame.cursor = playlist.indexOf(head);
+    }
+    this._playlistAction("playlist_move", { name, place_of: placeOf }, "Move", known ? `Moved to position ${index + 1}` : "Moved");
     this._update();
   }
 
@@ -3384,7 +3389,7 @@ class FrameCuratorCard extends HTMLElement {
     if (!drag || drag.pointer || !tile) return;
     event.preventDefault();
     this._endDrag();
-    this._movePlaylist(drag.name, Number(tile.dataset.pos));
+    this._movePlaylist(drag.name, tile.dataset.name);
   }
 
   // Ends any drag and runs a render that was held back while it was active.
@@ -3476,7 +3481,7 @@ class FrameCuratorCard extends HTMLElement {
     this._endDrag();
     if (!tile) return;
     if (event.preventDefault) event.preventDefault();
-    this._movePlaylist(drag.name, Number(tile.dataset.pos));
+    this._movePlaylist(drag.name, tile.dataset.name);
   }
 
   // Starting an HTML5 drag fires pointercancel at the source (HTML drag and

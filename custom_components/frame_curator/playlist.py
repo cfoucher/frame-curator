@@ -100,6 +100,13 @@ def move(p: Playlist, name: str, index: int) -> Playlist:
     return Playlist(names, cursor)
 
 
+def move_to(p: Playlist, name: str, place_of: str) -> Playlist:
+    """Move ``name`` to the place that ``place_of`` has in ``p``."""
+    _require(p, name)
+    _require(p, place_of)
+    return move(p, name, p.names.index(place_of))
+
+
 def play_next(p: Playlist, name: str) -> Playlist:
     """Place ``name`` right after the current item."""
     _require(p, name)

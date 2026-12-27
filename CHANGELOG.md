@@ -21,6 +21,11 @@ smoke checks and historical release notes.
 
 ### Fixed
 
+- In Current Rotation, a moved photo takes the place of the photo it is dropped
+  on, also when the playlist changes during the move. Before, it could land one
+  or more places off. If one of the two photos left the playlist meanwhile,
+  nothing moves and the card says so. The action `playlist_move` accepts
+  `place_of` instead of `index` for this.
 - After **Save** or **Update** of a saved rotation, the frame that the change
   came from is checked again when the change is stored. A frame that was
   reloaded meanwhile is linked to the saved rotation. Before, it was reported

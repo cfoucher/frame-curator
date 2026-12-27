@@ -150,7 +150,7 @@ test("next previous shuffle buttons call services", async () => {
   ]);
 });
 
-test("drop calls playlist_move with index", async () => {
+test("drop calls playlist_move with the photo it was dropped on", async () => {
   const names = Array.from({ length: 130 }, (_, i) => `p${String(i).padStart(3, "0")}.jpg`);
   const { hass } = oneFrameHass({
     indexes: {
@@ -173,7 +173,7 @@ test("drop calls playlist_move with index", async () => {
 
   const moves = serviceCalls(hass, DOMAIN, "playlist_move");
   assert.deepEqual(moves.map((c) => [c.data, c.target]), [
-    [{ name: "p003.jpg", index: 75 }, { entity_id: FRAME_A.media_player }],
+    [{ name: "p003.jpg", place_of: "p075.jpg" }, { entity_id: FRAME_A.media_player }],
   ]);
   // The local order follows at once.
   assert.equal(card._playlist()[75], "p003.jpg");
@@ -184,7 +184,7 @@ test("drop calls playlist_move with index", async () => {
   card.shadowRoot.elementFromPoint = () => tileEvent(card, 2).target;
   card._onPointerUp({ pointerType: "touch", clientX: 5, clientY: 5, preventDefault() {} });
   await flush();
-  assert.deepEqual(serviceCalls(hass, DOMAIN, "playlist_move").at(-1).data, { name: before[10], index: 2 });
+  assert.deepEqual(serviceCalls(hass, DOMAIN, "playlist_move").at(-1).data, { name: before[10], place_of: before[2] });
 
   // A drop onto the dragged tile itself does nothing.
   const count = serviceCalls(hass, DOMAIN, "playlist_move").length;
