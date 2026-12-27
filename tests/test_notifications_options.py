@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, TEST_TITLE, AlertSender
-from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, DOMAIN
+from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, CONF_NOTIFY_PHOTOS, CONF_NOTIFY_TV_FAULTS, DOMAIN
 from tests.test_alert_sender import GONE, PHONE, SECOND, Phone, entry
 
 COMPONENT = Path(__file__).parents[1] / "custom_components" / "frame_curator"
@@ -37,10 +37,13 @@ async def open_page(hass, mock):
     )
 
 
-async def submit(hass, result, actions, send_test=False):
-    return await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_NOTIFY_ACTIONS: actions, "send_test": send_test}
-    )
+async def submit(hass, result, actions, send_test=False, photos=None, tv_faults=None):
+    user_input = {CONF_NOTIFY_ACTIONS: actions, "send_test": send_test}
+    if photos is not None:
+        user_input[CONF_NOTIFY_PHOTOS] = photos
+    if tv_faults is not None:
+        user_input[CONF_NOTIFY_TV_FAULTS] = tv_faults
+    return await hass.config_entries.options.async_configure(result["flow_id"], user_input)
 
 
 def field(result, name):
@@ -116,7 +119,7 @@ async def test_save_keeps_other_options(hass):
     result = await submit(hass, await open_page(hass, mock), [PHONE])
 
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["data"] == {**old_options, "notify_actions": [PHONE]}
+    assert result["data"] == {**old_options, "notify_actions": [PHONE], "notify_tv_faults": False, "notify_photos": False}
 
 
 async def test_save_empty_list_stops_messages(hass):
@@ -139,6 +142,22 @@ async def test_send_test_calls_the_phone_and_saves(hass, sender):
     assert [call["title"] for call in phone.calls] == [TEST_TITLE]
     assert result["data"][CONF_NOTIFY_ACTIONS] == [PHONE]
     assert "send_test" not in result["data"]
+
+
+@pytest.mark.parametrize("send_test", [False, True])
+async def test_tv_fault_switch_is_off_by_default_and_saved_both_ways(hass, sender, send_test):
+    Phone(hass)
+    mock = library(hass)
+    result = await open_page(hass, mock)
+    assert field(result, CONF_NOTIFY_TV_FAULTS)[0].default() is False
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_NOTIFY_ACTIONS: [PHONE], CONF_NOTIFY_TV_FAULTS: True, "send_test": send_test}
+    )
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert mock.options[CONF_NOTIFY_TV_FAULTS] is True
+    assert field(await open_page(hass, mock), CONF_NOTIFY_TV_FAULTS)[0].default() is True
 
 
 async def test_send_test_without_phone_is_refused(hass, sender):
@@ -186,6 +205,68 @@ async def test_send_test_without_a_sender_fails_every_phone_but_saving_works(has
     assert mock.options[CONF_NOTIFY_ACTIONS] == [PHONE]
 
 
+async def test_photos_switch_defaults_off_and_is_saved(hass):
+    Phone(hass)
+    mock = library(hass)
+    result = await open_page(hass, mock)
+    assert field(result, CONF_NOTIFY_PHOTOS)[0].default() is False
+
+    result = await submit(hass, result, [PHONE], photos=True)
+
+    assert result["data"][CONF_NOTIFY_PHOTOS] is True
+    hass.config_entries.async_update_entry(mock, options=result["data"])
+    assert field(await open_page(hass, mock), CONF_NOTIFY_PHOTOS)[0].default() is True
+    hass.config_entries.async_update_entry(mock, options={**mock.options, CONF_NOTIFY_PHOTOS: "on"})
+    assert field(await open_page(hass, mock), CONF_NOTIFY_PHOTOS)[0].default() is False
+
+
+async def test_send_test_keeps_the_photos_switch(hass, sender):
+    phone = Phone(hass)
+    mock = library(hass)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE], send_test=True, photos=True)
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert [call["title"] for call in phone.calls] == [TEST_TITLE]
+    assert result["data"][CONF_NOTIFY_PHOTOS] is True
+    assert "send_test" not in result["data"]
+
+
+async def test_failed_test_keeps_the_ticked_photos_switch(hass, sender):
+    mock = library(hass, notify_actions=[GONE])
+    old_options = dict(mock.options)
+
+    result = await submit(hass, await open_page(hass, mock), [GONE], send_test=True, photos=True)
+
+    assert result["errors"] == {"base": "test_failed"}
+    assert field(result, CONF_NOTIFY_PHOTOS)[0].default() is True
+    assert dict(mock.options) == old_options
+
+
+@pytest.mark.parametrize("send_test", [False, True])
+async def test_both_switches_are_saved_together(hass, sender, send_test):
+    Phone(hass)
+    mock = library(hass)
+    old_options = dict(mock.options)
+
+    result = await submit(hass, await open_page(hass, mock), [PHONE], send_test, photos=True, tv_faults=True)
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["data"] == {**old_options, "notify_actions": [PHONE], "notify_tv_faults": True, "notify_photos": True}
+
+
+async def test_failed_test_keeps_both_ticked_switches(hass, sender):
+    mock = library(hass, notify_actions=[GONE])
+    old_options = dict(mock.options)
+
+    result = await submit(hass, await open_page(hass, mock), [GONE], send_test=True, photos=True, tv_faults=True)
+
+    assert result["errors"] == {"base": "test_failed"}
+    assert field(result, CONF_NOTIFY_TV_FAULTS)[0].default() is True
+    assert field(result, CONF_NOTIFY_PHOTOS)[0].default() is True
+    assert dict(mock.options) == old_options
+
+
 @pytest.mark.parametrize(
     ("path", "language"),
     [("strings.json", "en"), ("translations/en.json", "en"), ("translations/de.json", "de")],
@@ -198,7 +279,11 @@ def test_page_texts(path, language):
     assert options["step"]["library"]["menu_options"]["notifications"] == title
     assert step["title"] == title
     assert step["description"].strip()
-    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, "send_test"}
-    assert set(step["data_description"]) == {"send_test"}
+    assert set(step["data"]) == {CONF_NOTIFY_ACTIONS, CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, "send_test"}
+    assert set(step["data_description"]) == {CONF_NOTIFY_TV_FAULTS, CONF_NOTIFY_PHOTOS, "send_test"}
+    assert "08:00" in step["data_description"][CONF_NOTIFY_PHOTOS]
+    data = json.loads((COMPONENT / path).read_text(encoding="utf-8"))
+    message = {"en": "New photos: {count} in {library}", "de": "Neue Fotos: {count} in {library}"}[language]
+    assert data["exceptions"]["photos_added_message"] == {"message": message}
     assert options["error"]["test_needs_phone"]
     assert "{failed}" in options["error"]["test_failed"]

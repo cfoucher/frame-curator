@@ -4,7 +4,7 @@
 over the internet on a client, over loopback on the primary. One run:
 
 1. fetch the changes since the replica's (epoch, revision) and apply them;
-2. tell every frame when the replica changed, so playlists recompute;
+2. publish additions and tell every frame when the replica changed;
 3. compute the needed set from every frame's cache window;
 4. download missing files that fit the cache budget, in priority order;
 5. evict cached images outside the budgeted window.
@@ -226,6 +226,7 @@ class LibrarySync:
         self._stopped = False
         self._tasks: set[asyncio.Task] = set()
         self._unsub_timer: Callable[[], None] | None = None
+        self._photos_listeners: list[Callable[[int], None]] = []
         # The ETag is only valid for the replica state it was served with.
         self._etag: str | None = None
         self._etag_state: tuple[str | None, int | None] | None = None
@@ -237,6 +238,26 @@ class LibrarySync:
     @property
     def status(self) -> SyncStatus:
         return self._status
+
+    @callback
+    def add_photos_listener(self, listener: Callable[[int], None]) -> Callable[[], None]:
+        """Subscribe to counts of new photos in committed batches."""
+        self._photos_listeners.append(listener)
+
+        @callback
+        def _unsub() -> None:
+            if listener in self._photos_listeners:
+                self._photos_listeners.remove(listener)
+
+        return _unsub
+
+    @callback
+    def _publish_photos_added(self, count: int) -> None:
+        for listener in tuple(self._photos_listeners):
+            try:
+                listener(count)
+            except Exception:  # noqa: BLE001 - one listener must not stop the sync
+                _LOGGER.exception("Library sync: a photos listener failed")
 
     async def async_attach_frame(self, frame: FrameSyncView, register: Callable[[], bool]) -> bool:
         """Reconcile against the current replica before exposing a cache window."""
@@ -396,6 +417,11 @@ class LibrarySync:
                         self._oversize.pop(name, None)
                 self._etag = new_etag
                 self._etag_state = (change["epoch"], change["revision"])
+                # A first import, a rebuilt replica and a new epoch have no
+                # baseline to call anything new against.
+                if epoch is not None and revision is not None and epoch == change["epoch"] and result.added:
+                    # ApplyResult.added holds distinct names from the committed batch.
+                    self._publish_photos_added(len(result.added))
             elif self._failed_invalidations:
                 self._failed_invalidations = await self._job(
                     _retry_invalidations, self._replica, self._cache, self._failed_invalidations,

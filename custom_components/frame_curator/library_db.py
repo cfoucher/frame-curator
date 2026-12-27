@@ -493,6 +493,46 @@ def rotate_epoch(conn: sqlite3.Connection) -> str:
     return epoch
 
 
+# -- a purged library that is registered again --------------------------------
+#
+# After a purge, Sync library registers the same files again. They are not new
+# photos, and a replica calls nothing new in a sync that brings a new epoch. So
+# while the mark is there, the epoch that replicas see carries a count that
+# Sync library moves with each file it registers. The stored epoch stays as it
+# is: the primary's own checks compare it.
+
+
+def published_epoch(conn: sqlite3.Connection) -> str:
+    """Return the epoch that replicas see."""
+    epoch = current_epoch(conn)
+    row = conn.execute(f"SELECT value FROM {_q(conn)}library_meta WHERE key = 'rebuild'").fetchone()
+    return epoch if row is None else f"{epoch}.{row[0]}"
+
+
+def start_rebuild(conn: sqlite3.Connection) -> None:
+    """Note in a purge's transaction that the library is to be registered again."""
+    rotate_epoch(conn)
+    conn.execute(f"INSERT OR REPLACE INTO {_q(conn)}library_meta (key, value) VALUES ('rebuild', '0')")
+
+
+def note_rebuilt_row(conn: sqlite3.Connection) -> None:
+    """Note in its transaction that Sync library registered a file."""
+    conn.execute(
+        f"UPDATE {_q(conn)}library_meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+        "WHERE key = 'rebuild'"
+    )
+
+
+def rebuild_pending(conn: sqlite3.Connection) -> bool:
+    """Whether a purged library is still being registered again."""
+    return conn.execute(f"SELECT 1 FROM {_q(conn)}library_meta WHERE key = 'rebuild'").fetchone() is not None
+
+
+def end_rebuild(conn: sqlite3.Connection) -> None:
+    """Additions count as new photos again."""
+    conn.execute(f"DELETE FROM {_q(conn)}library_meta WHERE key = 'rebuild'")
+
+
 def changes_since(
     conn: sqlite3.Connection,
     since: int | None,
@@ -502,7 +542,7 @@ def changes_since(
 ) -> ChangeSet:
     """Read changes or a full snapshot; include tag origins only for local exports."""
     schema = _q(conn)
-    current = current_epoch(conn)
+    current = published_epoch(conn)
     revision = max_revision(conn)
     full = since is None or epoch != current or since > revision
     fields = EXPORT_ROW_FIELDS if for_export else ROW_FIELDS

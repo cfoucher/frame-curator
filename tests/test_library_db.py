@@ -20,11 +20,15 @@ from custom_components.frame_curator.library_db import (
     ChangeSet,
     changes_since,
     current_epoch,
+    end_rebuild,
     ensure_revision_schema,
     library_schema,
     max_revision,
+    note_rebuilt_row,
     prepare_library_database,
+    published_epoch,
     rotate_epoch,
+    start_rebuild,
 )
 from custom_components.frame_curator.migration import migrate_frame_data
 
@@ -563,3 +567,39 @@ def test_rotate_epoch_changes_epoch(tmp_path):
     new = rotate_epoch(conn)
     assert new != old and epoch_of(conn) == new
     assert changes_since(conn, 0, old).full
+
+
+def test_a_rebuild_moves_only_the_published_epoch(tmp_path):
+    path = tmp_path / "library.db"
+    prepare_library_database(str(path))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        old = current_epoch(conn)
+        note_rebuilt_row(conn)  # no rebuild: nothing moves
+        assert published_epoch(conn) == old
+
+        start_rebuild(conn)
+        new = current_epoch(conn)
+        first = published_epoch(conn)
+        assert new != old and first == f"{new}.0"
+        note_rebuilt_row(conn)
+        assert (current_epoch(conn), published_epoch(conn)) == (new, f"{new}.1")
+        change = changes_since(conn, max_revision(conn), first)
+        assert (change.epoch, change.full) == (f"{new}.1", True)
+
+        end_rebuild(conn)
+        assert (current_epoch(conn), published_epoch(conn)) == (new, new)
+
+
+def test_a_restore_ends_a_rebuild(tmp_path):
+    library = tmp_path / "library.db"
+    prepare_library_database(str(library))
+    with closing(sqlite3.connect(library)) as conn, conn:
+        conn.execute("INSERT INTO local_art (file_path) VALUES (?)", (f"{LIB}/a.jpg",))
+    backup = write_export(str(library), tmp_path / "export", datetime.now())
+    with closing(sqlite3.connect(library)) as conn, conn:
+        start_rebuild(conn)
+
+    restore_export(backup, tmp_path / "check.db", LIB, live_db=library)
+
+    with closing(sqlite3.connect(library)) as conn:
+        assert published_epoch(conn) == current_epoch(conn)

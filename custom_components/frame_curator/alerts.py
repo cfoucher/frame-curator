@@ -80,6 +80,7 @@ class Seen:
     title: str
     body: str
     ignored: bool  # the Repair has dismissed_version set
+    keep: bool = False  # while inactive: not forgotten as long as it is in the registry
 
 
 @dataclass(frozen=True)
@@ -395,7 +396,7 @@ class AlertEngine:
             record["present"] = False
             if item is not None:
                 record["absent_since"] = None
-                if not grace:
+                if not (grace or item.keep):
                     record["inactive_since"] = record["inactive_since"] or now.isoformat()
                     if now - max(_time(record["inactive_since"]), started) >= INACTIVE_FORGET:
                         del problems[key]

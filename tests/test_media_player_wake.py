@@ -52,6 +52,8 @@ async def frame(hass, options):
     client.async_set_artmode = AsyncMock()
     client.async_get_state = AsyncMock(return_value={"status": "off", "content_id": None})
     client.async_tv_awake = AsyncMock(return_value=True)
+    client.async_poll_before_connect = AsyncMock()
+    client.async_record_lost_poll = AsyncMock()
     entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options=options, title="Living")
     entry.add_to_hass(hass)
     entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=None)

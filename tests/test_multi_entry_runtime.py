@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
@@ -118,7 +118,7 @@ async def test_setup_migrates_legacy_database_into_entry_owned_database(
         patch.object(
             hass.config,
             "path",
-            side_effect=lambda relative_path: str(tmp_path / relative_path),
+            side_effect=lambda *parts: str(tmp_path.joinpath(*parts)),
         ),
         patch(
             "custom_components.frame_curator.api.SamsungFrameClient",
@@ -289,6 +289,8 @@ async def test_targeted_actions_use_only_the_selected_frames_runtime_and_options
         matte="shadowbox_polar",
         source_file="/media/frame/library/tracked.png",
         tags=None,
+        on_displayed=ANY,
+        require_awake=True,
     )
     second_client.async_read_local_art.assert_not_awaited()
     second_client.async_upload_image.assert_not_awaited()

@@ -103,6 +103,7 @@ async def test_second_failed_poll_raises_update_failed_without_a_traceback(hass,
             DeviceUnavailableError("socket dropped"),
         ]
     )
+    client.async_record_lost_poll = AsyncMock()
     entry.runtime_data = SamsungFrameRuntimeData(client=client)
     caplog.set_level(logging.DEBUG)
 

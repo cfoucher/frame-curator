@@ -37,6 +37,10 @@ DEFAULT_SYNC_INTERVAL_MIN = 15
 CONF_CLIENT_KEYS = "client_keys"
 # Library entry option: the notify actions ("notify.<name>") that get problem messages.
 CONF_NOTIFY_ACTIONS = "notify_actions"
+# Library entry option: True sends a message with the number of new photos.
+CONF_NOTIFY_PHOTOS = "notify_photos"
+# Library entry option: send messages about TV faults too (off by default).
+CONF_NOTIFY_TV_FAULTS = "notify_tv_faults"
 CONF_EXPORT_DIR = "export_dir"
 CONF_THUMBS_DIR = "thumbs_dir"
 DEFAULT_LOOPBACK_PORT = 8123

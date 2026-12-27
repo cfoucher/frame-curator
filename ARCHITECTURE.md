@@ -116,6 +116,7 @@ custom_components/frame_curator/
 ├── share_auth.py      # Client keys: create, hash, verify, last-seen
 ├── share_client.py    # Every box: HTTP client for a share API (loopback or remote)
 ├── sync.py            # LibrarySync (replica + cache) and RevisionWatcher (primary)
+├── event.py           # Library "Photos added" event
 ├── cache.py           # FrameCache: /media/frameart_cache, verified downloads, eviction
 ├── export.py          # library.json export, shrink protection, restore
 ├── thumbs.py          # Primary: 420 and 960 px previews, sha256 backfill
@@ -131,6 +132,8 @@ custom_components/frame_curator/
 ├── alerts.py          # Pure rules for problem messages (no HA imports)
 ├── alert_sender.py    # Registry scan, texts, saved state and notify calls
 ├── not_started.py     # Repair for an entry not loaded for one hour
+├── health.py          # FrameHealth: failure streaks of one TV (no HA imports)
+├── tv_repairs.py      # TV fault Repairs and their 24-hour hold
 ├── binary_sensor.py   # Library "Problem" sensor
 ├── io_abort.py        # Abort a worker thread's TV I/O from the event loop
 ├── preview_deadline.py # Bounded preview receive loops
@@ -200,7 +203,13 @@ ARCHITECTURE.md         # (this file)
   of `local_art` with a monotonically increasing `revision`; deletes leave a
   tombstone in `local_art_deleted`. Writers outside the integration are
   tracked too. `changes_since(epoch, revision)` produces a change set; a new
-  epoch (after a restore) forces a full resync.
+  epoch (after a restore or a purge) forces a full resync. A purge also sets
+  the mark `rebuild` in `library_meta`. While it is there, `published_epoch()`
+  adds a count to the epoch that replicas see, and each file that **Sync
+  library** registers moves it, so no replica calls the old photos new. The
+  stored epoch does not move, because the primary's own checks compare it. A
+  **Sync library** run that tries every file, and skips none or adds none,
+  removes the mark; so does a restore.
 - **`replica.py`** — `library_replica.db` on every box: one row per artwork
   name, written only by the sync, read by frames, the card index and the
   media browser.
@@ -214,7 +223,9 @@ ARCHITECTURE.md         # (this file)
   playlists recompute, compute the needed set (the union of every frame's
   cache window), download missing files, evict the rest. A failed change-set
   fetch leaves everything untouched. `RevisionWatcher` polls `max(revision)`
-  once a minute on the primary and triggers the sync and the export.
+  once a minute on the primary and triggers the sync and the export. A run
+  that commits new names, against an earlier baseline of the same epoch, also
+  tells the photos listeners their count.
 - **`cache.py`** — `/media/frameart_cache`: downloads go to
   `<name>.<pid>.part`, are checked for size and sha256 and moved into place
   with `os.replace`. Previews live in `thumbs/420/` and `thumbs/960/` with one
@@ -263,8 +274,10 @@ ARCHITECTURE.md         # (this file)
 | Module | Responsibility |
 |---|---|
 | `alerts.py` | Pure rules (no Home Assistant imports): the mark in a Repair's `data`, quiet hours, groups, the reminder and the end of a problem. |
-| `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. |
+| `alert_sender.py` | Reads the issue registry, gives the rules what it sees, calls the chosen `notify` actions and keeps the state in the `frame_curator.alerts` Store. Also counts new photos and sends the number. |
 | `not_started.py` | Raises a marked Repair for a config entry that has not been loaded for one hour, and deletes it when that is over. |
+| `health.py` | `FrameHealth`, one per TV client, in memory only: counts the final outcomes of uploads, picture changes and Art and remote commands, and tells one callback. A channel failure counts only while the TV is known to be awake. |
+| `tv_repairs.py` | Turns those outcomes into one Repair per TV and cause (`tv_<cause>_<entry_id>`, group `tv:<entry_id>`). The Repair carries the phone mark only while the cause is a fault (not after a success, and not for one new failure below the threshold): without it the sender keeps what it knows of the problem, sends nothing and does not count it as ended. Unlike other inactive problems, it does not forget a TV one after 24 hours while the Repair is in the registry (`Seen.keep`), because the hold can last longer. The Repair is deleted only 24 hours after the last failure and after a success since then. Keeps the open faults in the `frame_curator.tv_faults` Store and raises them again at setup. An unload leaves the Repairs; removing the entry deletes them. |
 
 ### Frame modules
 
@@ -446,6 +459,9 @@ platforms are forwarded (flag `entity_ids_v31` in the entry data). Notable:
   (primary) Smart crop back-fill.
 - `binary_sensor.py` — on the library device, **Problem**: on while the
   problem messages know of an open problem.
+- `event.py` — on the library device, **Photos added**: fires `photos_added`
+  with `count`. No sync runs before the library platforms are set up, so the
+  entity listens first. If this platform fails, the sync still runs.
 - `tv_entity.py` — entities that read the TV are unavailable until the TV
   answers the startup handshake, so platform setup never waits on a sleeping
   TV.
@@ -735,14 +751,40 @@ has started. One scan:
 2. The sender reads the registry: marked Repairs of Frame Curator and of the
    registered companion domains, the watched Repairs of its own (primary only)
    and the TV reauthentication Repairs. A client keeps only the groups `tv`,
-   `setup`, `key_refused` and `update_needed`.
+   `setup`, `key_refused`, `update_needed` and those that start with `tv:`.
 3. `AlertEngine.step()` returns the messages that are due; `delivered()` notes
-   a message once the first phone has it.
+   a message once the first phone has it. Unless the library option
+   `notify_tv_faults` is on, messages of `tv:` groups are dropped here, after
+   the engine, so that the **Problem** sensor still lists TV faults.
 4. The state goes to the Store, and the **Problem** sensor is told to update.
 
 The chosen phones are the `notify_actions` option of the library entry. Saving
 them does not reload the library. The user-facing rules are in the
 [README](README.md#-phone-notifications).
+
+### New photo messages
+
+The library runtime listens to `LibrarySync` for the count of each committed
+batch and hands it to `AlertSender.async_note_photos()`, which adds it to one
+pending count and asks for a scan, which saves it. A saved option calls
+`async_options_changed()`, so switching off drops the count at once. A batch
+whose sync is cancelled between the replica commit and the listener call is
+lost. The count lives under the
+top-level key `photos` of the sender's Store, with the times of its first and
+last batch. A bad value there resets only the count. 4.8.0 ignores the key, so
+a rollback loses only the count.
+
+The last step of each scan, after the problem messages and their retries and in
+its own `try`, sends the count. It waits for the start grace, and changes no
+saved time before that. Then it waits for the end of
+quiet hours, and for a pause in the batches: 10 minutes in the main home, the
+sync interval and 5 minutes in a client home. Without a pause it sends 2 hours
+after the later of the first batch and 08:00. The first phone that accepts the
+message ends it: the sent count is subtracted at once, so a batch that arrived
+during the send stays. If no phone accepts it, the step tries again on
+`RETRY_GAPS` until the count is 24 hours old. No Repair, no `AlertEngine` group
+and no phone tag is involved, so there is no reminder and no **Solved**. The
+event entity is not part of the path.
 
 ---
 
