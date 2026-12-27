@@ -4683,7 +4683,10 @@ class FrameCuratorCard extends HTMLElement {
       caret.setAttribute("aria-label", name);
       caret.setAttribute("title", name);
       if (open) rule.scrollTop = top;
-      if (focused) (cut ? caret : root.querySelector('.builder [role="tab"][aria-selected="true"]'))?.focus({ preventScroll: true });
+      if (focused) {
+        if (cut) caret.focus({ preventScroll: true });
+        else this._focusFallback();
+      }
       // Closed, not only hidden: a rule that is long again later starts closed.
       if (!cut) {
         delete this._nav.cur?.summary;
@@ -4893,9 +4896,21 @@ class FrameCuratorCard extends HTMLElement {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)
-      ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
-    (same || group)?.focus({ preventScroll: true });
+    if (same) same.focus({ preventScroll: true });
+    else if (focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)) {
+      this._focusFallback();
+    }
+  }
+
+  // Where the focus goes when its control is gone: the selected tab, else (on a
+  // narrow window another pane hides the tabs) the pressed pane button, else the
+  // window.
+  _focusFallback() {
+    const root = this.shadowRoot;
+    const target = ['.builder [role="tab"][aria-selected="true"]', '.builder .manager-sections button[aria-pressed="true"]']
+      .map((selector) => root.querySelector(selector))
+      .find((el) => el && el.getClientRects?.().length !== 0);
+    (target || this._windowNode())?.focus({ preventScroll: true });
   }
 
   _onManagerTabKey(event) {

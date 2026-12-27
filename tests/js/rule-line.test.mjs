@@ -302,6 +302,36 @@ test("a caret that had the focus and went away gives the focus to the selected t
   assert.deepEqual([w.caret.focused, tab.focused], [0, 2], "in the check");
 });
 
+test("with the tabs hidden by another pane, a gone caret gives the focus to the pressed pane button, else the window", async () => {
+  const PANE = '.builder .manager-sections button[aria-pressed="true"]';
+  const { c } = await card();
+  act(c, "builder");
+  const none = { getClientRects: () => [] };
+  const box = { getClientRects: () => [{}] };
+  const tab = button({}, none);
+  const pane = button({ act: "manager-section" }, box);
+  // A later repaint asks the window node too.
+  const win = button({}, { querySelector: () => null, contains: () => false });
+  const gone = button({ act: "manager-summary" }, { hidden: true });
+  const page = (parts) => (s) => parts[s] || null;
+  const lost = (parts) => {
+    const all = { [TAB]: tab, ".panel.window": win, ...parts };
+    c.shadowRoot.querySelectorAll = (s) => (s.startsWith(".builder button[data-act]") ? [gone] : []);
+    c.shadowRoot.querySelector = page(all);
+    c._restoreManagerButton({ act: "manager-summary" });
+    const w = fakeLine(c, { scrollWidth: 200 });
+    c.shadowRoot.querySelector = page(all);
+    c.shadowRoot.activeElement = w.caret;
+    c._fitRuleLines();
+  };
+  lost({ [PANE]: pane });
+  assert.deepEqual([tab.focused, pane.focused, win.focused], [0, 2, 0], "after a repaint and in the check");
+  lost({ [PANE]: button({}, none) });
+  assert.deepEqual([tab.focused, pane.focused, win.focused], [0, 2, 2], "no pane button is shown");
+  lost({});
+  assert.equal(win.focused, 4, "there is no pane button");
+});
+
 test("the focus goes back to a button that is shown", async () => {
   const { c } = await card();
   act(c, "builder");
