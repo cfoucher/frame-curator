@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
@@ -30,7 +30,7 @@ from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import roles
+from . import photo_tags, roles
 from .alerts import (
     ALERT_DOMAINS_KEY,
     ENDED_FORGET,
@@ -49,6 +49,7 @@ from .alerts import (
 )
 from .const import (
     CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTO_TAGS,
     CONF_NOTIFY_PHOTOS,
     CONF_NOTIFY_QUIET_END,
     CONF_NOTIFY_QUIET_HOURS,
@@ -247,7 +248,10 @@ def _load_photos(data: object) -> dict | None:
         return None
     if any(stamp.tzinfo is None for stamp in times):
         return None
-    return {"count": count, "first_at": data["first_at"], "last_at": data["last_at"]}
+    photos = {"count": count, "first_at": data["first_at"], "last_at": data["last_at"]}
+    if counts := photo_tags.load_counts(data.get("by_tag"), count):
+        photos["by_tag"] = counts
+    return photos
 
 
 def _photos_pause(library: ConfigEntry) -> timedelta:
@@ -382,7 +386,7 @@ class AlertSender:
         self._chosen: list = []
         self._available: list = []
         self._logged: set[tuple[str, Outgoing]] = set()
-        # New photos not yet told: {"count", "first_at", "last_at"}. Saved.
+        # New photos not yet told: count, first_at, last_at and optional by_tag. Saved.
         self._photos: dict | None = None
         self._photos_tries = 0  # sends that no phone took
         self._photos_tried_at: datetime | None = None
@@ -456,11 +460,12 @@ class AlertSender:
         return failed
 
     @callback
-    def async_note_photos(self, count: int) -> None:
+    def async_note_photos(self, count: int, tags: Sequence[str | None] = ()) -> None:
         """Add a committed batch of new photos to the pending count."""
         if self._stopped or count < 1:
             return
-        if not _wants_photos(roles.library_entry(self.hass)):
+        library = roles.library_entry(self.hass)
+        if not _wants_photos(library):
             self._drop_photos()
         else:
             now = self._now()
@@ -476,6 +481,9 @@ class AlertSender:
                 self._photos["last_at"] = stamp
                 if self._photos is self._photos_sending and self._photos_next is None:
                     self._photos_next = stamp
+            chosen = photo_tags.clean_selection(library.options.get(CONF_NOTIFY_PHOTO_TAGS))
+            if by_tag := photo_tags.load_counts(photo_tags.count_tags(tags, chosen), count):
+                self._photos["by_tag"] = photo_tags.merge(self._photos.get("by_tag", {}), by_tag)
         self._schedule_scan()
 
     @callback
@@ -1104,16 +1112,17 @@ class AlertSender:
             return
 
         sending, count = self._photos, self._photos["count"]
+        told = dict(sending.get("by_tag", {}))
         self._photos_sending, self._photos_next = sending, None
         accepted = False
         try:
-            payload = {"title": PHOTOS_TITLE, "message": await self._async_photos_body(count, library.title)}
+            payload = {"title": PHOTOS_TITLE, "message": await self._async_photos_body(count, told, library.title)}
             for action in available:
                 if not await self._async_try_photos(action, payload):
                     continue
                 if not accepted:  # note it now: the next phone may take long
                     accepted = True
-                    self._photos_told(sending, count)
+                    self._photos_told(sending, count, told)
                     self._save()
         finally:
             self._photos_sending = None
@@ -1121,7 +1130,7 @@ class AlertSender:
             self._photos_tries += 1
             self._photos_tried_at = now
 
-    def _photos_told(self, sending: dict, count: int) -> None:
+    def _photos_told(self, sending: dict, count: int, told: dict[str, int]) -> None:
         """Take the count that a phone has off the pending one."""
         self._photos_sending = None  # later batches are not "during the send"
         if self._photos is not sending:
@@ -1130,16 +1139,27 @@ class AlertSender:
         self._drop_photos()
         if left > 0:
             self._photos = {"count": left, "first_at": first_at, "last_at": sending["last_at"]}
+            if by_tag := photo_tags.subtract(sending.get("by_tag", {}), told):
+                self._photos["by_tag"] = by_tag
 
-    async def _async_photos_body(self, count: int, library: str) -> str:
-        text = PHOTOS_BODY
+    async def _async_photos_body(self, count: int, by_tag: dict[str, int], library: str) -> str:
+        texts = {}
         try:
             texts = await translation.async_get_translations(
                 self.hass, self.hass.config.language, "exceptions", {DOMAIN}
             )
-            text = texts.get(f"component.{DOMAIN}.exceptions.photos_added_message.message", PHOTOS_BODY)
         except Exception:  # noqa: BLE001 - the fixed text is better than none
             _LOGGER.warning("Could not load the text of the new photos message", exc_info=True)
+        prefix = f"component.{DOMAIN}.exceptions.photos_added"
+        defaults = photo_tags.ENGLISH
+        words = photo_tags.PhotoTexts(
+            texts.get(f"{prefix}_tags_message.message", defaults.summary),
+            texts.get(f"{prefix}_other.message", defaults.other),
+            texts.get(f"{prefix}_other_one.message", defaults.other_one),
+        )
+        if summary := photo_tags.render(count, by_tag, words):
+            return summary
+        text = texts.get(f"{prefix}_message.message", PHOTOS_BODY)
         return _fill(text, {"count": str(count), "library": library})[:300]
 
     async def _async_try_photos(self, action: str, payload: dict) -> bool:

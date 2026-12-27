@@ -26,6 +26,7 @@ from custom_components.frame_curator.const import (
     CONF_FOCUS_BACKFILL,
     CONF_KIND,
     CONF_NOTIFY_ACTIONS,
+    CONF_NOTIFY_PHOTO_TAGS,
     CONF_NOTIFY_PHOTOS,
     CONF_NOTIFY_QUIET_HOURS,
     DOMAIN,
@@ -226,6 +227,33 @@ async def test_library_event_lifecycle(hass, tmp_path, source, event_updates, ro
 def _execute(path, sql):
     with closing(sqlite3.connect(path)) as conn, conn:
         conn.executescript(sql)
+
+
+async def test_primary_hands_over_the_tags_of_its_own_additions(hass, tmp_path, source, event_updates):
+    source.responses.extend([
+        _change("E", 1, [], full=True),
+        _change("E", 3, [_row("a.jpg", 2, "blue"), _row("b.jpg", 3, "holiday")]),
+    ])
+    entry = _primary(tmp_path)[0]
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_FOCUS_BACKFILL: False})
+    await _set_up(hass, entry)
+    sync = entry.runtime_data.sync
+    batches = []
+    sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+
+    assert (await sync.run()).last_error is None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert batches == [(2, ("blue", "holiday"))]
+    (update,) = event_updates
+    assert update.attributes == {
+        "event_type": "photos_added",
+        "count": 2,
+        "event_types": ["photos_added"],
+        "friendly_name": "Frame Curator library Photos added",
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_no_replay_or_false_additions(hass, source, event_updates, monkeypatch):
@@ -556,4 +584,33 @@ async def test_quiet_hours_switched_off_send_a_waiting_count_at_the_next_scan_wi
 
     assert [call["title"] for call in phone.calls] == [PHOTOS_TITLE]
     reload.assert_not_called()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("role", [ROLE_PRIMARY, ROLE_CLIENT])
+async def test_chosen_tags_reach_the_sender_in_each_home(hass, tmp_path, source, role):
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    source.responses.extend([
+        _change("E", 1, [], full=True),
+        _change("E", 3, [_row("a.jpg", 2, "holiday"), _row("b.jpg", 3, "")]),
+    ])
+    assert await async_setup_component(hass, DOMAIN, {})
+    _fake_clock(hass)
+    Phone(hass)
+    entry = _primary(tmp_path)[0] if role == ROLE_PRIMARY else _client_entry()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={
+        **entry.options,
+        CONF_FOCUS_BACKFILL: False,
+        CONF_NOTIFY_ACTIONS: [PHONE],
+        CONF_NOTIFY_PHOTOS: True,
+        CONF_NOTIFY_PHOTO_TAGS: ["holiday"],
+    })
+    await _set_up(hass, entry)
+    assert (await entry.runtime_data.sync.run()).last_error is None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    stamp = sender._now().isoformat()
+    assert sender._photos == {"count": 2, "first_at": stamp, "last_at": stamp, "by_tag": {"holiday": 1}}
     assert await hass.config_entries.async_unload(entry.entry_id)

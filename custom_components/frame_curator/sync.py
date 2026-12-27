@@ -241,6 +241,7 @@ class LibrarySync:
         self._tasks: set[asyncio.Task] = set()
         self._unsub_timer: Callable[[], None] | None = None
         self._photos_listeners: list[Callable[[int], None]] = []
+        self._photo_tags_listeners: list[Callable[[int, tuple[str | None, ...]], None]] = []
         # The ETag is only valid for the replica state it was served with.
         self._etag: str | None = None
         self._etag_state: tuple[str | None, int | None] | None = None
@@ -266,12 +267,29 @@ class LibrarySync:
         return _unsub
 
     @callback
-    def _publish_photos_added(self, count: int) -> None:
+    def add_photo_tags_listener(self, listener: Callable[[int, tuple[str | None, ...]], None]) -> Callable[[], None]:
+        """Subscribe to counts and tags of new photos in committed batches."""
+        self._photo_tags_listeners.append(listener)
+
+        @callback
+        def _unsub() -> None:
+            if listener in self._photo_tags_listeners:
+                self._photo_tags_listeners.remove(listener)
+
+        return _unsub
+
+    @callback
+    def _publish_photos_added(self, count: int, tags: tuple[str | None, ...]) -> None:
         for listener in tuple(self._photos_listeners):
             try:
                 listener(count)
             except Exception:  # noqa: BLE001 - one listener must not stop the sync
                 _LOGGER.exception("Library sync: a photos listener failed")
+        for listener in tuple(self._photo_tags_listeners):
+            try:
+                listener(count, tags)
+            except Exception:  # noqa: BLE001 - one listener must not stop the sync
+                _LOGGER.exception("Library sync: a photo tags listener failed")
 
     async def async_attach_frame(self, frame: FrameSyncView, register: Callable[[], bool]) -> bool:
         """Reconcile against the current replica before exposing a cache window."""
@@ -435,7 +453,9 @@ class LibrarySync:
                 # baseline to call anything new against.
                 if epoch is not None and revision is not None and epoch == change["epoch"] and result.added:
                     # ApplyResult.added holds distinct names from the committed batch.
-                    self._publish_photos_added(len(result.added))
+                    by_name = {row["name"]: row.get("tags") for row in change.get("rows") or []}
+                    tags = tuple(by_name.get(name) for name in result.added)
+                    self._publish_photos_added(len(result.added), tags)
             elif self._failed_invalidations:
                 self._failed_invalidations = await self._job(
                     _retry_invalidations, self._replica, self._cache, self._failed_invalidations,

@@ -287,6 +287,7 @@
           "notify_actions": "Send messages to",
           "notify_tv_faults": "Also send messages about TV faults",
           "notify_photos": "Send a message when new photos arrive",
+          "notify_photo_tags": "Tags to count",
           "notify_quiet_hours": "Quiet hours",
           "notify_quiet_start": "Quiet hours start",
           "notify_quiet_end": "Quiet hours end",
@@ -295,6 +296,7 @@
         "data_description": {
           "notify_tv_faults": "Off: TV faults show only under Settings > System > Repairs. On: you also get a message when a fault is still there after an hour, or comes back later that day. A fault that clears sooner and stays away sends nothing.",
           "notify_photos": "The chosen phones get one message with the number of new photos, 10 to 15 minutes after the last ones arrive; a client home waits longer. Photos that arrive during quiet hours are counted and reported in one message after quiet hours end.",
+          "notify_photo_tags": "The message for new photos then says how many of them have each of these tags, for example \"New photos: 12 — 8 City Museum, 3 Holiday, 1 other\". A photo with none of these tags, or with more than one, counts as other. Choose nothing to get the number only.",
           "notify_quiet_hours": "On: messages wait during quiet hours and go out after they end. Off: messages also go out at night; the two times stay saved. The test message never waits.",
           "notify_quiet_start": "Messages wait from this time. Default: 22:00.",
           "notify_quiet_end": "Messages go out again from this time. Default: 08:00. If start and end are the same, there are no quiet hours.",
@@ -581,6 +583,15 @@
     },
     "photos_added_message": {
       "message": "New photos: {count} in {library}"
+    },
+    "photos_added_tags_message": {
+      "message": "New photos: {count} — {tags}"
+    },
+    "photos_added_other": {
+      "message": "{count} other"
+    },
+    "photos_added_other_one": {
+      "message": "{count} other"
     }
   }
 }
