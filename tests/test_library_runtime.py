@@ -823,12 +823,20 @@ async def test_library_tags_reads_without_writing(hass, tmp_path, monkeypatch):
     schema.assert_not_called()
 
 
-@pytest.mark.parametrize("state", ["writer-only", "retiring", "stopping"])
-async def test_writer_only_primary_opens_no_database(hass, tmp_path, monkeypatch, state):
-    runtime = await _tag_replica(hass, tmp_path, ROLE_PRIMARY, enrolled=True)
-    if state != "writer-only":
+@pytest.mark.parametrize(("role", "enrolled", "state"), [
+    (ROLE_PRIMARY, True, "writer-only"),
+    (ROLE_PRIMARY, True, "retiring"),
+    (ROLE_PRIMARY, True, "stopping"),
+    (ROLE_PRIMARY, False, "retiring"),
+    (ROLE_PRIMARY, False, "stopping"),
+    (ROLE_CLIENT, False, "retiring"),
+    (ROLE_CLIENT, False, "stopping"),
+])
+async def test_library_tags_skip_database_when_runtime_unavailable(hass, tmp_path, monkeypatch, role, enrolled, state):
+    runtime = await _tag_replica(hass, tmp_path, role, enrolled=enrolled)
+    if enrolled and state != "writer-only":
         runtime.frame_storage = MagicMock(spec=FrameStorage)
-        runtime.retiring = state == "retiring"
+    runtime.retiring = state == "retiring"
     previous = hass.state
     if state == "stopping":
         hass.set_state(CoreState.stopping)

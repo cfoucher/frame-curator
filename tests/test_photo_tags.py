@@ -49,7 +49,12 @@ def test_bucket_needs_exactly_one_chosen_tag(tags):
 
 def test_count_tags():
     assert count_tags(["holiday", "holiday,blue", "blue", None, "city-museum,holiday"], CHOSEN) == {"holiday": 2}
-    assert count_tags(["holiday"], []) == {}
+
+
+def test_empty_selection_does_not_read_photo_tags():
+    tags = iter(["holiday"])
+    assert count_tags(tags, []) == {}
+    assert next(tags) == "holiday"
 
 
 def test_load_accepts_a_valid_breakdown():

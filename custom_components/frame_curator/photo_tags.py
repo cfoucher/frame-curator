@@ -24,12 +24,14 @@ def bucket_of(tags: object, chosen: Collection[str]) -> str | None:
     """Return the only chosen tag on a photo, if there is exactly one."""
     if not isinstance(tags, str):
         return None
-    found = known_tags([tags]) & set(chosen)
+    found = known_tags([tags]).intersection(chosen)
     return next(iter(found)) if len(found) == 1 else None
 
 
 def count_tags(tag_strings: Iterable[object], chosen: Collection[str]) -> dict[str, int]:
     """Count only photos that carry exactly one chosen tag."""
+    if not chosen:
+        return {}
     counts: dict[str, int] = {}
     for tags in tag_strings:
         if (tag := bucket_of(tags, chosen)) is not None:

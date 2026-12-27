@@ -332,7 +332,7 @@ async def async_library_tags(hass: HomeAssistant) -> list[str] | None:
     """Read the tags from this home's Replica, when it is available."""
     try:
         runtime = roles.library_runtime(hass)
-        if runtime is None or not frame_library_available(hass):
+        if runtime is None or runtime.retiring or hass.is_stopping or not frame_library_available(hass):
             return None
         return await hass.async_add_executor_job(_replica_tags, runtime.replica_path, frame_storage_for(runtime))
     except Exception:  # noqa: BLE001 - the form must open without the list
