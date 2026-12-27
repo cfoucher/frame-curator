@@ -618,10 +618,11 @@ test("two-way photo history restores the manager list and long rule preview inde
   const rule = ["sea", ...Array.from({ length: 30 }, (_, i) => `+#${(0xa0000000 + i).toString(16)}`)].join(", ");
   const { card: c } = await mountCard(hassWith(ITEMS, { rule }));
   act(c, "builder");
+  act(c, "manager-summary");   // the scroll of the rule text is kept only while the line is open
   const list = { scrollTop: 95 };
   const preview = { scrollTop: 160 };
   c.shadowRoot.querySelector = (selector) => c._builder
-    ? { ".bgrid.scroll": list, ".builder .draft-preview": preview }[selector] || null
+    ? { ".bgrid.scroll": list, ".builder .rule-text": preview }[selector] || null
     : null;
   act(c, "open-tag", { tag: "sea" });
   tileClick(c, "a.jpg");

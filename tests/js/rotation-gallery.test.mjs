@@ -200,7 +200,7 @@ test("Manage rotation offers Update only without unapplied edits, and its status
   assert.match(box(c), /data-act="saved-save"[^>]*>.*Save as new…</);
   assert.match(box(c), /Apply a saved rule to this frame\./);
   assert.doesNotMatch(box(c), /Plays |is not saved/);
-  assert.match(managerStatus(c), /Current rotation · Xmas, edited/);
+  assert.match(managerStatus(c), /Current Rotation · Xmas, edited/);
   act(c, "b-inc", { tag: "sea" });
   assert.doesNotMatch(box(c), /rot-update/, "Update would save the rule that plays, not the edits");
   c._saved = null;
@@ -304,7 +304,7 @@ function fakeBox(c) {
 
 test("Current rotation is a gallery with sizes and without a sort menu", async () => {
   const { card: c } = await open();
-  const parts = ["<strong>Current rotation</strong>", 'class="muted count">4 artworks<', 'class="playing"', 'class="gallery-split"', 'data-act="pl-shuffle"', 'class="psize"'];
+  const parts = ["<strong>Current Rotation</strong>", 'class="muted count">4 artworks<', 'class="playing"', 'class="gallery-split"', 'data-act="pl-shuffle"', 'class="psize"'];
   const at = parts.map((part) => head(c).indexOf(part));
   assert.ok(at.every((i, n) => i > (at[n - 1] ?? -1)), `in this order: ${at}`);
   assert.doesNotMatch(body(c), /<select class="sort"|rothead|reorder-hint|rot-actions|rot-notes/);

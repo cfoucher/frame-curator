@@ -372,6 +372,7 @@ class FrameCuratorCard extends HTMLElement {
     // one would swallow the next Back): _syncHistory adopts it then.
     this._syncHistory();
     this._syncObserver();
+    this._syncFitObserver();
     this._syncCustomAction();
     if (this._frame && this._entityRetryStep && this._entityRetryTimer == null
         && this._entityLookup?.frame !== this._frame) {
@@ -409,6 +410,7 @@ class FrameCuratorCard extends HTMLElement {
     this._releaseHistory();
     this._syncWindowKeys();
     this._syncObserver();
+    this._syncFitObserver();
     this._syncCustomAction();
     if (this._refreshKind === "library_sync") this._cancelScheduledRefresh({ keepKind: true });
     if (this._visBound && this._onVisible) {
@@ -466,6 +468,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder || this._lightbox || this._galleryExpanded()) {
       this._ensureSelection();
       this._renderDraftControls();
+      // The new draft selects its first group.
+      if (this._builder) this._revealManagerTab();
     }
   }
 
@@ -1392,7 +1396,7 @@ class FrameCuratorCard extends HTMLElement {
   _viewTitle() {
     if (this._view === FrameCuratorCard.ALL_VIEW) return "All art";
     if (this._view === FrameCuratorCard.FAV_VIEW) return "Favorites";
-    if (this._view === FrameCuratorCard.ROTATION_VIEW) return "Current rotation";
+    if (this._view === FrameCuratorCard.ROTATION_VIEW) return "Current Rotation";
     return this._view || "";
   }
 
@@ -2094,8 +2098,14 @@ class FrameCuratorCard extends HTMLElement {
     return this._takeEdit(items, expected);
   }
 
+  // One group without any term is enough: with one there, "+" goes to it.
   _addGroup() {
     this._ensureSelection();
+    const empty = this._groups.findIndex((g) => !(g.inc.size || g.exc.size || g.fav || g.favExc));
+    if (empty >= 0) {
+      this._group = empty;
+      return;
+    }
     this._items = [...this._items, { text: "", slot: true }];
     this._syncDraft();
     this._group = this._groups.length - 1;
@@ -2147,6 +2157,29 @@ class FrameCuratorCard extends HTMLElement {
     const value = make();
     this._keptFacts[slot] = { key, value };
     return value;
+  }
+
+  // Per group of the draft: its photos, without those excluded by hand. A group
+  // without a required tag has none yet.
+  _groupCounts() {
+    return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
+      const items = this._index?.items || [];
+      // Lower case once per index: every edit counts again.
+      const lower = this._kept("lowerTags", [this._index],
+        () => items.map((item) => item.tags.map((tag) => tag.toLowerCase())));
+      const counts = this._groups.map(() => 0);
+      items.forEach((item, n) => {
+        if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
+        this._groups.forEach((group, i) => {
+          if ((group.inc.size || group.fav) && this._groupMatches(group, lower[n], !!item.fav)) counts[i] += 1;
+        });
+      });
+      return counts;
+    });
+  }
+
+  _photoCount(n) {
+    return n === 1 ? "1 photo" : `${n} photos`;
   }
 
   // The draft's rotation size: its usable groups and its picture exceptions
@@ -2741,13 +2774,17 @@ class FrameCuratorCard extends HTMLElement {
     if (loadedSwitchDraft) this._loadDraft(item.rule);
     const confirmed = await this._refreshRuleWrite(request);
     if (this._applying !== request) return;
+    let loaded = loadedSwitchDraft;
     if (confirmed && this._appliedRuleOverride === confirmed && !loadedSwitchDraft && this._items === this._loadedDraftItems) {
       this._loadDraft(request.rule);
+      loaded = true;
     }
     this._applying = false;
     this._savedOk = count === null ? `Switched to ${item.name}` : `Switched to ${item.name}: ${count} artworks in the rotation`;
     if (this._view === FrameCuratorCard.ROTATION_VIEW) this._resetPaging();
     this._render();
+    // The new draft selects its first group.
+    if (loaded && this._builder) this._revealManagerTab();
     const box = this._savedBox();
     if (box) box.scrollTop = 0;
     this._flasher(this._savedOk, 4000);
@@ -3637,7 +3674,7 @@ class FrameCuratorCard extends HTMLElement {
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
-      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current rotation</span><span class="c">${rotationCount}</span></button>`,
+      `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
@@ -3973,11 +4010,11 @@ class FrameCuratorCard extends HTMLElement {
           fill: none; stroke: currentColor; stroke-width: 1.7; }
         :is(.builder, .manager-pane) .pill:hover:not(:disabled, .primary), .group-tab:hover { background: var(--rotation-muted); }
         :is(.builder, .manager-pane) :is(button, summary, input, select):focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 1px; }
-        .builder :is(.compact-only, .compact-counts, .group-add, .manager-sections, .manager-overflow) { display: none; }
+        .builder :is(.manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
         .manager-head strong { font-size: 21px; }
         .manager-head .close { min-width: 36px; min-height: 36px; }
-        .manager-tools, .manager-disclosures, .manager-group-head, .conditions-head, .manager-find, .manager-actions, .now-playing,
+        .manager-tools, .manager-disclosures, .conditions-head, .manager-find, .manager-actions, .now-playing,
         .saved-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
         .manager-tools { padding: 12px 2px 16px; justify-content: space-between; }
         .manager-context { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.15; }
@@ -3991,14 +4028,29 @@ class FrameCuratorCard extends HTMLElement {
         .manager-hint { line-height: 1.3; }
         .builder p.manager-hint { margin-top: 2px; }
         .manager-group { margin-bottom: 18px; }
-        .manager-group-head { justify-content: space-between; margin-bottom: 10px; }
-        .group-strip { display: flex; align-items: center; gap: 8px; overflow-x: auto;
-          overscroll-behavior-inline: contain; border-bottom: 1px solid var(--divider-color); }
-        .group-tabs { display: flex; flex: 0 0 auto; align-items: stretch; gap: 12px; }
-        .group-tab { display: grid; gap: 4px; text-align: start; padding: 5px 12px 8px; min-height: 52px;
-          border: 0; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent;
+        /* "+" stands after the last tab, outside the strip: it stays in view while the tabs scroll. */
+        .group-bar { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--divider-color); }
+        .group-strip { flex: 0 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
+        /* Chrome up to 119 knows only the prefixed mask. */
+        .group-strip.fade-l { -webkit-mask-image: linear-gradient(90deg, #0000, #000 32px); mask-image: linear-gradient(90deg, #0000, #000 32px); }
+        .group-strip.fade-r { -webkit-mask-image: linear-gradient(270deg, #0000, #000 32px); mask-image: linear-gradient(270deg, #0000, #000 32px); }
+        .group-strip.fade-l.fade-r { -webkit-mask-image: linear-gradient(90deg, #0000, #000 32px, #000 calc(100% - 32px), #0000); mask-image: linear-gradient(90deg, #0000, #000 32px, #000 calc(100% - 32px), #0000); }
+        .group-tabs { display: flex; align-items: stretch; gap: 4px; }
+        .group-tab { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; gap: 4px; max-width: 190px; min-height: 52px;
+          padding: 5px 14px 6px; text-align: start; border: 0; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent;
           background: transparent; color: var(--secondary-text-color); font: inherit; white-space: nowrap; cursor: pointer; }
-        .group-tab span { font-size: 12px; }
+        .tab-sub { display: flex; gap: 4px; font-size: 12px; }
+        .tab-tags { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+        .tab-count { flex: none; font-variant-numeric: tabular-nums; }
+        /* Above 900 px a mark has its words: "Group N" with them stays whole, in a wider tab if
+           needed. The tags and the count keep a normal tab's inner width: 190 px less 2 x 14 px. */
+        @media not all and (max-width: 900px) {
+          .group-tab:has(.match) { max-width: none; }
+          .group-tab:has(.match) .tab-sub { max-width: 162px; }
+        }
+        .group-add { flex: none; display: grid; place-items: center; width: 44px; height: 44px; margin-inline-start: 6px; padding: 0; border: 0;
+          border-radius: 10px; background: none; color: var(--rotation-blue); font: inherit; font-size: 24px; line-height: 1; cursor: pointer; }
+        .group-add:hover { background: var(--rotation-muted); }
         .group-tab[aria-selected="true"] { color: var(--rotation-blue); border-color: currentColor; background: var(--rotation-muted); }
         .builder .group-tab:focus-visible { outline-offset: -3px; }
         .group-conditions { margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
@@ -4078,19 +4130,21 @@ class FrameCuratorCard extends HTMLElement {
         .builder .taglist button:focus-visible { outline-offset: -3px; }
         .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
           align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
-        .manager-summary { display: flex; align-items: center; gap: 6px; border: 0; padding: 4px 0;
-          min-width: 0; min-height: 28px; color: inherit; background: transparent; font: inherit;
-          text-align: start; cursor: pointer; }
-        .manager-summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .manager-summary .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
-        .manager-summary > .caret { flex: none; margin-inline-start: 2px; color: var(--secondary-text-color); }
-        .builder .draft-preview { grid-column: 1 / -1; order: 2; min-width: 0; max-height: min(20vh, 150px);
-          overflow: auto; overflow-wrap: anywhere; font-size: 13px; }
+        .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
+        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
+        .rule-line.open { align-items: flex-start; }
+        .rule-line.open .rule-text { white-space: normal; overflow-wrap: anywhere; max-height: 86px; overflow: auto; }
+        .rule-text:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .rule-caret { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-block: -6px; padding: 0;
+          border: 0; border-radius: 8px; background: transparent; color: var(--rotation-blue); cursor: pointer; }
+        .rule-caret:hover { background: var(--rotation-muted); }
+        .rule-caret[hidden] { display: none; }
         .builder .rotation-draft .row { margin: 0; justify-content: flex-end; }
         .builder .rotation-draft .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         .builder .rotation-draft .primary:disabled { background: var(--rotation-muted); color: var(--secondary-text-color); }
         .builder .draft-feedback { grid-column: 1 / -1; order: 3; overflow-wrap: anywhere; }
-        .builder .draft-feedback:not(:empty), .builder .draft-preview:not([hidden]) { margin-top: 8px; }
+        .builder .draft-feedback:not(:empty) { margin-top: 8px; }
         .now-playing { flex-wrap: wrap; margin-top: 8px; }
         .now-playing img { width: 64px; height: 54px; object-fit: cover; border-radius: 8px; }
         .now-picture { flex: 1 1 140px; overflow-wrap: anywhere; }
@@ -4107,10 +4161,10 @@ class FrameCuratorCard extends HTMLElement {
           .ov::after { inset-block: -14px -4px; inset-inline: -4px -14px; }
           .ov.tv::after { inset-inline: -14px -4px; }
           .ptile .handle::after { inset-block: -4px -14px; inset-inline: -14px -4px; }
-          .term-chip, .manager-summary, .manager-head :is(.close, .navb), .manager-sections button { position: relative; }
-          .term-chip::after, .manager-summary::after, .manager-head .close::after, .manager-head .navb::after, .manager-sections button::after { content: ""; position: absolute; }
+          .term-chip, .rule-caret, .manager-head :is(.close, .navb), .manager-sections button { position: relative; }
+          .term-chip::after, .rule-caret::after, .manager-head .close::after, .manager-head .navb::after, .manager-sections button::after { content: ""; position: absolute; }
           .term-chip::after { inset: -8px -3px; }
-          .manager-summary::after { inset: -6px 0; }
+          .rule-caret::after { inset: -2px; }
           .manager-head .close::after { inset: -3px -6px; }
           .manager-head .navb::after { inset: -5px; }
           .manager-sections button::after { inset: -5px 0; }
@@ -4179,7 +4233,7 @@ class FrameCuratorCard extends HTMLElement {
         @media (max-width: 900px) {
           .panel.window.builder { --rotation-padding: 22px; width: min(100%, calc(100vw - 48px)); padding: 0; }
           :is(.builder, .manager-pane) :is(.wide-only, .manager-disclosures, .manager-actions) { display: none; }
-          .builder :is(.compact-only, .manager-overflow) { display: block; }
+          .builder .manager-overflow { display: block; }
           :is(.builder, .manager-pane) .pill { min-height: 44px; }
           .manager-head { display: grid; grid-template-columns: 36px 36px 1fr 36px 36px;
             padding: 6px var(--rotation-padding); min-height: 44px; gap: 8px; }
@@ -4205,15 +4259,7 @@ class FrameCuratorCard extends HTMLElement {
           .membership > .pill { flex: 1 0 100%; min-height: 44px; }
           .light .rotation-bar { margin-top: 12px; }
           .group-tab .match { padding: 0 3px; }
-          .manager-group-head { margin-bottom: 10px; }
-          .group-tabs { gap: 4px; }
-          .group-tab { padding: 3px 9px 6px; min-height: 46px; text-align: center; }
           .group-tab[aria-selected="true"] { background: var(--rotation-blue-tint); }
-          .builder .compact-counts { display: flex; gap: 4px; justify-content: center; font-weight: 700; }
-          .compact-counts span { padding: 0 4px; border-radius: 5px; line-height: 1.2; }
-          .compact-counts span:first-child { color: var(--rotation-blue); background: var(--rotation-blue-tint); }
-          .compact-counts span:last-child { color: var(--rotation-red); background: var(--rotation-red-tint); }
-          .builder .group-add { display: block; flex: none; position: sticky; inset-inline-end: 0; margin-inline-start: auto; box-shadow: -8px 0 0 var(--rotation-surface); min-width: 44px; padding: 0; font-size: 22px; font-weight: 400; }
           .group-conditions { margin-top: 8px; }
           .conditions-head { padding: 0 0 0 10px; }
           .condition-columns { grid-template-columns: minmax(0, 1fr); }
@@ -4230,12 +4276,13 @@ class FrameCuratorCard extends HTMLElement {
           .taglist .b span:first-child { font-size: 22px; line-height: 1; }
           .builder .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
             padding: 4px var(--rotation-padding) max(8px, env(safe-area-inset-bottom)); }
-          .manager-summary { min-height: 32px; padding: 2px 0; }
-          .manager-summary .rl-label { font-weight: 650; }
+          .rule-line .rl-label { font-weight: 650; }
           .summary-count { margin-inline-start: auto; padding: 2px 7px; border-radius: 999px; background: var(--rotation-muted); }
-          .builder .rotation-draft .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2px; }
-          .builder .draft-preview { order: 0; }
-          .builder .draft-preview:not([hidden]) { margin: 0 0 6px; }
+          /* The open rule takes a row of its own, below the label, the count and the caret. */
+          .rule-line.open { flex-wrap: wrap; row-gap: 0; }
+          .rule-line.open .rule-text { order: 5; flex: 1 0 100%; max-height: 64px; }
+          /* 6 px: more than the 2 px that the caret's touch area reaches out. */
+          .builder .rotation-draft .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
           .sgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .setting { grid-template-columns: minmax(0, 1fr) min(48%, 144px); }
           .settings-section[data-setting-section="Cache"] { grid-column: 1 / -1; }
@@ -4255,10 +4302,12 @@ class FrameCuratorCard extends HTMLElement {
           .saved-apply svg { margin: 0; width: 22px; height: 22px; }
         }
         @media (max-width: 600px) {
+          .group-tab { max-width: 150px; padding-inline: 10px; }
           .panel.window.builder { --rotation-padding: 16px; width: 100%; height: 100%; height: 100dvh;
             max-height: 100%; border-radius: 0; }
           .overlay:has(> .builder) { padding: 0; }
           .manager-head { grid-template-columns: 38px 38px 1fr 38px 38px; gap: 8px; }
+          .manager-head strong { font-size: 18px; white-space: nowrap; }
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
           .bgrid.scroll { padding-top: 10px; }
@@ -4277,6 +4326,16 @@ class FrameCuratorCard extends HTMLElement {
           .singles .singles-more.phone-only { display: block; }
           .single-open { flex: 1; gap: 6px; padding-inline-end: 2px; }
           .single :is(img, .noimg) { width: 46px; }
+          /* An edit makes the label and the count long: the label takes a row, so the rule keeps a width. */
+          .rule-line[data-edited] { flex-wrap: wrap; row-gap: 0; }
+          .rule-line[data-edited] .rl-label { flex: 1 0 100%; }
+          .rule-line[data-edited]:not(.open) .rule-text { flex: 1 1 0; }
+          /* The caret may reach up into the label, never down to Discard and Apply. */
+          .rule-line[data-edited] .rule-caret { margin-bottom: 0; }
+        }
+        /* The title of the manager stands whole from 360 px on. */
+        @media (max-width: 400px) {
+          .manager-head strong { font-size: 16px; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -4349,6 +4408,7 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("keydown", (event) => this._onCropKey(event));
       root.addEventListener("keydown", (event) => this._onSavedKey(event));
       root.addEventListener("keydown", (event) => this._onManagerTabKey(event));
+      root.addEventListener("scroll", (event) => this._onInnerScroll(event), true);
       root.addEventListener("pointercancel", () => {
         this._backdropPress = null;
         this._onPointerCancel();
@@ -4381,7 +4441,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _windowLabel() {
-    if (this._builder) return "Manage rotation";
+    if (this._builder) return "Manage Rotation";
     return this._lightbox ? this._lightbox.name : this._viewTitle();
   }
 
@@ -4439,7 +4499,10 @@ class FrameCuratorCard extends HTMLElement {
 
   _focusWindow(focus) {
     const node = this._windowNode();
-    if (node && !this._restoreControl(node, focus)) node.focus?.({ preventScroll: true });
+    if (!node || this._restoreControl(node, focus)) return;
+    // A rule is a tab stop only while its line is open.
+    if (focus?.key === "manager-rule") this._focusFallback();
+    else node.focus?.({ preventScroll: true });
   }
 
   _rememberWindowOpener(el) {
@@ -4523,10 +4586,14 @@ class FrameCuratorCard extends HTMLElement {
     const light = root.querySelector(".panel.light .scroll");
     if (view) this._scroll.view = view.scrollTop;
     if (builder) this._scroll.builder = builder.scrollTop;
-    const preview = root.querySelector(".builder .draft-preview");
-    if (preview && !preview.hidden) this._nav.cur.previewScrollTop = preview.scrollTop;
+    const rule = root.querySelector(".builder .rule-text");
+    if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
-    if (groupStrip?.clientWidth) this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+    if (groupStrip?.clientWidth) {
+      this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
+      // The place holds for this width only (see _afterWindow).
+      this._nav.cur.groupStripWidth = groupStrip.clientWidth;
+    }
     if (light) this._scroll.light = light.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
@@ -4556,14 +4623,130 @@ class FrameCuratorCard extends HTMLElement {
       const el = root.querySelector(".panel.light .scroll");
       if (el) el.scrollTop = this._scroll.light;
     }
-    const preview = root.querySelector(".builder .draft-preview");
-    if (preview) preview.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
+    const rule = root.querySelector(".builder .rule-text");
+    if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // A manager just opened has no place of its own yet, and a place kept at
+    // another width is stale (the window changed while another pane hid the
+    // tabs): show the selected group.
+    if (groupStrip && this._builder) {
+      const { groupScrollLeft, groupStripWidth } = this._nav.cur;
+      const width = groupStrip.clientWidth;
+      if (groupScrollLeft === undefined || (width && width !== groupStripWidth)) this._revealManagerTab();
+    }
     // Another photo can select another group.
     if (this._lightbox && this._shownPhotoId !== this._lightbox.id) this._revealManagerTab();
+    this._syncFitObserver();
+    this._fitWindow();
     this._shownEntry = this._nav.cur;
     this._shownPhotoId = this._lightbox?.id;
+  }
+
+  // What depends on a width, after every repaint and after a change of width.
+  _fitWindow() {
+    this._fitRuleLines();
+    this._fadeStrips();
+  }
+
+  // A strip of tabs fades at each edge where tabs are cut.
+  _fadeStrips() {
+    for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) {
+      // A hidden strip cannot be measured, as with a rule line.
+      if (!strip.clientWidth) continue;
+      const hidden = strip.scrollWidth - strip.clientWidth;
+      // Right to left, scrollLeft runs from 0 at the start down to -hidden.
+      const rtl = typeof window.getComputedStyle === "function"
+        && window.getComputedStyle(strip).direction === "rtl";
+      const left = rtl ? hidden + strip.scrollLeft : strip.scrollLeft;
+      strip.classList.toggle("fade-l", left > 2);
+      strip.classList.toggle("fade-r", left < hidden - 2);
+    }
+  }
+
+  // Scroll does not bubble: one capturing listener on the shadow root.
+  _onInnerScroll(event) {
+    if (event.target?.classList?.contains("group-strip")) this._fadeStrips();
+  }
+
+  // A rule line has its caret only when the rule is cut. Each line is measured
+  // closed and without the caret, so the answer does not depend on what it
+  // showed before. It changes classes, attributes and scroll, and never renders.
+  _fitRuleLines() {
+    const root = this.shadowRoot;
+    // A line closed for the measure makes its page lower: the browser may move the scroll.
+    const boxes = [".bgrid.scroll", ".panel.viewer .scroll", ".panel.light .scroll"]
+      .map((selector) => root.querySelector(selector)).filter(Boolean)
+      .map((box) => [box, box.scrollTop]);
+    for (const line of root.querySelectorAll(".rule-line")) {
+      // A line without a layout of its own (in a hidden bar) cannot be measured.
+      // A rule squeezed to 0 px in a line that has a width is cut.
+      if (!line.clientWidth) continue;
+      const rule = line.querySelector(".rule-text");
+      const caret = line.querySelector(".rule-caret");
+      const top = rule.scrollTop;
+      const focused = root.activeElement === caret;
+      const reading = root.activeElement === rule;
+      line.classList.remove("open");
+      caret.hidden = true;
+      const cut = rule.scrollWidth > rule.clientWidth;
+      caret.hidden = !cut;
+      const open = cut && !!this._nav.cur?.summary;
+      line.classList.toggle("open", open);
+      const name = open ? "Show less" : "Show the whole rule";
+      caret.setAttribute("aria-expanded", String(open));
+      caret.setAttribute("aria-label", name);
+      caret.setAttribute("title", name);
+      if (open) rule.scrollTop = top;
+      // Only the rule of an open line scrolls, so only that one is a tab stop.
+      for (const [attribute, value] of [["tabindex", "0"], ["role", "region"], ["aria-label", "Whole rule"]]) {
+        if (open) rule.setAttribute?.(attribute, value);
+        else rule.removeAttribute?.(attribute);
+      }
+      if (focused) {
+        if (cut) caret.focus({ preventScroll: true });
+        else this._focusFallback();
+      }
+      if (reading && !open) this._focusFallback();
+      // Closed, not only hidden: a rule that is long again later starts closed.
+      if (!cut) {
+        delete this._nav.cur?.summary;
+        delete this._nav.cur?.previewScrollTop;
+      }
+    }
+    for (const [box, top] of boxes) if (box.scrollTop !== top) box.scrollTop = top;
+  }
+
+  // One observer for the widths, made anew because a repaint brings new nodes.
+  // A node reports once when it is observed: that report only stores its width.
+  _syncFitObserver() {
+    this._fitObserver?.disconnect();
+    this._fitObserver = null;
+    if (!this._windowOpen() || this._detached || typeof ResizeObserver !== "function") return;
+    this._fitWidths ||= new WeakMap();
+    this._stripWidths ||= new WeakMap();
+    this._fitObserver = new ResizeObserver((entries) => {
+      let changed = false;
+      let resized = false;
+      for (const { target, contentRect } of entries) {
+        const { width } = contentRect;
+        const last = this._fitWidths.get(target);
+        if (last !== undefined && last !== width) changed = true;
+        this._fitWidths.set(target, width);
+        // A hidden strip has no width: compare with the last one that it had.
+        if (width && target.classList?.contains("group-strip")) {
+          const shown = this._stripWidths.get(target);
+          if (shown !== undefined && shown !== width) resized = true;
+          this._stripWidths.set(target, width);
+        }
+      }
+      if (changed) this._fitWindow();
+      // The selected tab can now stand outside. This only scrolls and toggles
+      // the fades, which change no width: the observer does not report again.
+      if (resized) this._revealManagerTab();
+    });
+    for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
+    for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) this._fitObserver.observe(strip);
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -4604,7 +4787,9 @@ class FrameCuratorCard extends HTMLElement {
     const active = root.activeElement?.closest?.(".builder button[data-act]");
     const focused = active ? { ...active.dataset } : null;
     const menu = root.activeElement?.matches?.(".rotation-edit summary");
-    const top = bar.querySelector(".draft-preview")?.scrollTop ?? 0;
+    const old = bar.querySelector(".rule-text");
+    const reading = !!old && root.activeElement === old;
+    const top = old?.scrollTop ?? 0;
     const left = node.querySelector(".group-strip")?.scrollLeft ?? 0;
     const singles = node.querySelector(".singles");
     node.innerHTML = parts.editor;
@@ -4619,13 +4804,19 @@ class FrameCuratorCard extends HTMLElement {
     const live = bar.querySelector(".draft-feedback");
     bar.querySelector(".bar-draft").innerHTML = parts.draft;
     this._keepFeedback(live, bar);
-    const preview = bar.querySelector(".draft-preview");
-    if (preview) preview.scrollTop = top;
+    const rule = bar.querySelector(".rule-text");
+    if (rule) rule.scrollTop = top;
     const strip = node.querySelector(".group-strip");
     if (strip) strip.scrollLeft = left;
     this._revealManagerTab();
+    this._syncFitObserver();
+    this._fitWindow();
     if (menu) node.querySelector(".manager-overflow summary")?.focus({ preventScroll: true });
     else if (focused) this._restoreManagerButton(focused);
+    else if (reading) {
+      if (this._nav.cur?.summary) rule?.focus({ preventScroll: true });
+      else this._focusFallback();
+    }
     return true;
   }
 
@@ -4719,17 +4910,34 @@ class FrameCuratorCard extends HTMLElement {
 
   _restoreManagerButton(focused) {
     const buttons = this.shadowRoot.querySelectorAll(".builder button[data-act]:not(:disabled)");
-    const same = [...buttons].find(({ dataset }) =>
-      Object.keys(focused).every((key) => dataset[key] === focused[key])
-      && dataset.term === focused.term && dataset.compact === focused.compact);
+    // A button that is hidden, or in a part that CSS hides, cannot take the
+    // focus. One in the closed three-dot menu counts: its summary gets it.
+    const shown = (el) => el.closest?.(".manager-overflow") || (!el.hidden && el.getClientRects?.().length !== 0);
+    const same = [...buttons].find((el) => {
+      const { dataset } = el;
+      return Object.keys(focused).every((key) => dataset[key] === focused[key])
+        && dataset.term === focused.term && dataset.compact === focused.compact && shown(el);
+    });
     const inMenu = same?.closest?.(".manager-overflow");
     if (inMenu) {
       inMenu.querySelector("summary")?.focus({ preventScroll: true });
       return;
     }
-    const group = focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc"].includes(focused.act)
-      ? this.shadowRoot.querySelector('.builder [role="tab"][aria-selected="true"]') : null;
-    (same || group)?.focus({ preventScroll: true });
+    if (same) same.focus({ preventScroll: true });
+    else if (focused.term || ["g-del", "g-confirm", "g-cancel", "discard-draft", "apply", "gallery-add", "pid-inc", "pid-exc", "manager-summary"].includes(focused.act)) {
+      this._focusFallback();
+    }
+  }
+
+  // Where the focus goes when its control is gone: the selected tab, else (on a
+  // narrow window another pane hides the tabs) the pressed pane button, else the
+  // window.
+  _focusFallback() {
+    const root = this.shadowRoot;
+    const target = ['.builder [role="tab"][aria-selected="true"]', '.builder .manager-sections button[aria-pressed="true"]']
+      .map((selector) => root.querySelector(selector))
+      .find((el) => el && el.getClientRects?.().length !== 0);
+    (target || this._windowNode())?.focus({ preventScroll: true });
   }
 
   _onManagerTabKey(event) {
@@ -4758,10 +4966,11 @@ class FrameCuratorCard extends HTMLElement {
     if (focus) tab?.focus({ preventScroll: true });
     const bounds = strip.getBoundingClientRect();
     const selected = tab.getBoundingClientRect();
-    if (selected.left < bounds.left) strip.scrollLeft += selected.left - bounds.left;
-    // "+" stays at the end of the strip, over the tabs.
-    const end = bounds.right - (strip.querySelector?.(".group-add")?.offsetWidth || -8) - 8;
-    if (selected.left >= bounds.left && selected.right > end) strip.scrollLeft += selected.right - end;
+    // The tab stays clear of the fade at each edge.
+    const clear = 36;
+    if (selected.left < bounds.left + clear) strip.scrollLeft += selected.left - bounds.left - clear;
+    else if (selected.right > bounds.right - clear) strip.scrollLeft += selected.right - bounds.right + clear;
+    this._fadeStrips();
   }
 
   _managerRemovalPending() {
@@ -5004,18 +5213,17 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _rotationDraftHtml({ changed = this._rotationComparison().changed, before } = {}) {
-    const label = changed ? "Edited — not applied" : "Current rotation:";
+    const label = changed ? "Edited — not applied" : "Current Rotation:";
     const disabled = this._applying || !changed ? " disabled" : "";
     const expanded = !!this._nav.cur?.summary;
     const count = this._draftCount();
     const rule = this._esc(this._ruleText());
+    const more = expanded ? "Show less" : "Show the whole rule";
+    // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">
-      <button class="manager-summary" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}">
-        <span class="rl-label">${label}</span><b>${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? `${count} photos` : `<span class="warn">no matches</span>`}</span>
-        ${FrameCuratorCard.ICON_CARET}
-      </button>
-      <div class="draft-preview" id="manager-rule"${expanded ? "" : " hidden"}>
-        <b>${rule}</b>
+      <div class="rule-line${expanded ? " open" : ""}"${changed ? " data-edited" : ""}>
+        <span class="rl-label">${label}</span><b class="rule-text" id="manager-rule">${rule}</b><span class="summary-count">${changed && before !== undefined ? `${before} → ` : ""}${count || !this._index ? this._photoCount(count) : `<span class="warn">no matches</span>`}</span>
+        <button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="${expanded}" aria-label="${more}" title="${more}"${expanded ? "" : " hidden"}>${FrameCuratorCard.ICON_CARET}</button>
       </div>
       <div class="row">
         <button class="pill" data-act="discard-draft"${disabled}>Discard all edits</button>
@@ -5141,9 +5349,9 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (this._saved === null) return "";
     const { kind, name } = this._savedState(rotation.applied);
-    if (kind === "saved") return `Current rotation · Saved as ${this._esc(name)}`;
-    if (kind === "edited") return `Current rotation · ${this._esc(name)}, edited`;
-    return `Current rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
+    if (kind === "saved") return `Current Rotation · Saved as ${this._esc(name)}`;
+    if (kind === "edited") return `Current Rotation · ${this._esc(name)}, edited`;
+    return `Current Rotation isn't saved <button class="save-link" data-act="saved-save">Save as…</button>`;
   }
 
   _managerToolbarHtml(rotation) {
@@ -5233,14 +5441,15 @@ class FrameCuratorCard extends HTMLElement {
     const required = group.inc.size + Number(group.fav);
     const excluded = group.exc.size + Number(group.favExc);
     const label = `Group ${index + 1}`;
-    const counts = `${required} required · ${excluded} excluded`;
+    const count = this._groupCounts()[index];
+    const counts = `${required} required · ${excluded} excluded, ${this._photoCount(count)}`;
+    const tags = this._esc([...group.inc, ...(group.fav ? ["favorites"] : [])].join(" + ") || "no tag yet");
     // A mark is a word and a sign, never the look of the selected tab.
     const [mark, match] = marks?.groups.has(index) ? ["✓", `has this ${noun}`]
       : marks?.blocked.has(index) ? ["✕", `excludes this ${noun}`] : [];
     return `<button class="group-tab" role="tab" id="manager-tab-${index}" data-act="g-select" data-i="${index}"
-      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}${match ? `, ${match}` : ""}">
-      <strong>${label}${match ? ` <span class="match${mark === "✓" ? "" : " no"}" aria-hidden="true">${mark}<span class="wide-only"> ${match}</span></span>` : ""}</strong><span class="wide-only">${counts}</span>
-      <span class="compact-counts" aria-hidden="true"><span>+${required}</span><span>−${excluded}</span></span>
+      aria-controls="manager-conditions" aria-selected="${selected}" tabindex="${selected ? 0 : -1}" aria-label="${label}, ${counts}${match ? `, ${match}` : ""}" title="${tags}">
+      <strong>${label}${match ? ` <span class="match${mark === "✓" ? "" : " no"}" aria-hidden="true">${mark}<span class="wide-only"> ${match}</span></span>` : ""}</strong><span class="tab-sub"><span class="tab-tags">${tags}</span><span class="tab-count">· ${count}</span></span>
     </button>`;
   }
 
@@ -5261,15 +5470,11 @@ class FrameCuratorCard extends HTMLElement {
     const number = this._group + 1;
     const confirm = this._managerRemovalPending();
     return `<div class="manager-group">
-      <div class="manager-group-head">
-        <div><h2>Rotation groups</h2><p class="manager-hint">A photo qualifies if it matches any group.</p></div>
-        <button class="pill wide-only" data-act="g-add"><span aria-hidden="true">+</span> Add group</button>
-      </div>
-      <div class="group-strip">
-        <div class="group-tabs" role="tablist" aria-label="Rotation groups">
+      <div class="group-bar">
+        <div class="group-strip"><div class="group-tabs" role="tablist" aria-label="Rotation groups">
           ${this._groups.map((g, index) => this._managerGroupTabHtml(g, index, marks, noun)).join("")}
-        </div>
-        <button class="pill group-add" data-act="g-add" data-compact aria-label="Add group">+</button>
+        </div></div>
+        <button class="group-add" data-act="g-add" aria-label="Add group" title="Add group: a photo plays if it matches any group">+</button>
       </div>
       <section class="group-conditions" id="manager-conditions" role="tabpanel" aria-labelledby="manager-tab-${this._group}">
         <div class="conditions-head">
@@ -5293,7 +5498,7 @@ class FrameCuratorCard extends HTMLElement {
   _builderHtml(tagRows) {
     const group = this._cur();
     const rotation = this._rotationComparison();
-    return `${this._windowHead('<strong><span class="wide-only">Manage rotation</span><span class="compact-only">Rotation</span></strong>', "manager-head")}
+    return `${this._windowHead('<strong>Manage Rotation</strong>', "manager-head")}
       ${this._managerToolbarHtml(rotation)}
       <div class="bgrid scroll manager-body" data-pane="${this._nav.cur?.pane || "groups"}">
         ${this._managerPanelsHtml(rotation)}
@@ -5969,7 +6174,8 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     if (!this._lightbox) return;
-    if (path.some((el) => el && el.classList && el.classList.contains("cropwin"))) return;
+    // In the crop window the arrows nudge; in an opened rule they are its own.
+    if (path.some((el) => el?.classList && (el.classList.contains("cropwin") || el.classList.contains("rule-text")))) return;
     if (this._stepLightbox(event.key === "ArrowLeft" ? -1 : 1)) event.preventDefault();
   }
 
@@ -6010,7 +6216,7 @@ class FrameCuratorCard extends HTMLElement {
     const touches = event.touches || [];
     const target = event.target;
     if (!this._lightbox || touches.length !== 1 || !target || !target.closest) return;
-    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".group-strip") || target.closest(".photo-tag-editor")) return;
+    if (!target.closest(".panel.light") || target.closest(".cropwin") || target.closest(".group-strip") || target.closest(".group-bar") || target.closest(".photo-tag-editor")) return;
     if (this._cropDrag || this._zoomed()) return;
     this._swipe = { x: touches[0].clientX, y: touches[0].clientY };
   }
@@ -6157,7 +6363,11 @@ class FrameCuratorCard extends HTMLElement {
 
   _onClick(event) {
     const bar = this._lightbox && this.shadowRoot.querySelector(".photo-editor > .rotation-bar:not(.changed)");
+    const draft = this._items;
     this._handleClick(event);
+    // A click that changed the draft in the manager (an edit, Discard, Remove
+    // group) can move or widen the selected tab. A refresh does not come here.
+    if (this._builder && this._items !== draft) this._revealManagerTab();
     if (bar?.isConnected && bar.classList.contains("changed")) this._showNewBar(bar, event);
   }
 
@@ -6367,9 +6577,13 @@ class FrameCuratorCard extends HTMLElement {
         this._group = Number(button.dataset.i) || 0;
         delete this._nav.cur.removeGroup;
         this._renderDraftControls();
+        // The manager's repaint keeps the strip's place: the clicked tab may stand under a fade.
+        this._revealManagerTab();
         return;
       }
       if (act === "g-add") {
+        // Going to an empty group is no edit: the question would stay.
+        delete this._nav.cur.removeGroup;
         this._addGroup();
         this._renderDraftControls();
         this._revealManagerTab(true);
