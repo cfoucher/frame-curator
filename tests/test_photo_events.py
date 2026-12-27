@@ -228,6 +228,33 @@ def _execute(path, sql):
         conn.executescript(sql)
 
 
+async def test_primary_hands_over_the_tags_of_its_own_additions(hass, tmp_path, source, event_updates):
+    source.responses.extend([
+        _change("E", 1, [], full=True),
+        _change("E", 3, [_row("a.jpg", 2, "blue"), _row("b.jpg", 3, "holiday")]),
+    ])
+    entry = _primary(tmp_path)[0]
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_FOCUS_BACKFILL: False})
+    await _set_up(hass, entry)
+    sync = entry.runtime_data.sync
+    batches = []
+    sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+
+    assert (await sync.run()).last_error is None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert batches == [(2, ("blue", "holiday"))]
+    (update,) = event_updates
+    assert update.attributes == {
+        "event_type": "photos_added",
+        "count": 2,
+        "event_types": ["photos_added"],
+        "friendly_name": "Frame Curator library Photos added",
+    }
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_no_replay_or_false_additions(hass, source, event_updates, monkeypatch):
     source.responses.append(_change("E", 1, [_row("a.jpg", 1)], full=True))
     entry = _client_entry()

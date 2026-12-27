@@ -987,3 +987,67 @@ async def test_a_local_error_before_the_request_says_nothing_about_the_primary(h
 
     assert client.calls == []
     assert (status.unreachable, status.error_code) == (False, "internal")
+
+
+async def test_tags_listener_gets_the_tags_of_the_added_rows(hass, tmp_path):
+    untagged = _row("c.jpg", 4)
+    untagged.pop("tags")
+    client = FakeClient([
+        _change("E", 4, [_row("old.jpg", 2, "edit"), untagged, _row("a.jpg", 3, "city-museum,blue"), _row("b.jpg", 4, "holiday")]),
+    ])
+    sync, _, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [_row("old.jpg", 1)], full=True))
+    batches, counts = [], []
+    sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+    sync.add_photos_listener(counts.append)
+
+    assert (await sync.run()).last_error is None
+    assert batches == [(3, ("city-museum,blue", "holiday", None))]
+    assert counts == [3]
+
+
+async def test_tags_listener_is_silent_for_a_baseline_and_for_edits(hass, tmp_path):
+    client = FakeClient([
+        _change("E", 2, [_row("a.jpg", 1), _row("b.jpg", 2)], full=True),
+        _change("E", 3, [_row("a.jpg", 3, "blue")], deleted=["b.jpg"]),
+        _change("E2", 4, [_row("c.jpg", 4)], full=True),
+        _change("E2", 5, [_row("d.jpg", 5)], full=True),
+    ])
+    sync, _, replica = _sync(hass, tmp_path, client, [])
+    batches = []
+    sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+    for _ in range(3):
+        assert (await sync.run()).last_error is None
+    Path(replica).unlink()  # rebuild: no baseline remains
+    assert (await sync.run()).last_error is None
+    assert batches == []
+
+
+async def test_a_name_that_comes_twice_gives_the_committed_tags_once(hass, tmp_path):
+    client = FakeClient([_change("E", 3, [_row("a.jpg", 2, "blue"), _row("a.jpg", 3, "holiday")])])
+    sync, _, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [], full=True))
+    batches = []
+    sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+
+    assert (await sync.run()).last_error is None
+    assert batches == [(1, ("holiday",))]
+
+
+async def test_a_failing_tags_listener_does_not_stop_the_sync_or_the_others(hass, tmp_path):
+    client = FakeClient([_change("E", 2, [_row("a.jpg", 2, "holiday")]), _change("E", 3, [_row("b.jpg", 3, "blue")])])
+    sync, _, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [], full=True))
+    batches, counts = [], []
+
+    def fail(_count, _tags):
+        raise RuntimeError("listener failed")
+
+    sync.add_photo_tags_listener(fail)
+    unsubscribe = sync.add_photo_tags_listener(lambda count, tags: batches.append((count, tags)))
+    sync.add_photos_listener(counts.append)
+    assert (await sync.run()).last_error is None
+    unsubscribe()
+    assert (await sync.run()).last_error is None
+    assert batches == [(1, ("holiday",))]
+    assert counts == [1, 1]
