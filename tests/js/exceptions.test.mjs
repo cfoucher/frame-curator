@@ -114,6 +114,7 @@ test("a picture opened from a chip (not a tile) also starts from the frame's rul
 test("single photos show in their section, in the builder and in the picture view; a stale pid is missing", async () => {
   const { card: c } = await card("winter, +#aaaaaaaa, +#eeeeeeee, -#cccccccc");
   act(c, "builder");
+  act(c, "manager-scope", { scope: "all" });
   for (const html of [windowHtml(c), (tileClick(c, "b.jpg"), c._lightboxHtml())]) {
     const section = (html.match(/<section class="singles"[^>]*>[\s\S]*?<\/section>/) || [""])[0];
     const [, inc = "", exc = ""] = section.split(/<div class="singles-row (?:inc|exc)">/);
@@ -150,6 +151,7 @@ test("a chip opens its picture as the next view; a missing one does nothing", as
 test("a pid both included and excluded shows a warning (the exclusion wins)", async () => {
   const { card: c } = await card("winter, +#bbbbbbbb, -#bbbbbbbb");
   act(c, "builder");
+  act(c, "manager-scope", { scope: "all" });
   assert.match(windowHtml(c), /class="warn exboth"[^>]*>[^<]*#bbbbbbbb is both included and excluded/);
   assert.equal(c._previewCount(), 1, "only c.jpg: the exclusion wins");
 });

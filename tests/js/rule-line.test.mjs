@@ -456,6 +456,32 @@ test("an edit or a refresh in place keeps the focus on the opened rule of a tag 
   assert.deepEqual([next.focused, tab.focused], [1, 1], "the line closed");
 });
 
+// A click on the caret: Enter and Space give one without a count (detail 0).
+function pressCaret(c, detail) {
+  c._onClick({ detail, target: { closest: (s) => (s === "button[data-act]" ? { dataset: { act: "manager-summary" } } : null), classList: { contains: () => false }, dataset: {} } });
+}
+
+test("a key that opens the line moves the focus on to the rule; a mouse or touch click does not", async () => {
+  for (const open of [["builder"], ["tag", "gallery-expand"], ["all"]]) {
+    const { c } = await card();
+    for (const name of open) act(c, name, { tag: "snow" });
+    if (open[0] === "all") c._openTile("a.jpg");
+    await flush();
+    const rule = button({});
+    // The check makes the rule of an open line a tab stop, if it has a layout.
+    let layout = true;
+    const find = c.shadowRoot.querySelector.bind(c.shadowRoot);
+    c.shadowRoot.querySelector = (s) => (s === ".builder .rule-text[tabindex]" ? (layout && c._nav.cur.summary ? rule : null) : find(s));
+    const after = (detail) => { pressCaret(c, detail); return [!!c._nav.cur.summary, rule.focused]; };
+    assert.deepEqual(after(1), [true, 0], `${open[0]}: a mouse or touch click`);
+    assert.deepEqual(after(1), [false, 0], `${open[0]}: closed again`);
+    assert.deepEqual(after(0), [true, 1], `${open[0]}: a key`);
+    assert.deepEqual(after(0), [false, 1], `${open[0]}: a key closes it`);
+    layout = false;
+    assert.deepEqual(after(0), [true, 1], `${open[0]}: no tab stop, so the focus stays`);
+  }
+});
+
 test("the opened rule shows its focus", async () => {
   const { c } = await card();
   assert.match(css(c), /\.rule-text:focus-visible \{ outline: 2px solid var\(--primary-color\); outline-offset: 2px; \}/);

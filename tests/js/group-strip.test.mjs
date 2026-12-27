@@ -429,7 +429,7 @@ test("after Discard the selected tab comes back into view", async () => {
   const { strip } = place(c, [40, 140]);
   strip.scrollLeft = 600;
   act(c, "discard-draft");
-  assert.equal(c._group, 0);
+  assert.equal(c._group, 1);
   assert.equal(strip.scrollLeft, 4);
 });
 
@@ -499,6 +499,130 @@ test("back on Groups after the window changed, the selected tab is shown; at the
   strip.scrollLeft = 100;
   c._render();
   assert.equal(strip.scrollLeft, 100, "a later repaint at the new width keeps the user's scroll");
+});
+
+// A hidden strip has no scroll box: it takes no scroll.
+function hidable(strip) {
+  let left = 0;
+  return Object.defineProperty(strip, "scrollLeft", { get: () => left, set: (value) => { if (strip.clientWidth) left = value; } });
+}
+
+// Each repaint brings a new strip node of the width `wide`, 0 while a pane
+// hides it. `show(width)` is CSS alone showing the node, as the observer
+// reports it: no repaint.
+async function paneCard() {
+  const observers = [];
+  class RO {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  }
+  const { c, hass } = await card("snow, winter", { load: { globals: { ResizeObserver: RO } } });
+  const emit = (rule) => {
+    hass.states["text.living_room_frame_rotation_rule"] = { state: rule, attributes: { full_rule: rule } };
+    c.hass = hass;
+  };
+  emit("snow, winter"); // the first sighting
+  act(c, "builder");
+  let wide = 300;
+  let { strip, tab } = place(c);
+  const render = c._renderCard.bind(c);
+  c._renderCard = () => { render(); ({ strip, tab } = place(c, [660, 740], hidable(fakeStrip({ clientWidth: wide, scrollWidth: 900 })))); };
+  const report = (width) => observers.at(-1).callback([{ target: strip, contentRect: { width } }], observers.at(-1));
+  return {
+    c,
+    get strip() { return strip; },
+    get tab() { return tab; },
+    paint(width) { wide = width; c._render(); report(width); },
+    pane(name, width) { wide = width; act(c, "manager-section", { pane: name }); report(width); },
+    show(width) { strip.clientWidth = width; report(width); return strip.scrollLeft; },
+    // CSS alone hides the node: no repaint.
+    hide() { wide = 0; strip.clientWidth = 0; },
+    // The user's scroll, or a scroll event that comes late.
+    scroll(left) {
+      if (left !== undefined) strip.scrollLeft = left;
+      c.shadowRoot.dispatch("scroll", { target: strip });
+    },
+    // A rule change from outside; its repaint keeps the strip hidden or shown.
+    emit,
+  };
+}
+
+// The user has 100 on the strip at 300 px; then a pane hides it.
+async function hiddenAt100() {
+  const s = await paneCard();
+  s.scroll(100);
+  s.pane("playback", 0);
+  return s;
+}
+
+test("a rule change from outside under a hidden strip shows the selected tab when CSS shows it, not the old place", async () => {
+  const s = await hiddenAt100();
+  s.emit("summer, winter");
+  assert.equal(s.show(300), 476);
+  assert.deepEqual(s.tab.focused, []);
+});
+
+test("a rule change from outside under a hidden strip shows the selected tab on the way back to Groups", async () => {
+  const s = await hiddenAt100();
+  s.emit("summer, winter");
+  s.pane("groups", 300);
+  assert.equal(s.strip.scrollLeft, 476);
+});
+
+test("a switch to a saved rotation under a hidden strip shows the selected tab when CSS shows it", async () => {
+  const s = await hiddenAt100();
+  s.c._saved = [{ id: "s1", name: "Beach", rule: "summer, winter" }];
+  await s.c._switchSaved("Beach");
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.show(300), 476);
+});
+
+test("a scroll made before CSS alone hides the strip is the place that comes back", async () => {
+  const s = await paneCard();
+  s.paint(300);
+  s.scroll(400);
+  s.hide();
+  s.paint(0); // a refresh while hidden: it captures nothing
+  assert.equal(s.show(300), 400);
+});
+
+test("a late scroll event keeps no place: of a hidden strip, or of a view that is no longer shown", async () => {
+  const s = await paneCard();
+  const place = () => [s.c._nav.cur.groupScrollLeft, s.c._nav.cur.groupStripWidth];
+  s.scroll(400);
+  assert.deepEqual(place(), [400, 300]);
+  s.hide();
+  s.scroll();
+  assert.deepEqual(place(), [400, 300], "hidden");
+  s.strip.clientWidth = 500;
+  s.c._shownEntry = {}; // the next view is current and not painted yet
+  s.scroll(50);
+  assert.deepEqual(place(), [400, 300], "another view");
+});
+
+test("a strip painted while a pane hid it shows the selected tab when CSS shows it at another width", async () => {
+  const s = await paneCard();
+  s.pane("playback", 0);
+  assert.equal(s.show(500), 476);
+  assert.deepEqual(s.tab.focused, []);
+  s.strip.scrollLeft = 100;
+  assert.equal(s.show(500), 100, "the same node again: the user's scroll stays");
+});
+
+test("a strip painted while a pane hid it gets the user's scroll back when CSS shows it at the kept width", async () => {
+  const s = await paneCard();
+  s.strip.scrollLeft = 100;
+  s.pane("playback", 0); // keeps 100 at 300 px
+  assert.equal(s.show(300), 100);
+  assert.deepEqual([...s.strip.classes].sort(), ["fade-l", "fade-r"], "with its fades");
+});
+
+test("an ordinary repaint of a shown strip reveals nothing when the observer reports the new node", async () => {
+  const s = await paneCard();
+  s.strip.scrollLeft = 100;
+  s.paint(300);
+  assert.equal(s.strip.scrollLeft, 100);
 });
 
 test("Back from a photo keeps the saved place of the strip", async () => {
@@ -576,4 +700,33 @@ test("right to left, the fade shows the edge where tabs are cut", async () => {
   assert.deepEqual(at(-600), ["fade-r"]);
   strip.scrollWidth = 300;
   assert.deepEqual(at(0), []);
+});
+
+// ---- a rule that changes while another view is open ----
+
+// The manager with the strip at 100 px, the selected tab out of view; then a
+// tag view, and a new rule there. `_back()` is the browser's Back, Escape and
+// the backdrop: no click reveals the tab for the draft that loads with it.
+async function changedUnderATagView(pane) {
+  const s = await paneCard();
+  s.scroll(100);
+  if (pane) s.pane(pane, 0);
+  act(s.c, "open-tag", { tag: "snow" });
+  s.emit("summer, winter");
+  return s;
+}
+
+test("a rule that changed under a tag view shows the selected tab on Back, at the same width", async () => {
+  const s = await changedUnderATagView();
+  s.c._back();
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.strip.scrollLeft, 476);
+  assert.deepEqual(s.tab.focused, []);
+});
+
+test("a rule that changed under a tag view shows the selected tab when a pane hides the strip on Back", async () => {
+  const s = await changedUnderATagView("playback");
+  s.c._back();
+  assert.equal(s.c._draftText(), "summer, winter");
+  assert.equal(s.show(300), 476, "shown again at the width it had");
 });

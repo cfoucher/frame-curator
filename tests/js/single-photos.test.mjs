@@ -31,6 +31,7 @@ async function manager(rule, items) {
   const made = await card(rule, items);
   act(made.c, "builder");
   await flush();
+  act(made.c, "manager-scope", { scope: "all" });
   return made;
 }
 
@@ -76,8 +77,10 @@ for (const [where, open] of HOSTS) {
       + `<img src="/thumb/p5\\.jpg" alt=""><span class="single-id"><code>#${pid(5)}</code></span></button>`
       + `<button class="single-x" data-act="pid-exc" data-pid="${pid(5)}" title="Remove" aria-label="Remove photo ${pid(5)} from Excluded"><span aria-hidden="true">×</span></button></div>`));
     assert.deepEqual(photos(c, "exc"), [[pid(5), "", ""]]);
-    // Outside the group box: after it and before the tags.
-    const at = ['<div class="manager-group">', '<section class="singles"', 'class="manager-find"'].map((part) => page.indexOf(part));
+    // Outside the group box: after it and before the tags. The manager has no tags
+    // there any more (they open from "+ Add"): its photos follow the section.
+    const next = where === "Manage rotation" ? 'class="grid manager-grid"' : 'class="manager-find"';
+    const at = ['<div class="manager-group">', '<section class="singles"', next].map((part) => page.indexOf(part));
     assert.ok(at.every((place) => place >= 0), JSON.stringify(at));
     assert.deepEqual(at, [...at].sort((x, y) => x - y));
     assert.doesNotMatch(c._managerGroupHtml(c._cur()), /class="singles"/, "the group box does not hold it");

@@ -139,6 +139,8 @@ const exceptionId = (term) => {
   return match ? match[1].toLowerCase() : null;
 };
 
+const TILE_OUT = `<em class="tile-out">Excluded</em>`;
+
 class FrameCuratorCard extends HTMLElement {
   // The built-in views' keys are not possible tag names (tags never contain
   // a NUL), so tags literally named "all" or "fav" open their own grids.
@@ -214,6 +216,11 @@ class FrameCuratorCard extends HTMLElement {
     this._histGuard = false;  // a browser history entry catches its back button
     this._backPending = false; // our own history.back() has not run yet
     this._shownEntry = null;  // the entry the window's DOM shows
+    // The user's place in Manage Rotation (see _fitManager).
+    this._inPhotos = null;    // how far into the photos, while the tags are open
+    this._boxHeight = 0;      // the conditions box; it does not shrink while they are open
+    this._fitWidth = 0;       // the body width that the place was measured at
+    this._managerBefore = null; // the place before a repaint
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
@@ -1785,11 +1792,37 @@ class FrameCuratorCard extends HTMLElement {
   // A `slot` item is a builder group with no terms yet (+ Group, Clear); it
   // is left out of the text while blank.
 
-  // The builder's draft from a rule's text.
-  _loadDraft(value) {
+  // The builder's draft from a rule's text. A new rule starts with its first
+  // group. Discard gives `keep`, the shown group: it stays on it or on the
+  // last one, and so does every manager in the history. A manager that then
+  // shows another group than before starts that one anew.
+  _loadDraft(value, keep) {
+    const before = this._group;
     this._items = String(value ?? "").split(",").map((text) => ({ text, slot: false }));
     this._group = 0;
     this._syncDraft();
+    this._group = Math.min(keep ?? 0, this._groups.length - 1);
+    // A new rule: open tags must not keep the view and the count of the old one.
+    if (keep === undefined) delete this._nav.cur?.snap;
+    if (this._builder && this._group !== before) this._resetGroupView(this._nav.cur);
+    // Kept places of the tab strip are for other tabs: the selected one is revealed.
+    for (const entry of [...this._nav.back, this._nav.cur, ...this._nav.fwd]) delete entry?.groupStripWidth;
+    for (const entry of this._hiddenManagers()) {
+      const at = entry.group ?? 0;
+      // Discard brings back removed groups: the manager's own group has the
+      // index it had in that rule.
+      const noted = keep !== undefined && entry.removal?.rule === value && entry.removal.now === at;
+      const own = noted ? entry.removal.was : at;
+      delete entry.removal;
+      const group = keep === undefined ? 0 : Math.min(own, this._groups.length - 1);
+      if (group) entry.group = group;
+      else delete entry.group;
+      if (group === own) continue;
+      this._resetGroupView(entry);
+      entry.scrollTop = 0;
+    }
+    // The shown manager's draft is loaded anew: a removal noted for it is history.
+    if (this._builder) delete this._nav.cur?.removal;
     // Edits replace the items array, even when a blank group adds no rule text.
     this._loadedDraftItems = this._items;
     this._builderLoaded = true;
@@ -1882,6 +1915,8 @@ class FrameCuratorCard extends HTMLElement {
   _acceptEdit(items, model) {
     this._items = items;
     this._syncDraft(model);
+    // The tabs of a hidden manager change width: its kept place is stale.
+    for (const entry of this._hiddenManagers()) delete entry.groupStripWidth;
     return true;
   }
 
@@ -2022,15 +2057,21 @@ class FrameCuratorCard extends HTMLElement {
     return this._groups.findIndex((group) => isOwnGroup(group, tag));
   }
 
+  // Whether the rule text can hold this tag as one term of its own.
+  _isTagTerm(tag) {
+    if (TAG_WITH_ID.test(tag)) return false;
+    const parsed = this._parseRule(tag);
+    return parsed.groups.length === 1 && isOwnGroup(parsed.groups[0], tag) && !parsed.include.size && !parsed.exclude.size;
+  }
+
   // Add an independent OR group, or select the same group if it already
   // exists. Stage the slot and its text together, so a refusal edits neither.
   _addGalleryTag(tag) {
-    const parsed = this._parseRule(tag);
     if (TAG_WITH_ID.test(tag)) {
       this._applyError = ERROR_TAG_HAS_ID;
       return false;
     }
-    if (parsed.groups.length !== 1 || !isOwnGroup(parsed.groups[0], tag) || parsed.include.size || parsed.exclude.size) {
+    if (!this._isTagTerm(tag)) {
       this._applyError = "This tag's name can't be written as a single tag in a rotation rule.";
       return false;
     }
@@ -2131,8 +2172,39 @@ class FrameCuratorCard extends HTMLElement {
     else items.splice(at, 1);
     const before = this._group;
     const taken = this._takeEdit(items, expected);
-    if (taken) this._group = Math.max(0, before - 1);
+    if (taken) {
+      this._group = Math.max(0, before - 1);
+      this._removeFromManagers(before);
+    }
     return taken;
+  }
+
+  // The manager entries that are not drawn: in the history, or the current one
+  // before it counts as shown.
+  _hiddenManagers() {
+    const { back, cur, fwd } = this._nav;
+    return [...back, this._builder ? null : cur, ...fwd].filter((entry) => entry?.kind === "builder");
+  }
+
+  // Group `removed` is gone. A hidden manager on it starts anew, as after
+  // Remove group there; one on a later group stays on its group.
+  _removeFromManagers(removed) {
+    for (const entry of this._hiddenManagers()) {
+      const at = entry.group ?? 0;
+      if (at === removed) {
+        this._leaveGroup(entry);
+        delete entry.group;
+        delete entry.removal;
+        entry.scrollTop = 0;
+      } else if (at > removed) {
+        if (at > 1) entry.group = at - 1;
+        else delete entry.group;
+        // For a Discard: where its group stands in the applied rule.
+        const rule = this._appliedRule();
+        const was = entry.removal?.rule === rule && entry.removal.now === at ? entry.removal.was : at;
+        entry.removal = { rule, was, now: at - 1 };
+      }
+    }
   }
 
   _openBuilder() {
@@ -2164,14 +2236,19 @@ class FrameCuratorCard extends HTMLElement {
     return value;
   }
 
+  // The tags of each photo of the index, lower-cased, each once. Made once per
+  // index: every edit counts again.
+  _lowerTags() {
+    return this._kept("lowerTags", [this._index],
+      () => (this._index?.items || []).map((item) => [...new Set(item.tags.map((tag) => tag.toLowerCase()))]));
+  }
+
   // Per group of the draft: its photos, without those excluded by hand. A group
   // without a required tag has none yet.
   _groupCounts() {
     return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
       const items = this._index?.items || [];
-      // Lower case once per index: every edit counts again.
-      const lower = this._kept("lowerTags", [this._index],
-        () => items.map((item) => item.tags.map((tag) => tag.toLowerCase())));
+      const lower = this._lowerTags();
       const counts = this._groups.map(() => 0);
       items.forEach((item, n) => {
         if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
@@ -2185,6 +2262,107 @@ class FrameCuratorCard extends HTMLElement {
 
   _photoCount(n) {
     return n === 1 ? "1 photo" : `${n} photos`;
+  }
+
+  // Each photo not excluded by hand that matches the group `wanted`; `miss`
+  // gets the others.
+  _eachMatch(wanted, visit, miss) {
+    const lower = this._lowerTags();
+    (this._index?.items || []).forEach((item, n) => {
+      if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
+      if (this._groupMatches(wanted, lower[n], !!item.fav)) visit(lower[n], !!item.fav);
+      else miss?.(lower[n], !!item.fav);
+    });
+  }
+
+  // For a photo that does not match: the one term it fails, when that term is
+  // in the section other than `sign`; else null. Only moving that term over
+  // to `sign` takes the photo in.
+  _onlyFailed(group, sign, tags, fav) {
+    const inc = sign === "inc";
+    // The terms of `sign` stay, so the photo must pass all of them.
+    if (inc ? group.fav && !fav : group.favExc && fav) return null;
+    for (const tag of group[sign]) if (tags.includes(tag) !== inc) return null;
+    let only = (inc ? group.favExc && fav : group.fav && !fav) ? FrameCuratorCard.FAV_VIEW : null;
+    for (const tag of group[inc ? "exc" : "inc"]) {
+      if (tags.includes(tag) !== inc) continue;
+      if (only !== null) return null;
+      only = tag;
+    }
+    return only;
+  }
+
+  // For section `sign` ("inc" or "exc") of the selected group: its photo count
+  // now, and the count after each library tag or favorites is added there (and
+  // taken out of the other section). Terms already in the section have none.
+  _pickerCounts(sign) {
+    return this._kept("picker", [this._index, this._favRev, this._items, this._group, sign], () => {
+      const group = this._cur();
+      const now = this._groupCounts()[this._group];
+      // One pass: how many of the group's photos have each tag. A group without
+      // a required tag has no photos yet, so the pass is over every photo its
+      // exclusions leave: what a first required tag would give. The same pass
+      // counts, for each term of the other section, the photos that only it
+      // keeps out: they come in when it moves over.
+      const have = new Map();
+      const back = new Map();
+      const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+      const required = group.inc.size > 0 || group.fav;
+      const [other, mineFav, otherFav] = sign === "inc" ? ["exc", "fav", "favExc"] : ["inc", "favExc", "fav"];
+      const miss = (tags, fav) => {
+        const key = this._onlyFailed(group, sign, tags, fav);
+        if (key !== null) add(back, key);
+      };
+      this._eachMatch(group, (tags, fav) => {
+        for (const tag of tags) add(have, tag);
+        if (fav) add(have, FrameCuratorCard.FAV_VIEW);
+      }, group[other].size || group[otherFav] ? miss : undefined);
+      const after = new Map();
+      for (const key of [...this._knownTags(), FrameCuratorCard.FAV_VIEW]) {
+        const fav = key === FrameCuratorCard.FAV_VIEW;
+        if (fav ? group[mineFav] : group[sign].has(key)) continue;
+        if (fav ? group[otherFav] : group[other].has(key)) {
+          // A term that moves over. Without a required term left, no photo.
+          const left = sign === "inc" || (fav ? group.inc.size > 0 : group.inc.size > 1 || group.fav);
+          after.set(key, left ? back.get(key) || 0 : 0);
+          continue;
+        }
+        const n = have.get(key) || 0;
+        after.set(key, sign === "inc" ? n : required ? now - n : 0);
+      }
+      return { now, after };
+    });
+  }
+
+  // The count line of the selected group: the photos with every required term,
+  // less those with an excluded one, less those excluded by hand.
+  _groupMath() {
+    return this._kept("math", [this._index, this._favRev, this._items, this._group], () => {
+      const group = this._cur();
+      const terms = [...group.inc, ...(group.fav ? ["favorites"] : [])];
+      let required = 0;
+      let lost = 0;
+      let hand = 0;
+      if (!terms.length) return { required, lost, hand, left: 0, html: "Add a required tag to give this group photos." };
+      const unfiltered = { inc: group.inc, exc: new Set(), fav: group.fav, favExc: false };
+      const lower = this._lowerTags();
+      (this._index?.items || []).forEach((item, n) => {
+        if (!this._groupMatches(unfiltered, lower[n], !!item.fav)) return;
+        required += 1;
+        if (!this._groupMatches(group, lower[n], !!item.fav)) lost += 1;
+        else if (this._pidExc.has(String(item.pid || "").toLowerCase())) hand += 1;
+      });
+      const left = required - lost - hand;
+      // Favorites alone is no tag that a photo "has".
+      const what = group.fav && !group.inc.size
+        ? (required === 1 ? "is a favorite" : "are favorites")
+        : `${required === 1 ? "has" : "have"} ${terms.length === 1 ? this._esc(terms[0]) : "every required tag"}`;
+      const html = `${required} ${what}`
+        + (lost ? ` − ${lost} with an excluded tag` : "")
+        + (hand ? ` − ${hand} excluded by hand` : "")
+        + ` = <b>${this._photoCount(left)}</b>`;
+      return { required, lost, hand, left, html };
+    });
   }
 
   // The draft's rotation size: its usable groups and its picture exceptions
@@ -2219,7 +2397,8 @@ class FrameCuratorCard extends HTMLElement {
   // to the whole rotation, so they stand below the group box. A photo whose
   // removal is not applied yet stays, with Undo: nobody finds it again by hand.
   // Always in the markup, so a repaint finds one old and one new node.
-  _singlePhotosHtml() {
+  _singlePhotosHtml({ show = true } = {}) {
+    if (!show) return `<section class="singles" aria-label="Single photos" hidden></section>`;
     const applied = this._kept("singles", [this._appliedRule()], () => this._parseRule(this._appliedRule()));
     const own = this._lightbox?.pid ? String(this._lightbox.pid).toLowerCase() : "";
     const row = (kind, title, meaning, draft, before) => {
@@ -3458,8 +3637,16 @@ class FrameCuratorCard extends HTMLElement {
     return `<div class="pageend muted">${this._pageEndInner(shown, total)}</div><div class="sentinel" aria-hidden="true"></div>`;
   }
 
+  // The open paged list: a view, or the photos of the manager. Its grid, end
+  // line and sentinel stand in `box`; `root` is what scrolls.
+  _pager() {
+    if (this._view) return { root: ".panel.viewer .scroll", box: ".panel.viewer", items: () => this._viewItems(), tiles: (from, to) => this._pageTilesHtml(from, to) };
+    if (this._builder) return { root: ".bgrid.scroll", box: ".manager-photos", items: () => this._managerItems(), tiles: (from, to) => this._managerTilesHtml(from, to) };
+    return null;
+  }
+
   _pageTotal() {
-    return this._viewItems().length;
+    return this._pager()?.items().length ?? 0;
   }
 
   _pageTilesHtml(from, to) {
@@ -3468,18 +3655,19 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _loadNextPage() {
-    if (!this._view || !this._index) return false;
+    const pager = this._pager();
+    if (!pager || !this._index) return false;
     const total = this._pageTotal();
     if (this._visible >= total) return false;
     const from = this._visible;
     this._visible = Math.min(total, from + this._config.page_size);
     const root = this.shadowRoot;
-    const grid = root.querySelector(".panel.viewer .grid");
-    const end = root.querySelector(".panel.viewer .pageend");
+    const grid = root.querySelector(`${pager.box} .grid`);
+    const end = root.querySelector(`${pager.box} .pageend`);
     if (grid && end && typeof grid.insertAdjacentHTML === "function") {
-      grid.insertAdjacentHTML("beforeend", this._pageTilesHtml(from, this._visible));
+      grid.insertAdjacentHTML("beforeend", pager.tiles(from, this._visible));
       end.innerHTML = this._pageEndInner(this._visible, total);
-      this._shownIds = this._visibleIds();
+      if (this._view) this._shownIds = this._visibleIds();
       this._syncLarge();
       this._reobserve(total);
     } else {
@@ -3510,8 +3698,8 @@ class FrameCuratorCard extends HTMLElement {
 
   // The popup stepped to `id`: load the pages up to it, so the grid holds
   // every item the popup has reached. 3.4.0: the picture replaced the grid
-  // in the window, so the grid it came from (the entry Back returns to)
-  // gets the larger loaded count instead.
+  // in the window, so the grid or manager it came from (the entry Back
+  // returns to) gets the larger loaded count instead.
   _ensureLoaded(id) {
     if (!this._index) return;
     if (this._view) {
@@ -3521,27 +3709,30 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     const below = this._nav.back[this._nav.back.length - 1];
-    if (!below || below.kind !== "grid") return;
-    const list = this._viewItems(below.view).map((item) => item.id);
+    const manager = below?.kind === "builder";
+    if (!manager && below?.kind !== "grid") return;
+    // The manager's list is the one the photo steps through.
+    const list = manager ? this._lbList : this._viewItems(below.view).map((item) => item.id);
     const pos = list.indexOf(id);
     const page = this._config.page_size;
-    let visible = below.visible;
+    let visible = below.visible || page;
     while (pos >= visible && visible < list.length) visible = Math.min(list.length, visible + page);
-    below.visible = visible;
+    if (!manager || visible > page) below.visible = visible;
   }
 
-  // After every full render: a new observer on the new sentinel, rooted at
-  // the viewer's scroll box, starting the next page one screen early.
+  // After every render: a new observer on the sentinel, rooted at the scroll
+  // box of the open list, starting the next page one screen early.
   _syncObserver() {
     this._syncLarge();
     if (this._observer) {
       this._observer.disconnect();
       this._observer = null;
     }
-    if (!this._view || this._detached || !this._index || !this._canObserve()) return;
+    const pager = this._pager();
+    if (!pager || this._detached || !this._index || !this._canObserve()) return;
     if (this._visible >= this._pageTotal()) return;
-    const root = this.shadowRoot.querySelector(".panel.viewer .scroll");
-    const sentinel = this.shadowRoot.querySelector(".panel.viewer .sentinel");
+    const root = this.shadowRoot.querySelector(pager.root);
+    const sentinel = this.shadowRoot.querySelector(`${pager.box} .sentinel`);
     if (!root || !sentinel) return;
     this._observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) this._loadNextPage();
@@ -3553,7 +3744,7 @@ class FrameCuratorCard extends HTMLElement {
   // the sentinel's state at once (it may still be within the margin).
   _reobserve(total) {
     if (!this._observer) return;
-    const sentinel = this.shadowRoot.querySelector(".panel.viewer .sentinel");
+    const sentinel = this.shadowRoot.querySelector(`${this._pager()?.box} .sentinel`);
     if (this._visible >= total || !sentinel) {
       this._observer.disconnect();
       this._observer = null;
@@ -3651,6 +3842,7 @@ class FrameCuratorCard extends HTMLElement {
       ? this.shadowRoot.activeElement?.closest?.(".builder button[data-act]")?.dataset : null;
     const savedFocus = this._savedFieldFocus();
     this._captureScrolls();
+    this._managerBefore = this._builder && this._shownEntry === this._nav.cur ? this._managerPlace() : null;
     if (this._scrollView !== this._view) {
       this._scroll.view = 0;
       this._scrollView = this._view;
@@ -4030,7 +4222,9 @@ class FrameCuratorCard extends HTMLElement {
           font-weight: 650; text-decoration: underline; cursor: pointer; }
         .manager-disclosures { flex: none; }
         .manager-disclosures [aria-expanded="true"] { background: var(--rotation-muted); border-color: var(--rotation-blue); }
-        .bgrid.scroll { padding: 2px 2px 10px; overflow-anchor: none; }
+        /* No vertical padding: a sticky line reaches the top of the body. The gaps are in the content. */
+        .bgrid.scroll { padding: 0 2px; overflow-anchor: none; }
+        .manager-groups { padding-block: 2px 10px; }
         .manager-pane { margin-bottom: 18px; padding: 14px 16px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .manager-hint { line-height: 1.3; }
         .builder p.manager-hint { margin-top: 2px; }
@@ -4060,7 +4254,7 @@ class FrameCuratorCard extends HTMLElement {
         .group-add:hover { background: var(--rotation-muted); }
         .group-tab[aria-selected="true"] { color: var(--rotation-blue); border-color: currentColor; background: var(--rotation-muted); }
         .builder .group-tab:focus-visible { outline-offset: -3px; }
-        .group-conditions { margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
+        .group-conditions { box-sizing: border-box; margin-top: 10px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .conditions-head { justify-content: space-between; padding: 6px 14px; }
         .condition-columns { display: grid; grid-template-columns: 2fr 1fr; border-top: 1px solid var(--divider-color); }
         .condition-columns > div { min-width: 0; padding: 9px 14px 11px; }
@@ -4068,6 +4262,16 @@ class FrameCuratorCard extends HTMLElement {
         .condition-columns > div:last-child { border-inline-start: 1px solid var(--divider-color); }
         .condition-columns h4 { color: var(--rotation-blue); margin-bottom: 4px; }
         .condition-columns > div:last-child h4 { color: var(--rotation-red); }
+        .condition-columns h4 small { color: var(--secondary-text-color); font-size: 12px; font-weight: 400; }
+        .add-term { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 36px; padding: 0 12px;
+          border: 1px dashed currentColor; border-radius: 999px; background: none; color: var(--rotation-blue); font: inherit;
+          font-size: 13px; font-weight: 650; cursor: pointer; }
+        .condition-columns > div:last-child .add-term { color: var(--rotation-red); }
+        .add-term[aria-expanded="true"] { border-style: solid; background: var(--rotation-blue-tint); }
+        .condition-columns > div:last-child .add-term[aria-expanded="true"] { background: var(--rotation-red-tint); }
+        .group-math { padding: 8px 14px; border-top: 1px solid var(--divider-color); color: var(--secondary-text-color);
+          font-variant-numeric: tabular-nums; }
+        .group-math b { color: var(--primary-text-color); }
         .active-terms { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
         .term-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 10px;
           border: 0; border-radius: 999px; color: inherit; background: var(--rotation-muted); overflow-wrap: anywhere;
@@ -4108,19 +4312,10 @@ class FrameCuratorCard extends HTMLElement {
         .remove-group strong { flex: 1 1 auto; }
         .manager-find { margin-bottom: 8px; }
         .manager-find h2 { font-size: 17px; }
-        .manager-search-box { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; width: min(100%, 275px);
-          box-sizing: border-box; padding: 0 10px; border: 1px solid var(--divider-color); border-radius: 8px; }
-        .manager-search-box:focus-within { outline: 2px solid var(--rotation-blue); }
-        .manager-search-box svg { display: none; flex: none; width: 18px; height: 18px;
-          fill: none; stroke: var(--secondary-text-color); stroke-width: 2; }
-        .manager-search { width: 100%; min-width: 0; box-sizing: border-box; border: 0;
-          min-height: 32px; color: inherit; background: transparent; font: inherit; }
-        .builder .manager-search:focus-visible { outline: 0; }
         .taglist { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
-        /* A row outside the view is not laid out: there is one for every tag. */
+        /* The rows of the tag view and the photo. One outside the view is not laid out. */
         .taglist .brow { min-width: 0; align-items: stretch; gap: 0; font-size: 14px; content-visibility: auto; contain-intrinsic-size: auto 44px;
           border: 1px solid var(--divider-color); border-radius: 10px; background: var(--card-background-color); }
-        .taglist .brow[hidden] { display: none; }
         .taglist .bt { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 6px 10px;
           border: 0; border-radius: 9px 0 0 9px; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
         .taglist .bt:hover .tag-name { text-decoration: underline; }
@@ -4137,6 +4332,102 @@ class FrameCuratorCard extends HTMLElement {
         .builder .taglist button:focus-visible { outline-offset: -3px; }
         .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
           align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
+        /* The tags of a section. Their controls stay at the top while the tags scroll. */
+        .tag-picker { margin-bottom: 8px; padding: 0 14px 12px; border-radius: 10px; background: var(--rotation-muted); outline: 0; }
+        .picker-stick { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px;
+          padding: 12px 0 8px; background: var(--rotation-muted); }
+        .picker-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+        .picker-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+        .picker-title h3 { color: var(--rotation-blue); }
+        .tag-picker.exc .picker-title h3 { color: var(--rotation-red); }
+        .picker-count { flex: 1 1 auto; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+        .picker-count b { color: var(--primary-text-color); }
+        .manager-search { flex: 1 1 160px; box-sizing: border-box; min-width: 0; max-width: 300px; min-height: 40px; padding: 0 12px;
+          border: 1px solid var(--divider-color); border-radius: 8px; color: inherit; background: var(--rotation-surface); font: inherit; }
+        .picker-chosen { align-items: center; gap: 6px; }
+        .picker-chosen .term-chip { background: var(--rotation-surface); }
+        .picker-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
+        :is(.picker-signs, .picker-which, .picker-order) { display: inline-flex; gap: 2px; padding: 2px;
+          border: 1px solid var(--divider-color); border-radius: 8px; background: var(--rotation-surface); }
+        :is(.picker-signs, .picker-which, .picker-order) button { min-height: 32px; padding: 0 12px; border: 0; border-radius: 6px;
+          background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+        :is(.picker-signs, .picker-which, .picker-order) button[aria-pressed="true"] { background: var(--rotation-blue-tint);
+          color: var(--rotation-blue); font-weight: 650; }
+        .picker-bar button:disabled { color: var(--secondary-text-color); font-weight: 400; cursor: default; }
+        .picker-letters { display: flex; flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+        .picker-letters button { width: 24px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none;
+          color: var(--rotation-blue); font: inherit; font-weight: 650; cursor: pointer; }
+        /* The conditions box shows the sections and their tags; one filter row is enough. */
+        .picker-signs, .picker-chosen, .picker-bar.phone-bar { display: none; }
+        .tag-picker .taglist { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; margin-top: 4px; }
+        /* A tag outside the view is not laid out: there is one button for every tag.
+           Its height is exact: a skipped tag would keep the height of another width,
+           shrink when it is laid out, and move the photos below. */
+        .taglist .tag-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+          box-sizing: border-box; min-height: 38px; height: max(38px, 2.7em); padding: 2px 10px; border: 1px solid var(--divider-color); border-radius: 8px;
+          background: var(--rotation-surface); color: inherit; font: inherit; text-align: start; cursor: pointer;
+          content-visibility: auto; contain-intrinsic-size: auto 32px; }
+        .taglist .tag-pick.on { border-color: var(--rotation-blue); background: var(--rotation-blue-tint); }
+        .tag-picker.exc .taglist .tag-pick.on { border-color: var(--rotation-red); background: var(--rotation-red-tint); }
+        .taglist .tag-pick.nil { background: none; }
+        .tag-pick .tag-name { flex: 0 1 auto; font-weight: 600; }
+        .tag-pick.nil .tag-name { color: var(--secondary-text-color); font-weight: 400; }
+        .tag-note { flex: none; color: var(--secondary-text-color); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .tag-note i { font-style: normal; }
+        .tag-note .zero { color: var(--rotation-red); }
+        .tag-picker[hidden], .taglist .tag-pick[hidden] { display: none; }
+        .picking > .manager-tools, .picking .conditions-head, .picking .group-math { display: none; }
+        /* While the tags are open an edit that leaves few photos does not move the
+           page: the photos are one window body high. 100cqh needs the size container;
+           the window has a definite height at every width. */
+        .picking .manager-body { container-type: size; }
+        .picking .manager-photos { box-sizing: border-box; min-height: 100cqh; }
+        /* A focused tag or tile stands below the sticky lines. */
+        .tag-pick { scroll-margin-top: calc(var(--stick-h, 170px) + 4px); }
+        .manager-grid .tile-open { scroll-margin-top: 56px; }
+        /* While the tags are open, a section of the conditions is one row: its name, then its tags. */
+        .picking .manager-group { margin-bottom: 10px; }
+        .picking .condition-columns { border-top: 0; }
+        .picking .condition-columns > div { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 7px 12px; }
+        .picking .condition-columns h4 { margin: 0; padding-top: 7px; }
+        .picking .condition-columns h4 small { display: none; }
+        @media not all and (max-width: 900px) {
+          .picking .condition-columns { grid-template-columns: 1fr 1fr; }
+        }
+        .picking .manager-photos { padding-bottom: 12px; }
+        .builder .picker-head .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
+        @media (max-width: 1000px) {
+          .picker-letters { display: none; }
+        }
+        /* The photos of the manager. Their header line stays at the top while they scroll. */
+        .photos-head { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px;
+          margin-bottom: 8px; border-bottom: 1px solid var(--divider-color); background: var(--rotation-surface); }
+        .photo-scope { display: flex; gap: 4px 20px; min-width: 0; }
+        .photo-scope button { min-height: 40px; margin-bottom: -1px; padding: 2px 0 0; border: 0; border-bottom: 3px solid transparent;
+          background: none; color: var(--secondary-text-color); font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap;
+          font-variant-numeric: tabular-nums; cursor: pointer; }
+        .photo-scope button[aria-pressed="true"] { border-bottom-color: var(--rotation-blue); color: var(--primary-text-color); }
+        .hand-note { font-size: 13px; }
+        span.hand-note { color: var(--secondary-text-color); }
+        .photo-jump { min-height: 34px; margin-inline-start: auto; padding: 0 14px; border: 1px solid var(--rotation-blue); border-radius: 17px;
+          background: var(--rotation-surface); color: var(--rotation-blue); font: inherit; font-size: 14px; font-weight: 600;
+          white-space: nowrap; cursor: pointer; }
+        .jump-short { display: none; }
+        .manager-grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+        .manager-grid .tile img { aspect-ratio: 16 / 10; }
+        .tile.out img { opacity: .35; }
+        .tile-out { position: absolute; top: 6px; left: 6px; padding: 2px 7px; border-radius: 6px; background: var(--error-color, #d34539);
+          color: #fff; font-size: 12px; font-style: normal; font-weight: 600; pointer-events: none; }
+        .tile-tags { overflow: hidden; padding: 4px 8px 5px; color: var(--secondary-text-color); font-size: 12.5px; text-overflow: ellipsis;
+          white-space: nowrap; }
+        .manager-empty { padding: 28px 16px; border-radius: 10px; background: var(--rotation-muted); color: var(--secondary-text-color);
+          text-align: center; }
+        .photo-jump[hidden], .manager-empty[hidden] { display: none; }
+        /* No "All 0 shown" below the empty state. */
+        .manager-empty:not([hidden]) ~ .pageend { display: none; }
+        .picking .manager-grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+        .picking .tile-tags { display: none; }
+        .picking .manager-photos .singles { margin: 12px 0 0; }
         .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
         .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
@@ -4175,6 +4466,11 @@ class FrameCuratorCard extends HTMLElement {
           .manager-head .close::after { inset: -3px -6px; }
           .manager-head .navb::after { inset: -5px; }
           .manager-sections button::after { inset: -5px 0; }
+          .picker-stick > .picker-chosen { padding-block: 8px; }
+          /* Wrapped chips: rows 8 px apart, so a touch area of 4 px above and below meets no other. */
+          .manager-top .active-terms { row-gap: 8px; }
+          .manager-top .condition-columns .term-chip { min-height: 36px; }
+          .manager-top .condition-columns .term-chip::after { inset: -4px -3px; }
         }
         .missing { aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
           padding: 6px; font-size: 11px; word-break: break-all; color: var(--secondary-text-color); }
@@ -4257,9 +4553,11 @@ class FrameCuratorCard extends HTMLElement {
             font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
           .manager-sections button[aria-pressed="true"] { border-color: var(--divider-color);
             background: var(--rotation-surface); color: var(--rotation-blue); }
-          .bgrid.scroll { padding: 10px var(--rotation-padding); }
+          .bgrid.scroll { padding: 0 var(--rotation-padding); }
+          .manager-groups { padding-block: 10px; }
           .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
           .builder .manager-pane { margin: 0; padding: 0; border: 0; }
+          .manager-body > .manager-pane { padding-block: 10px; }
           .manager-group, .membership { margin-bottom: 12px; }
           .singles { margin-bottom: 12px; }
           .singles-head h2 { font-size: 19px; }
@@ -4273,11 +4571,25 @@ class FrameCuratorCard extends HTMLElement {
           .condition-columns > div { padding: 5px 10px 6px; }
           .term-chip { min-height: 28px; }
           .condition-columns > div:last-child { border-inline-start: 0; border-top: 1px solid var(--divider-color); }
+          /* The section switch and the chosen tags stand in the tag controls, not in the conditions box. */
+          .picking .group-conditions, .picking .picker-title h3 { display: none; }
+          .picker-signs { display: inline-flex; }
+          /* Title, search and Done in one row; below it the count and the chosen tags. */
+          .picker-stick { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
+          .picker-head { display: contents; }
+          .picker-title { grid-area: 1 / 1; }
+          .manager-search { grid-area: 1 / 2; width: 100%; max-width: none; }
+          .picker-head .pill { grid-area: 1 / 3; }
+          .picker-count { grid-area: 2 / 1; }
+          /* One row that scrolls sideways. The padding holds the chips' focus ring. */
+          .picker-chosen { grid-area: 2 / 2 / 3 / 4; display: flex; flex-wrap: nowrap; overflow-x: auto; min-width: 0; min-height: 30px; padding: 3px; scrollbar-width: none; }
+          /* Chrome up to 120 does not know scrollbar-width. */
+          .picker-chosen::-webkit-scrollbar { display: none; }
+          .picker-chosen .term-chip { flex: none; max-width: none; white-space: nowrap; }
+          .picker-bar.wide-bar { grid-area: 3 / 1 / 4 / 4; }
+          .tag-picker .taglist { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
           .manager-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
           .manager-find h2 { font-size: 19px; }
-          .manager-search-box { grid-column: 1 / -1; width: 100%; gap: 16px; }
-          .manager-search-box svg { display: block; }
-          .manager-search { min-height: 42px; }
           .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
           .taglist .b { width: 44px; }
           .taglist .b span:first-child { font-size: 22px; line-height: 1; }
@@ -4308,6 +4620,12 @@ class FrameCuratorCard extends HTMLElement {
           :is(.builder, .manager-pane) .saved-apply { width: 44px; background: var(--rotation-blue-tint); border-color: transparent; }
           .saved-apply svg { margin: 0; width: 22px; height: 22px; }
         }
+        /* A low window, such as a phone on its side: the tags need the height. */
+        @media (max-width: 900px) and (max-height: 500px) {
+          .picking .group-bar, .picking .rotation-draft .row { display: none; }
+          .picker-bar.wide-bar { display: none; }
+          .picker-bar.phone-bar { display: flex; }
+        }
         @media (max-width: 600px) {
           .group-tab { max-width: 150px; padding-inline: 10px; }
           .panel.window.builder { --rotation-padding: 16px; width: 100%; height: 100%; height: 100dvh;
@@ -4317,7 +4635,6 @@ class FrameCuratorCard extends HTMLElement {
           .manager-head strong { font-size: 18px; white-space: nowrap; }
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
             padding: 8px var(--rotation-padding) 10px; }
-          .bgrid.scroll { padding-top: 10px; }
           .scroll > #manager-rotation { padding: 12px; }
           .panel.window.light { padding-bottom: 0; }
           .light > .scroll { padding-bottom: 12px; }
@@ -4333,6 +4650,45 @@ class FrameCuratorCard extends HTMLElement {
           .singles .singles-more.phone-only { display: block; }
           .single-open { flex: 1; gap: 6px; padding-inline-end: 2px; }
           .single :is(img, .noimg) { width: 46px; }
+          .add-word { display: none; }
+          .add-term { min-width: 44px; font-size: 18px; }
+          .tag-picker .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          /* One row per section of the manager's conditions. */
+          .manager-top .condition-columns > div { display: grid; grid-template-columns: 82px minmax(0, 1fr); align-items: start; gap: 8px; padding: 8px 12px; }
+          .manager-top .condition-columns h4 { margin: 0; padding-top: 8px; }
+          .manager-top .condition-columns h4 small { display: none; }
+          .group-math { padding: 7px 12px; }
+          /* Open tags: the tags and the photos take the width; Done brings the rest back. */
+          .picking > .manager-body { padding-inline: 8px; }
+          .picking .group-bar, .picking .group-conditions, .picking .rotation-draft .row { display: none; }
+          .picking .manager-group { margin: 0; }
+          .picking .rotation-draft { padding-block: 2px max(6px, env(safe-area-inset-bottom)); }
+          .tag-picker { padding: 0 8px 8px; }
+          .picker-stick { gap: 6px 8px; padding: 8px 0 6px; }
+          .picker-title { grid-area: 1 / 1 / 2 / 3; }
+          .picker-signs { display: flex; flex: 1 1 100%; }
+          .picker-signs button { flex: 1; min-height: 38px; padding: 0 6px; }
+          .manager-search { grid-area: 2 / 1 / 3 / 4; min-height: 44px; font-size: 16px; }
+          .picker-count { grid-area: 3 / 1; }
+          .picker-chosen { grid-area: 3 / 2 / 4 / 4; }
+          /* The filter row is below the sticky controls, so it scrolls away. */
+          .picker-bar.wide-bar { display: none; }
+          .picker-bar.phone-bar { display: flex; gap: 6px; padding: 2px 0 6px; }
+          .picker-bar button { min-height: 38px; }
+          .picker-bar :is(.picker-which, .picker-order) button { padding: 0 8px; }
+          .photos-head { gap: 0 14px; }
+          .photo-scope { gap: 14px; }
+          .photo-scope button { min-height: 44px; font-size: 14px; }
+          .hand-note { display: none; }
+          .photo-jump { min-height: 38px; padding: 0 10px; font-size: 13px; }
+          .jump-word { display: none; }
+          .jump-short { display: inline; }
+          .manager-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .picking .manager-grid { grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 5px; }
+          /* The note stands below the name. */
+          .taglist .tag-pick { display: grid; align-content: center; justify-content: stretch; gap: 0;
+            min-height: 46px; height: max(46px, 3.25em); padding: 2px 10px; border: 1px solid var(--divider-color); box-sizing: border-box; line-height: 1.25;
+            content-visibility: auto; contain-intrinsic-size: auto 40px; }
           /* An edit makes the label and the count long: the label takes a row, so the rule keeps a width. */
           .rule-line[data-edited] { flex-wrap: wrap; row-gap: 0; }
           .rule-line[data-edited] .rl-label { flex: 1 0 100%; }
@@ -4340,9 +4696,15 @@ class FrameCuratorCard extends HTMLElement {
           /* The caret may reach up into the label, never down to Discard and Apply. */
           .rule-line[data-edited] .rule-caret { margin-bottom: 0; }
         }
+        @media (max-width: 600px) and (max-height: 700px) {
+          .group-math { display: none; }
+        }
         /* The title of the manager stands whole from 360 px on. */
         @media (max-width: 400px) {
           .manager-head strong { font-size: 16px; }
+          .photos-head, .photo-scope { gap: 10px; }
+          .photo-scope button { font-size: 13px; }
+          .photo-jump { padding: 0 8px; }
         }
       </style>
       <ha-card${windowHtml ? " inert" : ""}>
@@ -4366,11 +4728,7 @@ class FrameCuratorCard extends HTMLElement {
         const field = event.target;
         if (field?.id === "photo-tag-input") this._photoTagInput(field.value);
         if (this._builder && field?.classList?.contains("manager-search")) {
-          this._nav.cur.search = String(field.value ?? "");
-          const query = this._managerQuery();
-          for (const row of this.shadowRoot.querySelectorAll(".taglist .brow")) {
-            row.hidden = !row.dataset.libraryTag.toLowerCase().includes(query);
-          }
+          this._pickerSearch(String(field.value ?? ""));
           return;
         }
         if (!field || !field.classList || !field.classList.contains("search")) return;
@@ -4442,7 +4800,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _windowKind() {
-    if (this._builder) return "builder";
+    if (this._builder) return this._nav.cur?.pick ? "builder picking" : "builder";
     if (this._lightbox) return "light";
     return "viewer";
   }
@@ -4596,14 +4954,16 @@ class FrameCuratorCard extends HTMLElement {
     const rule = root.querySelector(".builder .rule-text");
     if (rule && this._nav.cur.summary) this._nav.cur.previewScrollTop = rule.scrollTop;
     const groupStrip = root.querySelector(".group-strip");
-    if (groupStrip?.clientWidth) {
-      this._nav.cur.groupScrollLeft = groupStrip.scrollLeft;
-      // The place holds for this width only (see _afterWindow).
-      this._nav.cur.groupStripWidth = groupStrip.clientWidth;
-    }
+    if (groupStrip?.clientWidth) this._keepStripPlace(groupStrip);
     if (light) this._scroll.light = light.scrollTop;
     const saved = this._view ? root.querySelector("#manager-saved") : null;
     if (saved && !saved.hidden) this._nav.cur.savedScrollTop = saved.scrollTop;
+  }
+
+  _keepStripPlace(strip) {
+    this._nav.cur.groupScrollLeft = strip.scrollLeft;
+    // The place holds for this width only (see _afterWindow).
+    this._nav.cur.groupStripWidth = strip.clientWidth;
   }
 
   // After the window's DOM changed (full render or repaint).
@@ -4625,6 +4985,8 @@ class FrameCuratorCard extends HTMLElement {
     if (this._builder) {
       const el = root.querySelector(".bgrid.scroll");
       if (el) el.scrollTop = this._scroll.builder;
+      this._fitManager(this._returnedPlace(el) ?? this._managerBefore);
+      this._managerBefore = null;
     }
     if (this._lightbox) {
       const el = root.querySelector(".panel.light .scroll");
@@ -4634,6 +4996,8 @@ class FrameCuratorCard extends HTMLElement {
     if (rule) rule.scrollTop = this._nav.cur?.previewScrollTop ?? 0;
     const groupStrip = root.querySelector(".group-strip");
     if (groupStrip) groupStrip.scrollLeft = this._nav.cur?.groupScrollLeft ?? 0;
+    // A hidden strip takes no scroll: the observer places it when it shows.
+    if (groupStrip && !groupStrip.clientWidth) (this._unplaced ||= new WeakSet()).add(groupStrip);
     // A manager just opened has no place of its own yet, and a place kept at
     // another width is stale (the window changed while another pane hid the
     // tabs): show the selected group.
@@ -4673,7 +5037,18 @@ class FrameCuratorCard extends HTMLElement {
 
   // Scroll does not bubble: one capturing listener on the shadow root.
   _onInnerScroll(event) {
-    if (event.target?.classList?.contains("group-strip")) this._fadeStrips();
+    const strip = event.target;
+    if (strip?.classList?.contains("manager-body")) {
+      // Not while the width is being dragged: the browser moves the scroll
+      // before the observer reports, and the kept place would be a wrong one.
+      if (this._shownEntry === this._nav.cur && strip.clientWidth === this._fitWidth) this._jumpState();
+      return;
+    }
+    if (!strip?.classList?.contains("group-strip")) return;
+    // Kept at once: CSS can hide the strip before the next repaint. A late
+    // event, of a hidden strip or of a view no longer shown, keeps nothing.
+    if (strip.clientWidth && this._shownEntry === this._nav.cur) this._keepStripPlace(strip);
+    this._fadeStrips();
   }
 
   // A rule line has its caret only when the rule is cut. Each line is measured
@@ -4735,25 +5110,139 @@ class FrameCuratorCard extends HTMLElement {
     this._fitObserver = new ResizeObserver((entries) => {
       let changed = false;
       let resized = false;
+      let body = false;
       for (const { target, contentRect } of entries) {
         const { width } = contentRect;
         const last = this._fitWidths.get(target);
-        if (last !== undefined && last !== width) changed = true;
+        if (last !== undefined && last !== width) {
+          changed = true;
+          if (target.classList?.contains("manager-body")) body = true;
+        }
         this._fitWidths.set(target, width);
         // A hidden strip has no width: compare with the last one that it had.
         if (width && target.classList?.contains("group-strip")) {
           const shown = this._stripWidths.get(target);
           if (shown !== undefined && shown !== width) resized = true;
+          // Painted while a pane hid it, and now shown by CSS alone: it gets
+          // the kept place, or at another width the selected tab.
+          else if (shown === undefined && this._unplaced?.delete(target)) {
+            if (this._nav.cur.groupStripWidth !== target.clientWidth) resized = true;
+            else {
+              target.scrollLeft = this._nav.cur.groupScrollLeft;
+              this._fadeStrips();
+            }
+          }
           this._stripWidths.set(target, width);
         }
       }
       if (changed) this._fitWindow();
+      if (body) this._managerWidthChanged();
       // The selected tab can now stand outside. This only scrolls and toggles
       // the fades, which change no width: the observer does not report again.
       if (resized) this._revealManagerTab();
     });
     for (const line of this.shadowRoot.querySelectorAll(".rule-line")) this._fitObserver.observe(line);
     for (const strip of this.shadowRoot.querySelectorAll(".group-strip")) this._fitObserver.observe(strip);
+    const manager = this.shadowRoot.querySelector(".manager-body");
+    if (manager) this._fitObserver.observe(manager);
+  }
+
+  // ---- the user's place in Manage Rotation ----
+  // All of these change styles, attributes and scroll only; they never render.
+
+  // Where the photos start in the body's scroll, and whether the user is there
+  // (8 px before counts). Null without layout; a hidden body has none.
+  _managerJump() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    const photos = this.shadowRoot.querySelector(".manager-photos");
+    if (!body?.getBoundingClientRect || !photos?.getBoundingClientRect || body.clientWidth === 0) return null;
+    const max = body.scrollHeight - body.clientHeight;
+    const to = Math.min(max, Math.round(body.scrollTop + photos.getBoundingClientRect().top - body.getBoundingClientRect().top));
+    return { body, max, to, there: body.scrollTop >= to - 8 };
+  }
+
+  // The place before a repaint: how far into the photos, and where the tags stand.
+  _managerPlace() {
+    const root = this.shadowRoot;
+    const body = root.querySelector(".bgrid.scroll");
+    if (!body?.getBoundingClientRect) return null;
+    // Tags not shown yet have no place.
+    const list = this._pickerSign() && !root.querySelector(".tag-picker")?.hidden ? root.querySelector(".taglist") : null;
+    const tagsTop = list?.getBoundingClientRect ? list.getBoundingClientRect().top - body.getBoundingClientRect().top : null;
+    return { inPhotos: this._inPhotos, tagsTop };
+  }
+
+  // Back or Forward at another width: the kept scroll is in pixels of another
+  // layout, so a user who was in the photos gets the same distance into them.
+  _returnedPlace(body) {
+    const kept = this._nav.cur?.place;
+    if (!kept || !body?.clientWidth) return null;
+    delete this._nav.cur.place;
+    return body.clientWidth === kept.width ? null : { inPhotos: kept.inPhotos, tagsTop: null };
+  }
+
+  // "Back to tags" shows only in the photos, while the tags are open.
+  _jumpState() {
+    if (!this._pickerSign()) {
+      this._inPhotos = null;
+      return;
+    }
+    const place = this._managerJump();
+    if (!place) return;
+    const { body, to, there } = place;
+    this._inPhotos = there ? Math.max(0, body.scrollTop - to) : null;
+    const jump = this.shadowRoot.querySelector(".photo-jump");
+    if (!jump) return;
+    const focused = this.shadowRoot.activeElement === jump;
+    if (jump.hidden !== !there) jump.hidden = !there;
+    if (!there && focused) this.shadowRoot.querySelector("#manager-picker")?.focus({ preventScroll: true });
+  }
+
+  // After a repaint, with `before` from _managerPlace: keeps the conditions box
+  // high and the clicked tag, or the photo, where it was.
+  _fitManager(before) {
+    const root = this.shadowRoot;
+    const body = root.querySelector(".bgrid.scroll");
+    // A hidden body cannot be measured: the kept place stays.
+    if (!body?.getBoundingClientRect || body.clientWidth === 0) return;
+    const open = !!this._pickerSign();
+    const box = root.querySelector(".group-conditions");
+    // At another width (a resize below an opened photo) the box is measured anew.
+    if (!open || body.clientWidth !== this._fitWidth) this._boxHeight = 0;
+    if (box?.style) {
+      if (!open) box.style.minHeight = "";
+      else {
+        box.style.minHeight = `${this._boxHeight}px`;
+        this._boxHeight = box.offsetHeight;
+      }
+    }
+    if (before?.inPhotos != null) {
+      const jump = this._managerJump();
+      if (jump) body.scrollTop = jump.to + before.inPhotos;
+    } else if (open && before?.tagsTop != null) {
+      const now = this._managerPlace().tagsTop;
+      if (now != null && now !== before.tagsTop) body.scrollTop += now - before.tagsTop;
+    }
+    const stick = root.querySelector(".picker-stick");
+    const height = stick ? `${stick.offsetHeight}px` : null;
+    this._scroll.builder = body.scrollTop;
+    this._fitWidth = body.clientWidth;
+    this._jumpState();
+    // Last, and only when it differs: every tag reads it (scroll-margin-top).
+    if (height !== null && body.style && body.style.getPropertyValue?.("--stick-h") !== height) {
+      body.style.setProperty("--stick-h", height);
+    }
+  }
+
+  // Only the observer calls this: the box is measured anew, and a user in the
+  // photos stays there.
+  _managerWidthChanged() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    if (!body?.getBoundingClientRect || body.clientWidth === 0) return;
+    this._boxHeight = 0;
+    const box = this.shadowRoot.querySelector(".group-conditions");
+    if (box?.style) box.style.minHeight = "";
+    this._fitManager({ inPhotos: this._inPhotos, tagsTop: null });
   }
 
   // Repaint the window element's contents in place; the element (and its
@@ -4766,7 +5255,10 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (this._holdRender()) return;
     const focus = this._focusIn(node);
-    if (keep) this._captureScrolls();
+    if (keep) {
+      this._captureScrolls();
+      this._managerBefore = this._builder && this._shownEntry === this._nav.cur ? this._managerPlace() : null;
+    }
     this._syncScrollLock();
     this._syncWindowKeys();
     node.className = `panel window ${this._windowKind()}`;
@@ -4843,49 +5335,63 @@ class FrameCuratorCard extends HTMLElement {
     if (live.textContent !== textContent) live.textContent = textContent;
   }
 
-  // Repaint the open manager around its tag list. The list has a row for every
-  // library tag, thousands in a large library: it is built again only when the
-  // tags or the favorites count changed. The card behind stays as it was until
-  // the window closes.
+  // Repaint the open manager around its tag list and its photo grid. The list
+  // has a button for every library tag, thousands in a large library: it is
+  // built again only when the view of the tags was frozen again; an edit
+  // patches its buttons. The photos are patched by their ids.
+  // The card behind stays as it was until the window closes.
   _patchManager() {
     const node = this._builder && this._shownEntry === this._nav.cur ? this._windowNode() : null;
     const list = node?.querySelector(".taglist");
     if (!list) return false;
     const template = document.createElement("template");
-    template.innerHTML = this._builderHtml("");
-    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .singles, .manager-find > .manager-hint, .rotation-draft";
+    template.innerHTML = this._builderHtml("", "");
+    const open = this._pickerReady();
+    const parts = ".manager-head, .manager-tools, .manager-pane, .manager-group, .picker-title, .picker-count, .picker-chosen, .picker-bar, .photos-head, .singles, .rotation-draft";
     const next = [...template.content.querySelectorAll(parts)];
     const live = node.querySelector(".draft-feedback");
-    // An unchanged section stays: its pictures are not loaded again, and a focus in it is not lost.
-    const singles = node.querySelector(".singles");
+    // An unchanged section or filter row stays: pictures are not loaded again, and a focus in it is not lost.
+    const stays = [...node.querySelectorAll(".singles, .picker-bar")];
     [...node.querySelectorAll(parts)].forEach((el, i) => {
-      if (el === singles && el.isEqualNode(next[i])) return;
+      if (stays.includes(el) && el.isEqualNode(next[i])) return;
       el.replaceWith(next[i]);
     });
     this._keepFeedback(live, node);
-    node.querySelector(".manager-body").dataset.pane = this._nav.cur.pane || "groups";
-    const group = this._cur();
-    if (this._tagRowsKey !== this._managerTagsKey()) {
-      list.innerHTML = this._managerTagRowsHtml(group);
-    } else {
-      for (const button of list.querySelectorAll(".b")) {
-        const { act, tag } = button.dataset;
-        const sign = act.endsWith("-inc") ? "inc" : "exc";
-        const on = tag === undefined ? (sign === "inc" ? group.fav : group.favExc) : group[sign].has(tag);
-        if ((button.getAttribute("aria-pressed") === "true") === on) continue;
-        button.classList.toggle(sign, on);
-        button.setAttribute("aria-pressed", String(on));
-      }
+    const kind = `panel window ${this._windowKind()}`;
+    if (node.className !== kind) node.className = kind;
+    const sign = this._pickerSign();
+    const body = node.querySelector(".manager-body");
+    const pane = this._nav.cur.pane || "groups";
+    if (body.dataset.pane !== pane) body.dataset.pane = pane;
+    if (body.dataset.pick !== (sign || "")) body.dataset.pick = sign || "";
+    const picker = node.querySelector(".tag-picker");
+    if (picker) {
+      if (picker.hidden !== !sign) picker.hidden = !sign;
+      picker.classList.toggle("exc", sign === "exc");
     }
+    const field = node.querySelector(".manager-search");
+    if (field) {
+      const text = this._nav.cur.search || "";
+      if (field.value !== text) field.value = text;
+      const hint = this._pickerHint();
+      if (field.placeholder !== hint) field.placeholder = hint;
+    }
+    if (!open) {
+      if (this._tagRowsKey !== "") {
+        list.innerHTML = "";
+        this._tagRowsKey = "";
+      }
+    } else if (this._tagRowsKey !== this._pickerKey()) {
+      list.innerHTML = this._pickerTagsHtml();
+      this._pickerFilter();
+    } else {
+      // An edit does not change which tags show: the filter is frozen.
+      this._patchPickerTags(list);
+    }
+    this._patchManagerPhotos(node);
     const status = node.querySelector(".status");
     if (status && status.textContent !== this._status) status.textContent = this._status;
     return true;
-  }
-
-  // What the tag rows show besides the group's own terms.
-  _managerTagsKey() {
-    if (!this._index) return "";
-    return JSON.stringify([this._index.items.filter((i) => i.fav).length, this._index.tags]);
   }
 
   _renderDraftControls(applyOnly = false) {
@@ -4922,7 +5428,8 @@ class FrameCuratorCard extends HTMLElement {
     const shown = (el) => el.closest?.(".manager-overflow") || (!el.hidden && el.getClientRects?.().length !== 0);
     const same = [...buttons].find((el) => {
       const { dataset } = el;
-      return Object.keys(focused).every((key) => dataset[key] === focused[key])
+      // A tag button's state follows the draft: it does not name the button.
+      return Object.keys(focused).every((key) => key === "state" || dataset[key] === focused[key])
         && dataset.term === focused.term && dataset.compact === focused.compact && shown(el);
     });
     const inMenu = same?.closest?.(".manager-overflow");
@@ -4960,9 +5467,12 @@ class FrameCuratorCard extends HTMLElement {
     }[event.key];
     if (next === undefined) return;
     event.preventDefault();
+    const left = this._builder && next !== this._group;
     this._group = next;
     delete this._nav.cur.removeGroup;
+    if (left) this._leaveGroup();
     this._renderDraftControls();
+    if (left) this._managerTop();
     this._revealManagerTab(true);
   }
 
@@ -4970,6 +5480,9 @@ class FrameCuratorCard extends HTMLElement {
     const tab = this.shadowRoot.querySelector('.group-tab[aria-selected="true"]');
     const strip = tab?.closest(".group-strip");
     if (!strip) return;
+    // A hidden strip takes no scroll: the kept place no longer holds, so the
+    // tab is revealed when the strip shows.
+    if (!strip.clientWidth && this._nav.cur) delete this._nav.cur.groupStripWidth;
     if (focus) tab?.focus({ preventScroll: true });
     const bounds = strip.getBoundingClientRect();
     const selected = tab.getBoundingClientRect();
@@ -5002,7 +5515,8 @@ class FrameCuratorCard extends HTMLElement {
     return { kind: "grid", view, visible, scrollTop: 0 };
   }
 
-  _go(entry) {
+  // `afterSave` runs after the entry that is left was saved, before the new one shows.
+  _go(entry, afterSave) {
     let next;
     if (entry.kind === "grid") {
       next = this._gridEntry(entry.view);
@@ -5021,6 +5535,7 @@ class FrameCuratorCard extends HTMLElement {
       if (nav.back.length >= HISTORY_LIMIT) nav.back.shift();
       nav.back.push(nav.cur);
     }
+    afterSave?.();
     nav.fwd = [];
     nav.cur = next;
     this._show();
@@ -5032,7 +5547,7 @@ class FrameCuratorCard extends HTMLElement {
     this._saveCur();
     nav.fwd.push(nav.cur);
     nav.cur = nav.back.pop();
-    this._show();
+    this._show(true);
     return true;
   }
 
@@ -5042,7 +5557,7 @@ class FrameCuratorCard extends HTMLElement {
     this._saveCur();
     nav.back.push(nav.cur);
     nav.cur = nav.fwd.pop();
-    this._show();
+    this._show(true);
     return true;
   }
 
@@ -5066,14 +5581,28 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The open grid's loaded count and scroll position into its entry.
-  // 3.4.1: the builder's tag list keeps its scroll in its entry too (a
-  // tag's name opens its grid, and Back returns to the builder where it was;
-  // a builder opened afresh starts at the top).
+  // 3.4.1: the builder keeps its scroll in its entry too, so Back and Forward
+  // return to the same place; a builder opened afresh starts at the top.
   _saveCur() {
     const cur = this._nav.cur;
     this._captureScrolls();
     if (cur && cur.kind === "builder") {
       cur.scrollTop = this._scroll.builder;
+      // In the photos the place also counts from their start (_returnedPlace).
+      if (this._shownEntry === cur) {
+        // _inPhotos is kept only while the tags are open.
+        const jump = this._pickerSign() ? null : this._managerJump();
+        const into = jump?.there ? Math.max(0, jump.body.scrollTop - jump.to) : this._inPhotos;
+        if (into === null) delete cur.place;
+        else cur.place = { inPhotos: into, width: this._fitWidth };
+      }
+      // A photo opened from here selects its own group and can load more pages.
+      if (this._group) cur.group = this._group;
+      else delete cur.group;
+      if (this._visible > this._config.page_size) cur.visible = this._visible;
+      else delete cur.visible;
+      // A draft that changes while the manager is not shown freezes the tags anew.
+      if (cur.snap && cur.pick) cur.snap.left = this._items;
       return;
     }
     if (!cur || cur.kind !== "grid") return;
@@ -5081,21 +5610,31 @@ class FrameCuratorCard extends HTMLElement {
     cur.scrollTop = this._scroll.view;
   }
 
-  _show() {
+  // `returning`: by Back or Forward, to an entry that was shown before.
+  _show(returning = false) {
     this._lastOpenAction = null;
     if (!this._windowOpen() && !this._windowOpener) this._rememberWindowOpener();
-    this._applyCur();
+    this._applyCur(returning);
     this._syncHistory();
     this._paintWindow(false);
   }
 
   // The card's view state from the current entry.
-  _applyCur() {
+  _applyCur(returning = false) {
     const cur = this._nav.cur;
     this._photoTags = null;
     const kind = cur ? cur.kind : null;
+    // A rule that changed meanwhile is read while this manager does not count
+    // as shown: its entry is corrected like the others in the history.
+    this._builder = false;
+    if (kind === "builder") this._ensureSelection();
     this._builder = kind === "builder";
-    if (this._builder) this._scroll.builder = cur.scrollTop || 0;
+    if (this._builder) {
+      this._scroll.builder = cur.scrollTop || 0;
+      this._visible = cur.visible || this._config.page_size;
+      // The manager's group, not the one a photo selected since.
+      if (returning) this._group = Math.min(cur.group ?? 0, this._groups.length - 1);
+    }
     this._view = kind === "grid" ? cur.view : null;
     if (kind === "grid") {
       this._visible = cur.visible;
@@ -5200,6 +5739,11 @@ class FrameCuratorCard extends HTMLElement {
     const state = event && event.state;
     if (state && state.frameCurator === this._histToken) return;
     this._histGuard = false;
+    // With the tags open, Back closes only them: our entry goes up again.
+    if (this._closePicker()) {
+      this._syncHistory();
+      return;
+    }
     this._backOrClose();
   }
 
@@ -5408,12 +5952,12 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // One tag with its + and −, for the selected group.
-  _tagRowHtml(name, note, inc, exc, { favorite = false, hidden = false, here = false } = {}) {
+  _tagRowHtml(name, note, inc, exc, { favorite = false, here = false } = {}) {
     const tag = this._esc(name);
     const dataTag = favorite ? "" : ` data-tag="${tag}"`;
     const edit = favorite ? "fav" : "b";
     const browse = favorite ? "open-favs" : "open-tag";
-    return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}"${hidden ? " hidden" : ""}>
+    return `<div class="brow" role="group" aria-label="${tag}" data-library-tag="${tag}">
         ${here ? "<span class=\"bt\">" : `<button class="bt" data-act="${browse}"${dataTag}>`}<span class="tag-name">${tag}</span>
           ${note}${here ? "</span>" : "</button>"}
         <button class="b ${inc ? "inc" : ""}" data-act="${edit}-inc"${dataTag} aria-label="Require ${tag}" aria-pressed="${inc}">
@@ -5423,15 +5967,365 @@ class FrameCuratorCard extends HTMLElement {
       </div>`;
   }
 
-  _managerTagRowsHtml(group) {
-    this._tagRowsKey = this._managerTagsKey();
-    const tags = this._index ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag)) : [];
-    const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
+  // ---- the tags of a section of Manage Rotation ----
+  // "inc" or "exc" while the tags of that section are open, else null.
+  _pickerSign() {
+    return this._builder ? this._nav.cur?.pick || null : null;
+  }
+
+  _openPicker(sign, focus = true) {
+    const entry = this._nav.cur;
+    const wasOpen = !!this._pickerSign();
+    if (entry.pane) entry.pane = null;
+    entry.pick = sign;
+    delete entry.search;
+    // Up to 900 px the question stands in the hidden conditions: no Escape for it.
+    delete entry.removeGroup;
+    this._pickerFreeze(wasOpen);
+    this._render();
+    if (!wasOpen) this._managerTop();
+    this._tagsStart();
+    if (!focus) return;
+    const node = this._windowNode();
+    // Not on a phone, upright or on its side: the search field would bring up the keyboard.
+    const phone = node?.clientWidth <= 600 || node?.clientHeight <= 500;
+    node?.querySelector(phone ? "#manager-picker" : ".manager-search")?.focus({ preventScroll: true });
+  }
+
+  // False when the tags are closed already.
+  _closePicker() {
+    const sign = this._pickerSign();
+    if (!sign) return false;
+    const entry = this._nav.cur;
+    delete entry.pick;
+    delete entry.search;
+    delete entry.snap;
+    this._render();
+    this._managerTop();
+    this.shadowRoot.querySelector(`.add-term[data-sign="${sign}"]`)?.focus({ preventScroll: true });
+    return true;
+  }
+
+  // Another group in the manager: the tags close, and the rest starts anew.
+  // The caller goes to the top after its render.
+  _leaveGroup(entry = this._nav.cur) {
+    delete entry.pick;
+    delete entry.search;
+    delete entry.snap;
+    this._resetGroupView(entry);
+  }
+
+  // The filter, the scope and the loaded photos belong to a manager's group.
+  _resetGroupView(entry) {
+    delete entry.which;
+    delete entry.scope;
+    delete entry.visible;
+    delete entry.place;
+    if (this._builder && entry === this._nav.cur) this._visible = this._config.page_size;
+  }
+
+  _managerTop() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    if (body) body.scrollTop = 0;
+    this._scroll.builder = 0;
+  }
+
+  // Where the tags start in the body's scroll. Null without layout.
+  _tagsPlace() {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    const picker = this.shadowRoot.querySelector(".tag-picker");
+    if (!body?.getBoundingClientRect || !picker?.getBoundingClientRect) return null;
+    return { body, picker, top: picker.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop };
+  }
+
+  // Back up to the first tag; never further down.
+  _tagsStart() {
+    const place = this._pickerSign() && this._tagsPlace();
+    if (place && place.body.scrollTop > place.top) place.body.scrollTop = place.top;
+  }
+
+  // "Back to tags".
+  _jumpToTags() {
+    const place = this._tagsPlace();
+    if (!place) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    place.body.scrollTo?.({ top: place.top, behavior: still ? "instant" : "smooth" });
+    place.picker.focus?.({ preventScroll: true });
+  }
+
+  // The library's tags by their term: the name and the count of the index.
+  _libraryTags() {
+    return this._kept("libraryTags", [this._index], () => {
+      const tags = new Map();
+      for (const { tag, count } of this._index?.tags || []) {
+        const key = String(tag).toLowerCase();
+        if (!tags.has(key)) tags.set(key, { name: String(tag), count: Number(count) || 0 });
+      }
+      return tags;
+    });
+  }
+
+  // The names only: a new count does not change the string.
+  _tagNames() {
+    return this._kept("tagNames", [this._index],
+      () => JSON.stringify((this._index?.tags || []).map((t) => String(t.tag)).sort()));
+  }
+
+  // Tags that the rule text cannot hold as one term: a click on one is refused.
+  _unwritableTags() {
+    return this._kept("unwritable", [this._index],
+      () => new Set([...this._libraryTags().keys()].filter((tag) => !this._isTagTerm(tag))));
+  }
+
+  _pickerHint() {
+    return `Search all ${this._index ? this._libraryTags().size + 1 : 0} tags…`;
+  }
+
+  // Fix which tags "On these photos" shows and in which order, until the view
+  // is opened anew or its filter, order or section changes. An edit does not.
+  _pickerFreeze(keepBase = false) {
+    const sign = this._pickerSign();
+    if (!sign || !this._index) return;
+    const entry = this._nav.cur;
+    const group = this._cur();
+    const favorites = FrameCuratorCard.FAV_VIEW;
+    const library = this._libraryTags();
+    const required = group.inc.size > 0 || group.fav;
+    const have = new Map();
+    if (required) {
+      this._eachMatch(group, (tags, fav) => {
+        for (const tag of tags) have.set(tag, (have.get(tag) || 0) + 1);
+        if (fav) have.set(favorites, 1);
+      });
+    }
+    const own = [...group.inc, ...group.exc, ...(group.fav || group.favExc ? [favorites] : [])];
+    const used = required
+      ? new Set([...have.keys(), ...own].filter((key) => key === favorites || library.has(key))) : null;
+    const byName = (a, b) => library.get(a).name.localeCompare(library.get(b).name);
+    const byUse = (a, b) => (have.get(b) || 0) - (have.get(a) || 0) || library.get(b).count - library.get(a).count || byName(a, b);
+    this._snapId = (this._snapId || 0) + 1;
+    entry.snap = {
+      id: this._snapId,
+      group: this._group,
+      sign,
+      // The count at opening; "N → M photos" compares with it.
+      base: keepBase && entry.snap?.group === this._group ? entry.snap.base : this._groupCounts()[this._group],
+      used,
+      order: [favorites, ...[...library.keys()].sort(entry.order === "most" ? byUse : byName)],
+      names: this._tagNames(),
+    };
+  }
+
+  // Make the frozen view fit what will be drawn. False: no tag is drawn.
+  _pickerReady() {
+    if (!this._pickerSign() || !this._index) return false;
+    const entry = this._nav.cur;
+    const { snap } = entry;
+    if (!snap || snap.group !== this._group || (snap.left && snap.left !== this._items)) this._pickerFreeze();
+    // A refresh added or removed a tag, or the section was switched while no index was there.
+    else if (snap.sign !== this._pickerSign() || snap.names !== this._tagNames()) this._pickerFreeze(true);
+    delete entry.snap.left;
+    return true;
+  }
+
+  // What the tag list was built from: it is built again for a new frozen view.
+  _pickerKey() {
+    return String(this._nav.cur.snap.id);
+  }
+
+  _pickerShows(name) {
+    const key = String(name).toLowerCase();
     const query = this._managerQuery();
-    const row = (name, count, inc, exc, favorite) => this._tagRowHtml(name, `<span class="c">${this._esc(count)}</span>`,
-      inc, exc, { favorite, hidden: !name.toLowerCase().includes(query) });
-    return row("favorites", favCount, group.fav, group.favExc, true) +
-      tags.map(({ tag, count }) => row(tag, count, group.inc.has(tag), group.exc.has(tag))).join("");
+    if (query) return key.includes(query);
+    const used = this._nav.cur?.snap?.used;
+    return this._nav.cur?.which === "all" || !used || used.has(key === "favorites" ? FrameCuratorCard.FAV_VIEW : key);
+  }
+
+  // Hide and show only; the order never changes. A button that an edit left
+  // out is brought up to date before it shows. Returns how many show.
+  _pickerFilter() {
+    let shown = 0;
+    let patch = null;
+    for (const button of this.shadowRoot.querySelectorAll(".taglist .tag-pick")) {
+      const hidden = !this._pickerShows(button.dataset.libraryTag);
+      if (!hidden) {
+        if (this._staleTags?.has(button)) (patch ||= this._tagPatcher())(button);
+        shown += 1;
+      }
+      if (button.hidden !== hidden) button.hidden = hidden;
+    }
+    return shown;
+  }
+
+  _pickerSearch(text) {
+    const entry = this._nav.cur;
+    if (text) entry.search = text;
+    else delete entry.search;
+    const field = this.shadowRoot.querySelector(".manager-search");
+    if (field && field.value !== text) field.value = text;
+    this._pickerFilter();
+    for (const node of this.shadowRoot.querySelectorAll(".picker-bar")) {
+      node.innerHTML = this._pickerBarHtml(node.className?.includes("phone-bar"));
+    }
+    this._tagsStart();
+  }
+
+  // The first shown tag of the letter, below the controls that stay on top.
+  _pickerLetter(letter) {
+    const body = this.shadowRoot.querySelector(".bgrid.scroll");
+    const controls = this.shadowRoot.querySelector(".picker-stick");
+    const start = String(letter).toLowerCase();
+    const target = [...this.shadowRoot.querySelectorAll(".taglist .tag-pick")]
+      .find((button) => !button.hidden && button.dataset.tag?.toLowerCase().startsWith(start));
+    if (!body || !controls || !target) return;
+    body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - controls.getBoundingClientRect().height;
+  }
+
+  // One tag for section `sign`: the count before and after, or what it is.
+  _pickerNote(key, counts, group, sign) {
+    const fav = key === FrameCuratorCard.FAV_VIEW;
+    const other = sign === "inc" ? "exc" : "inc";
+    const inSection = (section) => !!(fav ? group[section === "inc" ? "fav" : "favExc"] : group[section].has(key));
+    const on = inSection(sign);
+    const moves = !on && inSection(other);
+    const refused = !on && !fav && this._unwritableTags().has(key);
+    const { now } = counts;
+    const after = counts.after.get(key);
+    const nil = !on && !refused && after === 0;
+    const where = sign === "inc" ? "Excluded" : "Required";
+    const count = (n) => n || '<span class="zero">0</span>';
+    let html;
+    if (on) html = "✓ Added";
+    // A click cannot give a count for a tag that it refuses.
+    else if (refused) html = "no change";
+    else if (after === now) html = moves ? `<i>${where},</i> no change` : "no change";
+    else html = `${moves ? `<i>${where}</i>` : count(now)} → ${count(after)}`;
+    return { on, nil, html, state: `${on ? "on" : nil ? "nil" : ""}|${html}` };
+  }
+
+  _pickerTagsHtml() {
+    this._tagRowsKey = this._pickerKey();
+    const sign = this._pickerSign();
+    const counts = this._pickerCounts(sign);
+    const group = this._cur();
+    const library = this._libraryTags();
+    return this._nav.cur.snap.order.map((key) => {
+      const fav = key === FrameCuratorCard.FAV_VIEW;
+      const raw = fav ? "favorites" : library.get(key).name;
+      const name = this._esc(raw);
+      const note = this._pickerNote(key, counts, group, sign);
+      return `<button class="tag-pick${note.on ? " on" : ""}${note.nil ? " nil" : ""}" data-act="tag-pick"${fav ? "" : ` data-tag="${name}"`} data-library-tag="${name}" data-state="${this._esc(note.state)}" aria-pressed="${note.on}" title="${name}"${this._pickerShows(raw) ? "" : " hidden"}><b class="tag-name">${name}</b><span class="tag-note">${note.html}</span></button>`;
+    }).join("");
+  }
+
+  // Only the shown buttons: nearly every note holds the group's count, so an
+  // edit would write thousands. `_pickerFilter` does a hidden one when it shows.
+  _patchPickerTags(list) {
+    const stale = (this._staleTags ||= new WeakSet());
+    const patch = this._tagPatcher();
+    for (const button of list.querySelectorAll(".tag-pick")) {
+      if (button.hidden) stale.add(button);
+      else patch(button);
+    }
+  }
+
+  // Brings one tag button up to date. `data-state` says what it shows, so each
+  // part is written only when it differs.
+  _tagPatcher() {
+    const sign = this._pickerSign();
+    const counts = this._pickerCounts(sign);
+    const group = this._cur();
+    return (button) => {
+      this._staleTags?.delete(button);
+      const { tag, state } = button.dataset;
+      const note = this._pickerNote(tag === undefined ? FrameCuratorCard.FAV_VIEW : tag.toLowerCase(), counts, group, sign);
+      if (state === note.state) return;
+      const cut = state.indexOf("|");
+      const was = state.slice(0, cut);
+      if ((was === "on") !== note.on) {
+        button.classList.toggle("on", note.on);
+        button.setAttribute("aria-pressed", String(note.on));
+      }
+      if ((was === "nil") !== note.nil) button.classList.toggle("nil", note.nil);
+      const html = state.slice(cut + 1);
+      if (html !== note.html) this._writeNote(button.querySelector(".tag-note"), html, note.html);
+      button.dataset.state = note.state;
+    };
+  }
+
+  // When only the numbers of a note differ, its text nodes take them and the
+  // elements stay; else the markup is written.
+  _writeNote(span, was, html) {
+    const shape = (note) => note.replace(/\d+/g, "#");
+    const texts = [...(span.childNodes || [])].filter((node) => node.nodeType === 3);
+    const next = html.split(/<(?:i|span)\b[^>]*>[^<]*<\/(?:i|span)>/).filter(Boolean);
+    if (shape(was) !== shape(html) || texts.length !== next.length) {
+      span.innerHTML = html;
+      return;
+    }
+    texts.forEach((node, i) => { if (node.data !== next[i]) node.data = next[i]; });
+  }
+
+  // The filter, the order and the letters; with a search text what it found.
+  // `short`: the row of a phone and of a low window, which has one line.
+  _pickerBarHtml(short = false) {
+    const entry = this._nav.cur;
+    if (!this._pickerSign() || !this._index || !entry.snap) return "";
+    const { order, used } = entry.snap;
+    const favorites = FrameCuratorCard.FAV_VIEW;
+    const shown = order.filter((key) => this._pickerShows(key === favorites ? "favorites" : key));
+    if (this._managerQuery()) {
+      return `<span class="picker-found">${shown.length} of ${order.length} tags</span><button class="save-link" data-act="picker-clear">Clear search</button>`;
+    }
+    const all = entry.which === "all" || !used;
+    const most = entry.order === "most";
+    // A short text keeps the long one as the button's name.
+    const choice = (act, name, value, on, text, brief = text, off = false) =>
+      `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${short && brief !== text ? ` aria-label="${text}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}</button>`;
+    let letters = "";
+    if (!most) {
+      const have = new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()));
+      letters = `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+        .map((letter) => `<button data-act="picker-letter" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
+    }
+    return `<span class="picker-which" role="group" aria-label="Which tags">${choice("picker-which", "which", "used", !all, `On these photos · ${used?.size ?? 0}`, `These photos · ${used?.size ?? 0}`, !used)}${choice("picker-which", "which", "all", all, `All tags · ${order.length}`, `All · ${order.length}`)}</span>`
+      + `<span class="picker-order" role="group" aria-label="Order">${choice("picker-order", "order", "az", !most, "A–Z")}${choice("picker-order", "order", "most", most, "Most photos", "Most")}</span>${letters}`;
+  }
+
+  // The section of the tags. Always in the markup, with the same parts, so a
+  // repaint finds one old and one new node for each.
+  _pickerHtml(tagRows) {
+    const sign = this._pickerSign();
+    const entry = this._nav.cur;
+    const group = this._cur();
+    const ready = !!(sign && this._index && entry.snap);
+    let title = "";
+    let count = "";
+    if (sign) {
+      const sections = [["inc", "Require all"], ["exc", "Exclude any"]];
+      title = `<h3>Add to ${sign === "inc" ? "Require all" : "Exclude any"}</h3><div class="picker-signs" role="group" aria-label="Add to">${sections
+        .map(([value, label]) => `<button class="picker-sign" data-act="picker-sign" data-sign="${value}" aria-pressed="${value === sign}">${label}</button>`).join("")}</div>`;
+    }
+    if (ready) {
+      const now = this._groupCounts()[this._group];
+      const { base } = entry.snap;
+      count = `Group ${this._group + 1}: <b>${base === now ? "" : `${base} → `}${this._photoCount(now)}</b>`;
+    }
+    const bar = this._pickerBarHtml();
+    return `<section class="tag-picker${sign === "exc" ? " exc" : ""}" id="manager-picker" aria-label="Tag picker" tabindex="-1"${sign ? "" : " hidden"}>
+            <div class="picker-stick">
+              <div class="picker-head">
+                <div class="picker-title">${title}</div>
+                <p class="picker-count">${count}</p>
+                <input type="search" class="manager-search" placeholder="${this._pickerHint()}" aria-label="Search all tags" value="${this._esc(entry?.search || "")}">
+                <button class="pill primary" data-act="picker-done">Done</button>
+              </div>
+              <div class="picker-chosen">${sign ? this._termChipsHtml(group, sign) : ""}</div>
+              <div class="picker-bar wide-bar">${bar}</div>
+            </div>
+            <div class="picker-bar phone-bar">${this._pickerBarHtml(true)}</div>
+            <div class="taglist">${tagRows}</div>
+          </section>`;
   }
 
   _managerOverflow(label, actions) {
@@ -5460,18 +6354,30 @@ class FrameCuratorCard extends HTMLElement {
     </button>`;
   }
 
-  _managerGroupHtml(group, marks, noun) {
-    const chip = (name, sign, favorite = false) => {
+  // The tags of one section of a group, each a button that removes it.
+  _termChipsHtml(group, sign) {
+    const chip = (name, favorite = false) => {
       const tag = this._esc(name);
-      const inc = sign === "inc";
-      const kind = inc ? "required" : "excluded";
+      const kind = sign === "inc" ? "required" : "excluded";
       const action = favorite ? `fav-${sign}` : `b-${sign}`;
       const dataTag = favorite ? "" : ` data-tag="${tag}"`;
       return `<button class="term-chip" data-act="${action}"${dataTag} data-term="true"
         aria-label="Remove ${kind} ${favorite ? "" : "tag "}${tag}">${tag} <span aria-hidden="true">×</span></button>`;
     };
-    const terms = (tags, sign, favorite) =>
-      [...tags].map((tag) => chip(tag, sign)).join("") + (favorite ? chip("favorites", sign, true) : "");
+    return [...group[sign]].map((tag) => chip(tag)).join("")
+      + (group[sign === "inc" ? "fav" : "favExc"] ? chip("favorites", true) : "");
+  }
+
+  // `picker`: the manager, where each section has "+ Add" and the count line follows.
+  _managerGroupHtml(group, marks, noun, { picker = false } = {}) {
+    const open = picker ? this._pickerSign() : null;
+    const column = (sign, title, meaning, none) => {
+      const terms = this._termChipsHtml(group, sign);
+      const add = picker
+        ? `<button class="add-term" data-act="manager-pick" data-sign="${sign}" aria-controls="manager-picker" aria-expanded="${open === sign}" aria-label="Add a tag to ${title}"><span aria-hidden="true">+</span><span class="add-word">Add</span></button>`
+        : "";
+      return `<div><h4>${title}${picker ? ` <small>${meaning}</small>` : ""}</h4><div class="active-terms">${terms || (picker ? "" : `<span class="muted">${none}</span>`)}${add}</div></div>`;
+    };
     const actions = (compact = "") => `<button class="pill quiet" data-act="clear"${compact}>Clear tags</button>
       ${this._groups.length > 1 ? `<button class="pill quiet danger" data-act="g-del"${compact}>${ICON_TRASH} Remove group</button>` : ""}`;
     const number = this._group + 1;
@@ -5495,32 +6401,202 @@ class FrameCuratorCard extends HTMLElement {
           <button class="pill danger" data-act="g-confirm">Remove group</button>
         </div>` : ""}
         <div class="condition-columns">
-          <div><h4>Require all</h4><div class="active-terms">${terms(group.inc, "inc", group.fav) || '<span class="muted">No required tags</span>'}</div></div>
-          <div><h4>Exclude any</h4><div class="active-terms">${terms(group.exc, "exc", group.favExc) || '<span class="muted">No excluded tags</span>'}</div></div>
+          ${column("inc", "Require all", "A photo must have every tag", "No required tags")}
+          ${column("exc", "Exclude any", "A photo with one of these is out", "No excluded tags")}
         </div>
+        ${picker ? `<p class="group-math">${this._groupMath().html}</p>` : ""}
       </section>
     </div>`;
   }
 
-  _builderHtml(tagRows) {
+  // ---- the photos of Manage Rotation ----
+  // "group": those of the selected group. "all": the whole rotation.
+  _managerScope() {
+    return this._nav.cur?.scope === "all" ? "all" : "group";
+  }
+
+  // In the order of the All view. For the whole rotation: what the draft's
+  // usable groups and its photos by hand play. For a group: what matches it,
+  // also a photo excluded by hand.
+  _managerItems() {
+    const group = this._cur();
+    const scope = this._managerScope();
+    const sort = this._sortFor(FrameCuratorCard.ALL_VIEW);
+    return this._kept("managerItems", [this._index, this._favRev, this._items, this._group, scope, sort], () => {
+      const all = this._viewItems(FrameCuratorCard.ALL_VIEW);
+      if (scope === "all") {
+        const draft = this._draft();
+        const usable = { ...draft, groups: draft.groups.filter((g) => g.inc.size || g.fav) };
+        return all.filter((item) => this._itemMatches(usable, item));
+      }
+      if (!group.inc.size && !group.fav) return [];
+      const lower = this._lowerTags();
+      const found = new Set((this._index?.items || []).filter((item, n) => this._groupMatches(group, lower[n], !!item.fav)));
+      return all.filter((item) => found.has(item));
+    });
+  }
+
+  // Up to two tags below a picture: those that the group does not require anyway.
+  _tileTags(item, skip) {
+    const other = item.tags.filter((tag) => !skip.has(tag.toLowerCase()));
+    return (other.length ? other : item.tags).slice(0, 2).join(", ");
+  }
+
+  _tileLabel(item, excluded) {
+    return `Open ${item.name}${excluded ? ", excluded by hand" : ""}`;
+  }
+
+  // A picture with its mark and tags; its actions are in the opened photo.
+  // `out`: the IDs excluded by hand. `skip`: the group's required tags.
+  _managerTile(item, { out, skip }) {
+    const id = this._esc(item.id);
+    const excluded = out.has(String(item.pid || "").toLowerCase());
+    return `<div class="tile mtile${excluded ? " out" : ""}" data-id="${id}"${excluded ? ` data-out="1"` : ""} title="${this._esc(item.tags.join(", "))}">
+      <img class="thumb" loading="lazy"${item.thumb ? ` src="${this._esc(item.thumb)}"` : ""} alt="${this._esc(item.name)}">
+      <button type="button" class="tile-open" data-act="open-photo" data-id="${id}" aria-label="${this._esc(this._tileLabel(item, excluded))}"></button>
+      ${excluded ? TILE_OUT : ""}
+      <div class="tile-tags">${this._esc(this._tileTags(item, skip))}</div>
+    </div>`;
+  }
+
+  _managerTilesHtml(from, to) {
+    const context = { out: this._pidExc, skip: this._cur().inc };
+    return this._managerItems().slice(from, to).map((item) => this._managerTile(item, context)).join("");
+  }
+
+  _managerEmptyText() {
+    const group = this._cur();
+    return group.inc.size || group.fav ? "No photo matches. Remove a required or an excluded tag." : "Add a required tag to see photos.";
+  }
+
+  // The line above the photos: which ones, and a note about them.
+  _photosHeadHtml() {
+    const group = this._cur();
+    const scope = this._managerScope();
+    const count = this._groupCounts()[this._group];
+    const button = (value, label, n) => `<button data-act="manager-scope" data-scope="${value}" aria-pressed="${value === scope}">${label} · ${n}</button>`;
+    let note = "";
+    if (scope === "all") note = `<span class="hand-note">A photo in two groups counts once.</span>`;
+    else {
+      // The count leaves out what is excluded by hand; the list keeps it.
+      const hand = group.inc.size || group.fav ? this._managerItems().length - count : 0;
+      if (hand) note = `<button class="save-link hand-note" data-act="manager-scope" data-scope="all">${this._photoCount(hand)} excluded by hand</button>`;
+    }
+    const jump = this._pickerSign()
+      ? `<button class="photo-jump" data-act="manager-jump" aria-label="Back to tags" hidden><span class="jump-word">Back to tags </span><span class="jump-short">Tags </span><span aria-hidden="true">↑</span></button>` : "";
+    return `<div class="photos-head">
+          <div class="photo-scope" role="group" aria-label="Photos of">
+            ${button("group", `Group ${this._group + 1}`, count)}
+            ${button("all", "Whole rotation", this._draftCount())}
+          </div>
+          ${note}
+          ${jump}
+        </div>`;
+  }
+
+  // Every part is always in the markup, so a repaint finds it. The Single
+  // photos stand before the photos, and after them while the tags are open.
+  _managerPhotosHtml(tiles) {
+    const open = !!this._pickerSign();
+    const singles = this._singlePhotosHtml({ show: this._managerScope() === "all" });
+    const total = this._managerItems().length;
+    return `<section class="manager-photos" aria-label="Photos">
+        ${this._photosHeadHtml()}
+        ${open ? "" : singles}
+        <div class="grid manager-grid">${tiles ?? this._managerTilesHtml(0, this._visible)}</div>
+        <p class="manager-empty"${total ? " hidden" : ""}>${this._managerEmptyText()}</p>
+        ${this._pageEndHtml(Math.min(this._visible, total), total)}
+        ${open ? singles : ""}
+      </section>`;
+  }
+
+  // Brings a tile that stays up to date: the group's required tags, a photo
+  // excluded by hand and a refreshed index change it. Only what differs is written.
+  _patchManagerTile(el, item, { out, skip }) {
+    if (typeof el.querySelector !== "function") return;
+    const excluded = out.has(String(item.pid || "").toLowerCase());
+    const tags = el.querySelector(".tile-tags");
+    if (!!el.dataset.out !== excluded) {
+      el.classList.toggle("out", excluded);
+      if (excluded) {
+        el.dataset.out = "1";
+        tags.insertAdjacentHTML("beforebegin", TILE_OUT);
+      } else {
+        delete el.dataset.out;
+        el.querySelector(".tile-out")?.remove();
+      }
+    }
+    const set = (node, name, value) => { if (node && node.getAttribute(name) !== value) node.setAttribute(name, value); };
+    this._patchThumb(el, item);
+    set(el.querySelector("img.thumb"), "alt", item.name);
+    set(el.querySelector(".tile-open"), "aria-label", this._tileLabel(item, excluded));
+    set(el, "title", item.tags.join(", "));
+    const shown = this._tileTags(item, skip);
+    if (tags && tags.textContent !== shown) tags.textContent = shown;
+  }
+
+  // The photos of the open manager after a repaint: a tile that stays keeps its
+  // node, so its picture is not loaded again. The grid is never written whole.
+  _patchManagerPhotos(node) {
+    const grid = node.querySelector(".manager-grid");
+    if (!grid) return;
+    const items = this._managerItems();
+    const page = items.slice(0, this._visible);
+    const context = { out: this._pidExc, skip: this._cur().inc };
+    const wanted = new Set(page.map((item) => item.id));
+    const tiles = new Map();
+    for (const el of [...grid.children]) {
+      if (wanted.has(el.dataset.id) && !tiles.has(el.dataset.id)) tiles.set(el.dataset.id, el);
+      else el.remove();
+    }
+    const fresh = [];
+    for (const item of page) {
+      const el = tiles.get(item.id);
+      if (el) this._patchManagerTile(el, item, context);
+      else fresh.push(item);
+    }
+    if (fresh.length) {
+      const template = document.createElement("template");
+      template.innerHTML = fresh.map((item) => this._managerTile(item, context)).join("");
+      for (const el of [...template.content.children]) tiles.set(el.dataset.id, el);
+    }
+    page.forEach((item, i) => {
+      const el = tiles.get(item.id);
+      if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+    });
+    const empty = node.querySelector(".manager-empty");
+    if (empty) {
+      const text = this._managerEmptyText();
+      if (empty.hidden !== !!items.length) empty.hidden = !!items.length;
+      if (empty.textContent !== text) empty.textContent = text;
+    }
+    const end = node.querySelector(".manager-photos .pageend");
+    const line = this._pageEndInner(Math.min(this._visible, items.length), items.length);
+    if (end && end.innerHTML !== line) end.innerHTML = line;
+    const singles = node.querySelector(".singles");
+    const sentinel = node.querySelector(".manager-photos .sentinel");
+    if (singles && sentinel) {
+      if (this._pickerSign()) {
+        if (sentinel.nextElementSibling !== singles) sentinel.after(singles);
+      } else if (grid.previousElementSibling !== singles) grid.before(singles);
+    }
+    this._syncObserver();
+  }
+
+  _builderHtml(tagRows, tiles) {
     const group = this._cur();
     const rotation = this._rotationComparison();
+    const ready = this._pickerReady();
     return `${this._windowHead('<strong>Manage Rotation</strong>', "manager-head")}
       ${this._managerToolbarHtml(rotation)}
-      <div class="bgrid scroll manager-body" data-pane="${this._nav.cur?.pane || "groups"}">
+      <div class="bgrid scroll manager-body" data-pane="${this._nav.cur?.pane || "groups"}" data-pick="${this._pickerSign() || ""}">
         ${this._managerPanelsHtml(rotation)}
         <div class="manager-groups" id="manager-groups">
-          ${this._managerGroupHtml(group)}
-          ${this._singlePhotosHtml()}
-          <div class="manager-find">
-            <h2>Library tags</h2><span class="manager-hint">Edits go to group ${this._group + 1}</span>
-            <label class="manager-search-box">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-              <input type="search" class="manager-search" placeholder="Find a tag…" aria-label="Find a tag"
-                value="${this._esc(this._nav.cur?.search || "")}">
-            </label>
+          <div class="manager-top">
+            ${this._managerGroupHtml(group, undefined, undefined, { picker: true })}
+            ${this._pickerHtml(tagRows ?? (ready ? this._pickerTagsHtml() : (this._tagRowsKey = "")))}
           </div>
-          <div class="taglist">${tagRows ?? this._managerTagRowsHtml(group)}</div>
+          ${this._managerPhotosHtml(tiles)}
         </div>
       </div>
       ${this._rotationDraftHtml({ changed: rotation.changed })}`;
@@ -6039,10 +7115,11 @@ class FrameCuratorCard extends HTMLElement {
 
   // ---- previous / next in the photo popup (2.1.0) ----
   // The opening view's order: play order for Current rotation (names missing
-  // from the index skipped), the rendered order for All, Favorites and tags.
+  // from the index skipped), the rendered order for All, Favorites, tags and
+  // the manager's photos.
 
   _lbOrder() {
-    const items = this._viewItems();
+    const items = this._builder ? this._managerItems() : this._viewItems();
     if (this._photoOrder?.items !== items) {
       this._photoOrder = { items, order: items.filter((item) => !item.missing).map((item) => item.id) };
     }
@@ -6169,6 +7246,12 @@ class FrameCuratorCard extends HTMLElement {
         event.preventDefault();
         menu.open = false;
         menu.querySelector("summary")?.focus({ preventScroll: true });
+        return;
+      }
+      if (this._pickerSign()) {
+        event.preventDefault();
+        if (path.some((el) => el?.classList?.contains("manager-search") && el.value)) this._pickerSearch("");
+        else this._closePicker();
         return;
       }
     }
@@ -6411,7 +7494,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act.startsWith("photo-tag-")) { this._photoTagAction(act, button.dataset.tag); return; }
       if (act.startsWith("b-") || act === "fav-inc" || act === "fav-exc" || act === "clear"
           || act === "g-select" || act === "g-add" || act === "g-del"
-          || act === "pic-include" || act === "pic-exclude" || act === "pid-inc" || act === "pid-exc") {
+          || act === "pic-include" || act === "pic-exclude" || act === "pid-inc" || act === "pid-exc" || act === "tag-pick") {
         this._applyError = "";
         this._applyOk = "";
       }
@@ -6437,8 +7520,7 @@ class FrameCuratorCard extends HTMLElement {
         // `id` is the item's library name; the chip carries the short pid.
         const item = this._pidItem(String(button.dataset.pid || "").toLowerCase());
         if (!item) return;
-        this._selectPhotoGroup(item);
-        this._go({ kind: "picture", id: item.id, list: [item.id] });
+        this._openPhoto(item, [item.id]);
         return;
       }
       if ((act === "pic-include" || act === "pic-exclude") && this._lightbox && this._lightbox.pid) {
@@ -6506,6 +7588,63 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "manager-summary") {
         this._nav.cur.summary = !this._nav.cur.summary;
         this._renderDraftControls();
+        // Opened with a key (a click without a count): on to the rule, which
+        // stands before the caret. Only an open rule is a tab stop.
+        if (event.detail === 0) {
+          this.shadowRoot.querySelector(".builder .rule-text[tabindex]")?.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (act === "manager-pick") {
+        const { sign } = button.dataset;
+        if (this._pickerSign() === sign) this._closePicker();
+        else this._openPicker(sign);
+        return;
+      }
+      // The repaint puts the focus back on the pressed button.
+      if (act === "picker-sign") { this._openPicker(button.dataset.sign, false); return; }
+      if (act === "picker-done") { this._closePicker(); return; }
+      if (act === "picker-which" || act === "picker-order") {
+        const entry = this._nav.cur;
+        if (act === "picker-order") {
+          if (button.dataset.order === "most") entry.order = "most";
+          else delete entry.order;
+        } else if (button.dataset.which === "all") entry.which = "all";
+        else delete entry.which;
+        this._pickerFreeze(true);
+        this._render();
+        this._tagsStart();
+        return;
+      }
+      if (act === "manager-scope") {
+        const scope = button.dataset.scope === "all" ? "all" : "group";
+        // The pressed button keeps the loaded pages.
+        if (scope === this._managerScope()) return;
+        if (scope === "all") this._nav.cur.scope = scope;
+        else delete this._nav.cur.scope;
+        this._visible = this._config.page_size;
+        const inPhotos = this._inPhotos !== null;
+        this._render();
+        // The header line stays at the top; the list starts at its first photo.
+        const jump = inPhotos ? this._managerJump() : null;
+        if (jump) {
+          jump.body.scrollTop = jump.to;
+          this._scroll.builder = jump.body.scrollTop;
+          this._jumpState();
+        }
+        return;
+      }
+      if (act === "manager-jump") { this._jumpToTags(); return; }
+      if (act === "picker-letter") { this._pickerLetter(button.dataset.letter); return; }
+      if (act === "picker-clear") {
+        this._pickerSearch("");
+        this.shadowRoot.querySelector(".manager-search")?.focus({ preventScroll: true });
+        return;
+      }
+      if (act === "tag-pick") {
+        const { tag } = button.dataset;
+        this._editTerm(tag === undefined ? "fav" : "tag", tag === undefined ? "favorites" : ruleTag(tag), this._pickerSign());
+        this._renderDraftControls();
         return;
       }
       if (act === "gallery-add") {
@@ -6546,7 +7685,9 @@ class FrameCuratorCard extends HTMLElement {
           this._savedDialog = null;
           this._savedFocus = false;
         }
-        this._loadDraft(this._appliedRule());
+        // The manager stays on its group, or the last one if that group is gone.
+        this._loadDraft(this._appliedRule(), this._builder ? this._group : 0);
+        if (this._builder && this._pickerSign()) this._pickerFreeze();
         this._applyError = "";
         this._applyOk = "";
         this._renderDraftControls();
@@ -6581,9 +7722,13 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "g-select") {
         this._ensureSelection();
-        this._group = Number(button.dataset.i) || 0;
+        const next = Number(button.dataset.i) || 0;
+        const left = this._builder && next !== this._group;
+        this._group = next;
         delete this._nav.cur.removeGroup;
+        if (left) this._leaveGroup();
         this._renderDraftControls();
+        if (left) this._managerTop();
         // The manager's repaint keeps the strip's place: the clicked tab may stand under a fade.
         this._revealManagerTab();
         return;
@@ -6592,16 +7737,20 @@ class FrameCuratorCard extends HTMLElement {
         // Going to an empty group is no edit: the question would stay.
         delete this._nav.cur.removeGroup;
         this._addGroup();
+        if (this._builder) this._leaveGroup();
         this._renderDraftControls();
+        if (this._builder) this._managerTop();
         this._revealManagerTab(true);
         return;
       }
       if (["g-del", "g-confirm", "g-cancel"].includes(act)) {
         const entry = this._nav.cur;
-        if (act === "g-confirm" && this._managerRemovalPending()) this._delGroup();
+        const left = act === "g-confirm" && this._managerRemovalPending() && this._delGroup() && this._builder;
         if (act === "g-del" && this._groups.length > 1) entry.removeGroup = { items: this._items, group: this._group };
         else delete entry.removeGroup;
+        if (left) this._leaveGroup();
         this._renderDraftControls();
+        if (left) this._managerTop();
         if (this._managerRemovalPending()) {
           this.shadowRoot.querySelector('[data-act="g-cancel"]')?.focus({ preventScroll: true });
         }
@@ -6640,14 +7789,21 @@ class FrameCuratorCard extends HTMLElement {
 
     // The backdrop acts as Back (as it did: a picture over a grid went back
     // to the grid; a first view closed).
-    if (backdropClick) this._backOrClose();
+    // With the tags open, it closes only them.
+    if (backdropClick && !this._closePicker()) this._backOrClose();
+  }
+
+  // A photo opened from the open view. The caller takes `list` before anything
+  // changes. The entry that is left is saved with its own group; the photo
+  // selects its group only after that.
+  _openPhoto(item, list) {
+    this._go({ kind: "picture", id: item.id, list }, () => this._selectPhotoGroup(item));
   }
 
   _openTile(id) {
     const item = this._index?.items.find((photo) => photo.id === id);
     if (!item) return;
-    this._selectPhotoGroup(item);
-    this._openLightbox(item, this._lbOrder());
+    this._openPhoto(item, this._lbOrder());
   }
 
   // The first group that has the photo, else the first that keeps it out.

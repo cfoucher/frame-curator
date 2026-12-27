@@ -65,6 +65,11 @@ test setup. Keep a copy of the test library and its export before you start.
    **Edited — not applied** and the playlist stays the same. Discard the
    edits and check that the applied rule returns. Make a new edit, apply it,
    and check that the playlist matches.
+   In **Manage Rotation**, open **+ Add**, add a tag and remove it. Close the
+   tags with **Done**, **Escape**, the same **+ Add**, a click outside the
+   window and the browser's back button; the window stays open each time. Scroll
+   to the photos, open one and select **Back**; check the group and the place.
+   At phone width, repeat with **+**, **Done** and the browser's back button.
 3. On the primary, open a photo and use **Edit tags** to add a tag and remove
    another. Reopen the photo after sync and check that the edits persist.
 4. Put a byte-identical copy of a registered image and a tag sidecar in the

@@ -45,6 +45,20 @@ A full TV storage is not detected.
   It no longer shows the numbers of required and excluded tags.
 - **+** follows the last group tab and stays in view while the tabs scroll. It
   goes to a group that is still empty instead of adding a second one.
+- In Manage Rotation, **+ Add** (on a phone, **+**) under **Require all** or
+  **Exclude any** opens the tags for that section. Each tag is one button and
+  shows the number of photos before and after. It replaces the **Library tags**
+  list.
+- The photos of the group show below, in the same window. Choose **Group** or
+  **Whole rotation**.
+- A tag name in this window no longer opens the photos of that tag. The tag
+  chips on the card and the tags of an opened photo still do.
+- **Single photos** shows in Manage Rotation when **Whole rotation** is
+  selected.
+- **Discard all edits** in Manage Rotation keeps the selected group.
+- **Back** from a photo returns to the same group and place.
+- While the tags are open, **Escape**, the browser's back button and a click
+  outside the window close only the tags.
 
 ### Fixed
 
@@ -83,6 +97,8 @@ A full TV storage is not detected.
   was away for a moment only. It reads less, and the "could not finalize"
   notification goes away when imports work again
   ([#67](https://github.com/cfoucher/frame-curator/issues/67)).
+- The selected group tab is in view after the window gets wider than 900 px or
+  a tablet is rotated.
 
 No action is needed.
 
