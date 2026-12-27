@@ -18,8 +18,12 @@ which is needed to delete it. ``failing``: the mark for the phone is on it.
   inactive problem, so the sender does not forget a TV Repair that is still in
   the registry.
 
-A restart or a reload does not change the mark: a fault that is still failing
-keeps it, however old its last failure is.
+A restart or a reload keeps the mark of a fault that is still failing. There is
+one exception: when the last failure is older than the hold and no message covered
+this cause, the Repair is raised without the mark until a new failure. So a stored
+fault alone sends nothing. "Solved" does not need the mark: the sender does not
+forget the Repair. A fault that a message covered keeps it for the Problem sensor
+and the 7-day reminder.
 
 So a fault that clears before it has lasted an hour sends nothing, one that
 comes and goes is one message, and "Solved" follows the end of the hold only
@@ -128,12 +132,14 @@ class TvFaultRepairs:
         faults: _Faults,
         records: dict[str, dict],
         *,
+        told: Callable[[str], bool],
         now: Callable[[], datetime] = dt_util.utcnow,
     ) -> None:
         self.hass = hass
         self.entry = entry
         self._faults = faults
         self._records = records  # the open faults of this TV, by cause
+        self._told = told
         self._now = now
         self._health: FrameHealth | None = None
         self._timers: dict[str, CALLBACK_TYPE] = {}
@@ -149,7 +155,7 @@ class TvFaultRepairs:
         for cause in list(self._records):
             self._evaluate(cause)  # first: a fault that is over is not raised again
             if cause in self._records:
-                self._raise(cause)
+                self._raise(cause, marked=not self._is_old_and_untold(cause))
         self._health = health
         health.on_outcome = self._outcome
 
@@ -188,6 +194,11 @@ class TvFaultRepairs:
         self._records[cause] = {"last_failure": self._now().isoformat(), "succeeded": False, "failing": failing}
         self._faults.save()
 
+    def _is_old_and_untold(self, cause: str) -> bool:
+        """Whether the hold of the last failure is over and no message covered this cause."""
+        last = dt_util.parse_datetime(self._records[cause]["last_failure"])
+        return last + HOLD <= self._now() and not self._told(issue_id(cause, self.entry.entry_id))
+
     @callback
     def _evaluate(self, cause: str) -> None:
         """Delete the Repair when its hold is over and the operation has worked since."""
@@ -216,11 +227,11 @@ class TvFaultRepairs:
         if cancel := self._timers.pop(cause, None):
             cancel()
 
-    def _raise(self, cause: str) -> None:
+    def _raise(self, cause: str, *, marked: bool = True) -> None:
         """Create or update the Repair of a stored fault; see the module text for the mark."""
         entry_id = self.entry.entry_id
         mark = None
-        if self._records[cause]["failing"]:
+        if marked and self._records[cause]["failing"]:
             # One group per TV: a second TV gets its own message.
             group = f"{TV_GROUP_PREFIX}{entry_id.lower()}"
             mark = {ALERT_DATA_KEY: ALERT_VERSION, "after_minutes": AFTER_MINUTES, "group": group}
@@ -239,12 +250,20 @@ class TvFaultRepairs:
 
 
 async def async_start_tv_repairs(
-    hass: HomeAssistant, entry: ConfigEntry, health: FrameHealth, *, now: Callable[[], datetime] = dt_util.utcnow,
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    health: FrameHealth,
+    *,
+    told: Callable[[str], bool],
+    now: Callable[[], datetime] = dt_util.utcnow,
 ) -> TvFaultRepairs:
-    """Start the fault Repairs of one TV entry. The caller stops them at unload."""
+    """Start the fault Repairs of one TV entry. The caller stops them at unload.
+
+    ``told`` answers whether a message covered the Repair with this issue ID.
+    """
     faults = _faults(hass)
     entries = await faults.async_load()
-    repairs = TvFaultRepairs(hass, entry, faults, entries.setdefault(entry.entry_id, {}), now=now)
+    repairs = TvFaultRepairs(hass, entry, faults, entries.setdefault(entry.entry_id, {}), told=told, now=now)
     repairs.start(health)
     return repairs
 
