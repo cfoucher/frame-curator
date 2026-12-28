@@ -162,6 +162,12 @@ async def test_4_9_0_config_entries_set_up_unchanged(hass, hass_storage, monkeyp
         assert entry.options == record["options"]
     migration.assert_not_called()
 
+    # Flush delayed writes and wait for setup tasks before checking the stored
+    # state. A load that schedules a rewrite must fail even if the payload
+    # itself would compare equal.
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+
     runtime = active_library(hass)
     assert runtime.saved_rotations.list() == [ROTATION]
     assert runtime.role == ("primary" if role == "primary-with-frame" else "client")
@@ -185,6 +191,7 @@ async def test_4_9_0_config_entries_set_up_unchanged(hass, hass_storage, monkeyp
         assert frame.rule() == "golden-ochre"
         assert frame.auto_shuffle()
         assert frame.saved_link() == {"id": ROTATION["id"], "name": "Ochre study", "edited": False}
+        assert (frame._account.content_id, frame._account.seen_seconds) == ("MY_GOLDEN_001", 29.5)
 
         with closing(sqlite3.connect(primary_path.as_uri() + "?mode=ro", uri=True)) as conn:
             changes = library_db.changes_since(conn, None, None, for_export=True)
@@ -203,10 +210,6 @@ async def test_4_9_0_config_entries_set_up_unchanged(hass, hass_storage, monkeyp
         assert (actual_version, sorted(actual_dump)) == (version, sorted(dump)), "Frame setup rewrote stored data"
         assert frame_path.stat().st_ino == frame_inode, "Frame setup replaced the database"
 
-    # Flush delayed writes too. A load that schedules a rewrite must fail even
-    # if the payload itself would compare equal.
-    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
-    await hass.async_block_till_done()
     for path in storage_paths:
         assert _file_state(path) == storage_before[path], f"Setup rewrote {path.name}"
     assert not list(storage_paths[0].parent.glob("frame_curator.saved_rotations.corrupt-*"))
