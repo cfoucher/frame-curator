@@ -40,9 +40,7 @@ from .library_db import (
     end_rebuild,
     ensure_library_schema,
     ensure_tag_suppression_column,
-    has_playlist_marker,
     is_iso_timestamp,
-    legacy_ai_tagged_at,
     prepare_library_database,
     rotate_epoch,
 )
@@ -50,7 +48,6 @@ from .library_guard import async_run_library_job
 
 _LOGGER = logging.getLogger(__name__)
 
-_LEGACY_EXPORT_FORMAT = 1
 EXPORT_FORMAT = 2
 EXPORT_FILE = "library.json"
 EXPORT_KEEP = 30
@@ -294,15 +291,12 @@ def _valid_text(value: object, *, nullable: bool = False) -> bool:
     return True
 
 
-def _valid_tag_fields(row: dict, version: int) -> bool:
+def _valid_tag_fields(row: dict) -> bool:
     if "tags" not in row or not all(
         _valid_text(row.get(field), nullable=True) for field in ("tags", "description")
     ):
         return False
     processed_at = row.get("processed_at")
-    if version == _LEGACY_EXPORT_FORMAT:
-        # SQLite's TIMESTAMP affinity may have stored legacy values as numbers.
-        return _valid_text(processed_at, nullable=True) or type(processed_at) in (int, float)
     tagged_at = row.get("ai_tagged_at")
     marker = row.get("legacy_playlist_marker", 0)
     return (
@@ -335,8 +329,14 @@ def read_restore_rows(source: Path) -> list[dict]:
 
 def _validate_export(document, source):
     version = document.get("format") if isinstance(document, dict) else None
-    if type(version) is not int or version not in (_LEGACY_EXPORT_FORMAT, EXPORT_FORMAT):
-        raise ExportFormatError(f"{source} is not a format 1 or 2 library export")
+    if type(version) is int and version == 1:
+        raise ExportFormatError(
+            "This version cannot read format 1 library backups. "
+            "Restore this file in Frame Curator 4.9.0 with frame_curator.library_restore "
+            "and set source to the backup path."
+        )
+    if type(version) is not int or version != EXPORT_FORMAT:
+        raise ExportFormatError(f"{source} is not a format 2 library export")
     rows = document.get("rows")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
@@ -351,7 +351,7 @@ def _validate_export(document, source):
     if len(set(names)) != len(names):
         raise ExportFormatError(f"{source} names a file twice")
     for row in rows:
-        if not _valid_tag_fields(row, version):
+        if not _valid_tag_fields(row):
             raise ExportFormatError(f"{source} has malformed tag fields for {row['name']!r}")
     return document
 
@@ -423,24 +423,8 @@ def _rotate_backup(backup: Path) -> None:
 
 def _restore_rows(document: dict) -> list[dict]:
     rows = document["rows"]
-    if document["format"] == _LEGACY_EXPORT_FORMAT:
-        # Match the schema upgrade while keeping the original combined tags.
-        restored_at = datetime.now().isoformat()
-        for row in rows:
-            tags = row["tags"]
-            processed_at = row.get("processed_at")
-            row.update(
-                processed_at=processed_at if is_iso_timestamp(processed_at) else None,
-                specified_tags="",
-                ai_tags=tags or "",
-                legacy_playlist_marker=int(has_playlist_marker(tags)),
-                ai_tagged_at=legacy_ai_tagged_at(
-                    tags, row.get("description"), processed_at, restored_at
-                ),
-            )
-    else:
-        for row in rows:
-            row.setdefault("legacy_playlist_marker", 0)
+    for row in rows:
+        row.setdefault("legacy_playlist_marker", 0)
     for row in rows:
         row.setdefault("suppressed_tags", "")
     return rows

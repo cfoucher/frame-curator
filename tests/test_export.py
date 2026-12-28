@@ -58,6 +58,11 @@ from tests.ha_helpers import MockConfigEntry, async_fire_time_changed
 
 NOW = datetime(2026, 12, 1, 3, 30, tzinfo=UTC)
 _TAG_ORIGIN_FIELDS = ("specified_tags", "ai_tags", "ai_tagged_at")
+_FORMAT_1_REFUSAL = (
+    "This version cannot read format 1 library backups. "
+    "Restore this file in Frame Curator 4.9.0 with frame_curator.library_restore "
+    "and set source to the backup path."
+)
 
 
 def _make_db(path: Path, library_dir: str, count: int = 3) -> None:
@@ -195,58 +200,18 @@ def test_restore_split_roundtrip(tmp_path):
             ]
 
 
-def test_restore_legacy(tmp_path, freezer):
-    freezer.move_to(NOW)
-    source = tmp_path / "legacy.json"
-    source.write_text(
-        json.dumps(
-            {
-                "format": 1,
-                "rows": [
-                    {
-                        "name": "art.jpg",
-                        "tags": " Blue,écru,Blue ",
-                        "processed_at": "2026-11-01 10:00:00",
-                    },
-                    {"name": "fallback.jpg", "tags": "blue"},
-                    {"name": "described.jpg", "tags": "", "description": "A picture"},
-                    {"name": "empty.jpg", "tags": ""},
-                    {"name": "null.jpg", "tags": None},
-                    {"name": "marker.jpg", "tags": "current rotation"},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
+def test_restore_refuses_format_1_backup(tmp_path):
+    source = tmp_path / "library-20250101.json"
+    original = b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}'
+    source.write_bytes(original)
     target = tmp_path / "restore.db"
 
-    result = restore_export(source, target, str(tmp_path / "library"))
+    with pytest.raises(ExportFormatError) as caught:
+        restore_export(source, target, str(tmp_path / "library"))
 
-    assert result == {"rows": 6, "target_rows": 6, "sample_diff": []}
-    with closing(sqlite3.connect(target)) as conn:
-        assert conn.execute(
-            "SELECT name, tags, specified_tags, ai_tags, ai_tagged_at "
-            "FROM local_art ORDER BY name"
-        ).fetchall() == [
-            ("art.jpg", " Blue,écru,Blue ", "", " Blue,écru,Blue ", "2026-11-01 10:00:00"),
-            ("described.jpg", "", "", "", "2026-12-01T03:30:00"),
-            ("empty.jpg", "", "", "", None),
-            ("fallback.jpg", "blue", "", "blue", "2026-12-01T03:30:00"),
-            ("marker.jpg", "current rotation", "", "current rotation", None),
-            ("null.jpg", None, "", "", None),
-        ]
-    exported = write_export(str(target), tmp_path / ".export", NOW)
-    assert next(row for row in read_export(exported)["rows"] if row["name"] == "null.jpg")[
-        "tags"
-    ] is None
-    roundtrip = tmp_path / "roundtrip.db"
-    assert restore_export(exported, roundtrip, str(tmp_path / "library"))["sample_diff"] == []
-    migration = migrate_frame_data(
-        str(tmp_path / "frame.db"), str(roundtrip), rule=None, current_content_id=None,
-    )
-    assert migration.markers == ["marker.jpg"]
-    assert migration.report.stripped == 1
-    assert next(row for row in _rows(roundtrip) if row["name"] == "marker.jpg")["tags"] == ""
+    assert str(caught.value) == _FORMAT_1_REFUSAL
+    assert source.read_bytes() == original
+    assert not target.exists()
 
 
 def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_path):
@@ -271,24 +236,6 @@ def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_p
     assert result.markers == []
     assert result.report.stripped == 0
     assert _rows(restored)[0]["tags"] == "current rotation"
-
-
-@pytest.mark.parametrize("processed_at", ["not-a-date", "42", 42, "20261101"])
-def test_restore_legacy_invalid_processed_at_uses_restore_time(tmp_path, freezer, processed_at):
-    freezer.move_to(NOW)
-    source = tmp_path / "legacy.json"
-    source.write_text(json.dumps(
-        {"format": 1, "rows": [{"name": "art.jpg", "tags": "blue", "processed_at": processed_at}]}
-    ))
-    library_dir = str(tmp_path / "library")
-    target = tmp_path / "restore.db"
-
-    assert restore_export(source, target, library_dir)["sample_diff"] == []
-    exported = write_export(str(target), tmp_path / ".export", NOW)
-    row = read_export(exported)["rows"][0]
-    assert row["processed_at"] is None
-    assert row["ai_tagged_at"] == "2026-12-01T03:30:00"
-    assert restore_export(exported, tmp_path / "roundtrip.db", library_dir)["sample_diff"] == []
 
 
 def test_export_after_schema_upgrade_with_invalid_processed_at(tmp_path, freezer):
@@ -349,28 +296,26 @@ async def test_export_private_fields(hass, hass_client_no_auth, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("version", "override"),
+    "override",
     [
-        (1, {"tags": ["blue"]}),
-        (1, {"description": 42}),
-        (1, {"processed_at": True}),
-        (2, {"specified_tags": ["source"]}),
-        (2, {"ai_tags": None}),
-        (2, {"ai_tags": "\ud800"}),
-        (2, {"ai_tagged_at": 42}),
-        (2, {"ai_tagged_at": "42"}),
-        (2, {"ai_tagged_at": "20261101"}),
-        (2, {"ai_tagged_at": "not-a-date"}),
-        (2, {"ai_tagged_at": "2026-02-30T10:00:00"}),
-        (2, {"processed_at": "not-a-date"}),
+        {"tags": ["blue"]},
+        {"description": 42},
+        {"processed_at": True},
+        {"specified_tags": ["source"]},
+        {"ai_tags": None},
+        {"ai_tags": "\ud800"},
+        {"ai_tagged_at": 42},
+        {"ai_tagged_at": "42"},
+        {"ai_tagged_at": "20261101"},
+        {"ai_tagged_at": "not-a-date"},
+        {"ai_tagged_at": "2026-02-30T10:00:00"},
+        {"processed_at": "not-a-date"},
     ],
 )
-def test_restore_rejects_malformed_tag_fields(tmp_path, version, override):
-    row = {"name": "art.jpg", "tags": "blue"}
-    if version == 2:
-        row.update(specified_tags="", ai_tags="blue", ai_tagged_at=None)
+def test_restore_rejects_malformed_tag_fields(tmp_path, override):
+    row = {"name": "art.jpg", "tags": "blue", "specified_tags": "", "ai_tags": "blue", "ai_tagged_at": None}
     source = tmp_path / "library.json"
-    source.write_text(json.dumps({"format": version, "rows": [{**row, **override}]}))
+    source.write_text(json.dumps({"format": 2, "rows": [{**row, **override}]}))
     target = tmp_path / "restore.db"
 
     with pytest.raises(ExportFormatError, match="malformed tag fields"):
@@ -380,17 +325,12 @@ def test_restore_rejects_malformed_tag_fields(tmp_path, version, override):
     assert not target.with_suffix(".db.part").exists()
 
 
-@pytest.mark.parametrize(
-    ("version", "field"),
-    [(1, "tags"), (2, "tags"), (2, "specified_tags"), (2, "ai_tags"), (2, "ai_tagged_at")],
-)
-def test_restore_rejects_missing_tag_field(tmp_path, version, field):
-    row = {"name": "art.jpg", "tags": ""}
-    if version == 2:
-        row.update(specified_tags="", ai_tags="", ai_tagged_at=None)
+@pytest.mark.parametrize("field", ["tags", "specified_tags", "ai_tags", "ai_tagged_at"])
+def test_restore_rejects_missing_tag_field(tmp_path, field):
+    row = {"name": "art.jpg", "tags": "", "specified_tags": "", "ai_tags": "", "ai_tagged_at": None}
     del row[field]
     source = tmp_path / "library.json"
-    source.write_text(json.dumps({"format": version, "rows": [row]}))
+    source.write_text(json.dumps({"format": 2, "rows": [row]}))
 
     with pytest.raises(ExportFormatError, match="malformed tag fields"):
         restore_export(source, tmp_path / "restore.db", str(tmp_path / "library"))
@@ -410,32 +350,24 @@ def test_restore_diff_reports_tag_origins(field, before, after):
     ) == [{"name": "art.jpg", "field": field, "export": before, "target": after}]
 
 
-@pytest.mark.parametrize("shrank", [False, True])
-def test_export_upgrades_over_legacy_backup(tmp_path, shrank):
+async def test_export_reports_format_1_baseline_without_overwriting(hass, tmp_path):
     db = tmp_path / "art_library.db"
-    _make_db(db, str(tmp_path / "library"))
+    _make_db(db, "/media/library")
     export_dir = tmp_path / ".export"
     export_dir.mkdir()
     latest = export_dir / "library.json"
-    dated = export_dir / "library-20261201.json"
-    legacy = json.dumps({"format": 1, "rows": _rows(db)})
-    latest.write_text(legacy)
-    dated.write_text(legacy)
+    original = b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}'
+    latest.write_bytes(original)
+    scheduler = ExportScheduler(hass, SimpleNamespace(db_path=str(db), export_dir=str(export_dir)))
 
-    if shrank:
-        _delete_rows(db, 1)
-        with pytest.raises(ExportShrunk) as caught:
-            write_export(str(db), export_dir, NOW)
-        assert caught.value.previous_rows == 3
-        assert latest.read_text() == dated.read_text() == legacy
-        assert _load(caught.value.side_path)["format"] == 2
-        write_export(str(db), export_dir, NOW, accept_shrink=True)
-        assert dated.read_text() == legacy
-    else:
-        write_export(str(db), export_dir, NOW)
-        assert _load(dated)["format"] == 2
+    assert await scheduler.async_export() is None
 
-    assert _load(latest)["format"] == 2
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, "export_unreadable")
+    assert issue is not None
+    assert issue.translation_placeholders["error"] == _FORMAT_1_REFUSAL
+    suspect, = export_dir.glob("library-suspect-*.json")
+    assert _load(suspect)["format"] == 2
+    assert latest.read_bytes() == original
 
 
 def test_export_retention_30(tmp_path):
