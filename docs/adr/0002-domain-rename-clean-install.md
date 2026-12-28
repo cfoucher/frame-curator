@@ -1,77 +1,49 @@
-# ADR 0002: New domain `frame_curator`; clean install with data adoption, no aliases
+# ADR 0002: New domain `frame_curator`; clean install, no aliases
 
-- Status: accepted (3.0.0, 2026-12-06)
+- Status: accepted (3.0.0, 2026-12-06). Adoption retired in 5.0.0.
 - Supersedes: keeping the forked project's domain `samsung_frame_art_director`
 
 ## Context
 
-Frame Curator forked "Samsung Frame Art Director" and kept its domain
-`samsung_frame_art_director`, its storage folder `/config/samsung_frame_director/`
-and its TV client name "Home Assistant Art Director", so that 1.x and 2.x
-installs could update in place. The product has been called Frame Curator
-since 2.0, and the old names showed up everywhere a user looks: action names,
-the card type, the share URL, logs and the TV's device list.
+The fork originally kept the domain `samsung_frame_art_director`, the storage
+folder `/config/samsung_frame_director/`, and the TV client name
+"Home Assistant Art Director" so 1.x and 2.x installs could update in place.
+The product took the name Frame Curator in 2.0, but users still saw old
+names in actions, the card, share URLs, logs, and the TV's device list.
 
-Home Assistant cannot rename a domain in place. The built-in Marketplace
-refuses to update a repository whose manifest domain changed
-(`domain_changed`: "uninstall it and install it again"), and refuses to
-uninstall while entries of the installed domain exist (`repository_in_use`).
+Home Assistant cannot rename a domain in place. The Marketplace refuses
+an update when the manifest domain changes and refuses to uninstall while
+entries for that domain exist.
 
-Options considered:
+## Alternatives
 
-1. **A bridge release** under the old domain with a repair flow that moves
-   the config entries, devices and entities to the new domain
-   (`async_update_device(new_config_entry_id=…)`,
-   `async_update_entity_platform`). It keeps device IDs, options, the pairing
-   and client keys, but adds a release and migration code that runs once on
-   one install.
-2. **A clean install with data adoption.** The user deletes the 2.x entries,
-   uninstalls, installs 3.0 and adds the library and the frames again. 3.0
-   copies the databases from the old folder.
+1. Use a bridge release under the old domain. A repair could move the config
+   entries, devices, and entities. The bridge could keep device IDs, options,
+   pairing, and keys, but would introduce a release and one-time code.
+2. Require a clean install. The user removes the old entries and reinstalls.
+   The 3.0 decision included an optional copy of the old databases. The
+   original copy staged and verified the SQLite data without writing to the
+   old folder. A failed copy did not create a usable entry.
 
 ## Decision
 
-Option 2, as a clean break.
+Use option 2. The domain, folder, actions, WebSocket commands, share paths,
+events, logs, repair IDs, media identifiers, and card use `frame_curator`.
+`/media` paths did not change. There are no aliases for the old names.
+The TV sees the client as **Frame Curator**.
 
-- The domain, folder, actions, WebSocket commands, HTTP views, events,
-  media source IDs, repair issues, logs and the card
-  (`custom:frame-curator-card`, `/frame_curator/frame-curator-card.js`) all
-  use `frame_curator` / Frame Curator. The databases live in
-  `/config/frame_curator/`. `/media` paths are unchanged.
-- **No aliases.** No old action, WebSocket command, event, share path,
-  resource URL or card element answers in 3.0. The cutover runbook switches
-  the user's card type, automation and reverse-proxy path.
-- **Data adoption** is not a name alias, and stays:
-  - the library step of the config flow offers to copy `art_library.db` and
-    `library_replica.db` from `/config/samsung_frame_director/` (in the flow,
-    before the entry exists; a failure shows `adopt_failed` and creates
-    nothing);
-  - after pairing, a frame step offers the old per-frame databases, and the
-    chosen one is copied at the entry's first setup, before the database
-    prepare (which would otherwise seed a new one); a failure raises
-    `ConfigEntryError("adopt_failed: …")` before any database is opened.
-  - Every copy stages the file and any `-journal`, copies it with SQLite's
-    backup API, and checks `PRAGMA integrity_check` and per-table row counts
-    before `os.replace`. The old folder is never written; it is the rollback
-    source. `adoption.py` imports nothing from Home Assistant, so the dry runs
-    can point it at copies of the live databases.
-- The only code that names the old domain is a block of `LEGACY_*` constants
-  in `const.py`, used to refuse setup beside 2.x entries
-  (`legacy_entries_present`), to adopt the data, to replace the 2.x card
-  resource and to delete the 2.x repair issues. A grep guard
-  (`tests/test_rename.py`) fails on any other occurrence, except this ADR,
-  the changelog and the fork credits.
-- The TV client name is "Frame Curator" in pairing and at runtime
-  (`api.py` uses `const.CLIENT_NAME`), so the TV asks once.
+As of 5.0.0, setup still refuses to run beside version 2 entries, including
+ignored ones, but it does not copy version 2 library or frame data.
+Use [4.9.0 before updating](../upgrades.md#update-through-490) to keep that data.
+The old domain and folder constants still support refusal. The rename guard
+in `tests/test_rename.py` permits this ADR, the changelog, and exact credit
+and refusal lines as documented in the test.
 
 ## Consequences
 
-- Users re-pair each TV, re-enter frame options (image fit, MAC, Wake-on-LAN,
-  windows) and create new client keys. Device IDs change.
-- Entity IDs come out the same when each frame gets its old name, because
-  every entity is `has_entity_name` with a fixed name and deleted entities do
-  not reserve their IDs.
-- Automations, dashboards and proxies that use old names break until edited;
-  Home Assistant raises its own "unknown action" repair for automations.
-- Rolling back means restoring a backup, or reinstalling 2.1.5 and copying
-  the 3.0 databases back under their 2.x names.
+At the domain cutover, users re-paired TVs, re-entered frame options, and
+created new client keys. Device IDs changed. A frame could get the same
+entity IDs if it kept its old name and those IDs were free.
+Automations, dashboards, and proxies that named the old domain needed edits.
+Restore a pre-cutover backup to return to the old domain. For a rollback
+from 5.0.0, follow the [current guide](../upgrades.md#roll-back-to-490).
