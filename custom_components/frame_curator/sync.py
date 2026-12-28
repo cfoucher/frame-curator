@@ -433,8 +433,7 @@ class LibrarySync:
     async def _run_steps(self) -> SyncStatus:
         # Step 1: changes since the replica state.
         state = await self._job(_read_state, self._replica)
-        if self._status.last_run is None:
-            self._status.items = await self._job(_item_count, self._replica)
+        self._status.items = await self._job(_item_count, self._replica)
         etag = self._etag if self._etag_state == state else None
         epoch, revision = state
         try:

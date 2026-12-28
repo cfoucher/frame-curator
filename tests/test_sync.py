@@ -873,7 +873,7 @@ async def test_first_sync_waits_for_replica_lock(hass, tmp_path, monkeypatch, ho
             sync.async_start()
             await asyncio.wait_for(at_lock.wait(), 5)
             # The reader holds its lock past SQLite's old five-second timeout.
-            hold_for = 0.25 if holder == "writer" else 5.5
+            hold_for = 0.25 if holder == "writer" else 6
             try:
                 await asyncio.wait_for(finished.wait(), hold_for)
             except TimeoutError:
@@ -907,6 +907,21 @@ async def test_failed_first_sync_keeps_replica_image_count(hass, tmp_path):
     assert status.error_code == "internal"
     assert status.last_error
     assert status.items == 1
+
+
+async def test_failed_second_sync_refreshes_replica_image_count(hass, tmp_path):
+    client = FakeClient([RuntimeError("fetch failed"), RuntimeError("fetch failed again")])
+    sync, _cache, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [], full=True))
+
+    first = await sync.run()
+    assert first.last_error
+    assert first.items == 0
+    _seed_replica(replica, _change("E", 2, [_row("new.jpg", 2)], full=True))
+
+    second = await sync.run()
+    assert second.last_error
+    assert second.items == 1
 
 
 _LOCAL_ART_DDL = """
