@@ -1,4 +1,4 @@
-"""The example dashboard and the README agree with the entities they show."""
+"""The example dashboard agrees with the entities it shows."""
 
 from __future__ import annotations
 
@@ -40,6 +40,6 @@ def test_example_label_reads_the_sensors_text_attribute():
     assert [node["attribute"] for node in label] == [ATTR_NEXT_PHOTO_TEXT] * 2
     # Any other value here leaves an empty pill on the picture.
     assert [node["state_not"] for node in label if "condition" in node] == ["unknown"]
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert f"attribute: {ATTR_NEXT_PHOTO_TEXT}" in readme
-    assert "state_not: unknown" in readme
+    example = (ROOT / "examples/frame-art-dashboard.yaml").read_text(encoding="utf-8")
+    assert f"attribute: {ATTR_NEXT_PHOTO_TEXT}" in example
+    assert "state_not: unknown" in example
