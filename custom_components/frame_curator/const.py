@@ -6,7 +6,6 @@ DOMAIN = "frame_curator"
 CONF_DUID = "duid"
 CONF_IP_CONTROL_PORT = "ip_control_port"
 CONF_IP_CONTROL_TOKEN = "ip_control_token"
-DATA_CLIENT = "client"
 DATA_REAUTH_CONNECTION = "reauth_connection"
 REAUTH_CONNECTION_IP_CONTROL = "ip_control"
 
@@ -58,17 +57,10 @@ MAX_TV_WINDOW = 50
 MAX_HA_WINDOW = 100
 
 # Pairing / methods / results aligned with official approach
-METHOD_WEBSOCKET = "websocket"
-METHOD_ENCRYPTED = "encrypted"
-
 WEBSOCKET_SSL_PORT = 8002
 WEBSOCKET_NO_SSL_PORT = 8001
 WEBSOCKET_PORTS = (WEBSOCKET_SSL_PORT, WEBSOCKET_NO_SSL_PORT)
 ENCRYPTED_WEBSOCKET_PORT = 8000
-
-# Timeouts aligned with official integration semantics
-TIMEOUT_REQUEST = 31
-TIMEOUT_WEBSOCKET = 5
 
 RESULT_AUTH_MISSING = "auth_missing"
 RESULT_SUCCESS = "success"
@@ -78,10 +70,8 @@ RESULT_INVALID_PIN = "invalid_pin"
 
 # Defaults / misc
 CLIENT_NAME = "Frame Curator"
-PAIRING_TOKENS_DIR = "pairing_tokens"
 
 # Optional fields when using encrypted pairing
-CONF_SESSION_ID = "session_id"
 
 # Director/DB paths
 DB_DIR = "frame_curator"
