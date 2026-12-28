@@ -20,6 +20,8 @@ Follow the [upgrade guide](docs/upgrades.md#update-through-490).
   and leaves them untouched.
 - The library restore action reads format 2 only. Restore format 1 backups in
   4.9.0 with the [format 1 restore procedure](docs/upgrades.md#restore-a-format-1-backup).
+- `frame_curator.library_restore` no longer accepts `data.target`. Use
+  `data.check_db` instead.
 - Removed unreachable code.
 
 ### Fixed
