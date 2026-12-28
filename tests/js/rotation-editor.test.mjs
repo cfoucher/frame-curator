@@ -715,7 +715,7 @@ test("the new group button stands beside the sentence, gets a row of its own on 
   const style = css(c);
   for (const rule of [".membership:has(> .pill) .member { flex: 0 1 auto; }",
     ".membership > .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; box-sizing: border-box; white-space: nowrap; }",
-    ".membership > .pill > .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }"]) assert.ok(style.includes(rule), rule);
+    ".tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"]) assert.ok(style.includes(rule), rule);
   assert.match(style, /\.builder \.manager-pane \{ margin: 0; padding: 0; border: 0; \}(?:(?!@media)[\s\S])*?\.membership > \.pill \{ flex: 1 0 100%; min-height: 44px; \}/, "in the phone block: a row of its own, 44 px high");
   assert.match(style, /\.sized > \.pill \{ order: 3; flex: 1 1 auto; height: 44px; \}\s*\.sized > \[data-pane="rotation"\] \{ flex-basis: 100%; \}/, "on a phone Edit rotation fills its header row");
   const coarse = style.split("@media (pointer: coarse)")[1].split(".missing {")[0];
