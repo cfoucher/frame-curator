@@ -195,11 +195,6 @@ def legacy_ai_tagged_at(
     return None
 
 
-def has_playlist_marker(tags: str | None) -> bool:
-    """Check the spelling of the old selection flag in a legacy tag string."""
-    return any(normalize_tag(part) == LEGACY_PLAYLIST_MARKER for part in (tags or "").split(","))
-
-
 def ensure_library_schema(conn: sqlite3.Connection) -> None:
     """Create or verify the shared library tables. Idempotent.
 

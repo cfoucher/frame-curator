@@ -442,9 +442,13 @@ async def test_config_entry_before_4_2_is_refused_and_unchanged(
         assert _file_state(path) == before
 
 
+@pytest.mark.no_library
 @pytest.mark.parametrize("old_shape", ["columns", "trigger"])
-def test_older_library_database_is_refused_and_left_untouched(tmp_path, old_shape):
-    path = tmp_path / "art_library.db"
+async def test_older_library_database_is_refused_and_left_untouched(
+    hass, hass_storage, caplog, monkeypatch, old_shape,
+):
+    path = Path(hass.config.path(DOMAIN, "art_library.db"))
+    _seed_sql(path.with_name("library_replica.db"), "replica")
     if old_shape == "trigger":
         _seed_sql(path, "library-fresh")
         with closing(sqlite3.connect(path)) as conn:
@@ -463,20 +467,25 @@ def test_older_library_database_is_refused_and_left_untouched(tmp_path, old_shap
                 );
                 INSERT INTO local_art (file_path, tags) VALUES ('/golden/old.jpg', 'ochre');
                 """)
-    before = _file_state(path)
+    before = {db: _file_state(db) for db in path.parent.iterdir()}
 
-    with pytest.raises(ConfigEntryError) as caught:
-        library_db.prepare_library_database(str(path))
-
-    assert str(caught.value) == (
+    hass_storage["core.config_entries"] = _stored_entries(hass, (PRIMARY_ID,))
+    hass.set_state(CoreState.starting)
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", Path(hass.config.path("test-cache")))
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    entry = hass.config_entries.async_get_entry(PRIMARY_ID)
+    assert not await hass.config_entries.async_setup(PRIMARY_ID)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.reason == (
         "The library database art_library.db (version not recorded) "
         "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
         "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
         "and start Home Assistant until the upgrade is complete. "
         "An enrolled Primary may need offline maintenance in 4.9.0."
     )
-    assert _file_state(path) == before
-    assert list(tmp_path.iterdir()) == [path]
+    assert sum(entry.reason in record.getMessage() for record in caplog.records) == 1
+    assert {db: _file_state(db) for db in path.parent.iterdir()} == before
 
 
 def test_older_replica_is_refused_and_left_untouched(tmp_path):
@@ -536,24 +545,26 @@ def test_new_library_database_has_the_4_9_0_shape(tmp_path):
     golden = load_sql(tmp_path, "library-fresh")
     path = tmp_path / "art_library.db"
     library_db.prepare_library_database(str(path))
-    with closing(sqlite3.connect(path)) as actual, closing(sqlite3.connect(golden)) as expected:
+    with closing(sqlite3.connect(golden)) as actual, closing(sqlite3.connect(path)) as expected:
+        primary_writer._compare_schema(actual, expected)
         for table in ("local_art", "local_art_deleted", "library_meta"):
             pragma = f"PRAGMA table_xinfo({table})"
             assert actual.execute(pragma).fetchall() == expected.execute(pragma).fetchall()
-        assert actual.execute("PRAGMA user_version").fetchone() == (0,)
-        assert dict(actual.execute("SELECT key, value FROM library_meta")).keys() == {"epoch", "next_revision"}
-        epoch = actual.execute("SELECT value FROM library_meta WHERE key = 'epoch'").fetchone()[0]
-        assert len(bytes.fromhex(epoch)) == 16
-        assert actual.execute("SELECT value FROM library_meta WHERE key = 'next_revision'").fetchone() == ("1",)
+        assert expected.execute("PRAGMA user_version").fetchone() == (0,)
+        meta = dict(expected.execute("SELECT key, value FROM library_meta"))
+        assert meta.keys() == {"epoch", "next_revision"}
+        assert len(bytes.fromhex(meta["epoch"])) == 16
+        assert meta["next_revision"] == "1"
         objects = "SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"
         assert actual.execute(objects).fetchall() == expected.execute(objects).fetchall()
 
 
-def test_enrolled_schema_check_accepts_library_without_suppression(tmp_path):
-    path = tmp_path / "art_library.db"
-    library_db.prepare_library_database(str(path))
+@pytest.mark.parametrize("suppression", [True, False])
+def test_enrolled_schema_check_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
+    path = load_sql(tmp_path, "library-upgraded")
     with closing(sqlite3.connect(path)) as actual, closing(sqlite3.connect(":memory:")) as expected:
-        actual.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
+        if not suppression:
+            actual.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
         library_db.ensure_library_schema(expected)
         primary_writer._compare_schema(actual, expected)
 

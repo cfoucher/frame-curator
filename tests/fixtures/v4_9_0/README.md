@@ -2,7 +2,7 @@
 
 - `frame-fresh.sql`: `api.py` and `frame_store.py` declarations, including the two columns added by the schema initializer.
 - `frame-upgraded.sql`: overlay with retained columns and synthetic state keys from `api.py` and `migration.py`.
-- `library-fresh.sql`: tables, index and triggers from `library_db.py`. `library-upgraded.sql` adds the legacy archive from `migration.py`.
+- `library-fresh.sql`: exact `sqlite_schema.sql` from a database created by `v4.9.0:library_db.py` via `prepare_library_database`. Keep the SQL whitespace. `library-upgraded.sql` adds the legacy archive from `migration.py`.
 - `replica.sql`: projection and metadata from `replica.py`.
 - `stores.json`: envelopes and payload shapes from the four integration stores.
 - `config_entries.json`: entries from `config_flow.py`. The test adds Home Assistant's envelope and replaces the temporary path markers.
