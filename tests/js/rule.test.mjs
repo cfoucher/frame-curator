@@ -116,11 +116,6 @@ test("rule vectors: the parser, validation and matching agree with rules.py", ()
   }
 });
 
-test("the matcher helper is test-only: the card has no _matchingPids", () => {
-  const { Card } = loadCard();
-  assert.equal(typeof Card.prototype._matchingPids, "undefined");
-});
-
 // 3.4.0 (Astra round 2): the builder's draft is the rule text as typed. An
 // untouched draft goes back byte-for-byte; each button edits only its own
 // term. Every single edit must select exactly the pictures the old

@@ -1,33 +1,15 @@
-"""Art Mode on, waking the TV first when needed (2.1.1).
+"""One Art Mode On sequence per frame, shared by the switch and set_artmode.
 
-Used by the Art Mode switch and the set_artmode action (enabled: true).
+REST checks PowerState without a websocket or Art lock. If needed, wake
+with Wake-on-LAN, kick the connect loop and wait for PowerState and readiness.
+Read Art Mode back and retry: REST can answer before the Art channel is ready,
+and an awake TV may not switch on its first try. Do not hold the Art lock
+between attempts. Reset and unload cancel the shared sequence.
 
-1. **Wake.** One REST wake-gate probe (``client.async_tv_awake``: REST answers
-   and reports PowerState on; no websocket, no Art lock). An awake TV skips
-   the wake. Otherwise, with Wake-on-LAN configured, the packet goes out, the
-   connect loop is kicked, and the TV has ``WAKE_ANSWER_SECONDS`` to report
-   itself on through the same gate and then finish the handshake (the
-   connect loop's readiness). No answer: :class:`WakeNotAnsweredError`.
-2. **Art Mode, verified, with retries.** ``async_apply_artmode(verify=True)``
-   reads the status back. A TV that has just woken can answer REST before its
-   Art channel takes commands, and a TV in normal TV mode may not switch at
-   the first try, so a failed attempt is retried every
-   ``ART_ON_RETRY_INTERVAL`` seconds for up to ``ART_ON_RETRY_SECONDS``. Each
-   attempt takes the Art lock and releases it; the lock is never held while
-   waiting. A reset (Reset TV connection, unload) stops the retries at once.
-   The POWER key is never used here: the TV has just reported PowerState on,
-   and KEY_POWER on a TV in TV mode toggles it. Only a TV that is not awake
-   with no Wake-on-LAN (standby) gets one attempt that may use it.
-
-Both phases also have a hard bound (the phase plus ``HARD_BOUND_GRACE``): a
-call that is stuck in flight, or waiting for an Art lock held by a stuck call,
-is cancelled, which aborts its TV I/O. The worst case is therefore about
-(60 + 20) + (45 + 20) = 145 s. The caller waits for the result, so it can
-report a failure.
-
-One sequence runs per frame (``runtime.art_on_task``): the switch and
-set_artmode join a running one instead of starting another, and Reset TV
-connection cancels it for every caller.
+Use POWER only in standby without Wake-on-LAN; it can toggle an awake TV off.
+The wake and retry phases each have a hard deadline with grace (145 s total).
+On expiry, cancel and abort TV I/O, including when waiting for the Art lock.
+The caller waits for the result so it can report failures.
 """
 
 from __future__ import annotations
@@ -129,9 +111,7 @@ async def async_art_mode_on_with_retries(hass: HomeAssistant, opts, client, *, w
                         True,
                         verify=True,
                         send_wol=False,
-                        # Never the POWER key here: the TV has just reported
-                        # PowerState on (awake or woken), and KEY_POWER on a TV
-                        # in TV mode toggles it (review fix).
+                        # Never use POWER here: PowerState is on, so KEY_POWER can toggle the TV off.
                         power_key=False,
                     )
                 except TvResetError:
@@ -281,9 +261,8 @@ async def async_entity_set_art_mode(hass: HomeAssistant, entry, client, enabled:
 
     runtime = entry.runtime_data
     if not enabled:
-        # 2.1.5 review: an On still running (waking, retrying) would turn Art
-        # Mode back on after this Off. Cancel it first, even for a TV that is
-        # asleep; its callers get "cancelled by Art Mode off".
+        # Cancel On before Off, even if the TV is asleep, to prevent a late On.
+        # Its callers get "cancelled by Art Mode off".
         await async_cancel_art_mode_on(runtime, OFF_MESSAGE)
     if not tv_ready(client) and not (enabled and has_wake_path(entry.options)):
         raise TvAsleepError

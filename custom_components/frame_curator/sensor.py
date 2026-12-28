@@ -27,7 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 
 LIBRARY_DEVICE_NAME = "Frame Curator library"
 
-# 3.3.1: an Art Mode poll writes the Playlist sensor's state at most this often.
+# Minimum seconds between Playlist sensor writes that only reflect Art Mode polls.
 POLL_WRITE_SECONDS = 60.0
 
 # next_rotation_at keeps its published value until the new one differs this much.
@@ -93,7 +93,7 @@ class FramePlaylistSensor(SensorEntity):
     _attr_icon = "mdi:playlist-play"
     _attr_native_unit_of_measurement = "items"
     _attr_should_poll = False
-    # 3.3.0: these change at every 30 s poll; keep them out of the recorder.
+    # These change at every 30 s poll; keep them out of the recorder.
     _unrecorded_attributes = frozenset(
         {"seen_minutes", "rotates_in_minutes", "next_rotation_at", ATTR_NEXT_PHOTO_TEXT}
     )
@@ -115,9 +115,8 @@ class FramePlaylistSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         playlist = self._frame.playlist()
-        # 3.3.0: why a picture is still up. rotates_in_minutes is an estimate
-        # (None while Rotation is off): the seen time still missing, or what
-        # remains of the 5-minute Art Mode session minimum, whichever is longer.
+        # Estimate: None when Rotation is off, otherwise the larger of time
+        # left to see the picture and time left in the 5-minute session minimum.
         seen_minutes, rotates_in = self._frame.seen_status()
         saved = self._frame.saved_link()
         next_rotation = self._next_rotation_at()
@@ -125,7 +124,7 @@ class FramePlaylistSensor(SensorEntity):
             "cursor": playlist.cursor,
             "current": pl.current(playlist),
             "rule": self._frame.rule(),
-            # 3.5.0: the saved rotation this frame is on, for the card.
+            # Linked saved rotation, for the card.
             "saved_rotation": saved["name"] if saved else None,
             "saved_rotation_edited": bool(saved and saved["edited"]),
             "on_tv_count": self._on_tv,
@@ -214,9 +213,8 @@ class FramePlaylistSensor(SensorEntity):
 
     @callback
     def _on_poll(self) -> None:
-        # 3.3.1: every Art Mode poll changes the seen time. Writing it each
-        # 30 s adds a recorder state row each time, so a poll writes at most
-        # once a minute, and at once when anything else changed.
+        # Avoid a recorder row each 30 s: seen-only writes run at most once a minute.
+        # Other changes write at once.
         if self.hass is None or not self.entity_id:
             return
         if (
@@ -235,7 +233,7 @@ class SmartCropSensor(SensorEntity):
     _attr_translation_key = "smart_crop"
     _attr_icon = "mdi:crop"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
-    # Disabled for new installs (3.1.1); the back-fill itself still runs.
+    # Disabled on new installs; the backfill still runs.
     _attr_entity_registry_enabled_default = False
     _attr_should_poll = False
 

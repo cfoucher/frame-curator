@@ -237,13 +237,13 @@ def build_index_data(
         items.append(
             {
                 "id": name,
-                # 3.4.0: the picture ID (no '#') that +#id / -#id rule terms use.
+                # Picture ID without '#'; used by +#id / -#id rule terms.
                 "pid": picture_id(name),
                 "title": _title(name),
                 "tags": tags,
                 "processed_at": row["processed_at"],
                 "revision": row["revision"],
-                # 2.1.0, optional for older cards: last shown on this frame.
+                # Optional for older cards: last shown on this frame.
                 "last_shown": shown.get(name),
                 "cached": name in cached,
                 "description": row["description"] or "",
@@ -257,8 +257,7 @@ def build_index_data(
         for tag, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     ]
     on_tv = sorted(name for name in uploaded if not name.startswith(frame_store.ONEOFF_PREFIX))
-    # 2.1.0: name -> content_id on the TV, so the card can name the art on
-    # screen (the media player's content_id attribute).
+    # Join the name to the media player's content_id to label the displayed art.
     on_tv_ids = {name: uploaded[name] for name in on_tv}
     return items, summary, sorted(favourites), on_tv, on_tv_ids
 
@@ -351,12 +350,10 @@ class CardIndex:
                     "favorites": favourites,
                     "on_tv": on_tv,
                     "on_tv_ids": on_tv_ids,
-                    # 2.0.4: the frame's Image fit, and whether this box can
-                    # edit crops (the library primary; clients are read-only).
+                    # Only the Primary can edit crops and tags; clients are read-only.
                     "fit": mode,
                     "crop_edit": getattr(library, "primary", None) is not None,
                     "tag_edit": getattr(library, "primary", None) is not None,
-                    # 3.5.0: the saved rotation this frame is on, or None.
                     "saved": frame.saved_link(),
                 },
                 items=items,
@@ -477,7 +474,6 @@ def async_setup_index(hass: HomeAssistant) -> None:
     index = card_index(hass)
     websocket_api.async_register_command(hass, websocket_index)
     websocket_api.async_register_command(hass, websocket_frames)
-    # 3.4.0: the library's saved rotations.
     saved_rotations.async_register_commands(hass)
     hass.http.register_view(LocalThumbView(hass))
     hass.http.register_view(LocalImageView(hass))

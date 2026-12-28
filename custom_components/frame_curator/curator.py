@@ -2089,16 +2089,14 @@ class ContentCurator:
             return self._library_unusable(unreadable)
         self._issue(ISSUE_LIBRARY_UNREADABLE, None)
 
+        empty_result = {"added": 0, "skipped": 0, "stale_removed": 0, "duplicates_removed": 0}
         try:
             raw_paths = await self.api.async_get_local_art_paths()
             db_paths = dict.fromkeys(raw_paths)
         except Exception as err:
             _LOGGER.error("Sync Library: Could not read registered image paths: %s", err)
             return {
-                "added": 0,
-                "skipped": 0,
-                "stale_removed": 0,
-                "duplicates_removed": 0,
+                **empty_result,
                 "error": "Could not read registered image paths. Nothing was changed.",
             }
 
@@ -2116,10 +2114,7 @@ class ContentCurator:
         except Exception:
             self._mark_unconfirmed()
             return {
-                "added": 0,
-                "skipped": 0,
-                "stale_removed": 0,
-                "duplicates_removed": 0,
+                **empty_result,
                 "error": "Could not remove duplicate library entries. See the log for details.",
             }
         if dupes_removed > 0:
@@ -2177,8 +2172,7 @@ class ContentCurator:
             except Exception:
                 self._mark_unconfirmed(before)
                 return {
-                    "added": 0,
-                    "skipped": 0,
+                    **empty_result,
                     "stale_removed": stale_count,
                     "duplicates_removed": dupes_removed,
                     "error": "Could not remove a stale library entry. See the log for details.",

@@ -140,10 +140,8 @@ class FrameArtModeSwitch(TvBackedEntity, CoordinatorEntity, SwitchEntity):
 
     @property
     def available(self) -> bool:
-        # 2.1.1: with a wake path configured, On can wake the TV, so the
-        # switch stays available while the TV is asleep: since startup (no
-        # handshake yet) or after it (the poll fails). 2.1.0 followed the
-        # poll, so a TV that fell asleep later made the switch unavailable.
+        # With a wake path, keep the switch available so On can wake the TV,
+        # whether it slept through startup or fell asleep later.
         from .art_mode_on import has_wake_path
 
         if has_wake_path(self._entry.options):
@@ -174,8 +172,7 @@ class FrameArtModeSwitch(TvBackedEntity, CoordinatorEntity, SwitchEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        # The optimistic value holds until a poll agrees or OPTIMISTIC_SECONDS
-        # pass: the TV can report the old state for a poll or two (2.1.0).
+        # Keep optimistic state until agreement or timeout: a poll or two can lag.
         if self._optimistic is not None and (
             self._poll_state() == self._optimistic or monotonic() >= self._optimistic_until
         ):
@@ -183,7 +180,6 @@ class FrameArtModeSwitch(TvBackedEntity, CoordinatorEntity, SwitchEntity):
         super()._handle_coordinator_update()
 
     async def _async_set(self, enabled: bool) -> None:
-        # 2.1.1 wake and retries; 2.1.5 shared with the media player.
         from .art_mode_on import async_entity_set_art_mode
 
         await async_entity_set_art_mode(self.hass, self._entry, self._client, enabled)

@@ -22,14 +22,10 @@ def bound_preview_reads(art, timeout: float) -> None:
         return seconds
 
     def bound_wire(connection) -> None:
-        """Check the deadline on every chunk one websocket ``recv`` reads.
+        """Bound the chunks, pings and continuation frames inside a single ``recv()``.
 
-        websocket-client reads a frame in chunks through
-        ``frame_buffer.recv`` and loops over ping and continuation frames
-        inside a single ``recv()``; each chunk is bounded only by the socket's
-        silence timeout. A TV that trickles bytes or keeps pinging held one
-        preview read for 45 minutes. Each chunk now re-checks the deadline
-        and shrinks the socket timeout to what is left.
+        A silence timeout cannot bound a stream that keeps sending. Set each
+        chunk's timeout to the remaining deadline.
         """
         buffer = getattr(connection, "frame_buffer", None)
         chunk = getattr(buffer, "recv", None)

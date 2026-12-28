@@ -79,11 +79,9 @@ async def test_media_player_power_keeps_existing_art_mode_semantics(hass):
     entry.add_to_hass(hass)
     entity = _media_player(hass, entry, client)
 
-    # The poll refreshes after a change (2.1.5, as the switch); this test's
-    # coordinator has no update method.
+    # Mock the refresh because this test coordinator has no update method.
     with patch.object(entity.coordinator, "async_request_refresh", AsyncMock()):
         await entity.async_turn_on()
         await entity.async_turn_off()
 
-    # 2.1.5: the Art Mode switch's verified path (wake, retries, errors).
     assert client.async_set_artmode.await_args_list == [call(True, verify=True), call(False, verify=True)]

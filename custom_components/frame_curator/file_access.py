@@ -129,13 +129,9 @@ def _pillow_opens_avif() -> bool:
         return False
 
 
-# 2.1.2: the image formats the library accepts, shared by the share API, the
-# curator's inbox and library scans and the library checks. Each one works end
-# to end: AI tagging (sent as JPEG when a provider cannot read the format),
-# the JPEG thumbnail, the TV preview, the TV upload (always JPEG), and the
-# card and Media panel, which show the original in the browser. TIFF is left
-# out: Pillow opens it, but most browsers cannot show it. HEIC needs
-# pillow-heif.
+# Formats shared by scans, Share, AI, thumbnails, TV previews and browsers.
+# AI may transcode to JPEG, and TV uploads always do. TIFF is excluded
+# because most browsers cannot show it. HEIC needs pillow-heif.
 _SUFFIX_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",

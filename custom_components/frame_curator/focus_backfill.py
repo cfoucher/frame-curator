@@ -1,25 +1,12 @@
-"""Smart-crop back-fill: a subject box for library images tagged before 2.0.4.
+"""Backfill Smart focus on the Primary; clients receive it through Share.
 
-Runs on the library primary only (clients receive ``focus`` through the
-share API). It works through ``local_art`` rows that are not 16:9 (those
-never need a box) and have no ``focus`` yet, one request at a time with a
-pause in between. Images in a frame's TV or HA window go first, so they get
-their box before they are uploaded again; the rest go oldest first.
-
-* A provider error (rate limit, outage, key) backs off exponentially.
-* A provider answer without a usable box (none, malformed or invalid JSON)
-  is tried three times (counted in memory); then a "no box" marker is stored
-  (``crop.no_box_marker``). A file that cannot be read (a dropped media mount,
-  a file mid-sync) is never marked: it moves to the back of the queue so the
-  other images go ahead; the job backs off only when every remaining
-  candidate has failed to read, and a later good read clears it. Placement treats the marker like no focus, and
-  the back-fill never sends that image again, unless the model setting
-  changes (the marker records its model).
-* Any other failure (a locked database, ...) is logged, backs off and the
-  job carries on; only cancellation (unload) stops it.
-
-There is no other state: the queue is "rows without focus", so a restart
-simply resumes.
+Only non-16:9 rows with no focus or an old model's no-box marker need work.
+Pace one request at a time. Prioritize frame windows before reupload, else oldest first.
+Back off exponentially on provider errors. Store a no-box marker after three in-memory misses.
+Placement treats that marker like no focus. Never mark a file read failure:
+move it back, back off only if all candidates fail, and clear it on a good read.
+Log and retry other errors. Resume from the rows after restart.
+Stop on unload or without a usable provider or authority.
 """
 
 from __future__ import annotations

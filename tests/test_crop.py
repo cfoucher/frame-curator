@@ -129,8 +129,7 @@ def test_smart_wide_image_trims_x_around_the_box():
 
 
 def test_smart_box_too_big_for_the_window_crops_even_for_an_artwork():
-    # 2.1.3 (user decision 2026-12-05): Smart always fills; keep_whole is
-    # stored but no longer used for placement.
+    # Smart fills the screen; keep_whole stays stored but does not affect placement.
     focus = {"box": [0.1, 0.05, 0.9, 0.95], "source": "ai", "keep_whole": True}
     result = place(3000, 2160, focus, "smart")
     h = (3000 * 9 / 16) / 2160
@@ -207,8 +206,7 @@ def test_an_artwork_fingerprint_differs_between_smart_and_fit_blurred():
     smart = crop.fingerprint(place(3000, 2160, art, "smart"), "smart")
     blur = crop.fingerprint(place(3000, 2160, art, "blur"), "blur")
     assert smart != blur
-    # 2.1.1's Smart blurred this artwork; 2.1.3 crops it, so the fingerprint
-    # changes and the TV copy is uploaded again once.
+    # The old blur and current crop differ, so the new fingerprint triggers one upload.
     old_smart = crop.fingerprint(Placement("blur", None), "smart")
     assert smart != old_smart
 

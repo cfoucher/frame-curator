@@ -34,8 +34,7 @@ _CF = "custom_components.frame_curator.config_flow"
     ],
 )
 def test_flow_title_uses_only_the_device_placeholder(path):
-    # 3.2.0: "Frame Curator: {device}". The frontend uses flow_title only when
-    # a flow sets title_placeholders, and every step here sets {"device": ...}.
+    # HA uses flow_title only when the flow sets title_placeholders ("device" here).
     strings = json.loads(path.read_text(encoding="utf-8"))
     assert strings["config"]["flow_title"] == "Frame Curator: {device}"
     assert "{" not in strings["config"]["step"]["reconfigure"]["title"]
@@ -185,6 +184,40 @@ async def test_user_flow_success(hass, tmp_path):
         assert result["data"]["kind"] == "frame"
         assert result["result"].version == 4
         ip_control_pair.assert_not_awaited()
+
+
+async def test_encrypted_pairing_preserves_entry_data(hass):
+    _add_library(hass)
+    with (
+        patch(
+            f"{_CF}.async_probe_device_info",
+            return_value=(8002, {"device": {"duid": "DUID1", "modelName": "J6500"}}),
+        ),
+        patch(f"{_CF}.async_encrypted_start_pairing", return_value=object()),
+        patch(
+            f"{_CF}.async_encrypted_try_pin",
+            return_value=PairResult(RESULT_SUCCESS, token="TOK", session_id="SESSION"),
+        ),
+        patch("custom_components.frame_curator.async_setup_entry", return_value=True),
+    ):
+        result = await _start_frame_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"host": "1.2.3.4", "name": "Frame"}
+        )
+        assert result["step_id"] == "encrypted_pairing"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"pin": "1234"})
+
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["title"] == "Frame"
+    assert result["data"] == {
+        "kind": "frame",
+        "host": "1.2.3.4",
+        "port": 8000,
+        "name": "Frame",
+        "duid": "DUID1",
+        "token": "TOK",
+        "session_id": "SESSION",
+    }
 
 
 async def test_user_flow_cannot_connect(hass):

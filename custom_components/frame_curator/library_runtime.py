@@ -437,13 +437,12 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await hass.async_add_executor_job(prepare_library_database, db_path)
             except sqlite3.Error as err:
                 raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
-        exporter_ref: list[ExportScheduler] = []
 
         def _on_library_change() -> None:
             # One change signal, two consumers: the loopback sync and the export.
             sync.request_run()
-            for exporter in exporter_ref:
-                exporter.async_request()
+            if primary is not None and primary.exporter is not None:
+                primary.exporter.async_request()
 
         primary = PrimaryState(
             db_path=db_path,
@@ -458,7 +457,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             primary.inbox_coordination = InboxCoordination(hass, options[CONF_INBOX_COORDINATION_DIR])
         if storage is None or storage.has_recovery_pin("export_dir"):
             primary.exporter = ExportScheduler(hass, primary)
-            exporter_ref.append(primary.exporter)
         if storage is None:
             last_seen = LastSeen(hass)
             await last_seen.async_load()
