@@ -16,7 +16,7 @@ from homeassistant.helpers.start import async_at_started
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.primary_writer import WriterUncertain
 from custom_components.frame_curator.roles import library_runtime
-from tests.test_export import _advance
+from tests.test_export import _FORMAT_1_REFUSAL, _advance
 from tests.test_export import export_clock as export_clock
 from tests.test_primary_writer import (
     ENROLLMENT,
@@ -257,16 +257,25 @@ async def test_verified_tag_change_reaches_enrolled_export_scheduler(
     assert not storage.replica.exists()
 
 
-async def test_export_does_not_replace_unreadable_dated_copy(hass, recovery):
+@pytest.mark.parametrize(
+    ("original", "message"),
+    [
+        (b"unrecognized existing content", "The dated export is unreadable; inspect it during offline maintenance"),
+        (b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}', _FORMAT_1_REFUSAL),
+    ],
+    ids=["malformed", "format-1"],
+)
+async def test_export_does_not_replace_unreadable_dated_copy(hass, recovery, original, message):
     from custom_components.frame_curator.export import dt_util
 
     storage, export, _, _ = recovery
     dated = export / dt_util.now().strftime("library-%Y%m%d.json")
-    dated.write_bytes(b"unrecognized existing content")
+    dated.write_bytes(original)
     dated.chmod(0o600)
-    with pytest.raises(ServiceValidationError, match="dated export is unreadable"):
+    with pytest.raises(ServiceValidationError) as caught:
         await _service(hass, "export_now")
-    assert dated.read_bytes() == b"unrecognized existing content"
+    assert str(caught.value) == message
+    assert dated.read_bytes() == original
     assert not (export / "library.json").exists()
     assert storage.generation.read_bytes() == _generation(7)
 

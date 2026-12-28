@@ -140,6 +140,8 @@ async def async_export_enrolled(writer, now, accept_shrink):
         try:
             output.baseline_counts(output.path / dated)
         except export._BaselineUnreadable as err:
+            if isinstance(err.__cause__, export._LegacyExportFormatError):
+                raise WriterBlocked(str(err)) from err
             raise WriterBlocked("The dated export is unreadable; inspect it during offline maintenance") from err
         if output.check_existing(output.path / suspect):
             suspect = f"{suspect.removesuffix('.json')}-{secrets.token_hex(8)}.json"

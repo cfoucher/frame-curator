@@ -40,9 +40,7 @@ from .library_db import (
     end_rebuild,
     ensure_library_schema,
     ensure_tag_suppression_column,
-    has_playlist_marker,
     is_iso_timestamp,
-    legacy_ai_tagged_at,
     prepare_library_database,
     rotate_epoch,
 )
@@ -50,7 +48,6 @@ from .library_guard import async_run_library_job
 
 _LOGGER = logging.getLogger(__name__)
 
-_LEGACY_EXPORT_FORMAT = 1
 EXPORT_FORMAT = 2
 EXPORT_FILE = "library.json"
 EXPORT_KEEP = 30
@@ -77,6 +74,10 @@ _INSERT_FIELDS = tuple(f for f in EXPORT_ROW_FIELDS if f != "revision")
 
 class ExportFormatError(ValueError):
     """The file is not a library export this version can read."""
+
+
+class _LegacyExportFormatError(ExportFormatError):
+    """A format 1 backup that must not be replaced as a missing dated copy."""
 
 
 class ExportShrunk(Exception):
@@ -143,9 +144,11 @@ def _counts(rows: list[dict]) -> tuple[int, int]:
 
 
 def _existing_counts(path: Path) -> tuple[int, int] | None:
-    """Counts in an earlier export, or None when there is none readable."""
+    """Counts in an earlier export, or None if unreadable except for format 1."""
     try:
         rows = read_export(path)["rows"]
+    except _LegacyExportFormatError:
+        raise
     except (OSError, ValueError):
         return None
     return _counts(rows)
@@ -178,8 +181,15 @@ def _shrank(before: int, after: int) -> bool:
 
 
 def _prune(export_dir: Path, pattern: re.Pattern[str]) -> None:
+    """Prune only readable exports outside the retention window."""
     files = sorted(p for p in export_dir.iterdir() if pattern.match(p.name))
     for old in files[:-EXPORT_KEEP]:
+        try:
+            if not old.is_file():
+                continue
+            read_export(old)
+        except (OSError, ValueError, RecursionError):
+            continue
         try:
             old.unlink()
         except OSError as err:
@@ -198,7 +208,7 @@ def write_export(
     raised, unless ``accept_shrink``. Likewise, a ``library.json`` that exists
     but cannot be read is not overwritten: ``ExportUnreadable`` (side file),
     unless ``accept_shrink``. A dated copy is never replaced by one with
-    fewer rows or fewer tagged rows.
+    fewer rows or fewer tagged rows. A format 1 dated copy is kept as-is.
     """
     export_dir = Path(export_dir)
     return _write_exports(export_dir, _snapshot(db_path), now, accept_shrink, create_dir=True)
@@ -237,18 +247,22 @@ def _write_exports(
 
     dated = export_dir / now.strftime("library-%Y%m%d.json")
     write_atomic(latest, payload)
-    kept = existing_counts(dated)
-    if kept is not None and (kept[0] > rows or kept[1] > tagged):
-        _LOGGER.warning(
-            "Export: kept %s (%d rows, %d tagged) rather than replace it with %d rows, %d tagged",
-            dated.name,
-            kept[0],
-            kept[1],
-            rows,
-            tagged,
-        )
+    try:
+        kept = existing_counts(dated)
+    except _LegacyExportFormatError as err:
+        _LOGGER.warning("Export: kept %s: %s", dated.name, err)
     else:
-        write_atomic(dated, payload)
+        if kept is not None and (kept[0] > rows or kept[1] > tagged):
+            _LOGGER.warning(
+                "Export: kept %s (%d rows, %d tagged) rather than replace it with %d rows, %d tagged",
+                dated.name,
+                kept[0],
+                kept[1],
+                rows,
+                tagged,
+            )
+        else:
+            write_atomic(dated, payload)
     if prune is not None:
         prune(export_dir, _DATED)
     return latest
@@ -294,15 +308,12 @@ def _valid_text(value: object, *, nullable: bool = False) -> bool:
     return True
 
 
-def _valid_tag_fields(row: dict, version: int) -> bool:
+def _valid_tag_fields(row: dict) -> bool:
     if "tags" not in row or not all(
         _valid_text(row.get(field), nullable=True) for field in ("tags", "description")
     ):
         return False
     processed_at = row.get("processed_at")
-    if version == _LEGACY_EXPORT_FORMAT:
-        # SQLite's TIMESTAMP affinity may have stored legacy values as numbers.
-        return _valid_text(processed_at, nullable=True) or type(processed_at) in (int, float)
     tagged_at = row.get("ai_tagged_at")
     marker = row.get("legacy_playlist_marker", 0)
     return (
@@ -335,8 +346,16 @@ def read_restore_rows(source: Path) -> list[dict]:
 
 def _validate_export(document, source):
     version = document.get("format") if isinstance(document, dict) else None
-    if type(version) is not int or version not in (_LEGACY_EXPORT_FORMAT, EXPORT_FORMAT):
-        raise ExportFormatError(f"{source} is not a format 1 or 2 library export")
+    if type(version) is int and version == 1:
+        raise _LegacyExportFormatError(
+            "This version cannot read format 1 library backups. "
+            "Frame Curator 4.9.0 can restore this file. "
+            "On an isolated, non-enrolled 4.9.0 Primary, run frame_curator.library_restore "
+            "with source set to the backup path. This builds a check database. "
+            "Check the result, then run the same action with replace_live: true to replace that Primary's library."
+        )
+    if type(version) is not int or version != EXPORT_FORMAT:
+        raise ExportFormatError(f"{source} is not a format 2 library export")
     rows = document.get("rows")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
@@ -351,7 +370,7 @@ def _validate_export(document, source):
     if len(set(names)) != len(names):
         raise ExportFormatError(f"{source} names a file twice")
     for row in rows:
-        if not _valid_tag_fields(row, version):
+        if not _valid_tag_fields(row):
             raise ExportFormatError(f"{source} has malformed tag fields for {row['name']!r}")
     return document
 
@@ -423,24 +442,8 @@ def _rotate_backup(backup: Path) -> None:
 
 def _restore_rows(document: dict) -> list[dict]:
     rows = document["rows"]
-    if document["format"] == _LEGACY_EXPORT_FORMAT:
-        # Match the schema upgrade while keeping the original combined tags.
-        restored_at = datetime.now().isoformat()
-        for row in rows:
-            tags = row["tags"]
-            processed_at = row.get("processed_at")
-            row.update(
-                processed_at=processed_at if is_iso_timestamp(processed_at) else None,
-                specified_tags="",
-                ai_tags=tags or "",
-                legacy_playlist_marker=int(has_playlist_marker(tags)),
-                ai_tagged_at=legacy_ai_tagged_at(
-                    tags, row.get("description"), processed_at, restored_at
-                ),
-            )
-    else:
-        for row in rows:
-            row.setdefault("legacy_playlist_marker", 0)
+    for row in rows:
+        row.setdefault("legacy_playlist_marker", 0)
     for row in rows:
         row.setdefault("suppressed_tags", "")
     return rows

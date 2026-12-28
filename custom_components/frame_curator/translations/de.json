@@ -350,7 +350,7 @@
     },
     "export_unreadable": {
       "title": "Bibliotheksexport hat eine unlesbare library.json behalten",
-      "description": "Die aktuelle {latest} kann nicht gelesen werden ({error}), daher hat der Export sie nicht überschrieben: Sie könnte die einzige gute Kopie sein. Der neue Stand wurde nach {path} geschrieben. Prüfe oder verschiebe die Datei; um sie zu ersetzen, führe „Export library now“ mit aktiviertem accept_export_shrink aus."
+      "description": "Frame Curator konnte {latest} nicht lesen ({error}), hat diese Datei deshalb behalten und den neuen Export unter {path} gespeichert. Verschiebe diese Datei an einen sicheren Ort und führe dann „Export library now“ aus."
     },
     "bulk_delete_blocked_purge": {
       "title": "„Purge database“ wurde nicht ausgeführt",
