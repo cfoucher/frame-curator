@@ -531,18 +531,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             if result.result == RESULT_SUCCESS:
                 self._token = result.token or self._token
                 _LOGGER.info("Pairing success: host=%s token_present=%s", self._host, bool(self._token))
-                data = {
-                    CONF_KIND: KIND_FRAME,
-                    CONF_HOST: self._host,
-                    CONF_PORT: self._port,
-                    CONF_NAME: self._name,
-                    CONF_DUID: self._duid,
-                }
                 # Persist method for parity; encrypted step sets port to ENCRYPTED_WEBSOCKET_PORT
-                if self._port == ENCRYPTED_WEBSOCKET_PORT:
-                    data["method"] = "encrypted"
-                else:
-                    data["method"] = "websocket"
+                data = {"method": "encrypted" if self._port == ENCRYPTED_WEBSOCKET_PORT else "websocket"}
                 if self._token:
                     data["token"] = self._token
                 return await self._async_finish_frame(data)
@@ -583,16 +573,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             pin = user_input.get("pin")
             res = await async_encrypted_try_pin(self._encrypted_auth, pin)
             if res.result == RESULT_SUCCESS:
-                data = {
-                    CONF_KIND: KIND_FRAME,
-                    CONF_HOST: self._host,
-                    CONF_PORT: self._port,
-                    CONF_NAME: self._name,
-                    CONF_DUID: self._duid,
-                    "token": res.token,
-                    "session_id": res.session_id,
-                }
-                return await self._async_finish_frame(data)
+                return await self._async_finish_frame({"token": res.token, "session_id": res.session_id})
             errors = {"base": RESULT_INVALID_PIN}
 
         self.context["title_placeholders"] = {"device": self._name or self._host}
@@ -608,6 +589,14 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         from .enrolled_frames import frame_library_available
         from .primary_writer import enrolled_writes_required
 
+        data = {
+            CONF_KIND: KIND_FRAME,
+            CONF_HOST: self._host,
+            CONF_PORT: self._port,
+            CONF_NAME: self._name,
+            CONF_DUID: self._duid,
+            **data,
+        }
         if enrolled_writes_required(self.hass) and not frame_library_available(self.hass):
             return self.async_abort(reason="library_required")
         return self.async_create_entry(title=self._name or self._host, data=data)
@@ -840,9 +829,8 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
 
-# Options flow: section key -> the flat option keys it contains. Single source
-# of truth used to flatten the nested section payload on save. AI tagging and
-# the folders live on the library entry; TV storage cleanup is gone.
+# Map sections to flat option keys for saves. AI settings and folders
+# belong to the library entry.
 OPTION_SECTIONS: dict[str, list[str]] = {
     "image": [CONF_RESIZE_MODE],
     "power": ["mac_address", "use_wol_before_on", "use_power_key_on_off"],

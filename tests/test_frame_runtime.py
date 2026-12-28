@@ -2259,8 +2259,7 @@ async def test_live_mix_does_not_reupload_the_8_9_percent_images(hass, frame, tv
             [(f"MY_{i}", name) for i, name in enumerate([*names, "blur.jpg"])],
         )
     current, stale = await frame._uploads()
-    # 2.1.3: the 22%-trim image is a centre crop too (2.1.x blurred it), so
-    # every pre-2.0.4 copy keeps its pixels and none is uploaded again.
+    # The 22% trim matches the pre-2.0.4 centre crop, so no TV copy changes.
     assert len(current) == 488 and "blur.jpg" in current
     assert stale == []
 

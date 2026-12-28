@@ -64,9 +64,6 @@ def recompute(p: Playlist, members_in_processed_order: list[str]) -> Playlist:
     target = None
     old = current(p)
     if old is not None:
-        # The current item, else the next survivor up to the end of the old
-        # list; past that end the appended members come next (they follow the
-        # old items), and only then does the scan wrap to the start.
         target = next((name for name in p.names[p.cursor:] if name in seen), None)
         if target is None:
             target = appended[0] if appended else (kept[0] if kept else None)

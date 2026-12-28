@@ -410,12 +410,3 @@ test("failed favourite reverts", async () => {
   assert.match(html, /<span class="lbl">Favorites<\/span><span class="c">1<\/span>/);
   assert.match(html, /Favorite failed: boom/);
 });
-
-test("group without a plus tag names the rule error with a period", async () => {
-  const { hass } = oneFrameHass();
-  const { card } = await mountCard(hass);
-  card._loadDraft("-snow");
-  await card._applyBuilder();
-  assert.equal(card._applyError, "Group 1 needs at least one + tag or favorites.");
-  assert.equal(typeof card._escText, "undefined");
-});

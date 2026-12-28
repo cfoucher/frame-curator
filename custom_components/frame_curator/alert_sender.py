@@ -570,11 +570,6 @@ class AlertSender:
 
     # --- one scan -----------------------------------------------------------
 
-    def _is_quiet(self, now: datetime) -> bool:
-        """Whether to hold messages in this home at the current time."""
-        on, start, end = quiet_hours(roles.library_entry(self.hass))
-        return on and is_quiet(dt_util.as_local(now), start, end)
-
     async def _async_evaluate(self) -> None:
         accepted = self._accepted_domains()
         broken = await self._not_started.async_find_removed(accepted - {DOMAIN})
@@ -590,7 +585,8 @@ class AlertSender:
         now = self._now()
         if self.started_at is not None and self.started_at > now:  # the clock was set back
             self.started_at = now  # else the startup grace would last as long as the jump
-        quiet = self._is_quiet(now)
+        on, start, end = quiet_hours(library)
+        quiet = on and is_quiet(dt_util.as_local(now), start, end)
         self._not_started.check(  # first: a Repair it raises is read below
             accepted,
             now=now,
@@ -1075,13 +1071,13 @@ class AlertSender:
     def _photos_due(self, library: ConfigEntry, now: datetime) -> bool:
         """Whether the pending count should go out now, after the start grace."""
         local_now = dt_util.as_local(now)
-        if self._is_quiet(now):
+        on, start, end = quiet_hours(library)
+        if on and is_quiet(local_now, start, end):
             return False
         if now - datetime.fromisoformat(self._photos["last_at"]) >= _photos_pause(library):
             return True
         # Batches that never pause get two hours from the end of quiet hours.
         since = datetime.fromisoformat(self._photos["first_at"])
-        on, start, end = quiet_hours(library)
         if on and start != end:
             ended = datetime.combine(local_now.date(), end, tzinfo=local_now.tzinfo)
             if ended > local_now:

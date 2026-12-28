@@ -515,8 +515,6 @@ class _ShareFileView(_ShareView):
         if denied is not None:
             return denied
 
-        # 2.1.2: every library format (the shared set; 2.1.1 allowed only
-        # .jpg/.jpeg, so a client could not download a PNG original).
         if (
             not name
             or name != os.path.basename(name)

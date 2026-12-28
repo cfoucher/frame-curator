@@ -1,39 +1,22 @@
-"""The per-frame runtime: a playlist that plays on one TV.
+"""Play one TV's ordered playlist from its frame DB and cache, never the mount.
 
-Each frame advances an ordered playlist (``playlist.py``) stored in its own
-DB, keeps the next items uploaded on the TV (``windows.plan_tv``), trims the
-uploads it no longer needs, and reads image files from the local frame cache
-(``cache.FrameCache``), never from the library mount.
+Count seen time only from fresh Art Mode polls for the displayed picture. Read
+the interval and Rotation option each poll. Advance once when both the interval
+and session minimum pass. A manual TV pick becomes the timed picture and moves
+the cursor if it belongs to the playlist. Persist the account in ``frame_state``.
 
-* Rotation by seen time (3.3.0): the frame listens to the Art Mode poll and
-  times the picture on screen with a ``seen_time.SeenTimeAccount``. Only
-  fresh polls that show Art Mode on with that picture count. When Rotation
-  is on and the picture has been seen for the Rotation interval (read from
-  the options at every poll), and the Art Mode session is at least
-  ``MIN_SESSION_SECONDS`` old, it advances once (a tick). A picture picked on
-  the TV itself becomes the timed picture; a playlist item also moves the
-  cursor to it. The account is saved in ``frame_state``.
-* A tick, Next and Previous display one item. When Art Mode is not on the
-  cursor holds and nothing is recorded as shown.
-* Show now on a playlist item moves the cursor to it (the next tick shows
-  the item after it); an item outside the playlist leaves the cursor alone.
-  Next, Previous and Show now time the picture they showed from 0 s.
-* Auto Shuffle (a per-frame switch, stored in ``frame_state``): a forward
-  step (tick or Next) from the last item reshuffles the whole playlist and
-  starts at its first item, which is never the item just shown. Previous
-  and the one-time Shuffle are unchanged.
-* Display selects the item by content ID when it is already on the TV, and
-  otherwise uploads it from the cache, fetching the file first when needed.
-  A tick or Next whose item cannot be shown skips forward to the next item
-  that is on the TV or cached, at most the TV window's length. A timeout
-  or pause on uploads limits the rest of that walk to art already on the
-  TV anywhere in the playlist. A TV that stops answering ends the walk.
-* After a display, fill and trim run in the background while Art Mode is
-  on: missing window items are uploaded without being selected, then
-  tracked uploads outside the window are trimmed. If fill is incomplete
-  or uploads are paused, resident playlist items stay as fallbacks.
-* Every playlist change asks the library sync for a run, so the cache
-  window follows the cursor.
+Tick, Next and Previous hold the cursor and shown history when Art Mode is off.
+Show now moves the cursor only for playlist items. Next, Previous and Show now
+reset the display timer to 0 s. Auto Shuffle is per-frame and stored. On
+forward wrap it avoids repeating the last picture; Previous and Shuffle are unchanged.
+
+Select resident art first, otherwise upload from the cache or fetch it. Tick and
+Next can skip within the TV window's length; after an upload timeout or pause,
+try only resident playlist art. Stop if the TV no longer answers.
+
+While Art Mode is on, fill the window without selecting before trimming in the
+background. Keep resident playlist fallbacks if fill is incomplete or paused.
+Playlist changes request sync so the cache window follows the cursor.
 """
 
 from __future__ import annotations
@@ -83,7 +66,6 @@ from .playlist import Playlist
 from .rules import (
     ERROR_EMPTY,
     known_tags,
-    normalize_tag,
     parse_rule,
     picture_id,
     rule_matches,
@@ -145,10 +127,6 @@ class _NoMatchingArt(str):
     """Keep the user-facing text and distinguish no matches from a failed refresh."""
 
 
-def _tags(raw: str | None) -> set[str]:
-    return {name for part in (raw or "").split(",") if (name := normalize_tag(part))}
-
-
 def _log_pid_collisions(title: str, pids: dict[str, str], used: frozenset[str]) -> None:
     """Debug-log a rule's picture IDs that name more than one picture (they match all)."""
     by_pid: dict[str, list[str]] = {}
@@ -196,7 +174,7 @@ class FrameRuntime:
         self._rng = rng or random.Random()
         self._playlist = Playlist([], -1)
         self._rule = ""
-        # 3.5.0: the saved rotation this frame is on ('' = none).
+        # Linked saved rotation; an empty ID means none.
         self._saved_id = ""
         self._auto_shuffle = False
         self._windows = WindowConfig()
@@ -210,7 +188,6 @@ class FrameRuntime:
         self._closed = False
         # Entities that follow the playlist, the rule and the TV uploads.
         self._listeners: list[Callable[[], None]] = []
-        # 3.3.0: rotation by seen time (see ``attach_poll``).
         self._account = SeenTimeAccount()
         self._poll_listeners: list[Callable[[], None]] = []
         self._poll_unsub: CALLBACK_TYPE | None = None
@@ -485,10 +462,7 @@ class FrameRuntime:
     # -- the TV ---------------------------------------------------------------
 
     def _tv_ready(self) -> bool:
-        """False until the TV has answered the startup handshake (2.1.0).
-
-        Clients without the attribute (older fakes) count as ready.
-        """
+        """False until startup handshake succeeds; clients without the flag count as ready."""
         return bool(getattr(self.client, "tv_ready", True))
 
     def _uploads_paused(self) -> bool:
@@ -1120,7 +1094,7 @@ class FrameRuntime:
             )
         elif self._seen_saved_at is None or now - self._seen_saved_at >= SEEN_SAVE_SECONDS:
             self._seen_saved_at = now
-            self._spawn(self._save_seen_logged(), f"frame seen save {self.entry.entry_id}")
+            self._spawn(self.async_save_seen(), f"frame seen save {self.entry.entry_id}")
         if (
             pl.current(self._playlist) is not None
             and self._due(now)
@@ -1190,7 +1164,7 @@ class FrameRuntime:
             else:
                 # Unknown: the next poll's picture is adopted (see _manual_pick).
                 self._account.reset(None)
-        await self._save_seen_logged()
+        await self.async_save_seen()
         self._notify_poll()
 
     async def _manual_pick(self, content_id: str, *, adopt: bool, displays: int, when) -> None:
@@ -1224,7 +1198,7 @@ class FrameRuntime:
                     self.entry.title,
                     content_id,
                 )
-        await self._save_seen_logged()
+        await self.async_save_seen()
 
     @callback
     def _spawn(self, coro, name: str) -> None:
@@ -1259,10 +1233,7 @@ class FrameRuntime:
             _LOGGER.debug("Frame %s: retired before saving seen time", self.entry.title)
 
     async def async_save_seen(self) -> None:
-        """Save the seen time now (Home Assistant is stopping); never raises."""
-        await self._save_seen_logged()
-
-    async def _save_seen_logged(self) -> None:
+        """Save seen time now and log failures so the next save can retry."""
         try:
             await self._save_seen()
         except Exception as err:  # noqa: BLE001 - the count goes on; the next save retries
@@ -1453,7 +1424,7 @@ class FrameRuntime:
             item["name"]
             for item in rows
             if rule_matches(
-                parsed, _tags(item["tags"]), item["name"] in favourites, pids[item["name"]]
+                parsed, known_tags([item["tags"]]), item["name"] in favourites, pids[item["name"]]
             )
         }
         if not matching:

@@ -1,11 +1,6 @@
-"""Per-frame playlist state stored in the frame DB (``art_library_<entry>.db``).
-
-Tables: ``playlist`` (dense positions), ``frame_state`` (``cursor``, ``rule``,
-``auto_shuffle``, ``seen_content_id``, ``seen_seconds``, ``generation``),
-``frame_favorite`` and ``shown``. ``art_library`` has a ``name`` column so
-uploads can be matched to library names (see ``upload_name``).
-Callers own the connection and commit; ``save_playlist`` uses a savepoint so
-the rewrite is atomic whether or not a transaction is already open.
+"""Frame DB (``art_library_<entry>.db``): dense playlist positions and upload
+names that match library names. Callers own the connection and commit.
+A savepoint keeps playlist writes atomic in or out of an outer transaction.
 """
 
 from __future__ import annotations
@@ -224,7 +219,6 @@ def get_rule(conn: sqlite3.Connection) -> str:
 
 
 def set_rule(conn: sqlite3.Connection, rule: str) -> None:
-    """Store the frame's rotation rule."""
     _set_state(conn, "rule", rule)
 
 
@@ -234,7 +228,6 @@ def get_auto_shuffle(conn: sqlite3.Connection) -> bool:
 
 
 def set_auto_shuffle(conn: sqlite3.Connection, on: bool) -> None:
-    """Store the frame's Auto Shuffle setting."""
     _set_state(conn, "auto_shuffle", "1" if on else "0")
 
 
@@ -257,7 +250,6 @@ def load_seen(conn: sqlite3.Connection) -> tuple[str | None, float]:
 
 
 def favorites(conn: sqlite3.Connection) -> set[str]:
-    """Return this frame's favourite names."""
     return {row[0] for row in conn.execute("SELECT name FROM frame_favorite")}
 
 

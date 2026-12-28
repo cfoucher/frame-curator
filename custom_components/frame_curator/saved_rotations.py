@@ -1,12 +1,5 @@
-"""3.4.0: saved rotations, one store per Home Assistant, shared by its frames.
-
-There is one library per Home Assistant, so each Home Assistant keeps one
-list (primary or client), shared by every frame on that box and never synced
-between boxes. It is stored per Home Assistant, not per library entry:
-removing and re-adding the library entry keeps it.
-The card reads and edits it over the ``frame_curator/saved_rotations/*``
-websocket commands. **Switch to** is the card calling ``set_rule`` with the
-saved rule, so nothing here touches a frame.
+"""One local store per Home Assistant, shared by its frames and not synced.
+Re-adding the library entry keeps it. WebSocket saves and updates can link the origin and update unchanged followers.
 """
 
 from __future__ import annotations
@@ -379,7 +372,6 @@ class SavedRotations:
             return await self._async_rename_key(old_key, new_name)
 
     async def async_rename_id(self, saved_id: str, new_name: str) -> list[dict[str, str]]:
-        """Rename the rotation with this id, whatever it is called now."""
         async with self._lock:
             return await self._async_rename_key(self._key_of(saved_id), new_name)
 
@@ -431,7 +423,6 @@ class SavedRotations:
             return await self._async_commit(items)
 
     async def async_delete_id(self, saved_id: str) -> list[dict[str, str]]:
-        """Delete the rotation with this id (whatever it is called now)."""
         async with self._lock:
             items = dict(self._items)
             del items[self._key_of(saved_id)]

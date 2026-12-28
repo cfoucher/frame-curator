@@ -365,8 +365,7 @@ async def test_traversal_and_unknown_names_404(primary_setup, hass_client_no_aut
     for name in ["nope.jpg", "gone.jpg", "missing.jpg", "a.txt"]:
         assert (await get(client, f"image/{name}", KEY)).status == 404, name
         assert (await get(client, f"thumb/{name}", KEY)).status == 404, name
-    # 2.1.2: a PNG in the library is served (2.1.1 answered 404); its bytes
-    # here are not a real image, so no thumbnail can be rendered.
+    # The PNG fixture is not decodable: serve the original but not a thumbnail.
     png = await get(client, "image/a.png", KEY)
     assert png.status == 200
     assert png.headers["Content-Type"] == "image/png"

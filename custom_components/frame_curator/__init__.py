@@ -70,7 +70,6 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # The bulk_delete_blocked repair, worded for a refused Purge Database.
 ISSUE_PURGE_BLOCKED = "bulk_delete_blocked_purge"
-# 2.1.5: library_restore was called with the deprecated field `target`.
 ISSUE_RESTORE_TARGET = "library_restore_target_deprecated"
 
 
@@ -464,21 +463,18 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         for target in targets:
             client = target.runtime.client
             host = str(getattr(client, "host", "?"))
-            # 2.1.0: a wake attempt on a TV that slept through startup retries
-            # the handshake now (a no-op once it has answered).
+            # Retry the handshake now, unless the TV already answered.
             kick = getattr(target.runtime, "kick_tv_connect", None)
             if not callable(kick):
                 kick = _no_kick
             try:
                 if enabled:
-                    # 2.1.1: wake when needed, then verified with retries
-                    # (the wake kicks the connect loop itself).
+                    # The verified On sequence wakes the TV and kicks the connect loop.
                     await async_turn_art_mode_on(
                         hass, target.entry.options, client, kick, runtime=target.runtime
                     )
                 else:
-                    # 2.1.5 review: an On still running would turn Art Mode
-                    # back on after this Off; cancel it first.
+                    # Cancel an active On first so it cannot turn Art Mode back on.
                     await async_cancel_art_mode_on(target.runtime, OFF_MESSAGE)
                     try:
                         await async_apply_artmode(
@@ -489,8 +485,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("set_artmode error on host=%s: %r", host, err)
                 failures.append((host, art_mode_error(err, enabled)))
-        # 2.1.1: report a TV that did not answer or did not switch, after
-        # every target had its try.
+        # Report failures after each target gets its attempt.
         if len(failures) == 1 and len(targets) == 1:
             raise failures[0][1]
         if failures:
@@ -694,19 +689,16 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 warning = f" {result['warning']}" if result.get("warning") else ""
 
                 if result.get("error"):
-                    persistent_notification.async_create(
-                        hass,
+                    message = (
                         f"Inbox processing: {result['error']} "
-                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}{failed_images}",
-                        title="Frame Curator",
+                        f"({result['count']} processed, {result.get('skipped', 0)} skipped).{merged_message}{failed_images}"
                     )
                 else:
-                    persistent_notification.async_create(
-                        hass,
+                    message = (
                         f"Processed {result['count']} images from Inbox; {result.get('skipped', 0)} skipped."
-                        f"{merged_message}{failed_images}{warning}",
-                        title="Frame Curator",
+                        f"{merged_message}{failed_images}{warning}"
                     )
+                persistent_notification.async_create(hass, message, title="Frame Curator")
             elif call.service == "tag_untagged":
                 result = await _async_tag_untagged(entry, client)
             elif call.service == "sync_library":
@@ -719,25 +711,22 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 failed_images = _ai_skips(result)
 
                 if result.get("error"):
-                    persistent_notification.async_create(
-                        hass,
+                    message = (
                         f"Library sync: {result['error']} ({result['added']} added, {result.get('skipped', 0)} skipped)."
-                        f"{failed_images}",
-                        title="Frame Curator",
+                        f"{failed_images}"
                     )
                 else:
                     duplicates = result["duplicates_removed"]
                     warning = f" Warning: {result['warning']}" if result.get("warning") else ""
-                    persistent_notification.async_create(
-                        hass,
+                    message = (
                         f"Library sync complete: {result['added']} added, "
                         f"{result.get('skipped', 0)} skipped, "
                         f"{result['stale_removed']} stale removed, "
                         f"{duplicates} "
                         f"{'duplicate' if duplicates == 1 else 'duplicates'} removed."
-                        f"{warning}{failed_images}",
-                        title="Frame Curator",
+                        f"{warning}{failed_images}"
                     )
+                persistent_notification.async_create(hass, message, title="Frame Curator")
             elif call.service == "purge_database":
                 await client.async_purge_database()
                 persistent_notification.async_create(
@@ -927,7 +916,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     warned: set[str] = set()
 
     def _deprecated_restore_target(also_check_db: bool) -> None:
-        """Warn once per run and raise a repair: `target` is now `check_db`."""
         if ISSUE_RESTORE_TARGET not in warned:
             warned.add(ISSUE_RESTORE_TARGET)
             _LOGGER.warning(
@@ -961,8 +949,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             )
         primary = _require_primary()
         source = call.data.get("source")
-        # 2.1.5: the check database is `check_db`; `target` (the 2.1.4 name,
-        # easy to confuse with the action's target:) still works, deprecated.
+        # The deprecated `target` alias is easy to confuse with the action's target.
         legacy = call.data.get("target")
         if legacy is not None:
             _deprecated_restore_target(bool(call.data.get("check_db")))
@@ -1038,7 +1025,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             {
                 vol.Optional("source"): cv.string,
                 vol.Optional("check_db"): cv.string,
-                # Deprecated alias of check_db (2.1.4 and earlier).
+                # Deprecated alias of check_db.
                 vol.Optional("target"): cv.string,
                 vol.Optional("replace_live", default=False): cv.boolean,
             }
@@ -1404,46 +1391,41 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     tv_repairs = await async_start_tv_repairs(hass, entry, client.health, told=partial(has_told, hass))
     entry.async_on_unload(tv_repairs.stop)
 
-    # 2.1.0: the entry never waits on the TV. Validate the saved token in the
-    # background (no pairing flow) and give it a short probe: an awake TV is
-    # usually connected before the platforms start; an asleep one is retried
-    # with back-off while the frame DB, playlist and card work without it.
+    # Probe briefly at startup. Validate the saved token without pairing;
+    # back off in the background while the DB, playlist and card work.
     probe = {
         "active": True, "stopped": False,
         "retiring": lambda: frame_path is not None and library.retiring,
     }
     wake = asyncio.Event()
-    loop_state: dict = {"task": None}
 
     def _start_loop():
-        loop_state["task"] = entry.async_create_background_task(
+        return entry.async_create_background_task(
             hass,
             _async_tv_connect_loop(hass, entry, client, probe, AuthenticationRejectedError, wake),
             f"frame tv connect {entry.entry_id}",
         )
-        return loop_state["task"]
 
     connect_task = _start_loop()
 
     def _stop_connect_loop() -> asyncio.Task | None:
         probe["stopped"] = True
-        task = loop_state["task"]
-        if task is not None and not task.done():
-            task.cancel()
-        return task
+        if not connect_task.done():
+            connect_task.cancel()
+        return connect_task
 
     def _kick_connect_loop() -> None:
         """Retry the TV now, unless it already answered or reauth owns it."""
+        nonlocal connect_task
         if probe["stopped"] or client.tv_ready:
             return
-        task = loop_state["task"]
-        if task is not None and not task.done():
+        if not connect_task.done():
             wake.set()  # cut the back-off wait short
             return
-        if task is not None and not task.cancelled() and task.result() == _CONNECT_AUTH:
+        if not connect_task.cancelled() and connect_task.result() == _CONNECT_AUTH:
             return
         wake.clear()
-        _start_loop()
+        connect_task = _start_loop()
 
     try:
         await asyncio.wait({connect_task}, timeout=TV_PROBE_SECONDS)
@@ -1564,9 +1546,8 @@ async def _async_setup_frame_runtime(
         await frame.async_shutdown()
         raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
     try:
-        # 3.3.0: rotation counts seen time from the Art Mode poll. The frame
-        # owns the poll and listens before the platforms start, so the first
-        # refresh is counted and the rotation works with the entities disabled.
+        # The frame owns the Art Mode poll and listens before platforms start
+        # to count the first refresh and work with entities disabled.
         from .media_player import ensure_art_coordinator
 
         frame.attach_poll(ensure_art_coordinator(hass, entry))
@@ -1594,8 +1575,7 @@ async def _async_setup_frame_runtime(
         raise
     # The cache window follows this frame from now on.
     library.sync.request_run()
-    # 2.1.0: a handshake that finished after the probe but before runtime.frame
-    # existed skipped the connect loop's fill; fill now (requests coalesce).
+    # If the handshake beat frame setup, it missed the fill. Fill now; requests coalesce.
     if getattr(client, "tv_ready", False) is True and getattr(library, "retiring", False) is not True:
         frame.request_fill()
 
@@ -1607,12 +1587,6 @@ async def _async_setup_frame_runtime(
 
 
 async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
-    """Update options."""
-    # Check if we need a full reload (e.g. if non-slideshow options changed)
-    # For now, we assume most option changes are slideshow related and can be hot-reloaded.
-    # If connection-critical options were in 'options', we would check them here.
-
-    # Re-apply runtime client preferences
     _set_verbose_logging(entry.entry_id, bool(entry.options.get("diagnostics_verbose", False)))
 
     runtime = entry.runtime_data
@@ -1624,13 +1598,12 @@ async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEnt
     if runtime.frame is not None:
         runtime.frame.apply_windows(windows_from_options(entry.options))
 
-    # 3.3.0: rotation reads the interval and Rotation on/off at every poll;
-    # telling it starts a session when Rotation goes on, and updates the sensor.
+    # Rotation reads on/off and the interval at each poll. This starts a
+    # session on enable and updates the sensor.
     if runtime.frame is not None:
         runtime.frame.rotation_options_changed()
 
-    # We do NOT request a config entry reload, which prevents the "unavailable" blip.
-    # Note: If you add options that require restart (like mac address), handle them here.
+    # Avoid a reload so the entities stay available.
 
 
 async def _async_reset_tv(client, *, close: bool) -> None:

@@ -43,13 +43,6 @@ from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
 from tests.ha_helpers import MockConfigEntry, MockEntityPlatform
 
-
-def test_asleep_message_is_the_card_text():
-    assert TV_ASLEEP_MESSAGE == "The TV is asleep or off the network"
-    assert issubclass(TvAsleepError, HomeAssistantError)
-    assert str(TvAsleepError()) == TV_ASLEEP_MESSAGE
-
-
 # -- the client --------------------------------------------------------------
 
 
@@ -99,7 +92,7 @@ def _setup_patches(hass, tmp_path, client):
         patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
         patch("custom_components.frame_curator.api.SamsungFrameClient", return_value=client),
         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        # 3.3.0: was the slideshow timer patch; the timer is gone.
+        # Preserve the patch tuple's indexes for callers.
         nullcontext(),
         patch.object(api_init, "TV_PROBE_SECONDS", 0.05),
         patch.object(api_init, "TV_RECONNECT_DELAYS", (0.01,)),
@@ -209,7 +202,6 @@ async def test_an_invalid_token_during_the_probe_still_fails_setup_for_reauth(ha
     assert getattr(entry, "runtime_data", None) is None
 
 
-# -- 2.1.0 review: faster reconnect, kicks, a missed fill ----------------------
 
 
 def test_reconnect_backoff_is_capped_near_a_minute():
@@ -327,7 +319,6 @@ async def test_reset_button_and_set_artmode_kick_the_loop(hass, tmp_path):
         target = SimpleNamespace(runtime=entry.runtime_data, entry=entry)
         with (
             patch.object(api_init, "async_resolve_action_targets", AsyncMock(return_value=[target])),
-            # 2.1.1: the action reports the TV that did not answer.
             pytest.raises(HomeAssistantError, match=TV_ASLEEP_MESSAGE),
         ):
             await hass.services.async_call(DOMAIN, "set_artmode", {"enabled": True}, blocking=True)
@@ -444,8 +435,10 @@ async def test_tick_and_fill_are_gated_without_any_tv_call(sleepy):
 async def test_tv_actions_raise_the_asleep_error(sleepy, action):
     frame = sleepy
     args = ("b.jpg",) if action == "show_now" else ()
-    with pytest.raises(TvAsleepError, match=TV_ASLEEP_MESSAGE):
+    with pytest.raises(TvAsleepError) as caught:
         await getattr(frame, action)(*args)
+    assert isinstance(caught.value, HomeAssistantError)
+    assert str(caught.value) == TV_ASLEEP_MESSAGE == "The TV is asleep or off the network"
     frame.client.async_get_artmode_status.assert_not_awaited()
     assert frame.playlist() == Playlist(["a.jpg", "b.jpg"], 0)
 

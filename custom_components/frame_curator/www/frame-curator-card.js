@@ -1,18 +1,8 @@
-// Frame Curator dashboard card.
-//
-// Each card is pinned to one frame (`frame: media_player.<frame>`; optional
-// when exactly one frame is loaded). It reads the integration's index over
-// the websocket (`frame_curator/index`), sets the rotation rule
-// with the `set_rule` action (its response carries the error or the count),
-// and calls the integration's services for favourites and Show now.
-//
-// The frame's own entities are found through the entity registry: the
-// display registry (`hass.entities`) lists this integration's entities, and
-// one `config/entity_registry/get_entries` call returns their unique IDs
-// (`<entry_id>_<suffix>`), which pin each entity to the frame's config entry.
-// Neither `hass.entities` nor `config/entity_registry/list_for_display`
-// carries unique IDs. If that lookup fails, entities on the media player's
-// device are matched by their default entity-ID endings.
+// Frame Curator dashboard card. Pin it with `frame: media_player.<frame>` when multiple frames are loaded.
+// The HA display registry lists entities but does not include their unique IDs.
+// One `config/entity_registry/get_entries` call supplies `<entry_id>_<suffix>`,
+// which links each entity to its frame entry. If that lookup fails, match
+// default entity-ID endings on the media player's device.
 
 const DOMAIN = "frame_curator";
 
@@ -32,9 +22,7 @@ const FRAME_ENTITY_SUFFIXES = [
   "matte_color",
   "art_brightness",
 ];
-// Fallback lookup only: entity-ID endings besides `_<unique-ID suffix>`.
-// 3.1.0 renamed these entities (the unique IDs did not change): domain and
-// the 3.1 ending.
+// Fallback entity-ID endings only. The unique-ID suffixes above did not change.
 const ENTITY_ID_ENDINGS = {
   slideshow_enabled: ["switch", "rotation"],
   slideshow_interval: ["number", "rotation_interval"],
@@ -229,8 +217,7 @@ const CARD_STYLE = `
         .overlay .panel, .overlay .scroll { overscroll-behavior: contain; }
         .panel { background: var(--card-background-color); color: var(--primary-text-color);
           border-radius: 12px; padding: 12px; }
-        /* 3.4.0: one window for every view, one size: the picture view's
-           width and a fixed height, so it never resizes between views. */
+        /* One fixed size so the window never resizes between views. */
         .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
         /* The photo leaves room for its note and the sentence below it. */
         .panel.window.light .scroll { text-align: center; container-type: size; --photo-h: max(180px, 100cqh - 84px); }
@@ -243,7 +230,6 @@ const CARD_STYLE = `
         .navb:hover { background: var(--secondary-background-color); }
         .navb[disabled] { opacity: .35; cursor: default; background: var(--card-background-color); }
         .navb svg { pointer-events: none; }
-        /* 2.1.0 sort: the header controls' height and pill shape. */
         .panel-head .sort { box-sizing: border-box; height: var(--fab-header-h); max-width: 46%; padding: 0 12px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
         .close { border: 0; background: transparent; color: var(--primary-text-color); font-size: 18px;
           cursor: pointer; padding: 4px 8px; border-radius: 8px; }
@@ -957,7 +943,6 @@ class FrameCuratorCard extends HTMLElement {
   // The integration's TvAsleepError text (api.TV_ASLEEP_MESSAGE).
   static TV_ASLEEP = "The TV is asleep or off the network";
   static TV_ASLEEP_HELP = `${FrameCuratorCard.TV_ASLEEP}. Turn it on and check its network connection.`;
-  // Sorts for the All, Favorites and tag views (2.1.0): [value, label].
   static SORTS = [
     ["newest", "Newest first"],
     ["oldest", "Oldest first"],
@@ -1011,8 +996,7 @@ class FrameCuratorCard extends HTMLElement {
     this._entitiesFor = null; // entry_id the entities were resolved for
     this._entityRetryStep = 0;
     this._detachEpoch = 0;
-    // 3.4.0: one window, and its view history. An entry is one of
-    // {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
+    // History entries: {kind: "grid", view, visible, scrollTop}, {kind: "picture", id, list}
     // or {kind: "builder", scrollTop}. _view, _lightbox and _builder follow `cur`.
     this._nav = { back: [], fwd: [], cur: null };
     this._histGuard = false;  // a browser history entry catches its back button
@@ -1026,8 +1010,8 @@ class FrameCuratorCard extends HTMLElement {
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
     this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
     this._builder = false;
-    // 3.4.0: the builder's draft is the rule text (`_items`, see _loadDraft);
-    // the groups and the picture exceptions (pids, no "#") are views of it.
+    // The draft rule text (`_items`, see _loadDraft) is the source of truth.
+    // The groups and picture exceptions (pids, no "#") are derived from it.
     this._items = null;
     this._loadedDraftItems = null;
     this._groups = [emptyRuleGroup()];
@@ -1544,7 +1528,6 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _cacheKey(frame = this._frame) {
-    // v3 (3.4.0): items carry `pid`; a 3.3.x index (v2) is never painted.
     return `${INDEX_CACHE_PREFIX}${frame?.entry_id || ""}`;
   }
 
@@ -1960,14 +1943,12 @@ class FrameCuratorCard extends HTMLElement {
     return this._index && this._index.frame ? this._index.frame.playlist : [];
   }
 
-  // The open view's items in display order: play order for Current rotation,
-  // otherwise filtered, then sorted (2.1.0). Paging slices this whole list.
-  // `view` defaults to the open one; 3.4.0 also asks for a grid in the history.
+  // Paging slices the whole view in display order. Pass `view` to use a
+  // grid from history instead of the open view.
   _viewItems(view = this._view) {
     if (!this._index || !view) return [];
     const items = this._index.items;
-    // Memoised on (index, view, sort, favourites): paging, the popup and
-    // patches call this often (2.1.0). The list is shared: callers copy.
+    // Paging, the popup and patches call this often. Copy the shared list before mutation.
     const sort = this._sortFor(view);
     const memo = this._memo;
     const playlist = view === FrameCuratorCard.ROTATION_VIEW ? this._playlist() : null;
@@ -2001,10 +1982,6 @@ class FrameCuratorCard extends HTMLElement {
     return dates;
   }
 
-  // ---- sort (2.1.0) ----
-  // Remembered per view kind (all / fav / tag) and per frame. All and
-  // Favorites default to newest; tag views to name order, their old order.
-  // Current rotation has none: it is always in play order.
 
   _viewKind(view = this._view) {
     if (!view) return null;
@@ -2330,10 +2307,8 @@ class FrameCuratorCard extends HTMLElement {
     this._update();
   }
 
-  // 2.1.0: the frame entry runs while the TV sleeps; its media player is
-  // unavailable then. TV actions say so instead of calling. 2.1.5: with a
-  // wake path the player stays available (off) while asleep, and says so in
-  // its tv_reachable attribute.
+  // With a wake path the player stays available and off while asleep.
+  // Check `tv_reachable` as well as its state before TV actions.
   _tvAsleep() {
     const id = this._frameEntity();
     const state = id && this._hass && this._hass.states ? this._hass.states[id] : null;
@@ -2375,10 +2350,8 @@ class FrameCuratorCard extends HTMLElement {
     return this._knownMemo.known;
   }
 
-  // _splitGroup with positions (3.4.0): each term's operator, trimmed text
-  // and its token's [start, end) in `text`, from its operator character
-  // (none for a leading term) to its last character. The builder deletes
-  // exactly these spans.
+  // Each token's half-open span [start, end) includes its operator (implicit
+  // for the leading term). The builder deletes exactly that span.
   _termSpans(text) {
     const source = String(text ?? "");
     const known = this._knownTags();
@@ -2795,8 +2768,7 @@ class FrameCuratorCard extends HTMLElement {
     return FrameCuratorCard._modelKey({ groups: this._parseRule(text).groups, include: new Set(), exclude: new Set() });
   }
 
-  // The tag + / − and favorites + / − of the current group: toggle that
-  // term, dropping its opposite (as before 3.4.0's text draft).
+  // Toggle the term and drop its opposite.
   _editTerm(kind, name, mode) {
     this._ensureSelection();
     // A tag whose name holds a picture ID cannot be written as one term: the
@@ -4409,13 +4381,9 @@ class FrameCuratorCard extends HTMLElement {
     </div>`;
   }
 
-  // ---- paging (2.1.0) ----
-  // Every view shows `_visible` items of its whole (sorted) list. One loader,
-  // `_loadNextPage`, serves the sentinel's IntersectionObserver and the
-  // "Show more" button (shown only without IntersectionObserver); it appends
-  // the next page in place, so scroll, focus and open state are kept.
-  // 2.0.4 bug: the library views rendered a constant 300 (`_grid(items,
-  // 300)`), so "Show more" raised `_visible` and nothing changed on All.
+  // `_loadNextPage` serves the sentinel and its button fallback when
+  // IntersectionObserver is unavailable. Append in place to keep scroll,
+  // focus and open state.
 
   _canObserve() {
     return typeof IntersectionObserver === "function";
@@ -4492,10 +4460,8 @@ class FrameCuratorCard extends HTMLElement {
     if (keyboard) tile.querySelector(".tile-open")?.focus({ preventScroll: true });
   }
 
-  // The popup stepped to `id`: load the pages up to it, so the grid holds
-  // every item the popup has reached. 3.4.0: the picture replaced the grid
-  // in the window, so the grid or manager it came from (the entry Back
-  // returns to) gets the larger loaded count instead.
+  // Load through the current picture. Update its grid or manager entry in
+  // history so Back restores the larger visible count.
   _ensureLoaded(id) {
     if (!this._index) return;
     if (this._view) {
@@ -4562,10 +4528,8 @@ class FrameCuratorCard extends HTMLElement {
     return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  // ---- the "Filter tags" input (2.1.3) ----
-  // The text is card state (`_tagFilter`), not only the input's DOM value:
-  // a full render (opening or closing a view, an index refresh) rebuilds the
-  // header and used to drop it. It is not stored: a reload starts empty.
+  // Keep filter text in card state (`_tagFilter`) because a full repaint
+  // rebuilds the input. Do not store it across reloads.
 
   _tagShown(tag) {
     const query = String(this._tagFilter || "").trim().toLowerCase();
@@ -4669,7 +4633,6 @@ class FrameCuratorCard extends HTMLElement {
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
       `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
-    // 2.1.3: the filter text is card state, so a full render keeps it.
     const filter = this._tagFilter || "";
     const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
       + `<button class="search-clear" data-act="clear-tag-filter" title="Clear tag filter" aria-label="Clear tag filter"${filter ? "" : " hidden"}>×</button>`;
@@ -4677,7 +4640,6 @@ class FrameCuratorCard extends HTMLElement {
       .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${this._esc(t.count)}</span></button>`)
       .join("");
 
-    // 3.4.0: one overlay and one window for every view.
     const windowHtml = this._windowOpen()
       ? `<div class="overlay" data-panel="window">
         <div class="panel window ${this._windowKind()}" role="dialog" aria-modal="true" aria-label="${this._esc(this._windowLabel())}" tabindex="-1">${this._windowInner()}</div>
@@ -4779,10 +4741,8 @@ class FrameCuratorCard extends HTMLElement {
     this._applyTagFilter();
   }
 
-  // ---- the one window (3.4.0) ----
-  // One overlay frame for every view, a fixed size. Navigation repaints the
-  // window element's contents in place (_paintWindow); a full render (an
-  // edit, a refresh) rebuilds it at the same size.
+  // Navigation repaints the same window element in place. Edits and refreshes
+  // can rebuild it at the same size.
 
   _windowOpen() {
     return !!(this._view || this._lightbox || this._builder);
@@ -5493,10 +5453,8 @@ class FrameCuratorCard extends HTMLElement {
     return !!pending && pending.items === this._items && pending.group === this._group;
   }
 
-  // ---- view history (3.4.0) ----
-  // Back and Forward like a browser's. Opening a view pushes the current one
-  // onto `back` and drops `fwd`; arrows and swipes in a picture change its
-  // `id` without a new entry.
+  // Opening a view pushes the current one onto `back` and drops `fwd`.
+  // Arrows and swipes change the picture entry's `id` without adding an entry.
 
   _gridEntry(view) {
     const page = this._config.page_size;
@@ -7110,10 +7068,8 @@ class FrameCuratorCard extends HTMLElement {
     this._go(entry);
   }
 
-  // ---- previous / next in the photo popup (2.1.0) ----
-  // The opening view's order: play order for Current rotation (names missing
-  // from the index skipped), the rendered order for All, Favorites, tags and
-  // the manager's photos.
+  // Step in the opening view's order: play order (skip names missing from
+  // the index) for Current rotation, rendered order for the other views.
 
   _lbOrder() {
     const items = this._builder ? this._managerItems() : this._viewItems();
@@ -7159,7 +7115,6 @@ class FrameCuratorCard extends HTMLElement {
     this._clearCropEdit();
     this._photoTags = null;
     this._ensureLoaded(id); // the grid it came from follows past the loaded pages
-    // 3.4.0: within the list, no history entry; the picture entry moves.
     const cur = this._nav.cur;
     if (cur && cur.kind === "picture") cur.id = id;
     this._lightbox = item;
@@ -7323,31 +7278,22 @@ class FrameCuratorCard extends HTMLElement {
     this._stepLightbox(dx < 0 ? 1 : -1);
   }
 
-  // Open a picture as a new view (3.4.0: through the history). `list` is
-  // the order ‹ › step through; without one, the current list if it holds
-  // the item, else no stepping.
+  // Open a picture in history. Use `list` for stepping, or use the current
+  // list only if it contains the picture.
   _openLightbox(item, list) {
     let order = list;
     if (!order) order = this._lbList && this._lbList.includes(item.id) ? this._lbList : [];
     this._go({ kind: "picture", id: item.id, list: order });
   }
 
-  // The page behind the photo popup must not scroll. Home Assistant scrolls
-  // the document, so lock <html> and <body> while the popup is open and put
-  // their previous inline values back when it closes or the card goes away.
-  // Several cards share one page: a count of open popups, with the page's
-  // own values saved at 0 -> 1 and put back only at 1 -> 0.
+  // Prevent page scroll behind any overlay. Cards share a count: save
+  // the page's values at 0 -> 1 and restore them only at 1 -> 0.
   _syncScrollLock() {
-    // Any overlay: a view (All, Favorites, a tag, Current rotation), the
-    // builder, or the photo popup.
-    // A config error renders no overlay at all.
     const want = (!!this._lightbox || !!this._view || !!this._builder)
       && !this._detached && !this._configError;
-    // 2.1.0: only <html> is locked. HA sets body { height: 100% }; locking
-    // <body> too clipped the page to one screen and the browser dropped the
-    // dashboard scroll to the top. The window position is saved, put back if
-    // a browser resets it, and put back on unlock; the scrollbar gutter stays
-    // reserved so nothing shifts.
+    // Lock only <html>. HA sets body { height: 100% }; locking <body>
+    // clips the page and can reset its scroll. Restore scroll after a
+    // reset or on unlock, and reserve the scrollbar gutter to avoid shifts.
     const shared = FrameCuratorCard._scroll;
     const win = typeof window !== "undefined" ? window : null;
     const html = typeof document !== "undefined" ? document.documentElement : null;
@@ -7502,7 +7448,6 @@ class FrameCuratorCard extends HTMLElement {
         this._applyError = "";
         this._applyOk = "";
       }
-      // The card's view chips start a fresh history (3.4.0).
       const chipView = {
         all: FrameCuratorCard.ALL_VIEW,
         favs: FrameCuratorCard.FAV_VIEW,

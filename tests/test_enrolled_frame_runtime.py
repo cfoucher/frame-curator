@@ -133,13 +133,6 @@ async def test_normal_frame_sync_browse_and_saved_rotation(
     assert not runtime.cache.thumb_dir.exists()
     assert [path.read_bytes() for path in protected] == before
 
-    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
-    await hass.async_block_till_done()
-    assert runtime.retiring
-    assert runtime.sync._stopped
-    assert frame_entry.runtime_data.frame._closed
-    assert await runtime.sync.run() is runtime.sync.status
-
 
 async def test_browse_stays_read_only_after_replica_disappears(hass, enrolled_fixture, synthetic, aioclient_mock):
     storage, entry, _store = _enable(hass, enrolled_fixture)
@@ -344,6 +337,8 @@ async def test_stop_waits_for_admitted_replica_commit(
 
     monkeypatch.setattr(sync_module, "_apply", paused_apply)
     assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+    frame_entry = _frame(hass)
+    assert await hass.config_entries.async_setup(frame_entry.entry_id)
     runtime = _start_sync(entry)
     stop_entered = asyncio.Event()
     stop = runtime.sync.async_stop
@@ -364,6 +359,10 @@ async def test_stop_waits_for_admitted_replica_commit(
         release.set()
     await asyncio.wait_for(runtime.stop_task, 5)
     assert committed.is_set()
+    assert runtime.retiring
+    assert runtime.sync._stopped
+    assert frame_entry.runtime_data.frame._closed
+    assert await runtime.sync.run() is runtime.sync.status
     with closing(sqlite3.connect(storage.replica)) as conn:
         assert conn.execute("SELECT value FROM replica_meta WHERE key='revision'").fetchone() == ("7",)
 

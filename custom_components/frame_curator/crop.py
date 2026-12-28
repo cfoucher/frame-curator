@@ -24,10 +24,8 @@ RATIO_TOLERANCE = 0.01
 BLUR_RADIUS_4K = 40
 BLUR_DARKEN = 0.35
 
-# Image fit (2.1.3, user decision 2026-12-05): Smart always fills the screen
-# with the best 16:9 crop and never blurs on its own; Center Crop and Fit
-# Black are unchanged; Fit Blurred shows every non-16:9 image whole with
-# blurred, darkened sides. keep_whole is stored but no mode uses it.
+# Smart always fills at 16:9, without automatic blur; Fit Blurred shows the whole
+# non-16:9 image with blurred, darkened sides. keep_whole is stored but unused.
 MODE_SMART = "smart"
 MODE_CROP = "crop"
 MODE_FIT = "fit"
@@ -235,14 +233,11 @@ def place(width: Any, height: Any, focus: dict | None, mode: str) -> Placement:
         return Placement("resize", None)
     box = focus.get("box") if focus else None
     if box:
-        # The largest 16:9 window centred on the box, clamped. A box too big
-        # for it (artworks, textures, scenes) is trimmed, which is accepted:
-        # Smart always fills the screen (2.1.3).
+        # Center and clamp the largest 16:9 window; trim an oversized box to fill.
         x0, y0, x1, y1 = box
         centre = (x0 + x1) / 2 if _trims_x(width, height) else (y0 + y1) / 2
         return Placement("crop", _window(width, height, centre))
-    # No focus (or the back-fill's "no box" marker): a centre crop, whatever
-    # the trim (2.1.3 removed the 2.0.4 rule that blurred big trims).
+    # No focus or a no-box marker uses a centre crop regardless of trim.
     return Placement("crop", _window(width, height, 0.5))
 
 

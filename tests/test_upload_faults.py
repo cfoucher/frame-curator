@@ -323,12 +323,17 @@ async def test_only_terminal_upload_failures_count(hass, monkeypatch):
     client = _client(hass)
     other_client = api.SamsungFrameClient(hass, "1.2.3.5")
     data = _jpeg()
-    monkeypatch.setattr(api.asyncio, "sleep", AsyncMock())
+    sleep = AsyncMock()
+    monkeypatch.setattr(api.asyncio, "sleep", sleep)
 
     with patch.dict(sys.modules, {"samsungtvws": _fake_samsungtvws(art)}):
         with pytest.raises(ConnectionFailure):
             await client.async_upload_image(data, select=False)
         assert art.upload_calls == 5
+        assert sleep.await_args_list == [
+            call(0.3), call(0.75), call(0.3), call(1.5), call(0.3), call(2.5),
+            call(0.3), call(4.0), call(0.3),
+        ]
         assert client.health.causes == set()
 
         with pytest.raises(ConnectionFailure):

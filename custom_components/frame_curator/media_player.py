@@ -46,12 +46,9 @@ async def async_setup_entry(
 
 
 def ensure_art_coordinator(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> DataUpdateCoordinator:
-    """The frame's Art Mode poll, shared by the frame runtime (3.3.0: seen-time
-    rotation), the media player and the Art Mode switch (2.1.0). Created at
-    frame setup; synchronous, so it is created once.
+    """Synchronous singleton poll for the frame runtime, player and switch.
 
-    Its data carries ``fresh``: True for an answer from this poll, False for
-    the previous data kept over one tolerated failure (never counted as seen).
+    ``fresh`` is false for stale data kept during one tolerated failure; it earns no seen time.
     """
     runtime = entry.runtime_data
     if runtime.coordinator is not None:
@@ -137,9 +134,7 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
 
     @property
     def available(self) -> bool:
-        # 2.1.5, as the Art Mode switch (2.1.1): with a wake path configured,
-        # turn_on can wake the TV, so the player stays available while the TV
-        # sleeps (state off). Without one it follows the TV, as before.
+        # Keep the player available with a wake path so On can wake a sleeping TV.
         from .art_mode_on import has_wake_path
 
         if has_wake_path(self._entry.options):
@@ -152,7 +147,6 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
 
     @property
     def state(self):
-        """Return the state of the entity based on art mode."""
         if not self._reachable():
             # Asleep (only reached with a wake path; otherwise unavailable):
             # off, not the failed poll's stale value.
@@ -165,20 +159,17 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
             return "on"
         elif status in ("off", "false", "0"):
             return "off"
-        # If we can't tell, fallback to connected assumption
         return "on" if self._client.is_connected else "off"
 
     @property
     def extra_state_attributes(self):
-        """Return the state attributes."""
         data = self.coordinator.data or {}
         status = data.get("status")
         reachable = self._reachable()
         return {
             "art_mode_status": status if status is not None else "unknown",
-            # 2.1.5: false whenever the TV is asleep, also since startup
-            # (the poll then succeeds with no status and is_connected may be
-            # a stale flag from an earlier session).
+            # A poll can succeed without status while the TV sleeps, even at startup.
+            # The socket's is_connected flag can be stale.
             "connected": bool(reachable and self._client.is_connected),
             # The TV answered the handshake and the last poll. The card reads
             # it: with a wake path the player stays available while asleep.
@@ -187,11 +178,7 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
         }
 
     async def _async_set_art_mode(self, enabled: bool) -> None:
-        # 2.1.5: the Art Mode switch's path (art_mode_on): on wakes the TV
-        # (Wake-on-LAN, wait, verified retries) and shares one sequence per
-        # frame with the switch and set_artmode; off is a verified
-        # set_artmode(False). 2.1.4 called set_artmode directly: no wake, no
-        # power key, no retries and no error.
+        # Share the verified wake and retry sequence with the switch and set_artmode.
         from .art_mode_on import async_entity_set_art_mode
 
         await async_entity_set_art_mode(self.hass, self._entry, self._client, enabled)

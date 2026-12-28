@@ -1397,20 +1397,15 @@ class SamsungFrameClient:
 
     async def _async_select_image_id(
         self,
-        content_ids: str | list[str],
+        content_ids: list[str],
         matte: str = "none",
-        require_available: bool = False,
         select: bool = True,
         on_displayed: Callable[[], None] | None = None,
     ) -> str | None:
-        """Select the first matching image ID (best effort).
+        """Select the first available image ID in candidate order.
 
-        With ``select=False`` (only with ``require_available``) the first ID
-        still on the TV is returned without being shown.
+        With ``select=False``, return the ID without showing the image.
         """
-        candidate_ids = (
-            [content_ids] if isinstance(content_ids, str) else content_ids
-        )
         displayed = False
 
         # Fallback logic similar to upload select
@@ -1420,31 +1415,24 @@ class SamsungFrameClient:
             art_client = None
             try:
                 art_client = self._make_art(tv)
-                if require_available:
-                    available_ids: set[str] = set()
-                    for item in art_client.available() or []:
-                        if isinstance(item, dict):
-                            available_id = (
-                                item.get("id")
-                                or item.get("content_id")
-                                or item.get("contentId")
-                            )
-                        else:
-                            available_id = str(item)
-                        if available_id:
-                            available_ids.add(str(available_id))
-                    selected_content_id = next(
-                        (item for item in candidate_ids if item in available_ids),
-                        None,
-                    )
-                    if selected_content_id is None:
-                        return None
-                    if not select:
-                        return selected_content_id
-                else:
-                    selected_content_id = candidate_ids[0] if candidate_ids else None
-                    if selected_content_id is None:
-                        return None
+                available_ids: set[str] = set()
+                for item in art_client.available() or []:
+                    if isinstance(item, dict):
+                        available_id = (
+                            item.get("id")
+                            or item.get("content_id")
+                            or item.get("contentId")
+                        )
+                    else:
+                        available_id = str(item)
+                    if available_id:
+                        available_ids.add(str(available_id))
+                selected_content_id = next(
+                    (item for item in content_ids if item in available_ids),
+                    None,
+                )
+                if selected_content_id is None or not select:
+                    return selected_content_id
 
                 # CRITICAL: For change_matte and 3.0.5, "none" is often the literal string expected,
                 # but select_image prefers None to clear it.
@@ -1464,19 +1452,16 @@ class SamsungFrameClient:
                     if hasattr(art_client, "change_matte"):
                         # Do not overwrite portrait_matte_id. LS03D/LS03F
                         # reject that optional parameter for landscape art.
-                        final_matte = "none" if tv_matte == "none" else tv_matte
                         art_client.change_matte(
                             selected_content_id,
-                            matte_id=final_matte,
+                            matte_id=tv_matte,
                         )
                 else:
                     displayed = True
                 return selected_content_id
             except Exception as e:
                 _LOGGER.debug("Select failed: %s", e)
-                if require_available:
-                    raise
-                return None
+                raise
             finally:
                 self._close_art_connection(tv, art_client)
 
@@ -1490,8 +1475,7 @@ class SamsungFrameClient:
             raise
         if displayed and on_displayed is not None:
             on_displayed()
-        if require_available or selected_content_id:
-            self.health.command("art", True)
+        self.health.command("art", True)
         if selected_content_id:
             if select:
                 self._fire_art_changed(selected_content_id)
@@ -1518,7 +1502,7 @@ class SamsungFrameClient:
         try:
             async with self._art_lock:
                 selected = await self._async_select_image_id(
-                    [content_id], matte=matte, require_available=True, on_displayed=on_displayed
+                    [content_id], matte=matte, on_displayed=on_displayed
                 )
         except Exception as err:  # noqa: BLE001
             if on_failed is not None and not isinstance(err, TvOperationAborted):
@@ -1813,15 +1797,9 @@ class SamsungFrameClient:
             self._art_handshake_failed = True
             self.health.command("art", False)
 
-        # A remote-control handshake that HUNG against a TV that is answering
-        # its REST endpoint or Remote TCP port can be the "Allow this device?"
-        # dialog waiting for someone in front of the panel. The TV is powered,
-        # on the network and reachable, so retrying forever never fixes it and
-        # never tells anybody why; only reauthentication surfaces it.
-        #
-        # Deliberately narrow: a handshake that FAILED rather than hung is
-        # left as unavailable, because a reachable REST endpoint alone is not
-        # evidence that the token is the problem.
+        # A pre-auth Remote timeout on a reachable TV can mean the on-panel
+        # permission dialog needs an answer, so retries will not help.
+        # Other failures stay unavailable; reachability alone does not justify reauth.
         if (
             not remote_channel_opened
             and _is_timeout(last_error)
@@ -1885,12 +1863,10 @@ class SamsungFrameClient:
         )
 
     async def _async_device_is_reachable(self, port: int) -> bool:
-        """Check REST, then the Remote transport without another pairing attempt.
+        """Check reachability without another pairing attempt.
 
-        REST can stall independently of pairing (issue #49). An accepting TCP
-        port is also evidence of reachability, but never proof of invalid
-        credentials by itself: the caller must first observe a Remote timeout
-        before authentication, not an Art or device-info failure.
+        REST can stall independently. An open Remote port proves reachability
+        only; reauth requires a pre-auth Remote timeout, not an Art or info failure.
         """
 
         def _probe() -> bool:
@@ -2007,11 +1983,9 @@ class SamsungFrameClient:
         self._art_preview_cache_time = 0.0
 
     def _local_preview_bytes(self, content_id: str) -> bytes | None:
-        """Blocking: the uploaded file's bytes for ``content_id``, or None.
+        """Blocking: return the uploaded bytes for ``content_id``, or None.
 
-        Since 2.0 uploads come from the frame cache, so ``art_library.name``
-        names a file in the cache directory. Legacy rows uploaded straight
-        from the library are matched through ``local_art`` as before.
+        Look up the cache name first; direct library uploads use ``local_art``.
         """
         if not self._db_path or not content_id:
             return None
@@ -2501,7 +2475,6 @@ class SamsungFrameClient:
             selected_content_id = await self._async_select_image_id(
                 existing_content_ids,
                 matte=matte,
-                require_available=True,
                 select=select,
                 on_displayed=on_displayed,
             )
@@ -2548,7 +2521,7 @@ class SamsungFrameClient:
             raise ArtworkDecodeError("cannot decode image: check the file and its format") from err
         _LOGGER.debug("Upload: processed image size=%s bytes for host=%s", len(processed), self._host)
 
-        # Optional preflight removed to reduce chatter; rely on upload errors for feedback
+        # Use upload errors for feedback without an extra TV probe.
 
         try:
             from samsungtvws import SamsungTVWS  # type: ignore  # noqa: F401
@@ -2597,10 +2570,9 @@ class SamsungFrameClient:
                     art_client.select_image(remote_filename, show=True)
                     displayed = True
                     if hasattr(art_client, "change_matte"):
-                        final_matte = "none" if tv_matte == "none" else tv_matte
                         art_client.change_matte(
                             remote_filename,
-                            matte_id=final_matte,
+                            matte_id=tv_matte,
                         )
             finally:
                 self._close_art_connection(tv, art_client)
@@ -2639,7 +2611,8 @@ class SamsungFrameClient:
 
             # Retry a few times on transient art channel ConnectionFailure
             backoff_seconds = [0.75, 1.5, 2.5, 4.0]
-            for attempt in range(1, 5 + 1):
+            max_attempts = len(backoff_seconds) + 1
+            for attempt in range(1, max_attempts + 1):
                 try:
                     await self._async_run_blocking_contained(
                         _prime, ART_OPERATION_TIMEOUT_SECONDS
@@ -2673,7 +2646,7 @@ class SamsungFrameClient:
                             f"; uploads paused for {delay:.0f} s" if delay else "",
                         )
                         raise UploadTimeoutError(str(err)) from err
-                    if connection_failure and attempt < 5:
+                    if connection_failure and attempt < max_attempts:
                         _LOGGER.debug("Upload ConnectionFailure on %s, retrying (attempt %s)", self._host, attempt)
                         await asyncio.sleep(backoff_seconds[attempt - 1])
                         continue
