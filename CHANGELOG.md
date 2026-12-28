@@ -12,12 +12,15 @@ Follow the [upgrade guide](docs/upgrades.md#update-through-490).
 
 ### Removed
 
-- Setup no longer copies version 2 library or frame data.
+- Setup no longer copies version 2 library or frame data. If no current library
+  database exists, leftover version 2 databases block setup of a new Primary
+  until you move the old integration folder.
 - Frame Curator no longer upgrades config entries from versions 2, 3, 4.0,
   or 4.1. An entry at 4.1 gets one refusal message.
 - Frame Curator no longer upgrades frame databases, library databases,
-  replicas (local library copies), or saved rotations. It refuses older files
-  and leaves them untouched.
+  replicas (local library copies), or saved rotations. It refuses older files.
+  The card shows an empty list for an old saved rotations file. The next
+  change backs up that file with a `.corrupt-*` suffix and replaces it.
 - The library restore action reads format 2 only. Restore format 1 backups in
   4.9.0 with the [format 1 restore procedure](docs/upgrades.md#restore-a-format-1-backup).
 - `frame_curator.library_restore` no longer accepts `data.target`. Use
@@ -34,6 +37,11 @@ Follow the [upgrade guide](docs/upgrades.md#update-through-490).
 
 ### Changed
 
+- Frame Curator no longer prunes older dated exports it cannot read, including
+  format 1 exports. For example, with three such files outside the retention
+  window, 5.0.0 keeps 33 dated exports where 4.9.0 kept 30.
+- Frame Curator refuses a format 1 `library.json` and raises a Repair. It
+  keeps the file instead of overwriting it during a normal export.
 - The card's stylesheet moved out of the render method. Cleanup in the card
   and Python simplifies repeated code without a change in behaviour.
 - The README is now 119 lines. Five guides hold the detailed documentation.

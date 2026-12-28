@@ -259,7 +259,6 @@ def _tv(host: str) -> MagicMock:
     tv.async_disconnect = AsyncMock()
     tv.async_get_state = AsyncMock(return_value={"status": "off"})
     tv.async_get_artmode_status = AsyncMock(return_value="off")
-    tv.async_get_library_data = AsyncMock(return_value={"items": []})
     return tv
 
 

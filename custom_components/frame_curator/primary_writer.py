@@ -243,6 +243,8 @@ def _require_database_state(database, database_dir, filename, *, check_schema=Fa
 
 def _compare_schema(actual, expected):
     """Compare the schema to the current initializer without modifying it."""
+    message = "Primary schema does not match Frame Curator 4.9.0. Migrate the database offline with 4.9.0 before re-enrollment."
+
     def columns(connection, table):
         return {row[1:] for row in connection.execute(f"PRAGMA table_xinfo({table})")}
 
@@ -250,7 +252,7 @@ def _compare_schema(actual, expected):
     present = {(kind, name): sql for kind, name, sql in actual.execute(objects)}
     for kind, name, sql in expected.execute(objects):
         if (kind, name) not in present:
-            raise WriterBlocked("Primary schema needs offline migration")
+            raise WriterBlocked(message)
         if kind == "table":
             actual_columns = columns(actual, name)
             expected_columns = columns(expected, name)
@@ -259,13 +261,13 @@ def _compare_schema(actual, expected):
             if name == "local_art" and not any(col[0] == "suppressed_tags" for col in actual_columns):
                 expected_columns = {col for col in expected_columns if col[0] != "suppressed_tags"}
             if actual_columns != expected_columns:
-                raise WriterBlocked("Primary schema needs offline migration")
+                raise WriterBlocked(message)
         elif present[kind, name] != sql:
-            raise WriterBlocked("Primary schema needs offline migration")
+            raise WriterBlocked(message)
     epoch = actual.execute("SELECT value FROM library_meta WHERE key = 'epoch'").fetchone()
     if (not epoch or not isinstance(epoch[0], str) or not epoch[0]
             or actual.execute("SELECT 1 FROM local_art WHERE revision IS NULL LIMIT 1").fetchone()):
-        raise WriterBlocked("Primary schema needs offline migration")
+        raise WriterBlocked(message)
 
 
 def _require_registered_media(conn, library, root_fd):

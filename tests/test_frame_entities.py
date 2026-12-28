@@ -103,7 +103,6 @@ def library(tmp_path, replica_path):
 async def frame(hass, library, frame_db):
     tv = MagicMock(name="tv")
     tv.async_get_artmode_status = AsyncMock(return_value="on")
-    tv.async_get_library_data = AsyncMock(return_value={"items": []})
     entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={}, title="Living")
     entry.add_to_hass(hass)
     runtime = FrameRuntime(hass, entry, tv, library, frame_db, rng=random.Random(0))

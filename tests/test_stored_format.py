@@ -256,11 +256,14 @@ def test_format_1_export_is_refused(tmp_path):
     assert not target.exists()
 
 
-def assert_refused(what: str, *messages: str) -> None:
-    """Assert one exact refusal. Pass the exception text or the relevant log records."""
-    assert messages == (
+def assert_refused(what: str, message: str, *, after_start: str | None = None) -> None:
+    """Assert the refusal includes the recovery steps for older data."""
+    start = f". Then {after_start}." if after_start else " until the upgrade is complete."
+    assert message == (
         f"{what} is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Install Frame Curator 4.9.0, start Home Assistant once so it converts your data, then update again.",
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        f"and start Home Assistant{start} "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
     )
 
 
@@ -292,7 +295,7 @@ async def test_version_2_store_without_entries_is_refused_and_left_untouched(has
     assert result["reason"] == "legacy_store_present"
     assert result["description_placeholders"] == {
         "reason": (
-            f"The database {filename} in the old integration folder (version 2) "
+            "The database in the old integration folder (version 2) "
             "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
             "Before you update again, install Frame Curator 4.9.0, start Home Assistant, "
             'and add a Primary library with "Use the existing Frame Art' ' Director library data" selected if offered. '
@@ -425,12 +428,8 @@ async def test_config_entry_before_4_2_is_refused_and_unchanged(
     assert (entry.version, entry.minor_version) == (version, minor_version)
     assert entry.data == record["data"]
     assert entry.options == {"resize_mode": "crop"}
-    assert entry.reason == (
-        f'The config entry "{record["title"]}" (version {version}.{minor_version}) '
-        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        "and start Home Assistant until the upgrade is complete. "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
+    assert_refused(
+        f'The config entry "{record["title"]}" (version {version}.{minor_version})', entry.reason,
     )
     assert sum(entry.reason in message.getMessage() for message in caplog.records) == 1
 
@@ -478,13 +477,7 @@ async def test_older_library_database_is_refused_and_left_untouched(
     entry = hass.config_entries.async_get_entry(PRIMARY_ID)
     assert not await hass.config_entries.async_setup(PRIMARY_ID)
     assert entry.state is ConfigEntryState.SETUP_ERROR
-    assert entry.reason == (
-        "The library database art_library.db (version not recorded) "
-        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        "and start Home Assistant until the upgrade is complete. "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
-    )
+    assert_refused("The library database art_library.db (version not recorded)", entry.reason)
     assert sum(entry.reason in record.getMessage() for record in caplog.records) == 1
     assert {db: _file_state(db) for db in path.parent.iterdir()} == before
 
@@ -498,13 +491,7 @@ def test_older_replica_is_refused_and_left_untouched(tmp_path):
     with pytest.raises(ConfigEntryError) as caught:
         library_runtime._prepare_replica(str(path))
 
-    assert str(caught.value) == (
-        "The library copy library_replica.db (version unknown) "
-        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        "and start Home Assistant until the upgrade is complete. "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
-    )
+    assert_refused("The library copy library_replica.db (version unknown)", str(caught.value))
     assert _file_state(path) == before
 
 
@@ -526,20 +513,21 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
     await hass.async_block_till_done()
 
-    recovery = (
-        "and start Home Assistant. Then save one change to your saved rotations to rewrite the file."
-        if enrolled else "and start Home Assistant until the upgrade is complete."
-    )
-    message = (
-        f"The saved rotations file (version {version}.{minor}) "
-        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        f"{recovery} "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
-    )
+    subject = f"The saved rotations file (version {version}.{minor})"
+    messages = [
+        record.getMessage()
+        .removeprefix(f"Saved rotations: cannot read {STORAGE_KEY} (")
+        .removesuffix("); starting with an empty list. The file is kept until the next change, which backs it up first")
+        for record in caplog.records
+        if record.levelname == "WARNING" and subject in record.getMessage()
+    ]
     assert _file_state(path) == before
     assert saved.list() == []
-    assert sum(message in record.getMessage() for record in caplog.records if record.levelname == "WARNING") == 1
+    message, = messages
+    assert_refused(
+        subject, message,
+        after_start="save one change to your saved rotations to rewrite the file" if enrolled else None,
+    )
 
 
 def test_new_library_database_has_the_4_9_0_shape(tmp_path):
@@ -605,17 +593,11 @@ async def test_incompatible_frame_database_is_refused_and_left_untouched(hass, v
 
     if version == 2:
         assert str(caught.value) == (
-            f"The frame database {path.name} (version 2) was made by a newer version of Frame Curator "
+            "The frame database (version 2) was made by a newer version of Frame Curator "
             "and this version cannot read it."
         )
     else:
-        assert str(caught.value) == (
-            f"The frame database {path.name} (version {version}) "
-            "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-            "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-            "and start Home Assistant until the upgrade is complete. "
-            "An enrolled Primary may need offline maintenance in 4.9.0."
-        )
+        assert_refused(f"The frame database (version {version})", str(caught.value))
     assert _file_state(path) == before
     assert (_file_state(Path(local_path)) if Path(local_path).exists() else None) == local_before
 

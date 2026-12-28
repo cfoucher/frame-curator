@@ -294,9 +294,10 @@ def test_restore_rejects_malformed_tag_fields(tmp_path, override):
     source.write_text(json.dumps({"format": 2, "rows": [{**row, **override}]}))
     target = tmp_path / "restore.db"
 
-    with pytest.raises(ExportFormatError, match="malformed tag fields"):
+    with pytest.raises(ExportFormatError) as error:
         restore_export(source, target, str(tmp_path / "library"))
 
+    assert str(error.value) == "library.json has malformed tag fields for 'art.jpg'"
     assert not target.exists()
     assert not target.with_suffix(".db.part").exists()
 
@@ -594,6 +595,20 @@ async def test_default_restore_reports_directory_in_place_of_sidecar(hass, tmp_p
     assert "Remove this directory" in str(error.value)
     assert sidecar.is_dir()
     assert not check.exists()
+
+
+async def test_restore_refusal_uses_only_the_source_filename(hass, tmp_path):
+    db = await _restore_setup(hass, tmp_path)
+    source = Path(hass.data[DOMAIN]["library_runtime"].primary.export_dir) / "old.json"
+    source.write_text('{"format": 0}')
+
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(
+            DOMAIN, "library_restore", {"source": str(source)}, blocking=True, return_response=True,
+        )
+
+    assert str(error.value) == "Cannot restore from old.json: old.json is not a format 2 library export"
+    assert not db.with_name("restore-check.db").exists()
 
 
 async def test_custom_and_default_restore_checks_use_the_same_permissions(hass, tmp_path):
