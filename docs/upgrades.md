@@ -66,8 +66,10 @@ Look in the Home Assistant logs and setup details to see which data it refused:
 
 1. Keep your pre-update backup. Take a Home Assistant backup that includes the
    current Frame Curator files. To copy the files instead, stop Home Assistant
-   before you copy them. Start Home Assistant again before you use HACS in step 2.
-2. In HACS, reinstall 4.9.0 while Home Assistant runs. Then restart Home Assistant.
+   before you copy them. Start Home Assistant again before you use the
+   Home Assistant Marketplace in step 2.
+2. In the Home Assistant Marketplace, reinstall 4.9.0 while Home Assistant runs.
+   Then restart Home Assistant.
    For a manual reinstall, stop Home Assistant, replace the integration files with 4.9.0, then start Home Assistant.
    Version 5.0.0 does not change the format of 4.9.0 data.
 3. Check setup and confirm that the library, frames, and saved rotations work.
