@@ -90,6 +90,10 @@ test("blurred sides: say so, and offer a crop instead", async () => {
   let html = open(c, "tall.jpg");
   assert.match(html, /Shown whole with blurred sides/);
   assert.doesNotMatch(html, /class="cropwin"/);
+  assert.deepEqual(
+    [...html.matchAll(/data-act="(crop-[^"]+)" data-id="tall\.jpg">([^<]+)/g)].map((m) => m.slice(1)),
+    [["crop-start", "Crop instead"], ["crop-whole", "Show whole"]],
+  );
   click(c, "crop-start", { id: "tall.jpg" });
   html = c._lightboxHtml();
   // Centred largest 16:9 window on a 2333x2160 image.
@@ -114,6 +118,22 @@ test("moving the window clamps to the image along the free axis only", async () 
   const wide = c._moveCropWindow([0.2, 0, 0.6, 1], -0.5, 0.3);
   assert.deepEqual(wide, [0, 0, 0.4, 1]);
   assert.ok(item);
+});
+
+test("a lost crop release frees the render without clearing a playlist drag", async () => {
+  const { c } = await card();
+  const now = Date.now();
+  const playlist = { at: now };
+  c._drag = playlist;
+  c._cropDrag = { at: now };
+
+  assert.equal(c._holdRender(), true);
+  assert.equal(c._renderHeld, true);
+  c._cropDrag.at = now - 61000;
+  assert.equal(c._holdRender(), false, "an expired crop drag does not fall through to the playlist drag");
+  assert.equal(c._cropDrag, null);
+  assert.equal(c._drag, playlist);
+  assert.equal(c._holdRender(), true, "the next render sees the playlist drag");
 });
 
 test("pointer drag and arrow keys move the window; save calls set_crop", async () => {
@@ -149,7 +169,10 @@ test("pointer drag and arrow keys move the window; save calls set_crop", async (
 test("Show whole and Reset to AI", async () => {
   const { c, hass } = await card();
   let html = open(c, "manual.jpg");
-  assert.match(html, /data-act="crop-reset"/);
+  assert.deepEqual(
+    [...html.matchAll(/data-act="(crop-[^"]+)" data-id="manual\.jpg">([^<]+)/g)].map((m) => m.slice(1)),
+    [["crop-save", "Save crop"], ["crop-whole", "Show whole"], ["crop-reset", "Reset to AI"]],
+  );
   click(c, "crop-reset", { id: "manual.jpg" });
   click(c, "crop-whole", { id: "manual.jpg" });
   await flush();

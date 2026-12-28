@@ -206,7 +206,7 @@ const CARD_STYLE = `
         .thead, .tfoot { position: absolute; left: 4px; right: 4px; display: flex; align-items: center;
           justify-content: space-between; gap: 3px; pointer-events: none; }
         .thead { top: 4px; }
-        .tfoot { bottom: 4px; }
+        .tfoot { bottom: 4px; container-type: inline-size; }
         .thead > *, .tfoot > * { pointer-events: auto; }
         .tmid { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; pointer-events: none; }
         .badge { padding: 1px 5px; border-radius: 999px; font-size: 10px; line-height: 14px; white-space: nowrap;
@@ -214,7 +214,6 @@ const CARD_STYLE = `
         .badge.now { background: var(--primary-color); color: var(--text-primary-color); }
         .badge.tv { background: #2e7d32; }
         /* "Cached TV" and "Cached HA" do not fit between the buttons of a small tile. */
-        .tfoot { container-type: inline-size; }
         @container (max-width: 124px) {
           .badge.tv, .badge.cached { font-size: 0; }
           .badge.tv::after { content: "TV"; font-size: 10px; }
@@ -229,7 +228,7 @@ const CARD_STYLE = `
           overscroll-behavior: contain; }
         .overlay .panel, .overlay .scroll { overscroll-behavior: contain; }
         .panel { background: var(--card-background-color); color: var(--primary-text-color);
-          border-radius: 12px; padding: 12px; width: min(1100px, 96vw); max-height: 90vh; overflow: auto; }
+          border-radius: 12px; padding: 12px; }
         /* 3.4.0: one window for every view, one size: the picture view's
            width and a fixed height, so it never resizes between views. */
         .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
@@ -320,8 +319,8 @@ const CARD_STYLE = `
         .sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
         .sized > .pill > .caret { margin: 0; }
         .gallery-split { display: inline-flex; }
-        .gallery-split button { background: var(--primary-color); color: var(--text-primary-color); }
-        .gallery-split button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
+        .gallery-split button { background: var(--primary-color); color: var(--text-primary-color);
+          display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
           border: 0; padding: 0 12px; font: inherit; cursor: pointer; }
         .gallery-split button:first-child { border-start-start-radius: 999px; border-end-start-radius: 999px; }
         .gallery-split button:last-child { border-start-end-radius: 999px; border-end-end-radius: 999px; }
@@ -410,7 +409,6 @@ const CARD_STYLE = `
         .member.in .member-mark { background: var(--member-green); border-color: var(--member-green); color: var(--rotation-surface); }
         .membership:has(> .pill) .member { flex: 0 1 auto; }
         .membership > .pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; max-width: 100%; box-sizing: border-box; white-space: nowrap; }
-        .membership > .pill > .tag-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
         .this-photo { display: flex; align-items: center; gap: 8px; }
         .this-photo .pill { line-height: 1; }
         .builder .this-photo .on { border: 2px solid currentColor; }
@@ -451,7 +449,6 @@ const CARD_STYLE = `
         .builder :is(.manager-sections, .manager-overflow) { display: none; }
         .manager-head { padding-bottom: 8px; margin: 0; min-height: 40px; }
         .manager-head strong { font-size: 21px; }
-        .manager-head .close { min-width: 36px; min-height: 36px; }
         .manager-tools, .manager-disclosures, .conditions-head, .manager-find, .manager-actions, .now-playing,
         .saved-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
         .manager-tools { padding: 12px 2px 16px; justify-content: space-between; }
@@ -620,7 +617,7 @@ const CARD_STYLE = `
            page: the photos are one window body high. 100cqh needs the size container;
            the window has a definite height at every width. */
         .picking .manager-body { container-type: size; }
-        .picking .manager-photos { box-sizing: border-box; min-height: 100cqh; }
+        .picking .manager-photos { box-sizing: border-box; min-height: 100cqh; padding-bottom: 12px; }
         /* A focused tag or tile stands below the sticky lines. */
         .tag-pick { scroll-margin-top: calc(var(--stick-h, 170px) + 4px); }
         .manager-grid .tile-open { scroll-margin-top: 56px; }
@@ -633,7 +630,6 @@ const CARD_STYLE = `
         @media not all and (max-width: 900px) {
           .picking .condition-columns { grid-template-columns: 1fr 1fr; }
         }
-        .picking .manager-photos { padding-bottom: 12px; }
         .builder .picker-head .primary { background: var(--rotation-blue); color: var(--rotation-surface); border-color: transparent; }
         @media (max-width: 1000px) {
           .picker-letters { display: none; }
@@ -3797,7 +3793,7 @@ class FrameCuratorCard extends HTMLElement {
     if (event.key === "Escape") {
       event.preventDefault();
       this._cancelSavedDialog();
-      return;
+      return true;
     }
     const field = event.target;
     if (event.key === "Enter" && field && field.classList && field.classList.contains("saved-name")) {
@@ -4281,18 +4277,12 @@ class FrameCuratorCard extends HTMLElement {
   // but never for longer than a minute (a lost dragend must not freeze it).
   _holdRender() {
     // A crop drag holds renders the same way: a render would detach the
-    // window element the drag moves (2.0.4).
-    if (this._cropDrag) {
-      if (Date.now() - (this._cropDrag.at || 0) > 60000) {
-        this._cropDrag = null;
-        return false;
-      }
-      this._renderHeld = true;
-      return true;
-    }
-    if (!this._drag) return false;
-    if (Date.now() - (this._drag.at || 0) > 60000) {
-      this._drag = null;
+    // window element the drag moves (2.0.4). Check the crop drag first.
+    const slot = this._cropDrag ? "_cropDrag" : "_drag";
+    const drag = this[slot];
+    if (!drag) return false;
+    if (Date.now() - (drag.at || 0) > 60000) {
+      this[slot] = null;
       return false;
     }
     this._renderHeld = true;
@@ -5467,13 +5457,18 @@ class FrameCuratorCard extends HTMLElement {
     }[event.key];
     if (next === undefined) return;
     event.preventDefault();
+    this._selectGroup(next, true);
+  }
+
+  _selectGroup(next, focus = false) {
     const left = this._builder && next !== this._group;
     this._group = next;
     delete this._nav.cur.removeGroup;
     if (left) this._leaveGroup();
     this._renderDraftControls();
     if (left) this._managerTop();
-    this._revealManagerTab(true);
+    // The repaint keeps the strip's place: the selected tab may stand under a fade.
+    this._revealManagerTab(focus);
   }
 
   _revealManagerTab(focus = false) {
@@ -6827,11 +6822,11 @@ class FrameCuratorCard extends HTMLElement {
     const id = this._esc(item.id);
     let buttons = "";
     if (editable) {
+      const button = (act, label) => `<button class="pill small" data-act="${act}" data-id="${id}">${label}</button>`;
       buttons = [
-        win ? `<button class="pill small" data-act="crop-save" data-id="${id}">Save crop</button>`
-          : `<button class="pill small" data-act="crop-start" data-id="${id}">Crop instead</button>`,
-        `<button class="pill small" data-act="crop-whole" data-id="${id}">Show whole</button>`,
-        item.focus_source === "manual" ? `<button class="pill small" data-act="crop-reset" data-id="${id}">Reset to AI</button>` : "",
+        win ? button("crop-save", "Save crop") : button("crop-start", "Crop instead"),
+        button("crop-whole", "Show whole"),
+        item.focus_source === "manual" ? button("crop-reset", "Reset to AI") : "",
       ].join("");
     }
     return `${stage(`<div class="cropbox" style="--crop-ratio: ${width} / ${height}">${img}${overlay}</div>`)}
@@ -7231,11 +7226,7 @@ class FrameCuratorCard extends HTMLElement {
       return;
     }
     // An open saved-rotations dialog takes Escape first: it cancels.
-    if (event.key === "Escape" && this._savedDialogVisible()) {
-      event.preventDefault();
-      this._cancelSavedDialog();
-      return;
-    }
+    if (event.key === "Escape" && this._onSavedKey(event)) return;
     if (event.key === "Escape") {
       if (this._managerRemovalPending()) {
         event.preventDefault();
@@ -7735,15 +7726,7 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "g-select") {
         this._ensureSelection();
-        const next = Number(button.dataset.i) || 0;
-        const left = this._builder && next !== this._group;
-        this._group = next;
-        delete this._nav.cur.removeGroup;
-        if (left) this._leaveGroup();
-        this._renderDraftControls();
-        if (left) this._managerTop();
-        // The manager's repaint keeps the strip's place: the clicked tab may stand under a fade.
-        this._revealManagerTab();
+        this._selectGroup(Number(button.dataset.i) || 0);
         return;
       }
       if (act === "g-add") {
