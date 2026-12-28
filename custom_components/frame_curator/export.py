@@ -154,7 +154,7 @@ def _existing_counts(path: Path) -> tuple[int, int] | None:
     return _counts(rows)
 
 
-def _baseline_counts(path: Path) -> tuple[int, int] | None:
+def _baseline_counts(path: Path, *, display_name: str | None = None) -> tuple[int, int] | None:
     """Counts in the current ``library.json``; None only when there is none.
 
     A file that exists but cannot be read or parsed raises
@@ -162,7 +162,7 @@ def _baseline_counts(path: Path) -> tuple[int, int] | None:
     treated as "no baseline" and overwritten.
     """
     try:
-        rows = read_export(path)["rows"]
+        rows = read_export(path, display_name=display_name)["rows"]
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as err:
@@ -331,20 +331,20 @@ def _valid_tag_fields(row: dict) -> bool:
     )
 
 
-def read_export(source: Path) -> dict[str, Any]:
+def read_export(source: Path, *, display_name: str | None = None) -> dict[str, Any]:
     """Blocking: load and check an export file."""
     with open(source, encoding="utf-8") as handle:
-        return _validate_export(json.load(handle), source.name)
+        return _validate_export(json.load(handle), display_name or source.name)
 
 
-def read_restore_rows(source: Path) -> list[dict]:
+def read_restore_rows(source: Path, *, display_name: str | None = None) -> list[dict]:
     """Bound a restore source before parsing and prepare its library rows."""
     with source.open("rb") as handle:
         try:
             payload = read_limited_bytes(handle, MAX_RESTORE_SOURCE_BYTES)
         except LocalFileTooLargeError:
             raise ExportFormatError("Library restore source exceeds the 64 MiB limit") from None
-    return _restore_rows(_validate_export(json.loads(payload.decode("utf-8")), source.name))
+    return _restore_rows(_validate_export(json.loads(payload.decode("utf-8")), display_name or source.name))
 
 
 def _validate_export(document, filename):

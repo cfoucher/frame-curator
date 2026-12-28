@@ -1113,7 +1113,7 @@ async def test_delete_art_refuses_a_tracked_out_of_root_file(hass, tmp_path):
     assert outside.exists()
     assert str(outside) in await client.async_get_local_art_paths()
 
-async def test_library_hides_a_tracked_symlink_that_escapes_allowed_roots(
+async def test_library_lists_but_refuses_to_read_a_symlink_outside_allowed_roots(
     hass,
     tmp_path,
 ):
