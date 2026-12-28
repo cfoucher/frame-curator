@@ -23,6 +23,10 @@ current smoke checks.
   restart, a failed sync no longer replaces the count read from the replica
   with a false zero. **Sync** still shows the error.
 
+### Removed
+
+- The `target` input field for `frame_curator.library_restore`. Use `check_db` instead.
+
 ## 4.9.0 (2026-12-27)
 
 ### Added
