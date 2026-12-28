@@ -1,16 +1,18 @@
 """Refusals for data that needs an earlier Frame Curator release."""
 
 
-def old_format_message(what: str, version: str, *, fresh_start_folder: str | None = None) -> str:
+def old_format_message(
+    what: str, version: str, *, fresh_start_folder: str | None = None, after_start: str | None = None
+) -> str:
     """Name the incompatible data and explain the available recovery steps."""
-    upgrade = (
-        "enable the entry if it is disabled, and start Home Assistant until the upgrade is complete."
-        if fresh_start_folder is None
-        else (
+    if fresh_start_folder is not None:
+        upgrade = (
             "start Home Assistant, and add a Primary library with "
             '"Use the existing Frame Art Director library data" selected if offered.'
         )
-    )
+    else:
+        upgrade = "enable the entry if it is disabled, and start Home Assistant"
+        upgrade += f". Then {after_start}." if after_start else " until the upgrade is complete."
     fresh_start = (
         f' Move the "{fresh_start_folder}" folder out of your Home Assistant configuration directory '
         "to start with an empty library."

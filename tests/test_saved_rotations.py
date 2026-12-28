@@ -176,6 +176,7 @@ async def test_primary_round_trip_through_the_store_across_a_reload(hass, primar
     assert result == [{"name": "Beach and hills", "rule": LONG_RULE}, {"name": "sea", "rule": "sea"}]
 
     assert hass_storage[STORE_KEY]["version"] == 2
+    assert hass_storage[STORE_KEY]["minor_version"] == 1
 
     assert await hass.config_entries.async_reload(primary.entry_id)
     await hass.async_block_till_done()
@@ -294,9 +295,12 @@ async def test_two_frames_on_one_box_see_one_list(hass, client, ws, hass_ws_clie
 async def test_corrupt_store_skips_unreadable_entries(hass, http, hass_storage, hass_ws_client, caplog):
     entry = _client_entry()
     hass_storage[STORE_KEY] = {
-        "version": 1,
+        "version": 2,
+        "minor_version": 1,
         "key": STORE_KEY,
-        "data": {"rotations": [{"name": "ok", "rule": "sea"}, {"name": 3}, "junk", {"name": "", "rule": "x"}]},
+        "data": {
+            "rotations": [{"id": "a" * 32, "name": "ok", "rule": "sea"}, {"name": 3}, "junk", {"name": "", "rule": "x"}],
+        },
     }
     await _setup(hass, entry)
     try:
@@ -547,7 +551,7 @@ async def test_every_damaged_shape_is_backed_up_before_the_first_save(
     import json
     from pathlib import Path
 
-    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": data}
+    hass_storage[STORE_KEY] = {"version": 2, "minor_version": 1, "key": STORE_KEY, "data": data}
     entry = await _setup(hass, _client_entry())
     try:
         ws = _Ws(await hass_ws_client(hass))
@@ -561,7 +565,7 @@ async def test_every_damaged_shape_is_backed_up_before_the_first_save(
 
 @pytest.mark.parametrize("data", DAMAGED)
 async def test_damaged_data_never_blocks_the_library(hass, http, hass_storage, hass_ws_client, caplog, data):
-    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": data}
+    hass_storage[STORE_KEY] = {"version": 2, "minor_version": 1, "key": STORE_KEY, "data": data}
     entry = await _setup(hass, _client_entry())  # LOADED, asserted
     try:
         ws = _Ws(await hass_ws_client(hass))
@@ -579,7 +583,7 @@ async def test_the_first_save_backs_a_damaged_file_up_first(hass, http, hass_sto
     from pathlib import Path
 
     damaged = {"rotations": 2, "note": "keep me"}
-    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": damaged}
+    hass_storage[STORE_KEY] = {"version": 2, "minor_version": 1, "key": STORE_KEY, "data": damaged}
     entry = await _setup(hass, _client_entry())
     try:
         ws = _Ws(await hass_ws_client(hass))
@@ -603,7 +607,7 @@ async def test_first_save_backs_up_loaded_data_if_the_damaged_file_disappears(
     from pathlib import Path
 
     damaged = {"rotations": 2, "note": "keep me"}
-    hass_storage[STORE_KEY] = {"version": 1, "key": STORE_KEY, "data": damaged}
+    hass_storage[STORE_KEY] = {"version": 2, "minor_version": 1, "key": STORE_KEY, "data": damaged}
     entry = await _setup(hass, _client_entry())
     try:
         store = Path(hass.config.path(".storage", STORE_KEY))
@@ -625,9 +629,10 @@ async def test_partly_unreadable_entries_are_backed_up_before_they_are_dropped(
     from pathlib import Path
 
     hass_storage[STORE_KEY] = {
-        "version": 1,
+        "version": 2,
+        "minor_version": 1,
         "key": STORE_KEY,
-        "data": {"rotations": [{"name": "ok", "rule": "sea"}, {"name": 3}]},
+        "data": {"rotations": [{"id": "a" * 32, "name": "ok", "rule": "sea"}, {"name": 3}]},
     }
     entry = await _setup(hass, _client_entry())
     try:
@@ -686,25 +691,6 @@ async def test_items_have_ids(hass, client, ws):
     ids = {item["id"] for item in other}
     assert len(ids) == 2
     assert await ws.raw("list") == other
-
-
-async def test_v1_store_gets_stable_ids_across_reload(hass, http, hass_storage, hass_ws_client):
-    hass_storage[STORE_KEY] = {
-        "version": 1,
-        "key": STORE_KEY,
-        "data": {"rotations": [{"name": "Xmas", "rule": "festive"}]},
-    }
-    entry = await _setup(hass, _client_entry())
-    ws = _Ws(await hass_ws_client(hass))
-    first = await ws.raw("list")
-    assert first == [{"id": _v1_id("Xmas"), "name": "Xmas", "rule": "festive"}]
-    await _unload(hass, entry)
-
-    entry = await _setup(hass, _client_entry())
-    try:
-        assert await ws.raw("list") == first
-    finally:
-        await _unload(hass, entry)
 
 
 async def test_an_entry_without_an_id_gets_the_deterministic_one(hass, http, hass_storage, hass_ws_client):

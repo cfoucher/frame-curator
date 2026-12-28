@@ -11,6 +11,7 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntryDisabler, Confi
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import CoreState
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry
 from homeassistant.setup import async_setup_component
 
@@ -20,6 +21,7 @@ from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, Alert
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.roles import library_runtime as active_library
+from custom_components.frame_curator.saved_rotations import STORAGE_KEY, SavedRotations
 from tests.test_export import _FORMAT_1_REFUSAL
 
 FIXTURES = Path(__file__).parent / "fixtures" / "v4_9_0"
@@ -440,14 +442,65 @@ async def test_config_entry_before_4_2_is_refused_and_unchanged(
         assert _file_state(path) == before
 
 
+def test_older_replica_is_refused_and_left_untouched(tmp_path):
+    path = _seed_sql(tmp_path / "library_replica.db", "replica")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("ALTER TABLE replica DROP COLUMN focus")
+    before = _file_state(path)
+
+    with pytest.raises(ConfigEntryError) as caught:
+        library_runtime._prepare_replica(str(path))
+
+    assert str(caught.value) == (
+        "The library copy library_replica.db (version unknown) "
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
+    assert _file_state(path) == before
+
+
+@pytest.mark.no_library
+@pytest.mark.parametrize("enrolled", [False, True], ids=["standalone", "enrolled"])
+@pytest.mark.parametrize(("version", "minor"), [(1, 1), (2, 0)], ids=["1.1", "2.0"])
+async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_storage, caplog, enrolled, version, minor):
+    hass_storage[STORAGE_KEY] = {
+        "version": version,
+        "minor_version": minor,
+        "key": STORAGE_KEY,
+        "data": {"rotations": [{"name": "Winter", "rule": "snow"}]},
+    }
+    path = Path(hass.config.path(".storage", STORAGE_KEY))
+    before = _file_state(path)
+    saved = SavedRotations(hass, validate_storage=(lambda: None) if enrolled else None)
+
+    await saved.async_load()
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+
+    recovery = (
+        "and start Home Assistant. Then save one change to your saved rotations to rewrite the file."
+        if enrolled else "and start Home Assistant until the upgrade is complete."
+    )
+    message = (
+        f"The saved rotations file (version {version}.{minor}) "
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        f"{recovery} "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
+    assert _file_state(path) == before
+    assert saved.list() == []
+    assert sum(message in record.getMessage() for record in caplog.records if record.levelname == "WARNING") == 1
+
+
 @pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
 @pytest.mark.parametrize(
     "format_name",
     [
         "frame-db-user-version-0",
         "library-db-missing-current-columns",
-        "replica-db-missing-projected-columns",
-        "saved-rotations-1.1",
     ],
 )
 def test_older_format_is_refused(format_name):

@@ -95,20 +95,10 @@ def test_an_old_database_gains_the_column_and_a_trigger_that_tracks_it(tmp_path,
         assert library_db.max_revision(conn) == before + 2
 
 
-def test_replica_stores_focus_and_an_old_replica_resyncs_fully(tmp_path):
+def test_replica_stores_focus(tmp_path):
     path = tmp_path / "replica.db"
     with closing(sqlite3.connect(path)) as conn, conn:
-        # A 2.0.3 replica: no focus column, at revision 7.
-        conn.execute(
-            "CREATE TABLE replica (name TEXT PRIMARY KEY, tags TEXT, description TEXT, "
-            "processed_at TEXT, width INT, height INT, file_size INT, sha256 TEXT, revision INT)"
-        )
-        conn.execute("CREATE TABLE replica_meta (key TEXT PRIMARY KEY, value TEXT)")
-        conn.execute("INSERT INTO replica_meta VALUES ('epoch', 'e'), ('revision', '7')")
-    with closing(sqlite3.connect(path)) as conn, conn:
         replica.ensure_replica_schema(conn)
-        # The column was added: forget the revision so the next sync is full.
-        assert replica.replica_state(conn) == ("e", None)
         replica.apply_changes(
             conn,
             {

@@ -11,7 +11,10 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from homeassistant.exceptions import ConfigEntryError
+
 from .library_db import ROW_FIELDS
+from .stored_format import old_format_message
 
 REPLICA_FILE = "library_replica.db"
 
@@ -31,7 +34,10 @@ class ApplyResult:
 
 
 def ensure_replica_schema(conn: sqlite3.Connection) -> None:
-    """Create the replica tables. Idempotent; the caller commits."""
+    """Create the replica tables or refuse an old shape before any writes."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(replica)")}
+    if columns and not columns.issuperset(ROW_FIELDS):
+        raise ConfigEntryError(old_format_message(f"The library copy {REPLICA_FILE}", "unknown"))
     conn.execute(
         "CREATE TABLE IF NOT EXISTS replica ("
         "name TEXT PRIMARY KEY, tags TEXT, description TEXT, "
@@ -41,13 +47,6 @@ def ensure_replica_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS replica_meta (key TEXT PRIMARY KEY, value TEXT)"
     )
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(replica)")}
-    for column in ROW_FIELDS:
-        if column not in columns:
-            # A field this replica never stored (2.0.4: ``focus``): rows the
-            # primary sent before are missing it, so the next sync is full.
-            conn.execute(f"ALTER TABLE replica ADD COLUMN {column} TEXT")
-            conn.execute("DELETE FROM replica_meta WHERE key = 'revision'")
 
 
 def replica_state(conn: sqlite3.Connection) -> tuple[str | None, int | None]:
