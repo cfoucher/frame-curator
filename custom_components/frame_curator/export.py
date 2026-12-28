@@ -181,8 +181,15 @@ def _shrank(before: int, after: int) -> bool:
 
 
 def _prune(export_dir: Path, pattern: re.Pattern[str]) -> None:
+    """Prune only readable exports outside the retention window."""
     files = sorted(p for p in export_dir.iterdir() if pattern.match(p.name))
     for old in files[:-EXPORT_KEEP]:
+        try:
+            if not old.is_file():
+                continue
+            read_export(old)
+        except (OSError, ValueError, RecursionError):
+            continue
         try:
             old.unlink()
         except OSError as err:

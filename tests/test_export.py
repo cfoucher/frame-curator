@@ -380,6 +380,37 @@ def test_export_retention_30(tmp_path):
     assert not list(export_dir.glob("*.part"))
 
 
+@pytest.mark.parametrize(
+    "unreadable",
+    [b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}', b"truncated JSON"],
+    ids=["format-1", "malformed"],
+)
+def test_export_retention_keeps_unreadable_dated_copy(tmp_path, unreadable, caplog):
+    db = tmp_path / "art_library.db"
+    _make_db(db, "/media/library")
+    export_dir = tmp_path / ".export"
+    first = NOW - timedelta(days=31)
+    latest = write_export(str(db), export_dir, first)
+    valid = latest.read_bytes()
+    dated = [
+        export_dir / (first + timedelta(days=day)).strftime("library-%Y%m%d.json")
+        for day in range(31)
+    ]
+    for path in dated:
+        path.write_bytes(valid)
+    oldest = dated[0]
+    oldest.write_bytes(unreadable)
+
+    write_export(str(db), export_dir, NOW)
+
+    assert oldest.read_bytes() == unreadable
+    assert not dated[1].exists()
+    assert set(export_dir.glob("library-*.json")) == {
+        oldest, *dated[2:], export_dir / NOW.strftime("library-%Y%m%d.json"),
+    }
+    assert oldest.name not in caplog.text
+
+
 def test_accepted_export_with_fewer_tagged_rows_keeps_dated_copy(tmp_path):
     db = tmp_path / "art_library.db"
     _make_db(db, str(tmp_path / "library"))
