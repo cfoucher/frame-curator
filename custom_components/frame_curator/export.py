@@ -76,6 +76,10 @@ class ExportFormatError(ValueError):
     """The file is not a library export this version can read."""
 
 
+class _LegacyExportFormatError(ExportFormatError):
+    """A format 1 backup that must not be replaced as a missing dated copy."""
+
+
 class ExportShrunk(Exception):
     """The library shrank too much; the export went to a side file."""
 
@@ -140,9 +144,11 @@ def _counts(rows: list[dict]) -> tuple[int, int]:
 
 
 def _existing_counts(path: Path) -> tuple[int, int] | None:
-    """Counts in an earlier export, or None when there is none readable."""
+    """Counts in an earlier export, or None if unreadable except for format 1."""
     try:
         rows = read_export(path)["rows"]
+    except _LegacyExportFormatError:
+        raise
     except (OSError, ValueError):
         return None
     return _counts(rows)
@@ -195,7 +201,7 @@ def write_export(
     raised, unless ``accept_shrink``. Likewise, a ``library.json`` that exists
     but cannot be read is not overwritten: ``ExportUnreadable`` (side file),
     unless ``accept_shrink``. A dated copy is never replaced by one with
-    fewer rows or fewer tagged rows.
+    fewer rows or fewer tagged rows. A format 1 dated copy is kept as-is.
     """
     export_dir = Path(export_dir)
     return _write_exports(export_dir, _snapshot(db_path), now, accept_shrink, create_dir=True)
@@ -234,18 +240,22 @@ def _write_exports(
 
     dated = export_dir / now.strftime("library-%Y%m%d.json")
     write_atomic(latest, payload)
-    kept = existing_counts(dated)
-    if kept is not None and (kept[0] > rows or kept[1] > tagged):
-        _LOGGER.warning(
-            "Export: kept %s (%d rows, %d tagged) rather than replace it with %d rows, %d tagged",
-            dated.name,
-            kept[0],
-            kept[1],
-            rows,
-            tagged,
-        )
+    try:
+        kept = existing_counts(dated)
+    except _LegacyExportFormatError as err:
+        _LOGGER.warning("Export: kept %s: %s", dated.name, err)
     else:
-        write_atomic(dated, payload)
+        if kept is not None and (kept[0] > rows or kept[1] > tagged):
+            _LOGGER.warning(
+                "Export: kept %s (%d rows, %d tagged) rather than replace it with %d rows, %d tagged",
+                dated.name,
+                kept[0],
+                kept[1],
+                rows,
+                tagged,
+            )
+        else:
+            write_atomic(dated, payload)
     if prune is not None:
         prune(export_dir, _DATED)
     return latest
@@ -330,10 +340,12 @@ def read_restore_rows(source: Path) -> list[dict]:
 def _validate_export(document, source):
     version = document.get("format") if isinstance(document, dict) else None
     if type(version) is int and version == 1:
-        raise ExportFormatError(
+        raise _LegacyExportFormatError(
             "This version cannot read format 1 library backups. "
-            "Restore this file in Frame Curator 4.9.0 with frame_curator.library_restore "
-            "and set source to the backup path."
+            "Frame Curator 4.9.0 can restore this file. "
+            "On an isolated, non-enrolled 4.9.0 Primary, run frame_curator.library_restore "
+            "with source set to the backup path. This builds a check database. "
+            "Check the result, then run the same action with replace_live: true to replace that Primary's library."
         )
     if type(version) is not int or version != EXPORT_FORMAT:
         raise ExportFormatError(f"{source} is not a format 2 library export")

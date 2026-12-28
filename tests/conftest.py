@@ -34,7 +34,6 @@ _ALLOWED_SKIPS = {
             "library-db-missing-current-columns",
             "replica-db-missing-projected-columns",
             "saved-rotations-1.1",
-            "library-export-format-1",
         )
     ),
 }

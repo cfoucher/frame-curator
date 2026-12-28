@@ -60,8 +60,10 @@ NOW = datetime(2026, 12, 1, 3, 30, tzinfo=UTC)
 _TAG_ORIGIN_FIELDS = ("specified_tags", "ai_tags", "ai_tagged_at")
 _FORMAT_1_REFUSAL = (
     "This version cannot read format 1 library backups. "
-    "Restore this file in Frame Curator 4.9.0 with frame_curator.library_restore "
-    "and set source to the backup path."
+    "Frame Curator 4.9.0 can restore this file. "
+    "On an isolated, non-enrolled 4.9.0 Primary, run frame_curator.library_restore "
+    "with source set to the backup path. This builds a check database. "
+    "Check the result, then run the same action with replace_live: true to replace that Primary's library."
 )
 
 
@@ -198,20 +200,6 @@ def test_restore_split_roundtrip(tmp_path):
             ).fetchall() == [
                 ("blue,source", "source", "blue", "2026-11-01T10:00:00+00:00", "2026-11-01 10:00:00.010")
             ]
-
-
-def test_restore_refuses_format_1_backup(tmp_path):
-    source = tmp_path / "library-20250101.json"
-    original = b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}'
-    source.write_bytes(original)
-    target = tmp_path / "restore.db"
-
-    with pytest.raises(ExportFormatError) as caught:
-        restore_export(source, target, str(tmp_path / "library"))
-
-    assert str(caught.value) == _FORMAT_1_REFUSAL
-    assert source.read_bytes() == original
-    assert not target.exists()
 
 
 def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_path):
@@ -407,6 +395,27 @@ def test_accepted_export_with_fewer_tagged_rows_keeps_dated_copy(tmp_path):
     assert len(read_export(latest)["rows"]) == 3
     assert not any(row["tags"] for row in read_export(latest)["rows"])
     assert dated.read_bytes() == original
+
+
+def test_accepted_export_preserves_format_1_dated_backup(tmp_path, caplog):
+    db = tmp_path / "art_library.db"
+    _make_db(db, "/media/library")
+    export_dir = tmp_path / ".export"
+    export_dir.mkdir()
+    dated = export_dir / "library-20261201.json"
+    original = json.dumps({"format": 1, "rows": _rows(db)}).encode()
+    dated.write_bytes(original)
+    (export_dir / "library.json").write_bytes(original)
+    _delete_rows(db, 1)
+
+    latest = write_export(str(db), export_dir, NOW, accept_shrink=True)
+
+    assert len(read_export(latest)["rows"]) == 2
+    assert dated.read_bytes() == original
+    assert any(
+        dated.name in record.message and _FORMAT_1_REFUSAL in record.message
+        for record in caplog.records
+    )
 
 
 def _install_primary(hass, tmp_path, count: int = 3):

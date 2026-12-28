@@ -19,6 +19,7 @@ from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, Alert
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.roles import library_runtime as active_library
+from tests.test_export import _FORMAT_1_REFUSAL
 
 FIXTURES = Path(__file__).parent / "fixtures" / "v4_9_0"
 FRAME_ID = "golden-frame"
@@ -237,6 +238,20 @@ def test_4_9_0_export_restores_as_format_2(tmp_path):
     assert _file_state(source) == before
 
 
+def test_format_1_export_is_refused(tmp_path):
+    source = tmp_path / "library-20250101.json"
+    source.write_bytes(b'{"format": 1, "rows": [{"name": "art.jpg", "tags": "blue"}]}')
+    before = _file_state(source)
+    target = tmp_path / "restore.db"
+
+    with pytest.raises(export.ExportFormatError) as caught:
+        export.restore_export(source, target, str(tmp_path / "library"))
+
+    assert str(caught.value) == _FORMAT_1_REFUSAL
+    assert _file_state(source) == before
+    assert not target.exists()
+
+
 def assert_refused(what: str, *messages: str) -> None:
     """Assert one exact refusal. Pass the exception text or the relevant log records."""
     assert messages == (
@@ -254,7 +269,6 @@ def assert_refused(what: str, *messages: str) -> None:
         "library-db-missing-current-columns",
         "replica-db-missing-projected-columns",
         "saved-rotations-1.1",
-        "library-export-format-1",
     ],
 )
 def test_older_format_is_refused(format_name):
