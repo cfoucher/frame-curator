@@ -21,7 +21,7 @@ from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.start import async_at_started
 from PIL import Image
 
-from custom_components.frame_curator import api, async_setup_entry, frame_store, migration, roles, saved_rotations, thumbs
+from custom_components.frame_curator import api, async_setup_entry, frame_store, roles, saved_rotations, thumbs
 from custom_components.frame_curator import library_runtime as setup
 from custom_components.frame_curator import sync as sync_module
 from custom_components.frame_curator.const import AI_PROVIDER_NONE, CONF_AI_PROVIDER, DOMAIN
@@ -416,7 +416,7 @@ async def test_frame_preflight_refuses_before_handshake(
     aioclient_mock.get(f"{SOURCE}/library", status=304)
     assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
     frame_entry = _frame(hass, {
-        migration.CONF_MIGRATE_FRAME_DATA: fault == "migration",
+        "migrate_frame_data": fault == "migration",
         "adopt_frame_db": str(storage.db) if fault == "adoption" else None,
     })
     path = Path(entry_database_path(hass, frame_entry.entry_id))
@@ -425,7 +425,8 @@ async def test_frame_preflight_refuses_before_handshake(
     before = storage.db.read_bytes()
     transport = AsyncMock(side_effect=AssertionError("Frame started before preflight"))
     monkeypatch.setattr(api.SamsungFrameClient, "async_connect_and_pair", transport)
-    with pytest.raises((ConfigEntryError, ConfigEntryNotReady), match="offline maintenance|unsafe file"):
+    reason = {"migration": "unfinished upgrade", "adoption": "offline maintenance", "sidecar": "unsafe file"}
+    with pytest.raises((ConfigEntryError, ConfigEntryNotReady), match=reason[fault]):
         await async_setup_entry(hass, frame_entry)
     assert not path.exists()
     assert not transport.called

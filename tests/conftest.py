@@ -29,7 +29,6 @@ _ALLOWED_SKIPS = {
             "Skipped: The corresponding cleanup piece must add the refusal",
         )
         for format_name in (
-            "config-entry-before-4.2",
             "frame-db-user-version-0",
             "library-db-missing-current-columns",
             "replica-db-missing-projected-columns",

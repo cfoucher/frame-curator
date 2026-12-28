@@ -260,11 +260,42 @@ def assert_refused(what: str, *messages: str) -> None:
     )
 
 
+@pytest.mark.no_library
+@pytest.mark.parametrize(("version", "minor_version"), [(2, 1), (3, 1), (4, 1)])
+async def test_config_entry_before_4_2_is_refused_and_unchanged(
+    hass, hass_storage, caplog, monkeypatch, version, minor_version,
+):
+    document = _stored_entries(hass, (FRAME_ID,))
+    record, = document["data"]["entries"]
+    record.update(version=version, minor_version=minor_version, options={"resize_mode": "crop"})
+    hass_storage["core.config_entries"] = document
+    path = Path(hass.config.path(".storage", "core.config_entries"))
+    before = _file_state(path)
+    hass.set_state(CoreState.starting)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    entry = hass.config_entries.async_get_entry(FRAME_ID)
+    monkeypatch.setattr(
+        frame_curator, "async_setup_entry", AsyncMock(side_effect=AssertionError("Old entry reached setup"))
+    )
+
+    assert not await hass.config_entries.async_setup(FRAME_ID)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    assert (entry.version, entry.minor_version) == (version, minor_version)
+    assert entry.data == record["data"]
+    assert entry.options == {"resize_mode": "crop"}
+    assert_refused(f'The config entry "{record["title"]}" (version {version}.{minor_version})', entry.reason)
+    assert sum(entry.reason in message.getMessage() for message in caplog.records) == 1
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert _file_state(path) == before
+
+
 @pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
 @pytest.mark.parametrize(
     "format_name",
     [
-        "config-entry-before-4.2",
         "frame-db-user-version-0",
         "library-db-missing-current-columns",
         "replica-db-missing-projected-columns",

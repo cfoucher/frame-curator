@@ -337,7 +337,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
     """Add the library (primary or client) or a frame (one TV)."""
 
     VERSION = 4
-    # 4.2 (2.0.4): Image fit 'crop' users moved to 'smart' (migration.py).
     MINOR_VERSION = 2
 
     def __init__(self) -> None:
@@ -419,17 +418,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             data_schema=vol.Schema(fields),
             errors=errors,
             description_placeholders={"reason": reason},
-        )
-
-    async def async_step_import(self, import_data: dict[str, Any]):
-        """The primary library from a version 3 frame's settings (no user step)."""
-        await self.async_set_unique_id(LIBRARY_UNIQUE_ID)
-        self._abort_if_unique_id_configured()
-        secret, internal = new_key(INTERNAL_KEY_NAME, internal=True)
-        return self.async_create_entry(
-            title=LIBRARY_TITLE,
-            data={CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_PRIMARY, CONF_INTERNAL_KEY: secret},
-            options={**import_data, CONF_CLIENT_KEYS: keys_to_options([internal])},
         )
 
     async def async_step_library_client(self, user_input: dict | None = None):
