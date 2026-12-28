@@ -7,7 +7,7 @@ import copy
 import errno
 import hashlib
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock
@@ -835,6 +835,93 @@ async def test_async_start_runs_now_and_on_interval(hass, tmp_path):
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=40))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize("holder", ["writer", "reader"])
+async def test_first_sync_waits_for_replica_lock(hass, tmp_path, monkeypatch, holder):
+    client = FakeClient([_change("E", 2, [_row("new.jpg", 2)])])
+    sync, _cache, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [_row("old.jpg", 1)], full=True))
+    loop = asyncio.get_running_loop()
+    at_lock = asyncio.Event()
+    finished = asyncio.Event()
+    connect = sync_module.sqlite_connection
+
+    def trace(statement):
+        # Signal just before SQLite attempts the lock the other connection holds.
+        if (holder == "writer" and statement.startswith("BEGIN")) or (holder == "reader" and statement == "COMMIT"):
+            loop.call_soon_threadsafe(at_lock.set)
+
+    @contextmanager
+    def traced_connection(*args, **kwargs):
+        with connect(*args, **kwargs) as conn:
+            conn.set_trace_callback(trace)
+            yield conn
+
+    monkeypatch.setattr(sync_module, "sqlite_connection", traced_connection)
+    disconnect = async_dispatcher_connect(hass, SIGNAL_SYNC_STATUS, lambda _status: finished.set())
+    try:
+        with closing(sqlite3.connect(replica)) as other:
+            assert other.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+            if holder == "writer":
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("UPDATE replica SET tags = 'blue' WHERE name = 'old.jpg'")
+            else:
+                other.execute("BEGIN")
+                other.execute("SELECT name FROM replica").fetchall()
+
+            sync.async_start()
+            await asyncio.wait_for(at_lock.wait(), 5)
+            # The reader holds its lock past SQLite's old five-second timeout.
+            hold_for = 0.25 if holder == "writer" else 6
+            try:
+                await asyncio.wait_for(finished.wait(), hold_for)
+            except TimeoutError:
+                pass
+            finished_while_locked = finished.is_set()
+            other.commit()
+
+        await asyncio.wait_for(finished.wait(), 5)
+        assert sync.status.last_error is None
+        assert not finished_while_locked
+        assert sync.status.items == 2
+        assert client.calls == [(1, "E", None)]
+        state, rows = _replica(replica)
+        assert state == ("E", 2)
+        assert {r["name"]: r["tags"] for r in rows} == {
+            "old.jpg": "blue" if holder == "writer" else "red",
+            "new.jpg": "red",
+        }
+    finally:
+        disconnect()
+        await sync.async_stop()
+
+
+async def test_failed_first_sync_keeps_replica_image_count(hass, tmp_path):
+    client = FakeClient([RuntimeError("sync stopped before applying changes")])
+    sync, _cache, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [_row("old.jpg", 1)], full=True))
+
+    status = await sync.run()
+
+    assert status.error_code == "internal"
+    assert status.last_error
+    assert status.items == 1
+
+
+async def test_failed_second_sync_refreshes_replica_image_count(hass, tmp_path):
+    client = FakeClient([RuntimeError("fetch failed"), RuntimeError("fetch failed again")])
+    sync, _cache, replica = _sync(hass, tmp_path, client, [])
+    _seed_replica(replica, _change("E", 1, [], full=True))
+
+    first = await sync.run()
+    assert first.last_error
+    assert first.items == 0
+    _seed_replica(replica, _change("E", 2, [_row("new.jpg", 2)], full=True))
+
+    second = await sync.run()
+    assert second.last_error
+    assert second.items == 1
 
 
 _LOCAL_ART_DDL = """
