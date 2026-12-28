@@ -82,38 +82,6 @@ async def test_preprocess_crop_outputs_target_size(hass):
         assert im.size == (3840, 2160)
 
 
-async def test_tracking_art_migrates_legacy_dimension_columns(hass, tmp_path):
-    """Using an older library upgrades columns required by the current schema."""
-    db_path = tmp_path / "legacy-art.db"
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute(
-            """
-            CREATE TABLE art_library (
-                content_id TEXT PRIMARY KEY,
-                created_at TIMESTAMP,
-                last_displayed_at TIMESTAMP,
-                on_tv INTEGER DEFAULT 0,
-                is_favorite INTEGER DEFAULT 0,
-                tags TEXT,
-                category TEXT,
-                source_file TEXT,
-                deleted_at TIMESTAMP
-            )
-            """
-        )
-
-    client = SamsungFrameClient(hass, "1.2.3.4", token="token")
-    client.set_db_path(str(db_path))
-    await client.async_track_art(
-        "MY-MIGRATED",
-        source_file="/media/frame/library/migrated.jpg",
-    )
-
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(art_library)")}
-    assert {"width", "height"} <= columns
-
-
 async def test_tracking_canonicalizes_source_off_the_event_loop(hass, tmp_path):
     """Local source resolution must not perform filesystem work on HA's loop."""
     event_loop_thread = threading.get_ident()
@@ -187,88 +155,6 @@ async def test_library_operation_closes_its_sqlite_connections(
     finally:
         for connection in opened_connections:
             connection.close()
-
-
-async def test_database_migration_preserves_and_canonicalizes_legacy_sources(
-    hass, tmp_path
-):
-    """Legacy provenance remains usable after an in-place schema upgrade."""
-    db_path = tmp_path / "legacy-source-art.db"
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute(
-            """
-            CREATE TABLE art_library (
-                content_id TEXT PRIMARY KEY,
-                date_added TIMESTAMP,
-                last_seen TIMESTAMP,
-                source TEXT
-            )
-            """
-        )
-        conn.execute(
-            """
-            INSERT INTO art_library (content_id, date_added, last_seen, source)
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                "MY-LEGACY",
-                "2025-01-01T10:00:00",
-                "2025-02-02T11:00:00",
-                "HTTPS://Render.Local:443/gallery/../sunrise.jpg#preview",
-            ),
-        )
-
-    client = SamsungFrameClient(hass, "1.2.3.4", token="token")
-    client.set_db_path(str(db_path))
-    await client.async_initialize_database()
-
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        migrated = conn.execute(
-            """
-            SELECT created_at, last_displayed_at, source_file
-            FROM art_library WHERE content_id = ?
-            """,
-            ("MY-LEGACY",),
-        ).fetchone()
-
-    assert migrated == (
-        "2025-01-01T10:00:00",
-        "2025-02-02T11:00:00",
-        "https://render.local/sunrise.jpg",
-    )
-
-
-async def test_database_migration_canonicalizes_existing_source_file(hass, tmp_path):
-    """A current-schema source alias is normalized during the DB upgrade."""
-    db_path = tmp_path / "aliased-source-art.db"
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute(
-            """
-            CREATE TABLE art_library (
-                content_id TEXT PRIMARY KEY,
-                source_file TEXT
-            )
-            """
-        )
-        conn.execute(
-            "INSERT INTO art_library (content_id, source_file) VALUES (?, ?)",
-            (
-                "MY-ALIASED",
-                "HTTPS://Render.Local:443/gallery/../sunrise.jpg#preview",
-            ),
-        )
-
-    client = SamsungFrameClient(hass, "1.2.3.4", token="token")
-    client.set_db_path(str(db_path))
-    await client.async_initialize_database()
-
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        source_file = conn.execute(
-            "SELECT source_file FROM art_library WHERE content_id = ?",
-            ("MY-ALIASED",),
-        ).fetchone()[0]
-
-    assert source_file == "https://render.local/sunrise.jpg"
 
 
 async def test_preprocess_fit_outputs_target_size(hass):

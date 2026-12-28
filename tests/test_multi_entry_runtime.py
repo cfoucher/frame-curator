@@ -2,7 +2,6 @@
 
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
@@ -15,7 +14,7 @@ from custom_components.frame_curator import (
     frame_store,
 )
 from custom_components.frame_curator.api import DeviceUnavailableError
-from custom_components.frame_curator.const import DB_DIR, DB_FILE, DOMAIN
+from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.media_player import (
     async_setup_entry as async_setup_media_player,
 )
@@ -92,53 +91,6 @@ async def test_media_player_coordinator_is_owned_by_its_config_entry(hass):
         "content_id": "MY-RECOVERED",
         "fresh": True,
     }
-
-
-async def test_setup_migrates_legacy_database_into_entry_owned_database(
-    hass, tmp_path
-):
-    """Per-Frame isolation preserves data from the previous shared database."""
-    legacy_db_path = tmp_path / DB_DIR / DB_FILE
-    legacy_db_path.parent.mkdir(parents=True)
-    with closing(sqlite3.connect(legacy_db_path)) as connection, connection:
-        connection.execute("CREATE TABLE migration_marker (value TEXT)")
-        connection.execute(
-            "INSERT INTO migration_marker (value) VALUES (?)", ("preserved",)
-        )
-
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={"host": "frame.local", "token": "SAVED"},
-        unique_id="frame-migration",
-    )
-    entry.add_to_hass(hass)
-    client = _client("frame.local")
-
-    with (
-        patch.object(
-            hass.config,
-            "path",
-            side_effect=lambda *parts: str(tmp_path.joinpath(*parts)),
-        ),
-        patch(
-            "custom_components.frame_curator.api.SamsungFrameClient",
-            return_value=client,
-        ),
-        patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-        patch(
-            "custom_components.frame_curator.frame_runtime.FrameRuntime.attach_poll",
-            MagicMock(),
-        ),
-    ):
-        assert await async_setup_entry(hass, entry)
-
-    entry_db_path = Path(client.set_db_path.call_args.args[0])
-    assert entry_db_path.exists()
-    with closing(sqlite3.connect(entry_db_path)) as connection, connection:
-        marker = connection.execute(
-            "SELECT value FROM migration_marker"
-        ).fetchone()
-    assert marker == ("preserved",)
 
 
 async def test_unloading_one_frame_keeps_actions_for_the_remaining_runtime(hass):

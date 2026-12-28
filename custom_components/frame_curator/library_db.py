@@ -22,8 +22,7 @@ from homeassistant.exceptions import ConfigEntryError
 from .rules import known_tags, normalize_tag
 from .stored_format import old_format_message
 
-# Tables that exist only in the shared library database. A per-frame copy
-# would shadow them through an ATTACH (see database._prepare_entry_database).
+# Tables that identify the shared library schema on an attached connection.
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
 
 # ``suppressed_tags`` remains optional for enrolled databases.

@@ -414,8 +414,9 @@ async def sleepy(hass, tmp_path, replica):
             "CREATE TABLE art_library (content_id TEXT PRIMARY KEY, created_at TIMESTAMP, "
             "last_displayed_at TIMESTAMP, on_tv INTEGER DEFAULT 0, is_favorite INTEGER DEFAULT 0, "
             "tags TEXT, category TEXT, source_file TEXT, deleted_at TIMESTAMP, "
-            "width INTEGER, height INTEGER)"
+            "width INTEGER, height INTEGER, name TEXT, crop_fp TEXT)"
         )
+        conn.execute("PRAGMA user_version = 1")
         frame_store.ensure_frame_schema(conn)
         frame_store.save_playlist(conn, Playlist(["a.jpg", "b.jpg"], 0))
     tv = SleepyTv(name="tv")

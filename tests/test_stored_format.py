@@ -20,6 +20,7 @@ from custom_components.frame_curator import export, library_db, library_runtime,
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, AlertSender
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.database import async_prepare_entry_database
 from custom_components.frame_curator.roles import library_runtime as active_library
 from custom_components.frame_curator.saved_rotations import STORAGE_KEY, SavedRotations
 from tests.test_export import _FORMAT_1_REFUSAL
@@ -569,13 +570,116 @@ def test_enrolled_schema_check_accepts_4_9_0_library_with_extra_table(tmp_path, 
         primary_writer._compare_schema(actual, expected)
 
 
-@pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
 @pytest.mark.parametrize(
-    "format_name",
-    [
-        "frame-db-user-version-0",
-    ],
+    ("version", "shape"),
+    [(0, "old"), (0, "complete"), (1, "missing-name"), (2, "complete")],
+    ids=["legacy-columns", "frame-db-user-version-0", "missing-current-column", "newer-version"],
 )
-def test_older_format_is_refused(format_name):
-    """Replace each skipped case with a refusal and an unchanged-file assertion."""
-    pytest.fail(f"Add a refusal and an unchanged-source assertion for {format_name}")
+async def test_incompatible_frame_database_is_refused_and_left_untouched(hass, version, shape):
+    path = Path(hass.config.path(DOMAIN, f"art_library_{FRAME_ID}.db"))
+    if shape == "old":
+        path.parent.mkdir(exist_ok=True)
+    else:
+        _seed_sql(path, "frame-fresh")
+    with closing(sqlite3.connect(path)) as conn:
+        if shape == "old":
+            conn.executescript(
+                "CREATE TABLE art_library (content_id TEXT PRIMARY KEY, date_added, last_seen, source);"
+                "INSERT INTO art_library VALUES ('MY_OLD', 'yesterday', 'today', 'a.jpg');"
+            )
+        elif shape == "missing-name":
+            conn.execute("ALTER TABLE art_library DROP COLUMN name")
+        # Refusal must not remove a leftover table during entry preparation.
+        conn.execute("CREATE TABLE local_art (file_path TEXT)")
+        conn.execute(f"PRAGMA user_version = {version}")
+    before = _file_state(path)
+
+    frame_path, local_path = await async_prepare_entry_database(hass, FRAME_ID)
+    assert Path(frame_path) == path
+    local_before = _file_state(Path(local_path)) if Path(local_path).exists() else None
+    client = SamsungFrameClient(hass, "192.0.2.25", "fake-token")
+    client.set_db_path(frame_path)
+    client.set_local_db_path(local_path)
+    with pytest.raises(ConfigEntryError) as caught:
+        await client.async_initialize_database()
+
+    if version == 2:
+        assert str(caught.value) == (
+            f"The frame database {path.name} (version 2) was made by a newer version of Frame Curator "
+            "and this version cannot read it."
+        )
+    else:
+        assert str(caught.value) == (
+            f"The frame database {path.name} (version {version}) "
+            "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+            "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+            "and start Home Assistant until the upgrade is complete. "
+            "An enrolled Primary may need offline maintenance in 4.9.0."
+        )
+    assert _file_state(path) == before
+    assert (_file_state(Path(local_path)) if Path(local_path).exists() else None) == local_before
+
+
+async def test_new_frame_database_does_not_copy_the_shared_database(hass):
+    shared = Path(hass.config.path(DOMAIN, "art_library.db"))
+    _seed_sql(shared, "frame-fresh")
+    before = _file_state(shared)
+
+    frame_path, local_path = await async_prepare_entry_database(hass, FRAME_ID)
+
+    assert Path(frame_path).parent == shared.parent
+    assert Path(local_path) == shared
+    assert not Path(frame_path).exists()
+    assert _file_state(shared) == before
+
+
+async def test_new_frame_database_has_the_4_9_0_shape(hass, tmp_path):
+    path = tmp_path / "frame.db"
+    client = SamsungFrameClient(hass, "192.0.2.25", "fake-token")
+    client.set_db_path(str(path))
+    await client.async_initialize_database(frame_only=True)
+
+    def schema(db_path):
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            # Compare the stored SQL exactly, including whitespace. Implicit
+            # indexes have NULL SQL but must still appear in the same schema.
+            objects = conn.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+            ).fetchall()
+            return version, objects
+
+    assert schema(path) == schema(load_sql(tmp_path, "frame-fresh"))
+
+
+async def test_frame_database_creation_recovers_after_interruption_before_version_write(
+    hass, tmp_path, monkeypatch,
+):
+    path = tmp_path / "frame.db"
+    connect = sqlite3.connect
+
+    class InterruptedConnection(sqlite3.Connection):
+        def execute(self, sql, parameters=(), /):
+            if sql.startswith("PRAGMA user_version") and "=" in sql:
+                super().execute("SELECT content_id FROM art_library")
+                raise sqlite3.OperationalError("interrupted before the version write")
+            return super().execute(sql, parameters)
+
+    first = SamsungFrameClient(hass, "192.0.2.25", "fake-token")
+    first.set_db_path(str(path))
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *args, **kwargs: connect(
+            *args, factory=InterruptedConnection, **kwargs,
+        ))
+        with pytest.raises(sqlite3.OperationalError, match="interrupted before the version write"):
+            await first.async_initialize_database(frame_only=True)
+
+    before_restart = snapshot(path)
+    restarted = SamsungFrameClient(hass, "192.0.2.25", "fake-token")
+    restarted.set_db_path(str(path))
+    await restarted.async_initialize_database(frame_only=True)
+
+    assert before_restart == (0, ["BEGIN TRANSACTION;", "COMMIT;"])
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("SELECT COUNT(*) FROM art_library").fetchone() == (0,)

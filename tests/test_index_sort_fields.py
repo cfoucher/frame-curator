@@ -78,8 +78,10 @@ def test_index_maps_on_tv_content_ids_to_names(tmp_path):
         conn.execute(
             "CREATE TABLE art_library (content_id TEXT PRIMARY KEY, created_at TIMESTAMP, "
             "last_displayed_at TIMESTAMP, on_tv INTEGER DEFAULT 0, is_favorite INTEGER DEFAULT 0, "
-            "tags TEXT, category TEXT, source_file TEXT, deleted_at TIMESTAMP, width INTEGER, height INTEGER)"
+            "tags TEXT, category TEXT, source_file TEXT, deleted_at TIMESTAMP, "
+            "width INTEGER, height INTEGER, name TEXT, crop_fp TEXT)"
         )
+        conn.execute("PRAGMA user_version = 1")
         frame_store.ensure_frame_schema(conn)
         conn.executemany(
             "INSERT INTO art_library (content_id, created_at, on_tv, name) VALUES (?, '2026-01-01', ?, ?)",

@@ -2,7 +2,7 @@
 
 Tables: ``playlist`` (dense positions), ``frame_state`` (``cursor``, ``rule``,
 ``auto_shuffle``, ``seen_content_id``, ``seen_seconds``, ``generation``),
-``frame_favorite`` and ``shown``. ``art_library`` gains a ``name`` column so
+``frame_favorite`` and ``shown``. ``art_library`` has a ``name`` column so
 uploads can be matched to library names (see ``upload_name``).
 Callers own the connection and commit; ``save_playlist`` uses a savepoint so
 the rewrite is atomic whether or not a transaction is already open.
@@ -64,7 +64,7 @@ def upload_name(content_id: str, source_file: str | None, roots: Iterable[str]) 
 def ensure_frame_schema(
     conn: sqlite3.Connection, roots: Iterable[str] | None = None
 ) -> None:
-    """Create the frame tables and add ``art_library.name``. Idempotent.
+    """Create the frame tables and fill missing ``art_library.name`` values.
 
     Rows without a name are named by ``upload_name`` with ``roots`` (default:
     the frame cache directory only).
@@ -77,14 +77,8 @@ def ensure_frame_schema(
     conn.execute("CREATE TABLE IF NOT EXISTS frame_favorite (name TEXT PRIMARY KEY)")
     conn.execute("CREATE TABLE IF NOT EXISTS shown (name TEXT, shown_at TEXT)")
 
-    columns = [row[1] for row in conn.execute("PRAGMA table_info(art_library)")]
-    if not columns:
+    if not conn.execute("PRAGMA table_info(art_library)").fetchone():
         return
-    if "name" not in columns:
-        conn.execute("ALTER TABLE art_library ADD COLUMN name TEXT")
-    if "crop_fp" not in columns:
-        # 2.0.4: which crop decision an upload was made with (crop.fingerprint).
-        conn.execute("ALTER TABLE art_library ADD COLUMN crop_fp TEXT")
     missing = conn.execute(
         "SELECT content_id, source_file FROM art_library "
         "WHERE name IS NULL AND source_file IS NOT NULL AND source_file != ''"
