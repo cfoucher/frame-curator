@@ -343,7 +343,7 @@ library_restore:
         text:
     check_db:
       name: "Check database"
-      description: "Use or omit the default frame_curator/restore-check.db in the config folder to reuse it. For a custom path, choose a new .db file in the Frame Curator config folder or export folder. The custom file, its .part file and SQLite sidecars must not exist. With offline writer enrollment, use a new .db file in the pinned restore check directory. The deprecated target alias follows the same rules."
+      description: "Use or omit the default frame_curator/restore-check.db in the config folder to reuse it. For a custom path, choose a new .db file in the Frame Curator config folder or export folder. The custom file, its .part file and SQLite sidecars must not exist. With offline writer enrollment, use a new .db file in the pinned restore check directory."
       example: "/config/frame_curator/my-check.db"
       selector:
         text:

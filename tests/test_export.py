@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import event as ha_event
 from homeassistant.helpers import issue_registry as ir
@@ -517,9 +518,6 @@ async def test_restore_refused_on_client_and_for_live_target(hass, tmp_path):
         )
 
 
-# -- 2.1.5: library_restore's check database is `check_db` (was `target`) ------
-
-
 async def _restore_setup(hass, tmp_path):
     db, export_dir, _library_dir = _install_primary(hass, tmp_path)
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
@@ -553,7 +551,7 @@ async def test_restore_refuses_existing_check_sidecar(hass, tmp_path, suffix):
     assert not check.exists()
 
 
-@pytest.mark.parametrize("field", [None, "check_db", "target"])
+@pytest.mark.parametrize("field", [None, "check_db"])
 async def test_default_restore_check_can_be_rebuilt(hass, tmp_path, field):
     db = await _restore_setup(hass, tmp_path)
     check = db.with_name("restore-check.db")
@@ -618,7 +616,6 @@ async def test_restore_into_the_named_check_db(hass, tmp_path):
     assert result["target_rows"] == 3
     assert check.exists()
     assert not Path(hass.config.path("frame_curator", "restore-check.db")).exists()
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated") is None
     before = check.read_bytes()
     with pytest.raises(ServiceValidationError, match="already exists"):
         await hass.services.async_call(
@@ -627,55 +624,33 @@ async def test_restore_into_the_named_check_db(hass, tmp_path):
     assert check.read_bytes() == before
 
 
-async def test_the_old_target_name_still_works_warns_once_and_raises_a_repair(hass, tmp_path, caplog):
+@pytest.mark.parametrize("include_check_db", [False, True])
+async def test_restore_rejects_the_old_target_field(hass, tmp_path, include_check_db):
     db = await _restore_setup(hass, tmp_path)
     old = db.with_name("old.db")
-    result = await hass.services.async_call(
-        DOMAIN, "library_restore", {"target": str(old)}, blocking=True, return_response=True
-    )
-    assert result["target_rows"] == 3
-    with pytest.raises(ServiceValidationError, match="already exists"):
-        result = await hass.services.async_call(
-            DOMAIN, "library_restore", {"target": str(old)}, blocking=True, return_response=True
+    current = db.with_name("new.db")
+    data = {"target": str(old)}
+    if include_check_db:
+        data["check_db"] = str(current)
+
+    with pytest.raises(vol.Invalid) as error:
+        await hass.services.async_call(
+            DOMAIN, "library_restore", data, blocking=True, return_response=True
         )
-    assert old.exists()
-    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "check_db" in r.getMessage()]
-    assert len(warnings) == 1, "warned once"
-    assert "'target' is deprecated" in warnings[0].getMessage()
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated")
-    assert issue is not None
-    assert issue.translation_key == "library_restore_target_deprecated"
-    assert issue.severity == ir.IssueSeverity.WARNING
 
-
-async def test_with_both_names_check_db_wins(hass, tmp_path):
-    db = await _restore_setup(hass, tmp_path)
-    new = db.with_name("new.db")
-    old = db.with_name("old.db")
-    await hass.services.async_call(
-        DOMAIN,
-        "library_restore",
-        {"check_db": str(new), "target": str(old)},
-        blocking=True,
-        return_response=True,
-    )
-    assert new.exists()
+    assert error.value.path == ["target"]
     assert not old.exists()
+    assert not current.exists()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "library_restore_target_deprecated") is None
 
 
-def test_the_restore_field_is_check_db_in_services_and_translations():
+def test_the_restore_field_is_check_db_in_services():
     import yaml
 
     component = Path(__file__).parent.parent / "custom_components" / "frame_curator"
     services = yaml.safe_load((component / "services.yaml").read_text(encoding="utf-8"))
     fields = services["library_restore"]["fields"]
     assert "check_db" in fields and "target" not in fields
-    # Service fields come from services.yaml (no "services" translations);
-    # the deprecation repair is translated in all three files.
-    for name in ("strings.json", "translations/en.json", "translations/de.json"):
-        data = json.loads((component / name).read_text(encoding="utf-8"))
-        issue = data["issues"]["library_restore_target_deprecated"]
-        assert "check_db" in issue["description"], name
 
 
 def _load(path: Path) -> dict:
