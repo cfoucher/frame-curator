@@ -21,4 +21,4 @@ another home's library. Cloud tagging is optional.
 - [Read the changelog](https://github.com/cfoucher/frame-curator/blob/main/CHANGELOG.md)
 - [Get help or report a problem](https://github.com/cfoucher/frame-curator/issues)
 
-Frame Curator is a fork of janstrm's [Samsung Frame Art Director](https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration). This project is not affiliated with Samsung. It uses the TV's internal WebSocket and Art Mode APIs.
+This project is not affiliated with Samsung. It uses the TV's internal WebSocket and Art Mode APIs.

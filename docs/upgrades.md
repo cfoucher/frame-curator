@@ -7,6 +7,7 @@ Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert ol
 
 - Back up Home Assistant, including its configuration, Frame Curator databases, and saved rotations.
 - Back up the Inbox and Library folders and the library export separately if your Home Assistant backup does not include them.
+- In automations and scripts that call `frame_curator.library_restore`, change `target:` under `data:` to `check_db:`. Version 4.9.0 already accepts `check_db:`.
 - If you share a library, update the primary home first, then each client home.
   Update order does not change preview size in 5.0.0. A Primary with writer
   enrollment serves only a 420 px preview, even for Medium and Large views.

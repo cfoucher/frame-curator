@@ -30,7 +30,7 @@ Follow the [upgrade guide](docs/upgrades.md#update-through-490).
   Sync now reserves the write lock before it reads the replica and waits up
   to 30 seconds for a lock.
 - A failed sync no longer replaces the replica image count with a false zero.
-  **Sync** still shows the error.
+  **Library sync** still shows the error.
 
 ### Changed
 
