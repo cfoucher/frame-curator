@@ -12,7 +12,6 @@ from . import inbox_coordination as gate
 from . import roles
 from .const import CONF_ADOPT_FRAME_DB, CONF_ADOPTED
 from .database import entry_database_path
-from .migration import CONF_MIGRATE_FRAME_DATA, CONF_PENDING_LIBRARY
 from .mountinfo import mount_root, mount_views
 from .primary_writer import WriterBlocked, _absolute_path, enrolled_writes_required
 from .saved_rotations import STORAGE_KEY
@@ -39,13 +38,8 @@ def frame_library_available(hass):
 
 
 def refuse_migration(entry):
-    """Do not import from, seed from, or consume a migration marker on Primary."""
-    if (
-        entry.version < 4
-        or entry.data.get(CONF_PENDING_LIBRARY) is not None
-        or entry.data.get(CONF_MIGRATE_FRAME_DATA)
-        or (entry.data.get(CONF_ADOPT_FRAME_DB) and not entry.data.get(CONF_ADOPTED))
-    ):
+    """Do not copy version 2 data into an enrolled frame."""
+    if entry.data.get(CONF_ADOPT_FRAME_DB) and not entry.data.get(CONF_ADOPTED):
         raise ConfigEntryError("Frame migration requires offline maintenance before writer enrollment")
 
 

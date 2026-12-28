@@ -26,10 +26,12 @@ class MockConfigEntry(ConfigEntry):
         title="Mock Title",
         unique_id=None,
         version=1,
-        minor_version=1,
+        minor_version=None,
         source=SOURCE_USER,
         entry_id=None,
     ):
+        if minor_version is None:
+            minor_version = 2 if domain == "frame_curator" and version == 4 else 1
         super().__init__(
             domain=domain,
             data=data or {},

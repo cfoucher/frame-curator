@@ -643,20 +643,6 @@ async def test_share_view_touches_last_seen(http, hass, tmp_path, hass_client_no
     last_seen.touch.assert_called_once_with(key.key_id)
 
 
-async def test_migrate_v3_frame_gets_kind(hass):
-    from custom_components.frame_curator import async_migrate_entry
-
-    entry = MockConfigEntry(domain=DOMAIN, version=3, data={"host": "h"}, options={"a": 1})
-    entry.add_to_hass(hass)
-    assert await async_migrate_entry(hass, entry)
-    assert entry.version == 4
-    # The library split itself is covered in test_migration_v4.py.
-    assert entry.data[CONF_KIND] == KIND_FRAME
-    assert entry.data["host"] == "h"
-    # 4.2 (2.0.4): the old default fit (crop) becomes smart.
-    assert entry.options == {"a": 1, "resize_mode": "smart"}
-
-
 def test_keys_roundtrip():
     _, key = new_key("x")
     assert keys_from_options({CONF_CLIENT_KEYS: keys_to_options([key])}) == [key]

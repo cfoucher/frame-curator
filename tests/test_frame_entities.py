@@ -9,9 +9,12 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.setup import async_setup_component
 
 import custom_components.frame_curator as api_init
 from custom_components.frame_curator import (
@@ -33,6 +36,7 @@ from custom_components.frame_curator.const import (
 )
 from custom_components.frame_curator.frame_runtime import FrameRuntime
 from custom_components.frame_curator.library_runtime import LibraryRuntime
+from custom_components.frame_curator.migration import pending_rule
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
@@ -150,6 +154,90 @@ async def test_rule_text_applies_and_reports_error(hass, frame):
     await entity.async_set_value("city")
     assert note_id not in hass.data["persistent_notification"]
     assert entity.native_value == "city"
+
+
+@pytest.fixture
+async def pending_rule_issue(hass, hass_storage, frame):
+    with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+        conn.execute("INSERT INTO frame_state VALUES (?, ?)", ("pending_rule", "nature"))
+    issue_id = f"rule_differs_{frame.entry.entry_id}"
+    hass_storage[ir.STORAGE_KEY] = {
+        "key": ir.STORAGE_KEY,
+        "version": 1,
+        "minor_version": 4,
+        "data": {"issues": [{
+            "breaks_in_ha_version": None,
+            "config_entry_id": None,
+            "config_subentry_id": None,
+            "created": "2026-01-04T12:00:00+00:00",
+            "data": {"entry_id": frame.entry.entry_id},
+            "dismissed_version": None,
+            "domain": DOMAIN,
+            "is_fixable": True,
+            "is_persistent": True,
+            "issue_id": issue_id,
+            "issue_domain": None,
+            "learn_more_url": None,
+            "severity": "warning",
+            "translation_key": "rule_differs",
+            "translation_placeholders": {
+                "frame": frame.entry.title, "rule": "nature", "playlist_count": "1", "rule_count": "2",
+            },
+        }]},
+    }
+    await ir.async_load(hass)
+    frame.entry.mock_state(hass, ConfigEntryState.LOADED)
+    try:
+        yield issue_id
+    finally:
+        frame.entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.mark.parametrize("outcome", ["applied", "no_pending_rule", "rule_not_applied"])
+async def test_existing_pending_rule_repair(hass, frame, pending_rule_issue, outcome):
+    from homeassistant.components.repairs import repairs_flow_manager
+
+    assert await async_setup_component(hass, DOMAIN, {})
+    assert await async_setup_component(hass, "repairs", {})
+    registry = ir.async_get(hass)
+    issue = registry.async_get_issue(DOMAIN, pending_rule_issue)
+    assert issue.active and issue.is_persistent and issue.is_fixable
+    manager = repairs_flow_manager(hass)
+    form = await manager.async_init(DOMAIN, context={"issue_id": pending_rule_issue})
+    assert form["type"] == "form"
+    if outcome != "applied":
+        with closing(sqlite3.connect(frame.db_path)) as conn, conn:
+            if outcome == "no_pending_rule":
+                conn.execute("DELETE FROM frame_state WHERE key = 'pending_rule'")
+            else:
+                conn.execute("UPDATE frame_state SET value = 'nothingmatches' WHERE key = 'pending_rule'")
+
+    result = await manager.async_configure(form["flow_id"], {})
+
+    issue = registry.async_get_issue(DOMAIN, pending_rule_issue)
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        if outcome == "applied":
+            assert result["type"] == "create_entry"
+            assert frame_store.get_rule(conn) == "nature"
+            assert frame.playlist().names == ["a.jpg", "b.jpg"]
+        else:
+            assert result["type"] == "abort"
+            assert result["reason"] == outcome
+            assert not frame_store.get_rule(conn)
+        if outcome == "rule_not_applied":
+            assert pending_rule(conn) == "nothingmatches"
+            assert issue is not None
+        else:
+            assert not pending_rule(conn)
+            assert issue is None
+
+
+async def test_user_rule_clears_existing_pending_rule_and_issue(hass, frame, pending_rule_issue):
+    assert await frame.set_rule("city") is None
+    with closing(sqlite3.connect(frame.db_path)) as conn:
+        assert frame_store.get_rule(conn) == "city"
+        assert not pending_rule(conn)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, pending_rule_issue) is None
 
 
 async def test_buttons_call_runtime(hass, frame):

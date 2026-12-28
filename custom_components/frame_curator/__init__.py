@@ -24,7 +24,7 @@ from homeassistant.helpers import issue_registry as ir
 
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
 # on this package, so the roles helper must not be imported bare.
-from . import migration, roles
+from . import roles
 from .alert_sender import async_setup_alert_sender, has_told
 from .api import ArtworkDecodeError, DeviceUnavailableError, TvAsleepError
 from .cache import CACHE_DIR
@@ -158,14 +158,23 @@ def _send_magic_packet(mac: str, broadcast_ips: list[str] | None = None) -> None
             raise last_error
 
 
-async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate old config entries to version 4 (see ``migration.py``)."""
-    from .primary_writer import enrolled_writes_required
+def _old_entry_error(entry: ConfigEntry, *, unfinished: bool = False) -> ConfigEntryError:
+    """Explain how to complete the upgrade in the last release that supports it."""
+    detail = ", unfinished upgrade" if unfinished else ""
+    return ConfigEntryError(
+        f'The config entry "{entry.title}" (version {entry.version}.{entry.minor_version}{detail}) '
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
 
-    if roles.entry_kind(entry) != KIND_LIBRARY and entry.version < 4 and enrolled_writes_required(hass):
-        _LOGGER.error("Frame migration requires offline maintenance before writer enrollment")
-        return False
-    return await migration.async_migrate_entry(hass, entry)
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Refuse old config entry formats without changing the entry."""
+    if (entry.version, entry.minor_version) < (4, 2):
+        raise _old_entry_error(entry)
+    return entry.version == 4
 
 
 # The frame option ``diagnostics_verbose`` raises these loggers while any
@@ -1234,6 +1243,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         if ENROLLMENT_OPTION not in entry.options and not enrolled_writes_required(hass):
             clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
+    if "pending_library" in entry.data or entry.data.get("migrate_frame_data"):
+        raise _old_entry_error(entry, unfinished=True)
     frame_path = None
     library = roles.library_runtime(hass)
     if enrolled_writes_required(hass):
@@ -1257,10 +1268,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
             or entry.data is not data or entry.options is not options
         ):
             raise ConfigEntryNotReady("Enrolled Frame setup changed during preflight")
-    else:
-        # A v3 Frame may first need to create its own library entry.
-        await migration.async_ensure_library(hass, entry)
-        library = roles.library_runtime(hass)
     if library is None:
         # Library setup reloads waiting frames once it is loaded.
         raise ConfigEntryNotReady("library entry not loaded")
@@ -1301,17 +1308,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
     if not ok:
         _set_verbose_logging(entry.entry_id, False)
     return ok
-
-
-async def _async_current_content_id(client) -> str | None:
-    """The content ID on screen, or None when the TV does not say."""
-    try:
-        state = await client.async_get_state()
-    except Exception as err:  # noqa: BLE001 - only a cursor hint
-        _LOGGER.debug("Current artwork unknown: %r", err)
-        return None
-    content_id = state.get("content_id") if isinstance(state, dict) else None
-    return str(content_id) if content_id else None
 
 
 async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry, *, library=None, frame_path=None) -> bool:
@@ -1485,7 +1481,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
                 entry.data.get("host"),
             )
         ok = await _async_setup_frame_runtime(
-            hass, entry, client, library, entry_db_path, local_db_path, name_dirs,
+            hass, entry, client, library, entry_db_path,
             stop_connect=_stop_connect_loop, enrolled=frame_path is not None,
         )
     except BaseException:
@@ -1567,23 +1563,10 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
 
 
 async def _async_setup_frame_runtime(
-    hass, entry, client, library, entry_db_path, local_db_path, name_dirs, *,
+    hass, entry, client, library, entry_db_path, *,
     stop_connect=None, enrolled=False,
 ) -> bool:
     """The TV-independent part of frame setup: runtime, Art Mode poll, platforms."""
-    if entry.data.get(migration.CONF_MIGRATE_FRAME_DATA):
-        # Once, before the playlist loads: the v3 selection becomes the playlist.
-        # The on-screen item is only a cursor hint; it is not asked while asleep.
-        await migration.async_migrate_frame_data(
-            hass,
-            entry,
-            frame_db=entry_db_path,
-            library_db=library.primary.db_path if library.primary is not None else local_db_path,
-            current_content_id=(
-                await _async_current_content_id(client) if client.tv_ready else None
-            ),
-            name_dirs=name_dirs,
-        )
     # Load before registering: the sync must never see an unloaded (empty)
     # playlist, or its needed set would evict this frame's cache window.
     frame = FrameRuntime(hass, entry, client, library, entry_db_path)

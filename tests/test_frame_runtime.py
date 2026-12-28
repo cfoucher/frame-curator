@@ -578,7 +578,7 @@ async def test_a_library_change_during_the_first_set_rule_is_not_lost(hass, fram
     assert sorted(frame.playlist().names) == ["a.jpg", "sky2.jpg"]
 
 
-RULE_PATH_WRITES = {"save_playlist", "set_rule", "clear_pending_rule", "commit_rule", "save_seen"}
+RULE_PATH_WRITES = {"save_playlist", "set_rule", "commit_rule", "save_seen"}
 
 
 def _write_name(func, args) -> str:

@@ -612,9 +612,7 @@ async def test_enrolled_refuses_unguarded_services(hass, enrolled_service, servi
 
 
 async def test_enrolled_refuses_direct_writers(hass, enrolled_service):
-    from custom_components.frame_curator import migration
-
-    storage, entry, original, _ = enrolled_service
+    storage, _, original, _ = enrolled_service
     frame_path = storage.db.with_name("frame-test.db")
     client = api.SamsungFrameClient(hass, "192.0.2.1")
     client.set_db_path(str(frame_path))
@@ -625,10 +623,8 @@ async def test_enrolled_refuses_direct_writers(hass, enrolled_service):
     ):
         with pytest.raises(ServiceValidationError, match="disabled while the Primary"):
             await action()
-    frame = MockConfigEntry(domain=DOMAIN, version=4, data={migration.CONF_MIGRATE_FRAME_DATA: True})
+    frame = MockConfigEntry(domain=DOMAIN, version=4, data={"kind": "frame"})
     frame.add_to_hass(hass)
-    with pytest.raises(ServiceValidationError, match="disabled while the Primary"):
-        await migration.async_migrate_frame_data(hass, frame, frame_db=str(frame_path), library_db=str(storage.db))
     with pytest.raises(ConfigEntryError, match="disabled while the Primary"):
         await async_setup_entry(hass, frame)
 

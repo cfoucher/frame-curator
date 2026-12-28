@@ -46,7 +46,6 @@ from custom_components.frame_curator.library_db import (
     prepare_library_database,
 )
 from custom_components.frame_curator.library_runtime import LibraryRuntime, _async_teardown
-from custom_components.frame_curator.migration import migrate_frame_data
 from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     URL_PREFIX,
@@ -217,12 +216,6 @@ def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_p
     restored = tmp_path / "restored.db"
     assert restore_export(source, restored, str(tmp_path / "library"))["sample_diff"] == []
 
-    result = migrate_frame_data(
-        str(tmp_path / "frame.db"), str(restored), rule=None, current_content_id=None,
-    )
-
-    assert result.markers == []
-    assert result.report.stripped == 0
     assert _rows(restored)[0]["tags"] == "current rotation"
 
 

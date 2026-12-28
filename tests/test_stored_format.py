@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import CoreState
 from homeassistant.helpers import issue_registry
@@ -260,11 +260,65 @@ def assert_refused(what: str, *messages: str) -> None:
     )
 
 
+@pytest.mark.no_library
+@pytest.mark.parametrize(
+    ("version", "minor_version", "disabled"),
+    [(2, 1, False), (3, 1, False), (4, 1, False), (4, 1, True)],
+    ids=["2.1", "3.1", "4.1", "4.1-disabled"],
+)
+async def test_config_entry_before_4_2_is_refused_and_unchanged(
+    hass, hass_storage, caplog, monkeypatch, version, minor_version, disabled,
+):
+    document = _stored_entries(hass, (FRAME_ID,))
+    record, = document["data"]["entries"]
+    record.update(version=version, minor_version=minor_version, options={"resize_mode": "crop"})
+    if disabled:
+        record["disabled_by"] = "user"
+    hass_storage["core.config_entries"] = document
+    path = Path(hass.config.path(".storage", "core.config_entries"))
+    before = _file_state(path)
+    hass.set_state(CoreState.starting)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    entry = hass.config_entries.async_get_entry(FRAME_ID)
+    monkeypatch.setattr(
+        frame_curator, "async_setup_entry", AsyncMock(side_effect=AssertionError("Old entry reached setup"))
+    )
+
+    if disabled:
+        assert entry.disabled_by is ConfigEntryDisabler.USER
+        assert not await hass.config_entries.async_setup(FRAME_ID)
+        assert entry.state is ConfigEntryState.NOT_LOADED
+        assert _file_state(path) == before
+        assert not await hass.config_entries.async_set_disabled_by(FRAME_ID, None)
+    else:
+        assert not await hass.config_entries.async_setup(FRAME_ID)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+    assert (entry.version, entry.minor_version) == (version, minor_version)
+    assert entry.data == record["data"]
+    assert entry.options == {"resize_mode": "crop"}
+    assert entry.reason == (
+        f'The config entry "{record["title"]}" (version {version}.{minor_version}) '
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
+    assert sum(entry.reason in message.getMessage() for message in caplog.records) == 1
+
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    if disabled:
+        written, = hass_storage["core.config_entries"]["data"]["entries"]
+        assert written == {**record, "disabled_by": None}
+    else:
+        assert _file_state(path) == before
+
+
 @pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
 @pytest.mark.parametrize(
     "format_name",
     [
-        "config-entry-before-4.2",
         "frame-db-user-version-0",
         "library-db-missing-current-columns",
         "replica-db-missing-projected-columns",
