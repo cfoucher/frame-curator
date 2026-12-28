@@ -1,0 +1,62 @@
+{
+  "frame_curator.saved_rotations": {
+    "version": 2,
+    "minor_version": 1,
+    "key": "frame_curator.saved_rotations",
+    "data": {
+      "rotations": [{"id": "11111111111111111111111111111111", "name": "Ochre study", "rule": "golden-ochre"}]
+    }
+  },
+  "frame_curator.alerts": {
+    "version": 1,
+    "minor_version": 1,
+    "key": "frame_curator.alerts",
+    "data": {
+      "domains": [],
+      "owners": {},
+      "problems": {
+        "frame_curator|tv_upload_golden-frame": {
+          "first_seen": "2026-01-04T12:00:00+00:00",
+          "told": true,
+          "group": "tv:golden-frame",
+          "after_minutes": 60,
+          "title": "Golden upload fault",
+          "body": "The synthetic Frame could not upload.",
+          "ignored": false,
+          "present": true,
+          "inactive_since": null,
+          "absent_since": null
+        }
+      },
+      "groups": {
+        "tv:golden-frame": {
+          "sent_at": "2026-01-04T13:00:00+00:00",
+          "reminded_at": null,
+          "title": "Golden upload fault",
+          "body": "The synthetic Frame could not upload.",
+          "pending_title": "",
+          "pending_body": "",
+          "pending": [],
+          "ended_at": null,
+          "ended_keys": {}
+        }
+      }
+    }
+  },
+  "frame_curator.client_last_seen": {
+    "version": 1,
+    "minor_version": 1,
+    "key": "frame_curator.client_last_seen",
+    "data": {"golden-client-key": "2026-01-04T13:05:00+00:00"}
+  },
+  "frame_curator.tv_faults": {
+    "version": 1,
+    "minor_version": 1,
+    "key": "frame_curator.tv_faults",
+    "data": {
+      "golden-frame": {
+        "upload": {"succeeded": false, "failing": true, "last_failure": "2026-01-04T12:00:00+00:00"}
+      }
+    }
+  }
+}

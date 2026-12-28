@@ -1,0 +1,37 @@
+[
+  {
+    "entry_id": "golden-primary",
+    "title": "Golden Primary",
+    "unique_id": "golden-primary",
+    "data": {"kind": "library", "role": "primary", "internal_key": "not-a-real-key", "adopted_rows": 1},
+    "options": {"library_dir": "$CONFIG/art", "inbox_dir": "$CONFIG/inbox", "focus_backfill": false}
+  },
+  {
+    "entry_id": "golden-client",
+    "title": "Golden Client",
+    "unique_id": "golden-client",
+    "data": {"kind": "library", "role": "client"},
+    "options": {"source_url": "http://127.0.0.1:9", "source_key": "not-a-real-source-key", "sync_interval_min": 17}
+  },
+  {
+    "entry_id": "golden-frame",
+    "title": "Golden Frame",
+    "unique_id": "golden-tv",
+    "data": {
+      "kind": "frame",
+      "host": "192.0.2.25",
+      "port": 8002,
+      "name": "Golden Frame",
+      "duid": "golden-tv",
+      "method": "websocket",
+      "token": "not-a-real-token",
+      "ip_control_port": 1516,
+      "ip_control_token": "not-a-real-ip-token",
+      "adopted": true,
+      "adopted_frame_id": "golden-prior-frame",
+      "adopted_rows": 1,
+      "entity_ids_v31": true
+    },
+    "options": {"resize_mode": "crop", "slideshow_enabled": false, "slideshow_interval": 240}
+  }
+]
