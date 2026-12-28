@@ -19,7 +19,6 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 
 # Qualified: importing the ``library_runtime`` submodule rebinds that name
@@ -40,8 +39,7 @@ from .const import (
     ROLE_PRIMARY,
     resolve_matte,
 )
-from .database import async_adopt_frame_database, async_prepare_entry_database
-from .entity_migration import async_migrate_entity_ids, clear_adoption_paths
+from .database import async_prepare_entry_database
 from .file_access import (
     LocalFileTooLargeError,
     UnsafeLocalPathError,
@@ -63,6 +61,7 @@ from .ip_control_actions import (
 from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
+from .stored_format import old_format_message
 from .targets import async_resolve_action_targets
 from .tv_repairs import async_remove_tv_repairs, async_start_tv_repairs
 
@@ -93,23 +92,6 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
 
 
 PLATFORMS = ["media_player", "number", "switch", "select", "text", "image", "sensor", "button"]
-
-# Frame entities the playlist superseded: (platform, unique ID suffix).
-SUPERSEDED_ENTITIES = (
-    ("text", "slideshow_filter"),
-    ("select", "slideshow_source"),
-    ("switch", "favorites_filter"),
-)
-
-
-def _remove_superseded_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Drop registry entries of superseded frame entities. Idempotent."""
-    registry = er.async_get(hass)
-    for platform, suffix in SUPERSEDED_ENTITIES:
-        entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{suffix}")
-        if entity_id is not None:
-            _LOGGER.info("Removing superseded entity %s", entity_id)
-            registry.async_remove(entity_id)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -162,11 +144,7 @@ def _old_entry_error(entry: ConfigEntry, *, unfinished: bool = False) -> ConfigE
     """Explain how to complete the upgrade in the last release that supports it."""
     detail = ", unfinished upgrade" if unfinished else ""
     return ConfigEntryError(
-        f'The config entry "{entry.title}" (version {entry.version}.{entry.minor_version}{detail}) '
-        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        "and start Home Assistant until the upgrade is complete. "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
+        old_format_message(f'The config entry "{entry.title}"', f"{entry.version}.{entry.minor_version}{detail}")
     )
 
 
@@ -1235,25 +1213,26 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up a library entry or a frame entry."""
-    from .primary_writer import ENROLLMENT_OPTION, enrolled_writes_required
+    from .primary_writer import enrolled_writes_required
 
     if roles.entry_kind(entry) == KIND_LIBRARY:
         from .library_runtime import async_setup_library
 
-        if ENROLLMENT_OPTION not in entry.options and not enrolled_writes_required(hass):
-            clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
-    if "pending_library" in entry.data or entry.data.get("migrate_frame_data"):
+    if (
+        "pending_library" in entry.data
+        or entry.data.get("migrate_frame_data")
+        or (entry.data.get("adopt_frame_db") and not entry.data.get("adopted"))
+    ):
         raise _old_entry_error(entry, unfinished=True)
     frame_path = None
     library = roles.library_runtime(hass)
     if enrolled_writes_required(hass):
-        from .enrolled_frames import FRAME_RUNTIME_OPTION, refuse_migration
+        from .enrolled_frames import FRAME_RUNTIME_OPTION
 
         primary_entry = roles.library_entry(hass)
         if primary_entry is None or primary_entry.options.get(FRAME_RUNTIME_OPTION) is not True:
             raise ConfigEntryError("Frame setup is disabled while the Primary uses writer enrollment")
-        refuse_migration(entry)
         if library is None or library.frame_storage is None or library.retiring or hass.is_stopping:
             raise ConfigEntryNotReady("Enrolled Frame library is not ready")
         data, options = entry.data, entry.options
@@ -1401,10 +1380,8 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
         if frame_path is None:
-            # Preserve legacy adoption and seeding. The enrolled branch
+            # Preserve legacy seeding. The enrolled branch
             # never copies or migrates the authoritative database.
-            await async_adopt_frame_database(hass, entry)
-            clear_adoption_paths(hass, entry)
             entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
         else:
             entry_db_path, local_db_path = frame_path, library.primary.db_path
@@ -1589,10 +1566,6 @@ async def _async_setup_frame_runtime(
         await frame.async_shutdown()
         raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
     try:
-        _remove_superseded_entities(hass, entry)
-        # 3.1, once: entity IDs follow the new names before the platforms add
-        # them. Inside the try: a failure must not leave the frame registered.
-        await async_migrate_entity_ids(hass, entry)
         # 3.3.0: rotation counts seen time from the Art Mode poll. The frame
         # owns the poll and listens before the platforms start, so the first
         # refresh is counted and the rotation works with the entities disabled.

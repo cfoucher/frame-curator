@@ -31,8 +31,7 @@
           "openai_model": "OpenAI-Modell",
           "anthropic_api_key": "Anthropic-API-Schlüssel",
           "anthropic_model": "Anthropic-Modell",
-          "focus_backfill": "Smart Crop für vorhandene Bilder",
-          "adopt_legacy_library": "Vorhandene Bibliotheksdaten von Frame Art Director verwenden"
+          "focus_backfill": "Smart Crop für vorhandene Bilder"
         },
         "data_description": {
           "library_dir": "Hier liegen die importierten Bilder. Verwende einen Pfad unter /media, im Home-Assistant-Konfigurationsordner oder in einem konfigurierten Medienordner.",
@@ -44,8 +43,7 @@
           "openai_model": "Das Modell für OpenAI-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
           "anthropic_api_key": "Nur erforderlich, wenn du Anthropic auswählst. Andernfalls leer lassen.",
           "anthropic_model": "Das Modell für Anthropic-Tagging. Behalte den Standardwert bei, wenn du kein anderes Modell benötigst.",
-          "focus_backfill": "Erkennt im Hintergrund Motive für Smart Crop in vorhandenen Bildern, die nicht im Format 16:9 vorliegen und keinen gespeicherten Fokus haben. Wähle dazu Gemini als Anbieter und gib den API-Schlüssel ein.",
-          "adopt_legacy_library": "Kopiert die Bibliotheksdatenbank aus dem Ordner von Version 2 in den Ordner dieser Version. Der alte Ordner bleibt unverändert."
+          "focus_backfill": "Erkennt im Hintergrund Motive für Smart Crop in vorhandenen Bildern, die nicht im Format 16:9 vorliegen und keinen gespeicherten Fokus haben. Wähle dazu Gemini als Anbieter und gib den API-Schlüssel ein."
         }
       },
       "library_client": {
@@ -76,16 +74,6 @@
         "title": "Fernseher koppeln",
         "description": "Stelle sicher, dass {device} eingeschaltet ist und TV zeigt, nicht den Art Mode. Klicke auf Absenden und wähle danach innerhalb von 30 Sekunden Erlauben auf dem TV.",
         "data": {}
-      },
-      "frame_adopt": {
-        "title": "Vorhandene Frame-Daten",
-        "description": "Es wurde eine Frame-Datenbank aus Version 2 gefunden. Damit bleiben Rotationsregel, Playlist und Position, Favoriten, Anzeigeverlauf und Uploads dieses Frames erhalten. Die alte Datei wird kopiert, nie geändert.\n\n{candidates}",
-        "data": {
-          "adopt_frame_db": "Diese Frame-Daten verwenden"
-        },
-        "data_description": {
-          "adopt_frame_db": "Wähle den alten Frame, der dieser Fernseher war, oder lass es aus, um mit einer leeren Playlist zu beginnen."
-        }
       },
       "encrypted_pairing": {
         "description": "Gib die auf {device} angezeigte PIN ein.",
@@ -140,7 +128,6 @@
       "invalid_url": "Gib eine Adresse ein, die mit http oder https beginnt, ohne Benutzername oder Passwort.",
       "source_requires_https": "Verwende HTTPS für neue oder geänderte öffentliche Quell-URLs. HTTP ist für private, Loopback-, link-lokale und eindeutige lokale IPv6-Adressen, Carrier-Grade-NAT-Adressen, Hostnamen ohne Punkt wie localhost und Namen mit der Endung .local, .lan, .home.arpa, .internal oder .localdomain erlaubt.",
       "cannot_reach_source": "Das Primärsystem ist nicht erreichbar. Prüfe die URL und ob es online ist.",
-      "adopt_failed": "Die vorhandenen Daten konnten nicht kopiert werden ({reason}). Im alten Ordner wurde nichts geändert. Versuche es erneut oder entferne den Haken, um mit einer leeren Bibliothek zu beginnen.",
       "overlapping_folders": "Wähle einen separaten Eingangsordner. Keiner der Ordner darf den anderen enthalten.",
       "folders_unavailable": "Eingangs- und Bibliotheksordner konnten nicht geprüft werden. Prüfe beide Pfade und versuche es erneut."
     },
@@ -154,7 +141,8 @@
       "ip_control_pairing_successful": "IP Control wurde erfolgreich mit diesem TV gekoppelt.",
       "library_required": "Füge zuerst die Bibliothek hinzu, dann die Frames.",
       "use_library_options": "Die Bibliothek wird in ihren Optionen geändert (Konfigurieren).",
-      "legacy_entries_present": "Entferne zuerst die Einträge dieser Integration aus Version 2 (Einstellungen > Geräte & Dienste), auch ignorierte. Ihre Daten bleiben auf dem Datenträger und werden bei der Einrichtung zur Übernahme angeboten."
+      "legacy_entries_present": "Installiere zuerst Frame Curator 4.9.0, wenn du Daten aus Version 2 behalten möchtest. Entferne zur Einrichtung von Frame Curator die Einträge aus Version 2 unter Einstellungen > Geräte & Dienste, auch ignorierte.",
+      "legacy_store_present": "{reason}"
     }
   },
   "options": {

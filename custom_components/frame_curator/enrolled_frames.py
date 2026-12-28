@@ -6,11 +6,8 @@ import stat
 from contextlib import ExitStack
 from pathlib import Path
 
-from homeassistant.exceptions import ConfigEntryError
-
 from . import inbox_coordination as gate
 from . import roles
-from .const import CONF_ADOPT_FRAME_DB, CONF_ADOPTED
 from .database import entry_database_path
 from .mountinfo import mount_root, mount_views
 from .primary_writer import WriterBlocked, _absolute_path, enrolled_writes_required
@@ -35,12 +32,6 @@ def frame_library_available(hass):
         frame_storage_for(runtime) is not None
         and not runtime.retiring and not hass.is_stopping
     )
-
-
-def refuse_migration(entry):
-    """Do not copy version 2 data into an enrolled frame."""
-    if entry.data.get(CONF_ADOPT_FRAME_DB) and not entry.data.get(CONF_ADOPTED):
-        raise ConfigEntryError("Frame migration requires offline maintenance before writer enrollment")
 
 
 class FrameStorage:

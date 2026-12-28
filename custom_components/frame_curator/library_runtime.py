@@ -60,7 +60,6 @@ from .const import (
     DEFAULT_SYNC_INTERVAL_MIN,
     DEFAULT_THUMB_CAP_MB,
     DOMAIN,
-    LEGACY_DOMAIN,
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
@@ -280,19 +279,6 @@ def _build_client(hass: HomeAssistant, entry: ConfigEntry, role: str) -> ShareCl
     return ShareClient(async_get_clientsession(hass), url, key)
 
 
-@callback
-def async_delete_legacy_issues(hass: HomeAssistant) -> None:
-    """Delete repair issues left by the 2.x domain.
-
-    Deleting a config entry clears only that entry's issues; domain-level
-    ones (export, library, card resource) would stay forever.
-    """
-    registry = ir.async_get(hass)
-    for domain, issue_id in list(registry.issues):
-        if domain == LEGACY_DOMAIN:
-            ir.async_delete_issue(hass, LEGACY_DOMAIN, issue_id)
-
-
 def _start_hold_checks(hass: HomeAssistant, entry: ConfigEntry, primary: PrimaryState) -> Callable[[], None]:
     """Check a paused import now and about every 15 minutes. Return the stop function."""
     from .curator import ISSUE_IMPORT_HOLD, ContentCurator
@@ -403,7 +389,6 @@ async def async_setup_library(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         validate_storage=frame_storage.validate_cache if frame_storage is not None else None,
     )
     if storage is None:
-        async_delete_legacy_issues(hass)
         await hass.async_add_executor_job(_prepare_replica, replica_path)
         if role == ROLE_PRIMARY:
             originals = primary_paths(options)[:2]

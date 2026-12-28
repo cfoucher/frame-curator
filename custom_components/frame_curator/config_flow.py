@@ -6,6 +6,7 @@ import logging
 import os
 from functools import partial
 from ipaddress import IPv6Address, ip_address, ip_network
+from pathlib import Path
 from socket import inet_aton
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,7 +34,6 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import adoption
 from .alert_sender import ALERT_SENDER_KEY, quiet_hours
 from .bridge import async_encrypted_start_pairing, async_encrypted_try_pin, async_probe_device_info, async_try_connect
 from .const import (
@@ -41,11 +41,6 @@ from .const import (
     AI_PROVIDER_GEMINI,
     AI_PROVIDER_NONE,
     AI_PROVIDER_OPENAI,
-    CONF_ADOPT_FRAME_DB,
-    CONF_ADOPT_LEGACY_LIBRARY,
-    CONF_ADOPTED_FRAME_ID,
-    CONF_ADOPTED_FROM,
-    CONF_ADOPTED_ROWS,
     CONF_AI_MODEL,
     CONF_AI_PROVIDER,
     CONF_ANTHROPIC_API_KEY,
@@ -80,6 +75,7 @@ from .const import (
     CONF_SYNC_INTERVAL,
     DATA_REAUTH_CONNECTION,
     DB_DIR,
+    DB_FILE,
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_CACHE_CAP_GB,
     DEFAULT_ENABLE_ART_SETTINGS,
@@ -122,9 +118,11 @@ from .ip_control import (
 from .ip_control_pairing import async_pair_ip_control
 from .library_runtime import async_library_tags
 from .photo_tags import clean_selection
+from .replica import REPLICA_FILE
 from .roles import entry_kind, frame_entries, library_entry
 from .share_auth import ClientKey, keys_from_options, keys_to_options, new_key
 from .share_client import ShareClient, SourceError
+from .stored_format import old_format_message
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -347,12 +345,10 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         self._duid: str | None = None
         self._token: str | None = None
         self._encrypted_auth = None
-        self._frame_data: dict[str, Any] = {}
-        self._frame_candidates: list[adoption.LegacyFrameDb] = []
         self._found_tvs: list[FoundTV] | None = None
 
     def _legacy_entries_present(self) -> bool:
-        """3.0 is a clean install: the 2.x entries (ignored ones too) must go first."""
+        """Detect version 2 entries, including ignored discoveries."""
         return bool(self.hass.config_entries.async_entries(LEGACY_DOMAIN))
 
     async def async_step_user(self, user_input: dict | None = None):
@@ -375,50 +371,44 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def async_step_library_primary(self, user_input: dict | None = None):
-        """The primary: library and inbox folders, AI tagging.
-
-        3.0: when the 2.x library exists and this version's does not, offer to
-        adopt it. The copy runs here, before the entry exists, so a failure
-        leaves no half-adopted entry: the form comes back with ``adopt_failed``.
-        """
+        """The primary: library and inbox folders, AI tagging."""
         from .primary_writer import enrolled_writes_required
 
         if enrolled_writes_required(self.hass):
             return self.async_abort(reason="already_configured")
-        src_dir = self.hass.config.path(LEGACY_DB_DIR)
-        dst_dir = self.hass.config.path(DB_DIR)
-        offer = await self.hass.async_add_executor_job(adoption.library_adoption_offered, src_dir, dst_dir)
+        if not await self.hass.async_add_executor_job(os.path.exists, self.hass.config.path(DB_DIR, DB_FILE)):
+            old_dir = Path(self.hass.config.path(LEGACY_DB_DIR))
+            old_db = await self.hass.async_add_executor_job(
+                lambda: next(
+                    (
+                        path.name for path in old_dir.glob("*.db")
+                        if (path.name in (DB_FILE, REPLICA_FILE) or path.name.startswith("art_library_"))
+                        and path.is_file()
+                    ),
+                    None,
+                )
+            )
+            if old_db is not None:
+                return self.async_abort(
+                    reason="legacy_store_present",
+                    description_placeholders={
+                        "reason": old_format_message(
+                            f"The database {old_db} in the old integration folder",
+                            "2",
+                            fresh_start_folder=old_dir.name,
+                        ),
+                    },
+                )
         errors = await _async_folder_errors(self.hass, user_input) if user_input is not None else {}
-        reason = ""
         if user_input is not None and not errors:
             options = dict(user_input)
-            adopt = options.pop(CONF_ADOPT_LEGACY_LIBRARY, False)
             secret, internal = new_key(INTERNAL_KEY_NAME, internal=True)
             data = {CONF_KIND: KIND_LIBRARY, CONF_ROLE: ROLE_PRIMARY, CONF_INTERNAL_KEY: secret}
-            if adopt and offer:
-                try:
-                    rows = await self.hass.async_add_executor_job(adoption.adopt_library, src_dir, dst_dir)
-                except adoption.AdoptionError as err:
-                    _LOGGER.warning("Could not adopt the old library data: %s", err)
-                    errors = {"base": "adopt_failed"}
-                    reason = str(err)
-                else:
-                    _LOGGER.info("Adopted the old library data from %s: %s", src_dir, rows)
-                    data[CONF_ADOPTED_FROM] = src_dir
-                    data[CONF_ADOPTED_ROWS] = rows
-            if not errors:
-                options[CONF_CLIENT_KEYS] = keys_to_options([internal])
-                return self.async_create_entry(title=LIBRARY_TITLE, data=data, options=options)
+            options[CONF_CLIENT_KEYS] = keys_to_options([internal])
+            return self.async_create_entry(title=LIBRARY_TITLE, data=data, options=options)
         defaults = user_input or {}
         fields = {**_folder_fields(defaults), **_ai_fields(defaults)}
-        if offer:
-            fields[vol.Optional(CONF_ADOPT_LEGACY_LIBRARY, default=True)] = BooleanSelector()
-        return self.async_show_form(
-            step_id="library_primary",
-            data_schema=vol.Schema(fields),
-            errors=errors,
-            description_placeholders={"reason": reason},
-        )
+        return self.async_show_form(step_id="library_primary", data_schema=vol.Schema(fields), errors=errors)
 
     async def async_step_library_client(self, user_input: dict | None = None):
         """A client: the primary's URL and this box's client key."""
@@ -614,62 +604,13 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def _async_finish_frame(self, data: dict[str, Any]):
-        """After pairing: offer the 2.x frame databases, if any, then create the entry."""
+        """Create the paired frame entry if the library still admits it."""
         from .enrolled_frames import frame_library_available
         from .primary_writer import enrolled_writes_required
 
-        if enrolled_writes_required(self.hass):
-            if not frame_library_available(self.hass):
-                return self.async_abort(reason="library_required")
-            return self.async_create_entry(title=self._name or self._host, data=data)
-        self._frame_data = data
-        found = await self.hass.async_add_executor_job(
-            adoption.scan_frame_dbs, self.hass.config.path(LEGACY_DB_DIR)
-        )
-        # Taken: a frame entry still to copy it (its path), or one that
-        # adopted it (3.1 keeps only the old entry ID once the copy is done).
-        entries = frame_entries(self.hass)
-        taken = {entry.data.get(CONF_ADOPT_FRAME_DB) for entry in entries}
-        taken_ids = {entry.data.get(CONF_ADOPTED_FRAME_ID) for entry in entries} - {None}
-        self._frame_candidates = [
-            found_db
-            for found_db in found
-            if found_db.path not in taken and found_db.old_entry_id not in taken_ids
-        ]
-        if not self._frame_candidates:
-            return self.async_create_entry(title=self._name or self._host, data=data)
-        return await self.async_step_frame_adopt()
-
-    async def async_step_frame_adopt(self, user_input: dict | None = None):
-        """Choose a 2.x frame database to adopt (copied at the entry's first setup)."""
-        from .primary_writer import enrolled_writes_required
-
-        if enrolled_writes_required(self.hass):
+        if enrolled_writes_required(self.hass) and not frame_library_available(self.hass):
             return self.async_abort(reason="library_required")
-        candidates = self._frame_candidates
-        if user_input is not None:
-            data = dict(self._frame_data)
-            choice = user_input.get(CONF_ADOPT_FRAME_DB)
-            if len(candidates) == 1 and choice is True:
-                data[CONF_ADOPT_FRAME_DB] = candidates[0].path
-            elif choice in {candidate.path for candidate in candidates}:
-                data[CONF_ADOPT_FRAME_DB] = choice
-            return self.async_create_entry(title=self._name or self._host, data=data)
-        if len(candidates) == 1:
-            field = {vol.Optional(CONF_ADOPT_FRAME_DB, default=True): BooleanSelector()}
-        else:
-            options = [SelectOptionDict(value=adoption.DONT_ADOPT, label="Don't adopt")]
-            options += [SelectOptionDict(value=c.path, label=c.label) for c in candidates]
-            field = {
-                vol.Required(CONF_ADOPT_FRAME_DB, default=adoption.DONT_ADOPT): SelectSelector(
-                    SelectSelectorConfig(options=options, mode=SelectSelectorMode.DROPDOWN)
-                )
-            }
-        return self.async_show_form(
-            step_id="frame_adopt",
-            data_schema=vol.Schema(field),
-            description_placeholders={"candidates": "\n".join(c.label for c in candidates)},
-        )
+        return self.async_create_entry(title=self._name or self._host, data=data)
 
     async def async_step_reauth(self, entry_data: dict[str, Any]):
         """Handle re-authentication when the stored token is no longer valid."""
