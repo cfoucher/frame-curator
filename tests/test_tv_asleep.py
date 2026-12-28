@@ -363,7 +363,6 @@ class SleepyTv(MagicMock):
         self.async_upload_image = AsyncMock(return_value="MY_NEW")
         self.async_delete_content = AsyncMock(return_value=[])
         self.async_reconcile_on_tv = AsyncMock()
-        self.async_get_library_data = AsyncMock(return_value={"items": []})
         self.async_get_brightness = AsyncMock(return_value=7)
         self.async_get_color_temperature = AsyncMock(return_value=1)
         self.async_get_artmode_setting = AsyncMock(return_value="2")

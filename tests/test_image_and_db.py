@@ -30,11 +30,11 @@ async def test_database_schema_is_checked_once_per_path_per_client_load(hass, tm
         patch.object(library_db, "ensure_library_schema", wraps=library_db.ensure_library_schema) as library,
     ):
         await client.async_initialize_database(frame_only=True)
-        await asyncio.gather(client.async_get_library_data(), client.async_get_local_art_paths())
+        await asyncio.gather(client.async_get_local_art_paths(), client.async_get_local_art_paths())
         assert (frame.call_count, library.call_count) == (1, 1)
 
         client.set_local_db_path(str(tmp_path / "another-library.db"))
-        await client.async_get_library_data()
+        await client.async_get_local_art_paths()
         assert (frame.call_count, library.call_count) == (1, 2)
 
 
@@ -115,10 +115,10 @@ async def test_tracking_canonicalizes_source_off_the_event_loop(hass, tmp_path):
     ids=["success", "schema-error"],
 )
 async def test_library_operation_closes_its_sqlite_connections(
-    tmp_path, schema_failure
+    hass, tmp_path, schema_failure
 ):
     """A completed library operation releases every SQLite connection it opened."""
-    client = SamsungFrameClient(SimpleNamespace(), "1.2.3.4", token="token")
+    client = SamsungFrameClient(hass, "1.2.3.4", token="token")
     client.set_db_path(str(tmp_path / "art.db"))
     client.set_local_db_path(str(tmp_path / "local-art.db"))
     real_connect = sqlite3.connect
@@ -144,9 +144,9 @@ async def test_library_operation_closes_its_sqlite_connections(
                     sqlite3.OperationalError,
                     match="forced schema failure",
                 ):
-                    await client.async_get_library_data()
+                    await client.async_get_local_art_paths()
             else:
-                assert await client.async_get_library_data() == {"items": []}
+                assert await client.async_get_local_art_paths() == []
 
         assert opened_connections
         for connection in opened_connections:
@@ -921,11 +921,8 @@ async def test_entry_databases_share_local_art_without_sharing_tv_state(
     await first.async_track_art("MY-SAME", source_file=str(image_path))
     await second.async_track_art("MY-SAME", source_file=str(image_path))
 
-    first_items = (await first.async_get_library_data())["items"]
-    second_items = (await second.async_get_library_data())["items"]
-    assert [item["id"] for item in first_items] == [
-        item["id"] for item in second_items
-    ]
+    assert await first.async_get_local_art_paths() == [str(image_path)]
+    assert await second.async_get_local_art_paths() == [str(image_path)]
     with closing(sqlite3.connect(tmp_path / "frame-a.db")) as connection, connection:
         assert connection.execute(
             "SELECT content_id FROM art_library"
@@ -1018,12 +1015,12 @@ async def test_local_art_crud(hass, tmp_path):
     paths = await client.async_get_local_art_paths()
     assert str(local_path) in paths
 
-    data = await client.async_get_library_data()
-    assert data["items"][0]["id"].startswith("local-")
-    assert data["items"][0]["name"] == "a.jpg"
-    assert data["items"][0]["content_type"] == "image/jpeg"
-    assert "source" not in data["items"][0]
-    assert str(local_path.resolve()) not in repr(data)
+    media_id = media_identifier(local_path)
+    assert media_id.startswith("local-")
+    assert str(local_path.resolve()) not in media_id
+    artwork = await client.async_read_local_art(media_id)
+    assert artwork["content_type"] == "image/jpeg"
+    assert artwork["data"] == local_path.read_bytes()
 
     assert await client.async_remove_local_art_by_path(str(local_path))
     assert await client.async_get_local_art_paths() == []
@@ -1042,7 +1039,7 @@ async def test_delete_art_accepts_only_an_opaque_tracked_identifier(hass, tmp_pa
 
     assert await client.async_delete_art(str(local_path)) is False
     assert local_path.exists()
-    assert (await client.async_get_library_data())["items"]
+    assert await client.async_get_local_art_paths() == [str(local_path)]
 
 
 @pytest.mark.parametrize("attached", [False, True])
@@ -1061,7 +1058,7 @@ async def test_delete_art_removes_an_opaque_tracked_local_item(hass, tmp_path, m
     await client.async_add_local_art(
         str(local_path), "test", "delete", 10, 10, local_path.stat().st_size
     )
-    media_id = (await client.async_get_library_data())["items"][0]["id"]
+    media_id = media_identifier(local_path)
 
     unlink = Path.unlink
 
@@ -1075,7 +1072,7 @@ async def test_delete_art_removes_an_opaque_tracked_local_item(hass, tmp_path, m
     monkeypatch.setattr(Path, "unlink", _require_write_exclusion)
     assert await client.async_delete_art(media_id) is True
     assert not local_path.exists()
-    assert (await client.async_get_library_data())["items"] == []
+    assert await client.async_get_local_art_paths() == []
 
 
 async def test_delete_art_keeps_database_record_when_disk_delete_fails(
@@ -1091,12 +1088,13 @@ async def test_delete_art_keeps_database_record_when_disk_delete_fails(
     await client.async_add_local_art(
         str(local_path), "test", "busy", 10, 10, local_path.stat().st_size
     )
-    media_id = (await client.async_get_library_data())["items"][0]["id"]
+    media_id = media_identifier(local_path)
 
     with patch("pathlib.Path.unlink", side_effect=PermissionError("busy")):
         assert await client.async_delete_art(media_id) is False
 
-    assert (await client.async_get_library_data())["items"][0]["id"] == media_id
+    assert await client.async_get_local_art_paths() == [str(local_path)]
+    assert local_path.exists()
 
 
 async def test_delete_art_refuses_a_tracked_out_of_root_file(hass, tmp_path):
@@ -1136,7 +1134,8 @@ async def test_library_hides_a_tracked_symlink_that_escapes_allowed_roots(
         str(link), "test", "escape", 1, 1, outside.stat().st_size
     )
 
-    assert (await frame_client.async_get_library_data())["items"] == []
+    assert await frame_client.async_get_local_art_paths() == [str(link)]
+    assert await frame_client.async_read_local_art(media_identifier(link)) is None
 
 
 # -- 2.0.4 smart crop ---------------------------------------------------------

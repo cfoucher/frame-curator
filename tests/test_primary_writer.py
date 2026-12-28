@@ -2227,8 +2227,10 @@ async def test_cold_admission_never_mutates_startup_storage(hass, storage, monke
     entry = _entry(hass, storage, enrolled=True)
     before = snapshot()
     context = _held_elsewhere(storage.lock, "shared") if fault == "busy" else nullcontext()
-    with context, pytest.raises((ConfigEntryNotReady, ConfigEntryError), match=reason):
+    with context, pytest.raises((ConfigEntryNotReady, ConfigEntryError), match=reason) as error:
         await async_setup_entry(hass, entry)
+    if fault in ("schema", "old_trigger"):
+        assert "Migrate the database offline with 4.9.0 before re-enrollment." in str(error.value)
     assert calls == []
     assert snapshot() == before
     assert not storage.replica.exists()
