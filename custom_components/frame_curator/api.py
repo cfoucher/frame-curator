@@ -1114,7 +1114,7 @@ class SamsungFrameClient:
                         if columns or version:
                             if version != ART_LIBRARY_SCHEMA_VERSION or not columns.issuperset(FRAME_ART_COLUMNS):
                                 raise ConfigEntryError(old_format_message(
-                                    f"The frame database {os.path.basename(frame_path)}", str(version),
+                                    "The frame database", str(version),
                                     newer=version > ART_LIBRARY_SCHEMA_VERSION,
                                 ))
                         else:
@@ -1353,47 +1353,6 @@ class SamsungFrameClient:
             return None
 
         return await asyncio.to_thread(_get)
-
-    async def async_get_library_data(self) -> dict:
-        """Get all library items for the dashboard card."""
-        if not self._db_path:
-             return {"items": []}
-        
-        await self._ensure_db()
-        
-        def _fetch():
-            items = []
-            try:
-                with self._get_db() as conn:
-                    # FETCH ONLY LOCAL ART (User Request)
-                    # Check columns first
-                    cols_local = [info[1] for info in conn.execute("PRAGMA table_info(local_art)").fetchall()]
-                    has_fav = "is_favorite" in cols_local
-                    
-                    query = f"SELECT file_path, tags{(', is_favorite' if has_fav else '')} FROM local_art"
-                    rows = conn.execute(query).fetchall()
-                    
-                    for r in rows:
-                        try:
-                            path = ensure_allowed_local_path(self.hass, r[0])
-                        except UnsafeLocalPathError:
-                            _LOGGER.warning("Skipping out-of-root tracked artwork")
-                            continue
-                        if not path.is_file():
-                            continue
-                        items.append({
-                            "id": media_identifier(path),
-                            "tags": r[1] or "",
-                            "is_favorite": bool(r[2]) if has_fav else False,
-                            "type": "local",
-                            "name": path.name,
-                            "content_type": image_content_type(path),
-                        })
-            except Exception as e:
-                _LOGGER.error("Library fetch failed: %s", e)
-            return {"items": items}
-        
-        return await asyncio.to_thread(_fetch)
 
     async def _async_select_image_id(
         self,

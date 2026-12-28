@@ -102,7 +102,6 @@ async def test_frame_entities_use_translation_keys_and_categories(
     tv = MagicMock(name="tv")
     tv.tv_ready = False  # asleep: no TV reads during setup
     tv.host = "frame.local"
-    tv.async_get_library_data = AsyncMock(return_value={"items": []})
     tv.async_disconnect = AsyncMock()
     entry = MockConfigEntry(
         domain=DOMAIN, data={"host": "frame.local", "duid": duid}, options={}, title="Living"

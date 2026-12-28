@@ -990,7 +990,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 return await async_run_library_job(hass, *args)
         except ValueError as err:
             # ExportFormatError and json.JSONDecodeError.
-            raise ServiceValidationError(f"Cannot restore from {source}: {err}") from err
+            raise ServiceValidationError(f"Cannot restore from {Path(source).name}: {err}") from err
         except (OSError, sqlite3.Error) as err:
             raise ServiceValidationError(f"Restore failed: {err}") from err
 

@@ -144,7 +144,7 @@ def _counts(rows: list[dict]) -> tuple[int, int]:
 
 
 def _existing_counts(path: Path) -> tuple[int, int] | None:
-    """Counts in an earlier export, or None if unreadable except for format 1."""
+    """Read today's earlier counts, or return None if unreadable except for format 1."""
     try:
         rows = read_export(path)["rows"]
     except _LegacyExportFormatError:
@@ -154,7 +154,7 @@ def _existing_counts(path: Path) -> tuple[int, int] | None:
     return _counts(rows)
 
 
-def _baseline_counts(path: Path) -> tuple[int, int] | None:
+def _baseline_counts(path: Path, *, display_name: str | None = None) -> tuple[int, int] | None:
     """Counts in the current ``library.json``; None only when there is none.
 
     A file that exists but cannot be read or parsed raises
@@ -162,7 +162,7 @@ def _baseline_counts(path: Path) -> tuple[int, int] | None:
     treated as "no baseline" and overwritten.
     """
     try:
-        rows = read_export(path)["rows"]
+        rows = read_export(path, display_name=display_name)["rows"]
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as err:
@@ -208,7 +208,9 @@ def write_export(
     raised, unless ``accept_shrink``. Likewise, a ``library.json`` that exists
     but cannot be read is not overwritten: ``ExportUnreadable`` (side file),
     unless ``accept_shrink``. A dated copy is never replaced by one with
-    fewer rows or fewer tagged rows. A format 1 dated copy is kept as-is.
+    fewer rows or fewer tagged rows if the counts are readable. A format 1
+    dated copy stays in place. Otherwise the export replaces an unreadable
+    dated copy from today.
     """
     export_dir = Path(export_dir)
     return _write_exports(export_dir, _snapshot(db_path), now, accept_shrink, create_dir=True)
@@ -262,6 +264,7 @@ def _write_exports(
                 tagged,
             )
         else:
+            # Like 4.9.0, replace today's unreadable copy when no counts are available.
             write_atomic(dated, payload)
     if prune is not None:
         prune(export_dir, _DATED)
@@ -328,23 +331,23 @@ def _valid_tag_fields(row: dict) -> bool:
     )
 
 
-def read_export(source: Path) -> dict[str, Any]:
+def read_export(source: Path, *, display_name: str | None = None) -> dict[str, Any]:
     """Blocking: load and check an export file."""
     with open(source, encoding="utf-8") as handle:
-        return _validate_export(json.load(handle), source)
+        return _validate_export(json.load(handle), display_name or source.name)
 
 
-def read_restore_rows(source: Path) -> list[dict]:
+def read_restore_rows(source: Path, *, display_name: str | None = None) -> list[dict]:
     """Bound a restore source before parsing and prepare its library rows."""
     with source.open("rb") as handle:
         try:
             payload = read_limited_bytes(handle, MAX_RESTORE_SOURCE_BYTES)
         except LocalFileTooLargeError:
             raise ExportFormatError("Library restore source exceeds the 64 MiB limit") from None
-    return _restore_rows(_validate_export(json.loads(payload.decode("utf-8")), source))
+    return _restore_rows(_validate_export(json.loads(payload.decode("utf-8")), display_name or source.name))
 
 
-def _validate_export(document, source):
+def _validate_export(document, filename):
     version = document.get("format") if isinstance(document, dict) else None
     if type(version) is int and version == 1:
         raise _LegacyExportFormatError(
@@ -355,7 +358,7 @@ def _validate_export(document, source):
             "Check the result, then run the same action with replace_live: true to replace that Primary's library."
         )
     if type(version) is not int or version != EXPORT_FORMAT:
-        raise ExportFormatError(f"{source} is not a format 2 library export")
+        raise ExportFormatError(f"{filename} is not a format 2 library export")
     rows = document.get("rows")
     if not isinstance(rows, list) or not all(
         isinstance(row, dict)
@@ -365,13 +368,13 @@ def _validate_export(document, source):
         and "\\" not in row["name"]
         for row in rows
     ):
-        raise ExportFormatError(f"{source} has malformed rows")
+        raise ExportFormatError(f"{filename} has malformed rows")
     names = [row["name"] for row in rows]
     if len(set(names)) != len(names):
-        raise ExportFormatError(f"{source} names a file twice")
+        raise ExportFormatError(f"{filename} names a file twice")
     for row in rows:
         if not _valid_tag_fields(row):
-            raise ExportFormatError(f"{source} has malformed tag fields for {row['name']!r}")
+            raise ExportFormatError(f"{filename} has malformed tag fields for {row['name']!r}")
     return document
 
 

@@ -74,8 +74,9 @@ class _Output:
             return False
 
     def read(self, path, read):
+        """Read the pinned file and use its original name in validation errors."""
         with self._file(path) as descriptor:
-            return read(descriptor)
+            return read(descriptor, display_name=path.name)
 
     def baseline_counts(self, path):
         try:
@@ -119,8 +120,9 @@ class _Output:
         os.fsync(self.fd)
 
     def verify(self, path, payload):
-        if self.read(path, Path.read_bytes) != payload:
-            raise OSError(f"Recovery output {path.name} failed readback")
+        with self._file(path) as descriptor:
+            if descriptor.read_bytes() != payload:
+                raise OSError(f"Recovery output {path.name} failed readback")
 
 
 async def async_export_enrolled(writer, now, accept_shrink):
@@ -213,11 +215,11 @@ def _restore_check(storage, source, target):
         current = _Output(storage, "restore_check_dir", stack, errors)
         current.verify(target, payload)
 
-        def read_rows(path):
-            with closing(sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)) as conn:
-                return export._snapshot_connection(conn)["rows"]
-
-        result = export._restore_result(rows, current.read(target, read_rows))
+        with current._file(target) as descriptor, closing(
+            sqlite3.connect(f"file:{descriptor}?mode=ro&immutable=1", uri=True)
+        ) as conn:
+            checked_rows = export._snapshot_connection(conn)["rows"]
+        result = export._restore_result(rows, checked_rows)
     if errors:
         raise OSError("Restore check could not close its storage descriptors")
     return result

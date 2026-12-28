@@ -24,7 +24,7 @@ from custom_components.frame_curator.api import (
 )
 
 PKG = "custom_components.frame_curator"
-WOL = {"use_wol_before_on": True, "mac_address": "d0:c2:4e:31:6b:ba"}
+WOL = {"use_wol_before_on": True, "mac_address": "aa:bb:cc:dd:ee:ff"}
 
 
 class Clock:

@@ -40,7 +40,7 @@ OLD_NAMES = re.compile("|".join(map(re.escape, (OLD_DOMAIN, OLD_DB_DIR, OLD_PROD
 ALLOWED_FILES = {"CHANGELOG.md", "docs/adr/0002-domain-rename-clean-install.md"}
 # Fork credits keep the original project's name: exactly these many lines,
 # and each may name nothing old except the credit itself.
-CREDIT_LINES = {"THIRD_PARTY_NOTICES.md": 1, "README.md": 2, "info.md": 2}
+CREDIT_LINES = {"THIRD_PARTY_NOTICES.md": 1, "README.md": 2, "info.md": 1}
 # Only the config flow needs the version 2 domain and folder names for refusal.
 LEGACY_CONSTANTS = re.compile(r"^LEGACY_[A-Z_]+ = ")
 # The version 2 refusal quotes this exact 4.9.0 config flow option.

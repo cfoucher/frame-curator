@@ -378,22 +378,19 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             return self.async_abort(reason="already_configured")
         if not await self.hass.async_add_executor_job(os.path.exists, self.hass.config.path(DB_DIR, DB_FILE)):
             old_dir = Path(self.hass.config.path(LEGACY_DB_DIR))
-            old_db = await self.hass.async_add_executor_job(
-                lambda: next(
-                    (
-                        path.name for path in old_dir.glob("*.db")
-                        if (path.name in (DB_FILE, REPLICA_FILE) or path.name.startswith("art_library_"))
-                        and path.is_file()
-                    ),
-                    None,
+            has_old_db = await self.hass.async_add_executor_job(
+                lambda: any(
+                    (path.name in (DB_FILE, REPLICA_FILE) or path.name.startswith("art_library_"))
+                    and path.is_file()
+                    for path in old_dir.glob("*.db")
                 )
             )
-            if old_db is not None:
+            if has_old_db:
                 return self.async_abort(
                     reason="legacy_store_present",
                     description_placeholders={
                         "reason": old_format_message(
-                            f"The database {old_db} in the old integration folder",
+                            "The database in the old integration folder",
                             "2",
                             fresh_start_folder=old_dir.name,
                         ),

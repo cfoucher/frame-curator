@@ -11,6 +11,7 @@ from contextlib import closing
 import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.start import async_at_started
 
 from custom_components.frame_curator.const import DOMAIN
@@ -375,6 +376,20 @@ async def test_enrolled_export_preserves_both_copies_on_nonfinite_width(hass, re
     assert storage.generation.read_bytes() == _generation(8)
 
 
+async def test_enrolled_export_reports_unreadable_baseline_by_filename(hass, recovery):
+    _, output, _, _ = recovery
+    latest = output / "library.json"
+    original = b'{"format": 3}'
+    latest.write_bytes(original)
+
+    assert not (await _service(hass, "export_now"))["exported"]
+
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, "export_unreadable")
+    assert issue is not None
+    assert issue.translation_placeholders["error"] == "library.json is not a format 2 library export"
+    assert latest.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("mountpoint", "directory"),
     [
@@ -434,6 +449,18 @@ async def test_restore_check_is_readable_outside_busy_gate(hass, recovery):
     assert storage.state.read_bytes() == READY
     with pytest.raises(ServiceValidationError, match="already exists"):
         await _service(hass, "library_restore")
+
+
+async def test_enrolled_restore_reports_invalid_source_by_filename(hass, recovery):
+    _, output, check, _ = recovery
+    source = output / "library-20261228.json"
+    source.write_text('{"format": 3}', encoding="utf-8")
+
+    with pytest.raises(ServiceValidationError) as caught:
+        await _service(hass, "library_restore", source=str(source))
+
+    assert str(caught.value) == "Restore check failed: library-20261228.json is not a format 2 library export"
+    assert not list(check.iterdir())
 
 
 async def test_restore_uses_safe_source_and_refuses_replaced_check_directory(hass, recovery):

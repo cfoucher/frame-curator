@@ -280,7 +280,6 @@ async def test_entry_with_tv_off_is_loaded(hass, clock, start, library_loaded, t
     client.async_disconnect = AsyncMock()
     client.async_get_state = AsyncMock(return_value={"status": "off"})
     client.async_get_artmode_status = AsyncMock(return_value="off")
-    client.async_get_library_data = AsyncMock(return_value={"items": []})
     library(hass)
     frame = MockConfigEntry(
         domain=DOMAIN, version=4, title="Living room", data={"kind": "frame", "host": "frame.local", "token": "SAVED"}
