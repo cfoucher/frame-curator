@@ -5,23 +5,43 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
-## 5.0.0 (unreleased)
+## 5.0.0 (2026-12-28)
 
-### Breaking
+There is no direct update to 5.0.0 from a version before 4.9.0: install 4.9.0 first.
+Follow the [upgrade guide](docs/upgrades.md#update-through-490).
 
-- Do not update directly from a version before 4.9.0. Follow the [upgrade guide](docs/upgrades.md).
-- Setup no longer copies version 2 data or upgrades old config entries,
-  including entries stored at version 4.1.
-- Frame databases, library databases, local library copies, and saved rotation
-  files in older formats are refused without changes.
-- The library restore action reads format 2 only. For a format 1 backup,
-  use the [4.9.0 restore procedure](docs/upgrades.md#restore-a-format-1-backup).
+### Removed
+
+- Setup no longer copies version 2 library or frame data.
+- Frame Curator no longer upgrades config entries from versions 2, 3, 4.0,
+  or 4.1. An entry at 4.1 gets one refusal message.
+- Frame Curator no longer upgrades frame databases, library databases,
+  replicas (local library copies), or saved rotations. It refuses older files
+  and leaves them untouched.
+- The library restore action reads format 2 only. Restore format 1 backups in
+  4.9.0 with the [format 1 restore procedure](docs/upgrades.md#restore-a-format-1-backup).
+- Removed unreachable code.
 
 ### Fixed
 
-- Library sync waits for a temporary lock on the replica database. After a
-  restart, a failed sync no longer replaces the count read from the replica
-  with a false zero. **Sync** still shows the error.
+- Fixed a replica lock failure on the first library sync after a restart.
+  Sync now reserves the write lock before it reads the replica and waits up
+  to 30 seconds for a lock.
+- A failed sync no longer replaces the replica image count with a false zero.
+  **Sync** still shows the error.
+
+### Changed
+
+- The card's stylesheet moved out of the render method. Cleanup in the card
+  and Python simplifies repeated code without a change in behaviour.
+- The README is now 119 lines. Five guides hold the detailed documentation.
+- The changelog keeps the full 4.9.0 notes and gives a short summary for each
+  earlier release in its release list.
+
+### Known limit
+
+- While a sync commit waits, a new replica reader can wait up to its own
+  five-second timeout.
 
 ## 4.9.0 (2026-12-27)
 
