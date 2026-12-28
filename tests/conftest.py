@@ -31,8 +31,6 @@ _ALLOWED_SKIPS = {
         for format_name in (
             "frame-db-user-version-0",
             "library-db-missing-current-columns",
-            "replica-db-missing-projected-columns",
-            "saved-rotations-1.1",
         )
     ),
 }

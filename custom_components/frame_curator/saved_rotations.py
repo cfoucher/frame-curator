@@ -30,6 +30,7 @@ from homeassistant.util import dt as dt_util
 from . import roles
 from .async_settlement import async_settle
 from .const import DOMAIN
+from .stored_format import old_format_message
 
 if TYPE_CHECKING:
     from .targets import FrameActionTarget
@@ -93,18 +94,12 @@ class _CheckedStore(Store[dict[str, Any]]):
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: Any
     ) -> Any:
-        """Version 1 had no ids: give each readable entry its deterministic one."""
-        if old_major_version >= 2 or not isinstance(old_data, dict):
-            return old_data
-        rotations = old_data.get("rotations")
-        if not isinstance(rotations, list):
-            return old_data
-        migrated = []
-        for item in rotations:
-            if isinstance(item, dict) and isinstance(item.get("name"), str) and "id" not in item:
-                item = {"id": _v1_id(item["name"].strip()), **item}
-            migrated.append(item)
-        return {**old_data, "rotations": migrated}
+        """Refuse older Store envelopes before Home Assistant can write them."""
+        if (old_major_version, old_minor_version) < (self.version, self.minor_version):
+            raise HomeAssistantError(
+                old_format_message("The saved rotations file", f"{old_major_version}.{old_minor_version}")
+            )
+        return old_data
 
     async def _async_write_data(self, *args: Any, **kwargs: Any) -> None:
         await super()._async_write_data(*args, **kwargs)
@@ -204,7 +199,7 @@ def _read_items(data: Any) -> tuple[dict[str, dict[str, str]], bool, bool]:
         if explicit is not None and explicit not in taken:
             item_id = explicit
         else:
-            item_id = _v1_id(name)  # an id-less entry: the same id as a version 1 file
+            item_id = _v1_id(name)
             counter = 0
             while item_id in taken or item_id in reserved:
                 counter += 1
@@ -264,11 +259,18 @@ class SavedRotations:
         if envelope is None:
             return None
         version = envelope["version"]
-        if envelope["key"] != STORAGE_KEY or version not in (1, STORAGE_VERSION):
+        if envelope["key"] != STORAGE_KEY or not isinstance(version, int) or version > STORAGE_VERSION:
             raise ValueError("Unsupported saved rotations file")
-        return await self._store._async_migrate_func(
-            version, envelope.get("minor_version", 1), envelope["data"],
-        )
+        minor_version = envelope.get("minor_version", 1)
+        if (version, minor_version) < (STORAGE_VERSION, self._store.minor_version):
+            raise HomeAssistantError(
+                old_format_message(
+                    "The saved rotations file",
+                    f"{version}.{minor_version}",
+                    after_start="save one change to your saved rotations to rewrite the file",
+                )
+            )
+        return envelope["data"]
 
     async def async_load(self) -> None:
         try:
