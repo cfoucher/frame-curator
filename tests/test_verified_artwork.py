@@ -922,22 +922,18 @@ async def test_noop_keeps_legacy_combined_text_and_export_keeps_origins(hass, pr
         assert conn.execute("SELECT specified_tags, ai_tags FROM local_art").fetchone() == (" First ,sea", "sea")
 
 
-async def test_migrated_row_keeps_legacy_marker_and_ai_history(hass, primary):
+async def test_tag_edit_keeps_stored_legacy_marker_and_ai_history(hass, primary):
     entry, state = primary
     path = Path(state.library_dir) / NAME
     path.write_bytes(CONTENTS)
-    # Recreate the pre-split table, then let the normal schema upgrade
-    # classify its combined tags as preexisting AI provenance.
     with sqlite_connection(state.db_path) as conn:
-        conn.executescript(
-            "DROP TABLE local_art; CREATE TABLE local_art (file_path TEXT PRIMARY KEY, "
-            "tags TEXT, description TEXT, processed_at TEXT);"
-        )
         conn.execute(
-            "INSERT INTO local_art VALUES (?, 'current rotation,sea', 'legacy', '2025-01-01T12:00:00')",
+            "INSERT INTO local_art (file_path, tags, description, processed_at, "
+            "legacy_playlist_marker, ai_tags, ai_tagged_at) "
+            "VALUES (?, 'current rotation,sea', 'legacy', '2025-01-01T12:00:00', "
+            "1, 'current rotation,sea', '2025-01-01T12:00:00')",
             (str(path),),
         )
-        library_db.ensure_library_schema(conn)
     before = _row(state)
     async with _cap(hass, entry).async_guard(external_writers_excluded=True) as guard:
         evidence = (await guard.async_read_exact(NAME)).artwork

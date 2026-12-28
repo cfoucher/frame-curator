@@ -41,7 +41,6 @@ from custom_components.frame_curator.export import (
 from custom_components.frame_curator.library_db import (
     changes_since,
     current_epoch,
-    ensure_revision_schema,
     max_revision,
     prepare_library_database,
 )
@@ -219,23 +218,18 @@ def test_restore_split_backup_preserves_ai_tag_with_legacy_marker_spelling(tmp_p
     assert _rows(restored)[0]["tags"] == "current rotation"
 
 
-def test_export_after_schema_upgrade_with_invalid_processed_at(tmp_path, freezer):
-    freezer.move_to(NOW)
+def test_export_with_invalid_processed_at_preserves_ai_history(tmp_path):
     db = tmp_path / "art_library.db"
     library_dir = tmp_path / "library"
+    prepare_library_database(str(db))
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
-            "CREATE TABLE local_art (file_path TEXT PRIMARY KEY, tags TEXT, description TEXT, "
-            "processed_at TIMESTAMP, width INTEGER, height INTEGER, file_size INTEGER)"
-        )
-        ensure_revision_schema(conn)
-        conn.execute(
-            "INSERT INTO local_art (file_path, tags, processed_at) VALUES (?, 'blue', '42')",
+            "INSERT INTO local_art (file_path, tags, processed_at, ai_tags, ai_tagged_at) "
+            "VALUES (?, 'blue', '42', 'blue', '2026-12-01T03:30:00')",
             (str(library_dir / "art.jpg"),),
         )
     before = _rows(db)
 
-    prepare_library_database(str(db))
     exported = write_export(str(db), tmp_path / ".export", NOW)
 
     assert _rows(db) == before

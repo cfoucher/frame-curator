@@ -16,7 +16,7 @@ from homeassistant.helpers import issue_registry
 from homeassistant.setup import async_setup_component
 
 from custom_components import frame_curator
-from custom_components.frame_curator import export, library_db, library_runtime, replica
+from custom_components.frame_curator import export, library_db, library_runtime, primary_writer, replica
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, AlertSender
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
@@ -442,6 +442,52 @@ async def test_config_entry_before_4_2_is_refused_and_unchanged(
         assert _file_state(path) == before
 
 
+@pytest.mark.no_library
+@pytest.mark.parametrize("old_shape", ["columns", "trigger"])
+async def test_older_library_database_is_refused_and_left_untouched(
+    hass, hass_storage, caplog, monkeypatch, old_shape,
+):
+    path = Path(hass.config.path(DOMAIN, "art_library.db"))
+    _seed_sql(path.with_name("library_replica.db"), "replica")
+    if old_shape == "trigger":
+        _seed_sql(path, "library-fresh")
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("""
+                DROP TRIGGER local_art_rev_upd;
+                CREATE TRIGGER local_art_rev_upd AFTER UPDATE OF
+                    tags, description, processed_at, width, height, file_size, sha256, file_path
+                ON local_art BEGIN SELECT 1; END;
+                """)
+    else:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.executescript("""
+                CREATE TABLE local_art (
+                    file_path TEXT PRIMARY KEY, tags TEXT, description TEXT, processed_at TIMESTAMP,
+                    width INTEGER, height INTEGER, file_size INTEGER
+                );
+                INSERT INTO local_art (file_path, tags) VALUES ('/golden/old.jpg', 'ochre');
+                """)
+    before = {db: _file_state(db) for db in path.parent.iterdir()}
+
+    hass_storage["core.config_entries"] = _stored_entries(hass, (PRIMARY_ID,))
+    hass.set_state(CoreState.starting)
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", Path(hass.config.path("test-cache")))
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    entry = hass.config_entries.async_get_entry(PRIMARY_ID)
+    assert not await hass.config_entries.async_setup(PRIMARY_ID)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.reason == (
+        "The library database art_library.db (version not recorded) "
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
+    assert sum(entry.reason in record.getMessage() for record in caplog.records) == 1
+    assert {db: _file_state(db) for db in path.parent.iterdir()} == before
+
+
 def test_older_replica_is_refused_and_left_untouched(tmp_path):
     path = _seed_sql(tmp_path / "library_replica.db", "replica")
     with closing(sqlite3.connect(path)) as conn:
@@ -495,12 +541,39 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     assert sum(message in record.getMessage() for record in caplog.records if record.levelname == "WARNING") == 1
 
 
+def test_new_library_database_has_the_4_9_0_shape(tmp_path):
+    golden = load_sql(tmp_path, "library-fresh")
+    path = tmp_path / "art_library.db"
+    library_db.prepare_library_database(str(path))
+    with closing(sqlite3.connect(golden)) as actual, closing(sqlite3.connect(path)) as expected:
+        primary_writer._compare_schema(actual, expected)
+        for table in ("local_art", "local_art_deleted", "library_meta"):
+            pragma = f"PRAGMA table_xinfo({table})"
+            assert actual.execute(pragma).fetchall() == expected.execute(pragma).fetchall()
+        assert expected.execute("PRAGMA user_version").fetchone() == (0,)
+        meta = dict(expected.execute("SELECT key, value FROM library_meta"))
+        assert meta.keys() == {"epoch", "next_revision"}
+        assert len(bytes.fromhex(meta["epoch"])) == 16
+        assert meta["next_revision"] == "1"
+        objects = "SELECT type, name FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"
+        assert actual.execute(objects).fetchall() == expected.execute(objects).fetchall()
+
+
+@pytest.mark.parametrize("suppression", [True, False])
+def test_enrolled_schema_check_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
+    path = load_sql(tmp_path, "library-upgraded")
+    with closing(sqlite3.connect(path)) as actual, closing(sqlite3.connect(":memory:")) as expected:
+        if not suppression:
+            actual.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
+        library_db.ensure_library_schema(expected)
+        primary_writer._compare_schema(actual, expected)
+
+
 @pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
 @pytest.mark.parametrize(
     "format_name",
     [
         "frame-db-user-version-0",
-        "library-db-missing-current-columns",
     ],
 )
 def test_older_format_is_refused(format_name):

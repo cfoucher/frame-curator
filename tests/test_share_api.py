@@ -21,7 +21,7 @@ from PIL import Image
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.library_db import (
     changes_since,
-    ensure_revision_schema,
+    ensure_library_schema,
 )
 from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
@@ -42,19 +42,6 @@ enrolled_service = primary_tests.enrolled_service
 PREFIX = "/api/frame_curator/share/"
 KEY, CLIENT_KEY = new_key("household")
 OTHER_KEY, OTHER_CLIENT_KEY = new_key("other")
-
-_LOCAL_ART_DDL = """
-    CREATE TABLE IF NOT EXISTS local_art (
-        file_path TEXT PRIMARY KEY,
-        tags TEXT,
-        description TEXT,
-        processed_at TIMESTAMP,
-        width INTEGER,
-        height INTEGER,
-        file_size INTEGER,
-        is_favorite INTEGER DEFAULT 0
-    )
-"""
 
 A_SHA = "a" * 64
 A_BYTES = b"\xff\xd8\xff\xe0 image a"
@@ -78,8 +65,7 @@ def _build_library(tmp_path):
     (tmp_path / "secrets.yaml").write_text("secret: 1")
     db_path = tmp_path / "art_library.db"
     with closing(sqlite3.connect(db_path)) as conn:
-        conn.execute(_LOCAL_ART_DDL)
-        ensure_revision_schema(conn)
+        ensure_library_schema(conn)
         for name, sha in (("a.jpg", A_SHA), ("b.JPEG", None), ("a.png", None)):
             conn.execute(
                 "INSERT INTO local_art (file_path, tags, width, height) "

@@ -55,46 +55,6 @@ def test_an_ai_focus_never_overwrites_a_manual_one(tmp_path):
     assert library_db.set_focus(conn, "missing.jpg", manual) is False
 
 
-def test_an_old_database_gains_the_column_and_a_trigger_that_tracks_it(tmp_path, monkeypatch):
-    """A 2.0.3 DB: no focus column, an update trigger without focus."""
-    path = tmp_path / "old.db"
-    with closing(sqlite3.connect(path)) as conn, conn:
-        monkeypatch.setattr(
-            library_db,
-            "_TRACKED_COLUMNS",
-            "tags, description, processed_at, width, height, file_size, sha256, file_path",
-        )
-        monkeypatch.setattr(library_db, "_FOCUS_COLUMN", False, raising=False)
-        conn.execute(
-            "CREATE TABLE local_art (file_path TEXT PRIMARY KEY, tags TEXT, description TEXT, "
-            "processed_at TIMESTAMP, width INTEGER, height INTEGER, file_size INTEGER)"
-        )
-        conn.execute("PRAGMA recursive_triggers = OFF")
-        for column in ("sha256 TEXT", "revision INTEGER", "name TEXT"):
-            conn.execute(f"ALTER TABLE local_art ADD COLUMN {column}")
-        conn.execute("CREATE TABLE local_art_deleted (name TEXT PRIMARY KEY, revision INTEGER)")
-        conn.execute("CREATE TABLE library_meta (key TEXT PRIMARY KEY, value TEXT)")
-        conn.execute("INSERT INTO library_meta VALUES ('next_revision', '1'), ('epoch', 'e')")
-        library_db._create_triggers(conn)
-        conn.execute(
-            "INSERT INTO local_art (file_path, tags) VALUES (?, 'red')", (f"{LIB}/candy.jpg",)
-        )
-    monkeypatch.undo()
-    with closing(sqlite3.connect(path)) as conn:
-        library_db.ensure_library_schema(conn)
-        conn.commit()
-        assert "focus" in [row[1] for row in conn.execute("PRAGMA table_info(local_art)")]
-        before = library_db.max_revision(conn)
-        library_db.set_ai_focus(conn, "candy.jpg", AI_FOCUS)
-        conn.commit()
-        assert library_db.max_revision(conn) == before + 1, "the recreated trigger tracks focus"
-        # Idempotent: a second schema pass keeps one working trigger.
-        library_db.ensure_library_schema(conn)
-        library_db.set_focus(conn, "candy.jpg", None)
-        conn.commit()
-        assert library_db.max_revision(conn) == before + 2
-
-
 def test_replica_stores_focus(tmp_path):
     path = tmp_path / "replica.db"
     with closing(sqlite3.connect(path)) as conn, conn:
