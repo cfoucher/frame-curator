@@ -33,7 +33,7 @@ from custom_components.frame_curator.ai import detect_image_mime, downscale_for_
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.const import DOMAIN
-from custom_components.frame_curator.library_db import ensure_revision_schema
+from custom_components.frame_curator.library_db import ensure_library_schema
 from custom_components.frame_curator.share_api import (
     SHARE_CONTEXT_KEY,
     ShareContext,
@@ -149,15 +149,6 @@ def test_the_inbox_and_library_scans_pick_the_format_up(tmp_path, suffix, fmt, m
 
 KEY, CLIENT_KEY = new_key("household")
 
-_DDL = """
-    CREATE TABLE IF NOT EXISTS local_art (
-        file_path TEXT PRIMARY KEY, tags TEXT, description TEXT,
-        processed_at TIMESTAMP, width INTEGER, height INTEGER,
-        file_size INTEGER, is_favorite INTEGER DEFAULT 0
-    )
-"""
-
-
 @pytest.fixture
 async def shared(hass, tmp_path):
     """A primary sharing one real file per format."""
@@ -177,8 +168,7 @@ async def shared(hass, tmp_path):
         (library_dir / name).write_bytes(files[name])
     db_path = tmp_path / "art_library.db"
     with closing(sqlite3.connect(db_path)) as conn:
-        conn.execute(_DDL)
-        ensure_revision_schema(conn)
+        ensure_library_schema(conn)
         for name in files:
             conn.execute("INSERT INTO local_art (file_path, tags) VALUES (?, 'garden')", (f"{library_dir}/{name}",))
         conn.commit()

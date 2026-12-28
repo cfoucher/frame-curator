@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.frame_curator import sync as sync_module
 from custom_components.frame_curator.cache import FrameCache
 from custom_components.frame_curator.library_db import (
-    ensure_revision_schema,
+    ensure_library_schema,
 )
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import (
@@ -924,19 +924,9 @@ async def test_failed_second_sync_refreshes_replica_image_count(hass, tmp_path):
     assert second.items == 1
 
 
-_LOCAL_ART_DDL = """
-    CREATE TABLE IF NOT EXISTS local_art (
-        file_path TEXT PRIMARY KEY, tags TEXT, description TEXT,
-        processed_at TIMESTAMP, width INTEGER, height INTEGER,
-        file_size INTEGER, is_favorite INTEGER DEFAULT 0
-    )
-"""
-
-
 def _library(path: Path) -> None:
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute(_LOCAL_ART_DDL)
-        ensure_revision_schema(conn)
+        ensure_library_schema(conn)
         conn.execute(
             "INSERT INTO local_art (file_path, tags) VALUES ('/lib/a.jpg', 'red')"
         )

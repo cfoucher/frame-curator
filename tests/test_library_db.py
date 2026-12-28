@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -19,7 +18,7 @@ from custom_components.frame_curator.library_db import (
     changes_since,
     current_epoch,
     end_rebuild,
-    ensure_revision_schema,
+    ensure_library_schema,
     library_schema,
     max_revision,
     note_rebuilt_row,
@@ -31,32 +30,10 @@ from custom_components.frame_curator.library_db import (
 
 LIB = "/media/FrameArt/library"
 
-_LOCAL_ART_DDL = """
-    CREATE TABLE IF NOT EXISTS local_art (
-        file_path TEXT PRIMARY KEY,
-        tags TEXT,
-        description TEXT,
-        processed_at TIMESTAMP,
-        width INTEGER,
-        height INTEGER,
-        file_size INTEGER,
-        is_favorite INTEGER DEFAULT 0
-    )
-"""
-
-
-def _raw(tmp_path) -> sqlite3.Connection:
+def _db(tmp_path) -> sqlite3.Connection:
     conn = sqlite3.connect(tmp_path / "art_library.db")
     conn.row_factory = sqlite3.Row
-    conn.execute(_LOCAL_ART_DDL)
-    conn.commit()
-    return conn
-
-
-def _db(tmp_path) -> sqlite3.Connection:
-    """Create local_art like api.py does, then add the revision schema."""
-    conn = _raw(tmp_path)
-    ensure_revision_schema(conn)
+    ensure_library_schema(conn)
     conn.commit()
     return conn
 
@@ -139,87 +116,6 @@ def test_since_none_forces_full_with_row_keys(tmp_path):
     assert cs.epoch == epoch_of(conn)
 
 
-def test_schema_is_idempotent_and_backfills_names(tmp_path):
-    conn = _raw(tmp_path)
-    conn.execute(
-        "INSERT INTO local_art (file_path, tags) VALUES (?, 'a'), (?, 'b')",
-        (f"{LIB}/one.jpg", f"{LIB}/two.png"),
-    )
-    conn.commit()
-    ensure_revision_schema(conn)
-    epoch = epoch_of(conn)
-    rev = max_revision(conn)
-    ensure_revision_schema(conn)
-    ensure_revision_schema(conn)
-    conn.commit()
-    assert [
-        tuple(r)
-        for r in conn.execute("select name from local_art order by rowid")
-    ] == [("one.jpg",), ("two.png",)]
-    revisions = [
-        r[0] for r in conn.execute("select revision from local_art order by rowid")
-    ]
-    assert all(r is not None for r in revisions)
-    assert len(set(revisions)) == 2
-    assert epoch_of(conn) == epoch
-    assert max_revision(conn) == rev == max(revisions)
-
-
-async def test_upgrade_twice(hass, tmp_path):
-    path = tmp_path / "art_library.db"
-    processed = "2026-11-30T00:00:00"
-    marker_tags = ", Current \tRotation, "
-    empty_entries = " , , "
-    with closing(_db(tmp_path)) as conn, conn:
-        conn.executemany(
-            "INSERT INTO local_art (file_path, tags, description, processed_at) "
-            "VALUES (?, ?, ?, ?)",
-            [
-                (f"{LIB}/tagged.jpg", "Trees, winter, Trees", "", processed),
-                (f"{LIB}/description.jpg", None, "Snow on a branch", None),
-                (f"{LIB}/blank.jpg", "", "", processed),
-                (f"{LIB}/marker.jpg", marker_tags, "", processed),
-                (f"{LIB}/empty-entries.jpg", empty_entries, "", processed),
-            ],
-        )
-        before = changes_since(conn, None, None)
-
-    prepare_library_database(str(path))
-    client = SamsungFrameClient(hass, "frame.local")
-    client.set_db_path(str(path))
-    assert set(await client.async_get_untagged_local_art_paths()) == {
-        f"{LIB}/blank.jpg", f"{LIB}/marker.jpg", f"{LIB}/empty-entries.jpg",
-    }
-
-    with closing(sqlite3.connect(path)) as conn:
-        assert changes_since(conn, None, None) == before
-        rows = {
-            name: (specified, ai, tagged_at)
-            for name, specified, ai, tagged_at in conn.execute(
-                "SELECT name, specified_tags, ai_tags, ai_tagged_at FROM local_art"
-            )
-        }
-        assert rows["tagged.jpg"] == ("", "Trees, winter, Trees", processed)
-        assert rows["blank.jpg"] == ("", "", None)
-        assert rows["marker.jpg"] == ("", marker_tags, None)
-        assert rows["empty-entries.jpg"] == ("", empty_entries, None)
-        assert rows["description.jpg"][:2] == ("", "")
-        datetime.fromisoformat(rows["description.jpg"][2])
-    await client.async_add_local_art(f"{LIB}/new.jpg", "", "", 1, 1, 3, specified_tags="winter")
-    with closing(sqlite3.connect(path)) as conn:
-        before_retry = changes_since(conn, None, None)
-
-    prepare_library_database(str(path))
-    with closing(sqlite3.connect(path)) as conn:
-        assert changes_since(conn, None, None) == before_retry
-        assert conn.execute(
-            "SELECT specified_tags, ai_tags, ai_tagged_at FROM local_art WHERE name='new.jpg'"
-        ).fetchone() == ("winter", "", None)
-        assert conn.execute(
-            "SELECT ai_tagged_at FROM local_art WHERE name='description.jpg'"
-        ).fetchone()[0] == rows["description.jpg"][2]
-
-
 @pytest.mark.parametrize("ai_succeeded", [None, True])
 async def test_marker_does_not_override_explicit_ai_success(hass, tmp_path, ai_succeeded):
     client = SamsungFrameClient(hass, "frame.local")
@@ -256,15 +152,10 @@ async def test_insert_only_rejects_null_name_and_rolls_back_revision(hass, tmp_p
         assert conn.execute("SELECT value FROM library_meta WHERE key='next_revision'").fetchone()[0] == next_revision
 
 
-def test_duplicate_basename_does_not_break_schema(tmp_path, caplog):
-    conn = _raw(tmp_path)
-    conn.execute(
-        "INSERT INTO local_art (file_path, tags) VALUES (?, 'a'), (?, 'b')",
-        (f"{LIB}/dup.jpg", "/media/elsewhere/dup.jpg"),
-    )
-    conn.commit()
-    with caplog.at_level(logging.WARNING):
-        ensure_revision_schema(conn)
+def test_duplicate_basename_insert_keeps_the_existing_name(tmp_path):
+    conn = _db(tmp_path)
+    _insert(conn, f"{LIB}/dup.jpg", "a")
+    _insert(conn, "/media/elsewhere/dup.jpg", "b")
     rows = conn.execute(
         "select file_path, name from local_art order by rowid"
     ).fetchall()
@@ -272,19 +163,6 @@ def test_duplicate_basename_does_not_break_schema(tmp_path, caplog):
         (f"{LIB}/dup.jpg", "dup.jpg"),
         ("/media/elsewhere/dup.jpg", None),
     ]
-    assert any("dup.jpg" in rec.getMessage() for rec in caplog.records)
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        ensure_revision_schema(conn)
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    # A later insert with a clashing basename does not fail either.
-    _insert(conn, "/media/third/dup.jpg", "c")
-    assert (
-        conn.execute(
-            "select name from local_art where file_path='/media/third/dup.jpg'"
-        ).fetchone()[0]
-        is None
-    )
 
 
 def test_reinsert_clears_tombstone(tmp_path):
@@ -410,10 +288,7 @@ def test_library_schema_refuses_ambiguous_connection(tmp_path):
 
 
 def _db_at(path) -> None:
-    with closing(sqlite3.connect(path)) as conn:
-        conn.execute(_LOCAL_ART_DDL)
-        ensure_revision_schema(conn)
-        conn.commit()
+    prepare_library_database(str(path))
 
 
 @pytest.mark.parametrize("existing", [False, True])

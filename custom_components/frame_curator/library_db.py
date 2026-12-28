@@ -9,7 +9,6 @@ tracked too. ``changes_since`` turns that into a change set for replicas.
 
 from __future__ import annotations
 
-import logging
 import os
 import secrets
 import sqlite3
@@ -18,13 +17,21 @@ from datetime import datetime
 from enum import IntEnum
 from typing import TypeGuard
 
-from .rules import known_tags, normalize_tag
+from homeassistant.exceptions import ConfigEntryError
 
-_LOGGER = logging.getLogger(__name__)
+from .rules import known_tags, normalize_tag
+from .stored_format import old_format_message
 
 # Tables that exist only in the shared library database. A per-frame copy
 # would shadow them through an ATTACH (see database._prepare_entry_database).
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
+
+# ``suppressed_tags`` remains optional for enrolled databases.
+LIBRARY_COLUMNS = frozenset({
+    "file_path", "tags", "description", "processed_at", "width", "height", "file_size",
+    "is_favorite", "legacy_playlist_marker", "specified_tags", "ai_tags", "ai_tagged_at",
+    "sha256", "revision", "name", "focus",
+})
 
 # The old selection flag in local_art.tags was not an AI tag.
 LEGACY_PLAYLIST_MARKER = "current rotation"
@@ -87,10 +94,6 @@ def _free_name_sql(path_expr: str, rowid_expr: str) -> str:
     )
 
 
-def _basename(path: str) -> str:
-    return path.rsplit("/", 1)[-1]
-
-
 @dataclass
 class ChangeSet:
     """Library rows changed since a revision, or the whole library."""
@@ -100,10 +103,6 @@ class ChangeSet:
     rows: list[dict] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     full: bool = False
-
-
-def _columns(conn: sqlite3.Connection) -> list[str]:
-    return [row[1] for row in conn.execute("PRAGMA table_info(local_art)")]
 
 
 def combine_tags(specified: str, ai: str, suppressed: str = "") -> str:
@@ -202,16 +201,22 @@ def has_playlist_marker(tags: str | None) -> bool:
 
 
 def ensure_library_schema(conn: sqlite3.Connection) -> None:
-    """Create or migrate the shared library tables. Idempotent.
+    """Create or verify the shared library tables. Idempotent.
 
     ``local_art`` with every column, plus revision tracking. Frames (through
     the client's DB init) and the library primary both call this. The caller
     owns the transaction.
     """
-    # SQLite does not start a transaction for DDL. Lock before checking the
-    # schema so concurrent initializers cannot both attempt the same upgrade.
+    # Lock before reading the schema so the check and setup use one transaction.
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(local_art)")}
+    trigger = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'local_art_rev_upd'"
+    ).fetchone()
+    if (columns and not LIBRARY_COLUMNS <= columns) or (trigger and "focus" not in (trigger[0] or "").lower()):
+        raise ConfigEntryError(old_format_message("The library database art_library.db", "not recorded"))
+
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS local_art (
@@ -221,42 +226,26 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
             processed_at TIMESTAMP,
             width INTEGER,
             height INTEGER,
-            file_size INTEGER
+            file_size INTEGER,
+            is_favorite INTEGER DEFAULT 0,
+            legacy_playlist_marker INTEGER NOT NULL DEFAULT 0,
+            specified_tags TEXT NOT NULL DEFAULT '',
+            ai_tags TEXT NOT NULL DEFAULT '',
+            ai_tagged_at TIMESTAMP,
+            sha256 TEXT,
+            revision INTEGER,
+            name TEXT,
+            focus TEXT,
+            suppressed_tags TEXT NOT NULL DEFAULT ''
         )
         """
     )
-    columns = _columns(conn)
-    if "is_favorite" not in columns:
-        _LOGGER.info("DB Sync: adding 'is_favorite' column to local_art")
-        conn.execute("ALTER TABLE local_art ADD COLUMN is_favorite INTEGER DEFAULT 0")
-    if "legacy_playlist_marker" not in columns:
-        # Record provenance only when it is known, before separating legacy tags.
-        conn.execute("ALTER TABLE local_art ADD COLUMN legacy_playlist_marker INTEGER NOT NULL DEFAULT 0")
-    if "ai_tagged_at" not in columns:
-        _upgrade_tag_schema(conn)
     ensure_revision_schema(conn)
     ensure_tag_suppression_column(conn)
 
 
-def _upgrade_tag_schema(conn: sqlite3.Connection) -> None:
-    """Classify legacy rows without writing any revision-tracked columns."""
-    conn.execute("ALTER TABLE local_art ADD COLUMN specified_tags TEXT NOT NULL DEFAULT ''")
-    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tags TEXT NOT NULL DEFAULT ''")
-    conn.execute("ALTER TABLE local_art ADD COLUMN ai_tagged_at TIMESTAMP")
-    upgraded_at = datetime.now().isoformat()
-    rows = conn.execute("SELECT rowid, tags, description, processed_at FROM local_art")
-    conn.executemany(
-        "UPDATE local_art SET ai_tags = ?, ai_tagged_at = ?, legacy_playlist_marker = ? WHERE rowid = ?",
-        (
-            (tags or "", legacy_ai_tagged_at(tags, description, processed_at, upgraded_at),
-             has_playlist_marker(tags), rowid)
-            for rowid, tags, description, processed_at in rows
-        ),
-    )
-
-
 def prepare_library_database(path: str) -> None:
-    """Blocking: create or migrate the library DB file at ``path``."""
+    """Blocking: create or verify the library DB file at ``path``."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     conn = sqlite3.connect(path)
     try:
@@ -273,17 +262,6 @@ def ensure_revision_schema(conn: sqlite3.Connection) -> None:
     """
     # Triggers must never re-fire themselves; this is SQLite's default.
     conn.execute("PRAGMA recursive_triggers = OFF")
-
-    cols = _columns(conn)
-    for column, decl in (
-        ("sha256", "TEXT"),
-        ("revision", "INTEGER"),
-        ("name", "TEXT"),
-        ("focus", "TEXT"),
-    ):
-        if column not in cols:
-            _LOGGER.info("DB Sync: adding '%s' column to local_art", column)
-            conn.execute(f"ALTER TABLE local_art ADD COLUMN {column} {decl}")
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS local_art_deleted ("
@@ -302,77 +280,10 @@ def ensure_revision_schema(conn: sqlite3.Connection) -> None:
         (secrets.token_hex(16),),
     )
 
-    _backfill(conn)
-
-    # A trigger from before 2.0.4 does not watch `focus`: replace it.
-    trigger = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'local_art_rev_upd'"
-    ).fetchone()
-    if trigger and "focus" not in (trigger[0] or ""):
-        conn.execute("DROP TRIGGER local_art_rev_upd")
-
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS local_art_name ON local_art(name)"
     )
     _create_triggers(conn)
-
-
-def _backfill(conn: sqlite3.Connection) -> None:
-    """Give existing rows a name and a revision in one migration step.
-
-    Only rows that were never migrated (``revision IS NULL``) are named, so a
-    duplicate left nameless is warned about once, not on every schema check.
-    """
-    taken = {
-        row[0]
-        for row in conn.execute(
-            "SELECT name FROM local_art WHERE name IS NOT NULL"
-        )
-    }
-    for rowid, file_path in conn.execute(
-        "SELECT rowid, file_path FROM local_art "
-        "WHERE name IS NULL AND revision IS NULL AND file_path IS NOT NULL "
-        "ORDER BY rowid"
-    ).fetchall():
-        name = _basename(file_path)
-        if not name:
-            continue
-        if name in taken:
-            _LOGGER.warning(
-                "DB Sync: local_art name '%s' already used; leaving %s "
-                "without a name",
-                name,
-                file_path,
-            )
-            continue
-        taken.add(name)
-        conn.execute(
-            "UPDATE local_art SET name = ? WHERE rowid = ?", (name, rowid)
-        )
-
-    missing = [
-        row[0]
-        for row in conn.execute(
-            "SELECT rowid FROM local_art WHERE revision IS NULL ORDER BY rowid"
-        )
-    ]
-    if not missing:
-        return
-    next_revision = int(
-        conn.execute(
-            "SELECT value FROM library_meta WHERE key = 'next_revision'"
-        ).fetchone()[0]
-    )
-    for rowid in missing:
-        conn.execute(
-            "UPDATE local_art SET revision = ? WHERE rowid = ?",
-            (next_revision, rowid),
-        )
-        next_revision += 1
-    conn.execute(
-        "UPDATE library_meta SET value = ? WHERE key = 'next_revision'",
-        (str(next_revision),),
-    )
 
 
 def _create_triggers(conn: sqlite3.Connection) -> None:
