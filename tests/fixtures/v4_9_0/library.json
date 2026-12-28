@@ -1,0 +1,25 @@
+{
+  "format": 2,
+  "generated": "2026-01-05T12:00:00+00:00",
+  "epoch": "00000000000000000000000000000000",
+  "revision": 11,
+  "rows": [
+    {
+      "name": "b.jpg",
+      "tags": "golden-ochre",
+      "description": "Ochre sample",
+      "processed_at": "2026-01-03T12:00:00+00:00",
+      "width": 1440,
+      "height": 960,
+      "file_size": 517,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "focus": null,
+      "revision": 11,
+      "specified_tags": "golden-ochre",
+      "ai_tags": "golden-teal",
+      "ai_tagged_at": "2026-01-03T13:00:00+00:00",
+      "legacy_playlist_marker": 0,
+      "suppressed_tags": "golden-teal"
+    }
+  ]
+}

@@ -1,0 +1,259 @@
+"""Compatibility gate for stored data written by Frame Curator 4.9.0."""
+
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import CoreState
+from homeassistant.helpers import issue_registry
+from homeassistant.setup import async_setup_component
+
+from custom_components import frame_curator
+from custom_components.frame_curator import export, library_db, library_runtime, replica
+from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, AlertSender
+from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
+from custom_components.frame_curator.const import DOMAIN
+from custom_components.frame_curator.roles import library_runtime as active_library
+
+FIXTURES = Path(__file__).parent / "fixtures" / "v4_9_0"
+FRAME_ID = "golden-frame"
+PRIMARY_ID = "golden-primary"
+CLIENT_ID = "golden-client"
+TV_ISSUE = "tv_upload_golden-frame"
+STAMP = "2026-01-04T12:00:00+00:00"
+EPOCH = "00000000000000000000000000000000"
+ROTATION = {
+    "id": "11111111111111111111111111111111",
+    "name": "Ochre study",
+    "rule": "golden-ochre",
+}
+
+
+def _seed_sql(path, name):
+    """Materialize the frozen schema and sample rows without product writers."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        if name.endswith("-upgraded"):
+            base = FIXTURES / f"{name.removesuffix('-upgraded')}-fresh.sql"
+            conn.executescript(base.read_text(encoding="utf-8"))
+        conn.executescript((FIXTURES / f"{name}.sql").read_text(encoding="utf-8"))
+    return path
+
+
+def load_sql(tmp_path, name) -> Path:
+    """Build a named golden database in an isolated test directory."""
+    return _seed_sql(tmp_path / f"{name}.db", name)
+
+
+def snapshot(path) -> tuple[int, list[str]]:
+    """Read the schema, rows and version without creating or writing the DB."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("PRAGMA user_version").fetchone()[0], list(conn.iterdump())
+
+
+def _file_state(path):
+    stat = path.stat()
+    return path.read_bytes(), stat.st_ino, stat.st_mtime_ns
+
+
+@pytest.mark.parametrize(
+    "name", ["frame-fresh", "frame-upgraded", "library-fresh", "library-upgraded", "replica"]
+)
+async def test_4_9_0_databases_load_unchanged(hass, tmp_path, name):
+    path = load_sql(tmp_path, name)
+    before = snapshot(path)
+    file_before = _file_state(path)
+
+    if name.startswith("frame-"):
+        client = SamsungFrameClient(hass, "192.0.2.25", "fake-token")
+        client.set_db_path(str(path))
+        await client.async_initialize_database(frame_only=True)
+    elif name.startswith("library-"):
+        await hass.async_add_executor_job(library_db.prepare_library_database, str(path))
+    else:
+        await hass.async_add_executor_job(library_runtime._prepare_replica, str(path))
+
+    assert snapshot(path) == before, f"{name} schema or rows changed at load"
+    assert _file_state(path) == file_before, f"{name} was rewritten at load"
+
+
+def _stored_entries(hass, ids):
+    """Add the HA 1.5 envelope fields to the synthetic 4.2 entry data."""
+    records = (FIXTURES / "config_entries.json").read_text(encoding="utf-8")
+    entries = json.loads(records.replace("$CONFIG", hass.config.config_dir))
+    return {
+        "version": 1,
+        "minor_version": 5,
+        "key": "core.config_entries",
+        "data": {
+            "entries": [
+                {
+                    **entry,
+                    "domain": "frame_curator",
+                    "version": 4,
+                    "minor_version": 2,
+                    "created_at": STAMP,
+                    "modified_at": STAMP,
+                    "disabled_by": None,
+                    "discovery_keys": {},
+                    "pref_disable_new_entities": False,
+                    "pref_disable_polling": False,
+                    "source": "user",
+                    "subentries": [],
+                }
+                for entry in entries
+                if entry["entry_id"] in ids
+            ]
+        },
+    }
+
+
+@pytest.mark.no_library
+@pytest.mark.parametrize("role", ["primary-with-frame", "client"])
+async def test_4_9_0_config_entries_set_up_unchanged(hass, hass_storage, monkeypatch, role):
+    """Exercise actual HA setup against existing files, not mock Stores or databases."""
+    ids = (PRIMARY_ID, FRAME_ID) if role == "primary-with-frame" else (CLIENT_ID,)
+    entries = _stored_entries(hass, ids)
+    stores = json.loads((FIXTURES / "stores.json").read_text(encoding="utf-8"))
+    stores["core.config_entries"] = entries
+    for key, value in stores.items():
+        hass_storage[key] = value
+    storage_paths = [Path(hass.config.path(".storage", key)) for key in stores]
+    storage_before = {path: _file_state(path) for path in storage_paths}
+
+    db_dir = Path(hass.config.path("frame_curator"))
+    replica_path = _seed_sql(db_dir / "library_replica.db", "replica")
+    replica_before = _file_state(replica_path)
+    if role == "primary-with-frame":
+        primary_path = _seed_sql(db_dir / "art_library.db", "library-upgraded")
+        frame_path = _seed_sql(db_dir / f"art_library_{FRAME_ID}.db", "frame-upgraded")
+        primary_before, frame_before = _file_state(primary_path), snapshot(frame_path)
+        frame_inode = frame_path.stat().st_ino
+
+    # Test cold loading, before the normal sync/export jobs start. Do not poll
+    # the TV or reconcile loaded alerts with newly created Repairs in this test.
+    hass.set_state(CoreState.starting)
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", Path(hass.config.path("test-cache")))
+    monkeypatch.setattr(frame_curator, "TV_PROBE_SECONDS", 0)
+    monkeypatch.setattr(
+        SamsungFrameClient, "async_connect_and_pair", AsyncMock(side_effect=DeviceUnavailableError("offline"))
+    )
+    monkeypatch.setattr(AlertSender, "async_scan", AsyncMock())
+
+    # Do not allow the compatibility callback to run even if it became a no-op.
+    migration = AsyncMock(wraps=getattr(frame_curator, "async_migrate_entry", None))
+    if hasattr(frame_curator, "async_migrate_entry"):
+        monkeypatch.setattr(frame_curator, "async_migrate_entry", migration)
+
+    # Load the domain before reading entries, so this test controls setup order.
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    for record in entries["data"]["entries"]:
+        entry = hass.config_entries.async_get_entry(record["entry_id"])
+        assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+        assert entry.state is ConfigEntryState.LOADED
+        assert (entry.version, entry.minor_version) == (4, 2)
+        assert entry.data == record["data"]
+        assert entry.options == record["options"]
+    migration.assert_not_called()
+
+    runtime = active_library(hass)
+    assert runtime.saved_rotations.list() == [ROTATION]
+    assert runtime.role == ("primary" if role == "primary-with-frame" else "client")
+    with closing(sqlite3.connect(replica_path.as_uri() + "?mode=ro", uri=True)) as conn:
+        assert replica.replica_state(conn) == (EPOCH, 11)
+        assert [(row["name"], row["tags"]) for row in replica.all_rows(conn)] == [("b.jpg", "golden-ochre")]
+    assert _file_state(replica_path) == replica_before
+
+    sender = hass.data[DOMAIN][ALERT_SENDER_KEY]
+    assert sender.has_told(TV_ISSUE)
+    assert sender.problems() == [{"group": "tv:golden-frame", "title": "Golden upload fault", "since": STAMP}]
+
+    if role == "primary-with-frame":
+        assert runtime.last_seen.get("golden-client-key") == "2026-01-04T13:05:00+00:00"
+        assert issue_registry.async_get(hass).async_get_issue(DOMAIN, TV_ISSUE).data == {
+            "frame_curator_alert": 1, "after_minutes": 60, "group": "tv:golden-frame",
+        }
+        frame = runtime.frames[FRAME_ID]
+        assert frame.playlist().names == ["a.jpg", "b.jpg"]
+        assert frame.playlist().cursor == 1
+        assert frame.rule() == "golden-ochre"
+        assert frame.auto_shuffle()
+        assert frame.saved_link() == {"id": ROTATION["id"], "name": "Ochre study", "edited": False}
+
+        with closing(sqlite3.connect(primary_path.as_uri() + "?mode=ro", uri=True)) as conn:
+            changes = library_db.changes_since(conn, None, None, for_export=True)
+        assert (changes.epoch, changes.revision) == (EPOCH, 11)
+        assert [(row["name"], row["specified_tags"], row["suppressed_tags"]) for row in changes.rows] == [
+            ("b.jpg", "golden-ochre", "golden-teal"),
+        ]
+        assert _file_state(primary_path) == primary_before
+
+        # The ownership claim replaces the generation row, which moves it to
+        # the end of the dump. Compare SQL statements without rowid order.
+        version, dump = frame_before
+        generation = dump.index("""INSERT INTO "frame_state" VALUES('generation','9');""")
+        dump[generation] = """INSERT INTO "frame_state" VALUES('generation','10');"""
+        actual_version, actual_dump = snapshot(frame_path)
+        assert (actual_version, sorted(actual_dump)) == (version, sorted(dump)), "Frame setup rewrote stored data"
+        assert frame_path.stat().st_ino == frame_inode, "Frame setup replaced the database"
+
+    # Flush delayed writes too. A load that schedules a rewrite must fail even
+    # if the payload itself would compare equal.
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    for path in storage_paths:
+        assert _file_state(path) == storage_before[path], f"Setup rewrote {path.name}"
+    assert not list(storage_paths[0].parent.glob("frame_curator.saved_rotations.corrupt-*"))
+
+
+def test_4_9_0_export_restores_as_format_2(tmp_path):
+    source = tmp_path / "library.json"
+    source.write_bytes((FIXTURES / "library.json").read_bytes())
+    before = _file_state(source)
+    data = export.read_export(source)
+    assert (data["format"], data["epoch"], data["revision"]) == (2, EPOCH, 11)
+    assert export.read_restore_rows(source) == data["rows"]
+
+    check = tmp_path / "restore-check.db"
+    library_dir = str(tmp_path / "art")
+    result = export.restore_export(source, check, library_dir)
+    assert result == {"rows": 1, "target_rows": 1, "sample_diff": []}
+    with closing(sqlite3.connect(check.as_uri() + "?mode=ro", uri=True)) as conn:
+        assert conn.execute(
+            "SELECT file_path, tags, specified_tags, ai_tags, ai_tagged_at, suppressed_tags FROM local_art"
+        ).fetchall() == [
+            (f"{library_dir}/b.jpg", "golden-ochre", "golden-ochre", "golden-teal",
+             "2026-01-03T13:00:00+00:00", "golden-teal"),
+        ]
+    assert _file_state(source) == before
+
+
+def assert_refused(what: str, *messages: str) -> None:
+    """Assert one exact refusal. Pass the exception text or the relevant log records."""
+    assert messages == (
+        f"{what} is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Install Frame Curator 4.9.0, start Home Assistant once so it converts your data, then update again.",
+    )
+
+
+@pytest.mark.skip(reason="The corresponding cleanup piece must add the refusal")
+@pytest.mark.parametrize(
+    "format_name",
+    [
+        "config-entry-before-4.2",
+        "frame-db-user-version-0",
+        "library-db-missing-current-columns",
+        "replica-db-missing-projected-columns",
+        "saved-rotations-1.1",
+        "library-export-format-1",
+    ],
+)
+def test_older_format_is_refused(format_name):
+    """Replace each skipped case with a refusal and an unchanged-file assertion."""
+    pytest.fail(f"Add a refusal and an unchanged-source assertion for {format_name}")

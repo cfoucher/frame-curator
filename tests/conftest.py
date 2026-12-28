@@ -22,6 +22,21 @@ _ALLOWED_SKIPS = {
         "tests/test_restart_fence.py::test_restart_child",
         "Skipped: invoked by a restart fixture in a fresh Python process",
     ),
+    # Each compatibility cleanup removes its own entry when it adds a refusal.
+    *(
+        (
+            f"tests/test_stored_format.py::test_older_format_is_refused[{format_name}]",
+            "Skipped: The corresponding cleanup piece must add the refusal",
+        )
+        for format_name in (
+            "config-entry-before-4.2",
+            "frame-db-user-version-0",
+            "library-db-missing-current-columns",
+            "replica-db-missing-projected-columns",
+            "saved-rotations-1.1",
+            "library-export-format-1",
+        )
+    ),
 }
 
 
