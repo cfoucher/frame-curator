@@ -56,7 +56,7 @@ DEFAULT_HA_WINDOW = 15
 MAX_TV_WINDOW = 50
 MAX_HA_WINDOW = 100
 
-# Pairing / methods / results aligned with official approach
+# Pairing ports and results
 WEBSOCKET_SSL_PORT = 8002
 WEBSOCKET_NO_SSL_PORT = 8001
 WEBSOCKET_PORTS = (WEBSOCKET_SSL_PORT, WEBSOCKET_NO_SSL_PORT)
@@ -70,8 +70,6 @@ RESULT_INVALID_PIN = "invalid_pin"
 
 # Defaults / misc
 CLIENT_NAME = "Frame Curator"
-
-# Optional fields when using encrypted pairing
 
 # Director/DB paths
 DB_DIR = "frame_curator"
