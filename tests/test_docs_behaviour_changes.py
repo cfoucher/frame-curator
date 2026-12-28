@@ -33,7 +33,6 @@ def test_changelog_2_1_5_links_to_the_archived_release():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     entry = next(line for line in changelog.splitlines() if line.startswith("- **2.1.5 ("))
     assert "[Release](https://github.com/cfoucher/frame-curator/releases/tag/v2.1.5)" in entry
-    _check(_media_player_section(), "docs/reference.md")
 
 
 def test_release_runbook_link_points_to_the_maintainer_guide():
@@ -41,7 +40,6 @@ def test_release_runbook_link_points_to_the_maintainer_guide():
     assert "[maintainer guide](docs/maintainers.md#release)" in changelog
     notes = (ROOT / "docs/maintainers.md").read_text(encoding="utf-8")
     assert "\n## Release\n" in notes
-    _check(_media_player_section(), "docs/reference.md")
 
 
 def test_reference_media_player_section_has_the_behaviour_changes():

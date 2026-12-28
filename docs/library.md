@@ -247,124 +247,25 @@ Check from outside your network: a request without a key, or with a revoked key,
 
 ### Shared Inbox coordination
 
-An external publisher can coordinate with **Process inbox** and **Sync library**.
-The library primary's **Configure → Library and inbox folders** form has an
-optional **Inbox coordination folder** field. Leave it blank for the default
-behavior. Frame Curator does not create or enroll a gate.
-
-These storage rules apply to the optional gate. Regular imports do not need
-an ext4 gate or a shared effective user.
-
-Version 1 uses one trusted directory per Inbox and Library pair. Put the gate
-outside both media roots. Use a local Linux ext4 directory and the same
-effective user for all participants. The directory belongs to that user and
-must not allow group or other users to write. Provision regular mode `0600`
-files `gate.lock` and `gate.state`. Do not use symlinks in the directory path,
-and do not replace the directory or `gate.lock` while participants can run.
-
-Follow the [gate protocol](maintainers.md#shared-inbox-gate) to provision
-and use these files. Start with `producer-hold` until the publisher verifies
-its work. A producer and a Home Assistant that do not use the same gate
-cannot coordinate their changes.
-
-Both actions fail before work if the gate is busy, unavailable, or on
-`producer-hold`. The publisher owns producer recovery. On `consumer-hold`, the
-action first runs the check below. It continues if the check clears the hold,
-and does no work otherwise. Do not clear a hold by hand or disable
-coordination to bypass an unresolved error. If a state update cannot confirm a
-hold, stop all participants and reconcile before re-enrollment.
+Use the optional **Inbox coordination folder** only if your publisher uses the
+same [Shared Inbox gate](maintainers.md#shared-inbox-gate). Leave the field
+blank for regular imports. Frame Curator does not create or enroll a gate.
 
 #### How an import hold clears
 
-Frame Curator checks a `consumer-hold` after Home Assistant starts, about every
-15 minutes while the hold or its repair lasts, and when you call **Process
-inbox** or **Sync library**. It clears the hold only if all of these are true:
-
-- Every library entry has its file. The file is not empty and can be read.
-- Every photo in the Library folder has its entry.
-- Neither folder contains a `.frame-curator-*` item.
-
-The check reads one byte of each file and decodes no photo, so it does not
-notice a file that was cut off after the import. An import compares the Library
-copy with the original before it moves the original.
-
-The check runs under `gate.lock` and reads the state again under that lock. It
-then replaces `gate.state` like any other state change. It never changes
-`producer-hold`, or a missing or unreadable `gate.state`. A publisher needs no
-change, but a hold can end between two of its attempts.
-
-The check finishes what an interrupted import left behind. Apart from empty
-`.frame-curator-*` folders, it deletes a file in only two cases:
-
-- **A private copy** in a `.frame-curator-*` folder, with its tag file. The same
-  photo, byte for byte, must be in the library. Its entry must already have
-  every tag from the private tag file and from a waiting Inbox tag file with the
-  same name.
-- **A Library photo without an entry**, with its tag file. The same photo with
-  the same tags must still be in the Inbox. The next import then adds it.
-
-It never removes a file that a library entry points to, and it adds, changes
-and removes no entry. If anything else is in the way, the hold stays. The repair
-**Photo imports are paused** names up to ten items per group and says what to
-move, compare or delete. The log lists all of them. After you correct the
-files, the next check clears the hold.
-
-If the check cannot read a file or folder, the hold stays, and the repair says
-why. The same applies if every photo that the library expects in the Library
-folder is missing: the folder is probably not mounted, so do not delete the
-entries.
-
-If the share hangs without an answer, the check waits until the share answers.
-Tag edits and a reload of the library wait too, and Home Assistant takes longer
-to stop.
-
-The gate covers the two named actions and only coordinates participants that
-use the agreement. Do not run other writers that can claim a reserved name or
-change affected rows during a coordinated operation. Manual image deposits
-remain valid. Publish complete images under unrelated names without
-overwrites. Before rollout, validate the effective identities, mount layout,
-publication and restoration operations, and crash recovery on the target.
-
-Do not retry if an interrupted import leaves incomplete or private files.
-Keep them until you reconcile the rows and copies. Test crash recovery
-across your actual mounts before you deploy a shared Inbox.
+Open the **Photo imports are paused** repair and check the logs for the
+affected files. Keep private and incomplete copies until you reconcile the
+files with the library entries. If all library files seem missing, check the
+storage mount. Do not delete the entries or clear a hold by hand.
+Frame Curator checks consumer holds again after you correct the files.
+The publisher owns producer holds. See the [gate recovery checks](maintainers.md#recover-a-shared-inbox-hold).
 
 ### Offline writer enrollment
 
-**Advanced — not covered by support.** Primary writer enrollment requires
-offline maintenance, a cold start, and storage validation. The library
-options do not offer it. The enrolled Frame runtime requires a separate opt-in.
-
-An enrolled Primary accepts external producers only through
-`async_handoff_inbox`. Do not use the version 1 producer procedure above
-with an enrolled Primary. Replacing `gate.state` directly invalidates
-the enrollment, even if the replacement contains the same state.
-
-With Primary writer enrollment active, `purge_database` and `delete_art` are
-unavailable. Exports require a pinned export directory. Live library restore
-requires offline maintenance.
-
-After an enrolled write, only an orderly stop certifies the gate for the next
-start. After an unclean stop such as a kill, out-of-memory exit, or power loss,
-the Primary refuses to start writing until offline re-enrollment.
-
-1. Stop Home Assistant and all producers. Preserve the Inbox, Library,
-   database and its SQLite sidecars, gate files, and `continuity.record`.
-2. Reconcile any outstanding `.frame-curator-*` claims with the Inbox and
-   Library files. Check that Library rows match the files. Resolve SQLite
-   recovery before you proceed.
-3. Repeat the original offline enrollment for the reconciled storage. Install
-   the new enrollment, gate records, and clean continuity record together.
-   Do not clear a hold or edit the old continuity record to force admission.
-4. Cold-start Home Assistant. Confirm that the Primary loads before you
-   restart producers.
-
-The handoff merges byte-identical photos and reports `merged` in the receipt.
-The `specified_tags` field lists tags from that Inbox entry's sidecar. After
-successful recovery from a preparation failure, `preparation_error` names the
-exception type. The Primary prunes verified receipts only when they are older
-than 64 generations and at least seven days old. An expired receipt can
-return `unknown`. Use a fresh operation ID for each new handoff.
+This advanced setup is not available in the library options. Enrolled
+Primaries cannot purge or delete art through the integration. For recovery
+or a live library restore, use
+[offline maintenance for an enrolled Primary](maintainers.md#offline-maintenance-for-an-enrolled-primary).
 
 ## Backup and restore of tags
 
@@ -438,6 +339,7 @@ Check whether your Home Assistant backup includes your media and any mounts.
 | No photos on the card | On the primary, run **Process inbox** for new files or **Sync library** for files already in the Library. Then check **Library sync** in the affected home. |
 | Sync shows `error` | Read `last_error`. On a client, check the URL, network, proxy, and key. On a primary with an authentication error, use **Recreate the internal key**. |
 | The card cannot load or refresh the library | Select **Retry**. If the error returns, check **Library sync** and the `frame_curator` logs. |
-| Imports are paused or the folders overlap | Keep the folders separate. See [how an import hold clears](#how-an-import-hold-clears) before retrying a failed coordinated import. |
+| The Inbox and Library overlap | On the primary, choose separate paths under **Configure → Library and inbox folders**. Move pending images and their tag files to the new Inbox, then reload the library entry. |
+| Imports are paused | See [how an import hold clears](#how-an-import-hold-clears) before you retry a failed coordinated import. |
 | The provider rejects the key | Check the selected provider and key in **Configure → AI tagging**. |
 | Provider rate limit (429) | Check the provider's quota, wait, and try again. |

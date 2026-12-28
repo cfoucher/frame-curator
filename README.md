@@ -49,13 +49,16 @@ Samsung controls vary by model and firmware. See the [tested models and limits](
 2. Search for **Frame Curator** and select **Add the library**.
 3. Choose **Primary** to keep the pictures in this home.
    Choose **Client** to use another home's library. Ask that home's owner for the library address and a key.
+   A Client has no Frame Curator fee and needs no cloud tagging account. It uses network data and local space for pictures.
 4. On a primary, choose a library folder and a separate Inbox folder for new pictures.
    You can start without a cloud tagging service.
 
 ### Add a TV and its dashboard
 
-1. Turn the TV on. Open the discovered **Frame Curator** entry or add the integration again and select **Add a frame (TV)**.
-2. Select the TV or enter its address. Approve the prompt on the TV. Enter its PIN if the form asks for one.
+1. Turn the TV on and leave Art Mode for normal TV viewing.
+   Open the discovered **Frame Curator** entry or select **Add a frame (TV)**.
+2. Select the TV or enter its address. Select **Allow** on the TV within 30 seconds.
+   Enter its PIN if the form asks for one.
 3. Copy the [example dashboard](examples/frame-art-dashboard.yaml) for your TV.
    Follow the steps in [Set up a dashboard](docs/use.md#set-up-a-dashboard).
 
@@ -64,15 +67,17 @@ Repeat the TV steps for each TV. You need only one library per home.
 ### Add your first pictures
 
 On the primary, copy a few pictures into the Inbox and select **Process Inbox** on the card.
-The default Inbox is `/media/frame/inbox`. You can also run **Process inbox** from **Developer Tools → Actions**.
+The card shows that button only when the library is empty.
+The default Inbox is `/media/frame/inbox`. Run **Process inbox** from **Developer Tools → Actions** at any time.
 Wait for the next library sync, then open **All** on the card. Clients receive the pictures from the primary.
 
 ## Daily use
 
 - Open **All** or select a tag to browse your pictures.
 - Open a picture and select **Show now** to put it on the TV. Use **Favorite** to mark it for this TV.
-- Open **Manage Rotation** from the card's settings to choose which pictures play.
+- Select the gear on the card to open **Manage Rotation** and choose which pictures play.
   Select **Apply to rotation** to use your changes.
+- A new frame has no automatic playlist until you set a rule.
 - Switch on **Rotation** and choose an interval. Rotation advances only while the TV shows art.
 - Open **Current Rotation** to see the play order. Use **Play next**, drag pictures, or shuffle the list.
 - Use the **Art Mode** switch to enter or leave Art Mode.

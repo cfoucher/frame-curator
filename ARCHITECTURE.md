@@ -20,10 +20,11 @@ ID to the library name and tracks the crop fingerprint separately.
 Frame Curator trims only uploads it tracks. Do not equate Samsung Art Store
 or My Photos content IDs with an upload that Frame Curator owns.
 
-Create new tables in their complete current shape. For existing databases,
-check for the supported format before any write. Do not add `ALTER TABLE`
-upgrade steps for old formats. Refuse them without changing the file and
-refer the user to the [4.9.0 upgrade path](docs/upgrades.md).
+In 5.0.0, create new tables in their complete current shape. For existing
+frame databases, check the required columns and stored schema version before
+any write. Do not add `ALTER TABLE` upgrade steps for old formats. Refuse
+them without changing the file. The setup error names the file and version
+and refers the user to the [4.9.0 upgrade path](docs/upgrades.md).
 The stored-format fixtures cover new 4.9.0 databases and databases from an
 upgraded home. Do not depend on column order or remove harmless older fields.
 

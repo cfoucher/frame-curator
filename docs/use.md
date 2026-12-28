@@ -4,7 +4,7 @@ Use this guide after [installation](../README.md#install). For imports and shari
 
 ## Connect a TV
 
-Add the library first. Turn the TV on or put it in Art Mode before you look for it.
+Add the library first. Turn the TV on and leave Art Mode for normal TV viewing before you pair it.
 Home Assistant and the TV must share a network segment for automatic discovery.
 Frame Curator sends discovery requests on the default network interface.
 Home Assistant can also pass on what its own discovery listener finds.
@@ -14,8 +14,8 @@ Home Assistant can also pass on what its own discovery listener finds.
    Frame Curator → Add a frame (TV)**.
 2. Select the TV or enter its IP address or host name. The list puts Frame
    models first and leaves out TVs that already have an entry.
-3. Name the frame, then select **Allow** at the TV prompt. The TV calls the
-   connection **Frame Curator**. Enter the TV's PIN if the form asks for it.
+3. Name the frame, then select **Allow** at the TV prompt within 30 seconds.
+   The TV calls the connection **Frame Curator**. Enter its PIN if the form asks for it.
 
 If you ignored a TV, **Add a frame** still lists it. You can also select
 **Stop ignoring** in the ignored entries list. Discovery offers the TV again
@@ -54,7 +54,10 @@ Each frame works with its defaults after pairing. Select **Configure** on the fr
 - **Connection & Power:**
   - **TV MAC address**: needed only for Wake-on-LAN.
   - **Send Wake-on-LAN before turning Art Mode on**: wakes a sleeping TV before Art Mode on, from the **Art Mode** switch, the media player's turn on and `set_artmode`. See [Wake-on-LAN](#wake-on-lan).
-  - **Use the power key as an ON/OFF fallback**: if the TV stays off after Art Mode on, or stays on after Art Mode off, send the TV's power key. When turning Art Mode on, it is never sent to a TV that reports it is already on, because on a TV in normal TV mode the power key turns it off; only a TV in standby without Wake-on-LAN gets one attempt that may use it.
+  - **Use the power key as an ON/OFF fallback**: lets Frame Curator send the
+    TV's power key if the requested state fails. To enter Art Mode, it tries
+    the key only once, in standby and without Wake-on-LAN. It never sends
+    the key to an awake TV to enter Art Mode because it could turn that TV off.
 - **Advanced:**
   - **Show Art-Mode setting entities**: the brightness, color temperature, motion and auto-brightness entities (on by default; reload after changing).
   - **Verbose debug logging**.
@@ -86,7 +89,12 @@ A Frame in standby (screen off) does not answer the network until it is woken. T
 2. Give the TV a fixed address in your router, and enter its **TV MAC address** under the frame's **Configure → Connection & Power**.
 3. Turn on **Send Wake-on-LAN before turning Art Mode on**. Frame Curator sends UDP broadcasts on ports 9 and 7 to `255.255.255.255` and, for a TV with an IPv4 address, to that address with the last octet set to `255`. You do not need the `wake_on_lan` integration. Use a network segment where Home Assistant's broadcasts reach the TV.
 
-With Wake-on-LAN set (or the power-key fallback), the **Art Mode** switch stays available while the TV sleeps. **On** checks whether the TV is awake; if not, it sends the packet and waits up to 60 seconds for the TV to answer. It then turns Art Mode on and reads the state back, retrying every 4 seconds for up to 45 seconds. The worst case is about 145 seconds, and the switch and `set_artmode` report a clear error if the TV does not wake or does not enter Art Mode. One sequence runs per frame: a second tap joins the running one, and **Reset TV connection** cancels it.
+With either wake option set, the **Art Mode** switch stays available while the
+TV sleeps. Wake-on-LAN waits up to 60 seconds for the TV to answer. Frame
+Curator then retries and verifies Art Mode for up to 45 seconds.
+Only one wake sequence runs per frame. A second tap joins it and **Reset TV
+connection** cancels it. See the [media player reference](reference.md#media-player)
+for the maximum wait and automation errors.
 
 ## Set up a dashboard
 
@@ -207,7 +215,7 @@ This is the union of the three groups, without picture `#3fa9c21b`, plus picture
 - **Stale IDs are ignored.** An ID whose picture was deleted or renamed matches nothing, and the card marks it *not in library*. The rule still applies as long as something else in it matches. A rule that matches nothing at all (for example, only stale includes) is refused, and the previous rotation stays.
 - **Finding a picture's ID.** Open the picture in the card: its ID shows by the title, and **Include** and **Exclude** write the term for you. The ID is the first 8 hex characters of the SHA-1 of the picture's library file name, so it is the same on the primary and on clients, and changes only if the file is renamed.
 
-Use the card or `frame_curator.set_rule` for a rule longer than 255 characters. See [the rule entity](reference.md#rotation-rule-and-playlist) for templates and automation limits.
+See [the rule entity](reference.md#rotation-rule-and-playlist) for long rules, templates, and automation limits.
 
 ## Phone notifications
 
@@ -220,64 +228,40 @@ If a selected phone disappears, a Repair names it. Other phones still receive me
 
 ### When messages arrive
 
-- A problem normally needs to last one hour before the first message.
-  The first 15 minutes after restart send nothing. For a device that does not
-  start, the hour begins after those 15 minutes. A sleeping TV is not a setup failure.
-- Quiet hours default to 22:00–08:00 in Home Assistant's time. Change the
-  start or end, or turn quiet hours off. Same start and end means no quiet
-  hours. A delayed message still expires at its usual time.
-- A primary reports paused imports, overlapping folders, guarded syncs and
-  exports, storage and cache problems, and failed setup or TV approval.
-  A client reports failed setup or TV approval, a refused key, a needed
-  update, or a primary that has not answered for 24 hours. Two refused syncs
-  start the hour for a key alert. Other Repairs are not sent unless a
+- A problem usually needs to last an hour. A client waits 24 hours before it
+  reports that it cannot reach the primary. A sleeping TV is not a setup failure.
+- Quiet hours default to 22:00–08:00 in Home Assistant's time. Change them
+  or turn them off in Notifications.
+- A primary reports problems with imports, storage, setup, or TV approval.
+  A client reports setup and TV approval too, plus problems with the connection,
+  its key, or its version. Other Repairs do not send messages unless a
   [companion integration](reference.md#companion-notifications) marks them.
-- Related problems share one message within 24 hours. Each TV has its own
-  approval and setup messages. Tap a message to open Repairs, if it has one.
-- If sending fails, retries come after 5 min, 30 min, and 2 h, then daily
-  if no phone accepts it. A send that times out at 30 s is not retried.
-  An open problem gets one reminder after seven days. Ignore its Repair to
-  suppress the reminder, not the first message.
-- **Solved** follows once all problems in the group clear for 15 min and
-  the affected part runs again. Removing or disabling it sends no **Solved**.
-  Reloading a TV can clear an IP Control approval message before you re-pair.
-
-A client counts a connection failure when a sync cannot reach the primary,
-times out, or sees certain proxy errors. Before the message, any answer
-resets the 24-hour wait. After the message, a successful sync with no failures
-for 15 min clears the problem. This alert has no Repair and no reminder.
-Frame Curator cannot detect a lost phone notification or an outage of Home
-Assistant itself.
+- Related problems can share a message. Tap it to open Repairs if it has one.
+  Ignore a Repair to suppress its reminder, not its first message.
+- **Solved** follows when the problem clears and the affected part runs again.
+  Removing or disabling it sends no **Solved**. The primary connection alert
+  has no Repair or reminder.
 
 ### TV faults
 
 TV faults open Repairs even if phone messages are off. Turn on **Also send
 messages about TV faults** to get a message in this home.
-Two failed uploads or picture changes in a row can open a fault.
-A channel fault requires the TV to be known to be on for at least 15 min.
-Standby and full TV storage do not count as faults.
-
-A fault that clears in under an hour sends nothing. If it comes back within
-24 hours, it counts as the same fault. The Repair remains until 24 hours
-after the last failure and a successful call. **Solved** cannot come earlier.
-Restart keeps open TV faults. A fault more than 24 hours old that never
-sent a message stays quiet until it fails again.
+Standby and full TV storage do not count as faults. A short fault sends
+nothing. A fault that returns within 24 hours counts as the same fault,
+and its Repair can stay after the TV works again.
 
 ### New photos
 
-Turn on **Send a message when new photos arrive**. A primary normally sends
-one total 10–15 min after the last batch. A client waits at least 10 min or
-its sync interval plus 5 min, whichever is longer. Quiet hours delay the
-message. Continuous arrivals split into batches with a two-hour wait.
+Turn on **Send a message when new photos arrive**. Each home sends one total
+after arrivals pause. Clients can wait longer than the primary.
+Quiet hours delay the message.
 
 Select **Tags to count** to show up to three counts. A photo with just one
 selected tag counts for that tag. Photos with none or several, or tags not
 in the top three shown, count as other. Counts reflect photos when they arrive,
 even if you later remove one. The message contains no image or file name.
 
-The first sync and a rebuild do not count old photos as new. A stop or
-reload just after sync can lose a count. A pending count survives a normal
-restart. It expires after 24 hours or if you turn the option off.
+The first sync and a rebuild do not count old photos as new.
 
 The library's **Problem** sensor shows current problems even during quiet
 hours or with no phone set. It does not count new photos or the connection

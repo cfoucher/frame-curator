@@ -64,10 +64,16 @@ commit proves a copy, or that recent file times prove either operation.
 
 ### Shared Inbox gate
 
-The [storage setup and recovery guide](library.md#shared-inbox-coordination)
-describes the supported local gate, the state checks, and what an operator
-can fix. `inbox_coordination.py` owns the cross-process lock and state file.
+These rules apply to the optional [Inbox coordination folder](library.md#shared-inbox-coordination),
+not to ordinary imports. `inbox_coordination.py` owns the lock and state file.
 `mountinfo.py` checks for overlaps, including bind-mount aliases.
+
+Use one trusted directory per Inbox and Library pair, outside both media
+roots. The directory must be on local Linux ext4. All participants must use
+the same effective user. That user owns the directory. Do not allow group or
+other users to write. Provision regular mode `0600` files `gate.lock` and
+`gate.state`. Do not use symlinks in the path or replace the directory or
+`gate.lock` while participants can run.
 
 Each participant opens the same lock inode for read and write. It takes an
 exclusive, nonblocking `flock` before reading `gate.state`. The state file
@@ -97,6 +103,42 @@ what remains, and release the gate after verification.
 An import stops at the first step that it cannot confirm. The remaining
 photos stay in the Inbox for the next run.
 
+The gate covers only Process Inbox and Sync Library and only coordinates
+participants that use the same agreement. Do not run other writers that can
+claim a reserved name or change affected rows. Manual deposits can publish
+complete files under unrelated names without overwrites. Test publication,
+restore, and crash recovery on the actual mounts before deployment.
+
+#### Recover a shared Inbox hold
+
+Imports fail before work if the gate is busy, unavailable, or on
+`producer-hold`. The publisher owns producer recovery. If a state update
+cannot confirm a hold, stop all participants and reconcile before you re-enroll.
+Do not clear a hold by hand or disable coordination to bypass it.
+
+The consumer checks `consumer-hold` at startup, about every 15 minutes while
+the hold or Repair lasts, and before Process Inbox or Sync Library runs. It
+checks the state again under `gate.lock`. It can clear the hold only when
+every library entry has a readable, nonempty file, every Library photo has an
+entry, and neither folder contains a `.frame-curator-*` item.
+It reads one byte per file and does not decode images. An import compares the
+Library copy with its original before it moves the original.
+
+The check removes empty claim folders. Apart from those folders, it removes
+only these files and their sidecars:
+
+- A private copy when the registered Library file matches byte for byte and
+  its row already contains the private and waiting Inbox tags.
+- An unregistered Library photo when the Inbox still holds the same photo
+  and tags. The next import then adds it.
+
+The check does not change rows, touch files referenced by rows, clear
+`producer-hold`, or change a missing or unreadable state file.
+**Photo imports are paused** lists up to ten items per group. The logs list
+all items. A missing mount can look like an empty Library. Do not remove its
+rows. A storage call that hangs can delay the check, tag edits, reload, and
+shutdown until the storage answers.
+
 ### Enrolled writers
 
 Primary writer enrollment is separate from enrollment for local frames.
@@ -119,6 +161,40 @@ Some valid enrolled databases lack `suppressed_tags`. Do not make that
 column a precondition for admission. Keep the name backfill for current
 frame uploads and the existing treatment of uploads without a crop
 fingerprint. An extra field from an older install is not by itself an error.
+
+### Offline maintenance for an enrolled Primary
+
+Writer enrollment is an advanced deployment choice. There is no enrollment
+command in Home Assistant or in this repository. Use the provisioning tools
+or operator that created the enrollment. A local frame requires a separate
+opt-in. An enrolled Primary accepts external producers only through
+`async_handoff_inbox`, not the version 1 producer procedure above. Directly
+replacing `gate.state` invalidates enrollment even if its contents match.
+
+Exports require a pinned directory. A live library restore requires offline
+maintenance. After an enrolled write, only an orderly stop certifies the
+gate for the next start. A crash or power loss requires offline re-enrollment.
+
+1. Stop the publishers, then stop Home Assistant. Back up the Inbox, Library,
+   databases and SQLite sidecars, gate files, and `continuity.record`.
+2. Reconcile outstanding `.frame-curator-*` claims. Confirm that Library rows
+   match the files and finish any required SQLite recovery on offline storage.
+3. For a 5.0.0 upgrade, verify the recovered data against 4.9.0 before you
+   re-enroll. If the database needs conversion, use 4.9.0 on a separate copy
+   with no publishers and validate the result before it replaces the enrolled
+   database. If you cannot prepare or validate that data offline, stop.
+4. Use the deployment's provisioning tools to install the enrollment,
+   storage pins, gate records, and clean continuity record together.
+   Do not edit the old continuity record to force admission.
+5. Cold-start Home Assistant. For an upgrade through 4.9.0, restart on 4.9.0
+   and confirm admission before you save a rotation or restart publishers.
+   Return to the [upgrade steps](upgrades.md#update-through-490).
+
+The handoff reports `merged` for byte-identical photos. `specified_tags`
+lists tags from the Inbox sidecar. After recovery from a preparation failure,
+`preparation_error` names the exception type. The Primary prunes verified
+receipts only when older than 64 generations and at least seven days old.
+An expired receipt can return `unknown`. Use a fresh operation ID per handoff.
 
 ## Frame lifecycle
 
@@ -162,8 +238,8 @@ stale result publish state over the replacement.
 
 Art Mode on can use the frame's wake options and then must verify the TV's
 state. The switch, media player, and `set_artmode` share the wake sequence.
-Do not send the power-key fallback to an already awake TV to enter Art Mode.
-The Power key can switch it off. A slideshow tick must never wake the TV.
+Preserve the [power-key fallback rules](use.md#frame-options). A slideshow
+tick must never wake the TV.
 
 ### Saved rotations and alerts
 

@@ -116,9 +116,8 @@ An unknown ID returns the error "No saved rotation with that ID". When the
 card applies a saved rotation by ID, it sends `verify_saved_rule: true` to
 refuse the apply if the saved rule no longer matches. Automations normally
 omit both optional fields.
-Writing `text.<frame>_rotation_rule` does the same as `set_rule` for a rule of
-up to 255 characters, and is refused while the current rule is longer (see
-[the rule entity](#rotation-rule-and-playlist)). Images that still match keep their place; newly
+The [rule entity](#rotation-rule-and-playlist) applies the same rule within
+Home Assistant's state limit. Images that still match keep their place; newly
 matching images are appended at the end.
 
 | Action | Data | Effect |
@@ -313,7 +312,8 @@ or `Changing soon`. Both stay out of recorder history. The label can lag by
 about a minute. It is empty if Art Mode or Rotation is off, the interval is 0,
 the list has fewer than two pictures, or the TV has not confirmed the picture.
 It also stays empty when a change is more than five minutes late.
-Use `state_not: unknown` to hide the label when there is no text.
+Use `attribute: next_photo_text` to read the label and `state_not: unknown`
+to hide it when there is no text.
 See the [example dashboard](../examples/frame-art-dashboard.yaml).
 
 ### Library entities
