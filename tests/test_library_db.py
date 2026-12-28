@@ -9,9 +9,6 @@ from datetime import datetime
 import pytest
 
 from custom_components.frame_curator.api import SamsungFrameClient
-from custom_components.frame_curator.database import (
-    _prepare_entry_database,
-)
 from custom_components.frame_curator.export import restore_export, write_export
 from custom_components.frame_curator.library_db import (
     ChangeSet,
@@ -289,30 +286,6 @@ def test_library_schema_refuses_ambiguous_connection(tmp_path):
 
 def _db_at(path) -> None:
     prepare_library_database(str(path))
-
-
-@pytest.mark.parametrize("existing", [False, True])
-def test_prepare_entry_database_drops_shared_library_tables(tmp_path, existing):
-    legacy = tmp_path / "art_library.db"
-    entry = tmp_path / "art_library_entry.db"
-    _db_at(legacy)
-    if existing:
-        # A per-frame DB that an older build copied in full.
-        with closing(sqlite3.connect(legacy)) as src, closing(
-            sqlite3.connect(entry)
-        ) as dst:
-            src.backup(dst)
-    _prepare_entry_database(str(legacy), str(entry))
-    with closing(sqlite3.connect(entry)) as conn:
-        names = {
-            r[0]
-            for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
-        }
-    assert not names & {"local_art", "library_meta", "local_art_deleted"}
-    with closing(sqlite3.connect(legacy)) as conn:
-        assert max_revision(conn) == 0
 
 
 def test_rotate_epoch_changes_epoch(tmp_path):

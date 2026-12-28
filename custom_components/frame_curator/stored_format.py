@@ -1,10 +1,19 @@
-"""Refusals for data that needs an earlier Frame Curator release."""
+"""Refusals for data that needs a different Frame Curator release."""
 
 
 def old_format_message(
-    what: str, version: str, *, fresh_start_folder: str | None = None, after_start: str | None = None
+    what: str,
+    version: str,
+    *,
+    fresh_start_folder: str | None = None,
+    after_start: str | None = None,
+    newer: bool = False,
 ) -> str:
     """Name the incompatible data and explain the available recovery steps."""
+    subject = f"{what} (version {version})"
+    if newer:
+        return f"{subject} was made by a newer version of Frame Curator and this version cannot read it."
+
     if fresh_start_folder is not None:
         upgrade = (
             "start Home Assistant, and add a Primary library with "
@@ -19,7 +28,7 @@ def old_format_message(
         if fresh_start_folder is not None else ""
     )
     return (
-        f"{what} (version {version}) "
+        f"{subject} "
         "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
         f"Before you update again, install Frame Curator 4.9.0, {upgrade} "
         f"An enrolled Primary may need offline maintenance in 4.9.0.{fresh_start}"

@@ -20,7 +20,7 @@ from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import crop as crop_mod
@@ -44,6 +44,7 @@ from .log_safety import artwork_source_for_log
 from .preview_deadline import bound_preview_reads
 from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_write, validate_frame_write_path
 from .rules import normalize_tag
+from .stored_format import old_format_message
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -85,6 +86,10 @@ UPLOAD_BREAKER_BASE_SECONDS = 15 * 60
 UPLOAD_BREAKER_MAX_SECONDS = 6 * 60 * 60
 ART_PREVIEW_CACHE_SECONDS = 5
 ART_LIBRARY_SCHEMA_VERSION = 1
+FRAME_ART_COLUMNS = (
+    "content_id", "created_at", "last_displayed_at", "on_tv", "is_favorite",
+    "tags", "category", "source_file", "deleted_at", "width", "height", "name", "crop_fp",
+)
 
 
 def _local_art_path_for_media_id(conn, media_id: str) -> str | None:
@@ -1096,126 +1101,53 @@ class SamsungFrameClient:
     async def _initialize_schemas(self, frame_path: str | None, local_path: str | None) -> None:
         def _init_db():
             try:
+                if frame_path is not None:
+                    validate_frame_write_path(self.hass, frame_path)
+                    os.makedirs(os.path.dirname(frame_path), exist_ok=True)
+                    with self._get_db(write=True, frame_only=True, db_path=frame_path) as conn:
+                        # DDL does not start a transaction. Keep the schema check,
+                        # table creation and version write under the same lock.
+                        if not conn.in_transaction:
+                            conn.execute("BEGIN IMMEDIATE")
+                        columns = {row[1] for row in conn.execute("PRAGMA table_info(art_library)")}
+                        version = conn.execute("PRAGMA user_version").fetchone()[0]
+                        if columns or version:
+                            if version != ART_LIBRARY_SCHEMA_VERSION or not columns.issuperset(FRAME_ART_COLUMNS):
+                                raise ConfigEntryError(old_format_message(
+                                    f"The frame database {os.path.basename(frame_path)}", str(version),
+                                    newer=version > ART_LIBRARY_SCHEMA_VERSION,
+                                ))
+                        else:
+                            # Match the SQL that 4.9.0 stored after adding name and crop_fp.
+                            conn.execute(
+                                "CREATE TABLE IF NOT EXISTS art_library (\n"
+                                "                content_id TEXT PRIMARY KEY,\n"
+                                "                created_at TIMESTAMP,\n"
+                                "                last_displayed_at TIMESTAMP,\n"
+                                "                on_tv INTEGER DEFAULT 0,\n"
+                                "                is_favorite INTEGER DEFAULT 0,\n"
+                                "                tags TEXT,\n"
+                                "                category TEXT,\n"
+                                "                source_file TEXT,\n"
+                                "                deleted_at TIMESTAMP,\n"
+                                "                width INTEGER,\n"
+                                "                height INTEGER\n"
+                                "            , name TEXT, crop_fp TEXT)"
+                            )
+
+                        if local_path == frame_path:
+                            library_db.ensure_library_schema(conn)
+                        frame_store.ensure_frame_schema(conn, self._roots())
+                        if not columns:
+                            conn.execute(f"PRAGMA user_version = {ART_LIBRARY_SCHEMA_VERSION}")
+                        conn.commit()
+
                 if local_path is not None and local_path != frame_path:
                     os.makedirs(os.path.dirname(local_path), exist_ok=True)
                     with sqlite_connection(local_path) as local_conn:
                         library_db.ensure_library_schema(local_conn)
-                if frame_path is None:
-                    return
-                validate_frame_write_path(self.hass, frame_path)
-                os.makedirs(os.path.dirname(frame_path), exist_ok=True)
-
-                with self._get_db(write=True, frame_only=True, db_path=frame_path) as conn:
-                    # Create table if not exists (current schema).
-                    # NOTE: keep this column set in sync with every column the
-                    # rest of api.py reads/writes (track, rotate, cleanup,
-                    # favorites, preview). Older databases are upgraded by the
-                    # ALTER migrations below.
-                    conn.execute(
-                        """
-            CREATE TABLE IF NOT EXISTS art_library (
-                content_id TEXT PRIMARY KEY,
-                created_at TIMESTAMP,
-                last_displayed_at TIMESTAMP,
-                on_tv INTEGER DEFAULT 0,
-                is_favorite INTEGER DEFAULT 0,
-                tags TEXT,
-                category TEXT,
-                source_file TEXT,
-                deleted_at TIMESTAMP,
-                width INTEGER,
-                height INTEGER
-            )
-        """)
-
-                    if local_path == frame_path:
-                        library_db.ensure_library_schema(conn)
-
-                    # Migration: bring older art_library tables up to the full
-                    # schema. Each ALTER is guarded so it only runs when missing,
-                    # which makes this idempotent across versions (including DBs
-                    # created by the legacy date_added/last_seen/source schema).
-                    existing_cols = [row[1] for row in conn.execute("PRAGMA table_info(art_library)")]
-                    _LOGGER.debug("DB Sync: art_library columns: %s", existing_cols)
-
-                    if "created_at" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'created_at' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN created_at TIMESTAMP")
-                    if "last_displayed_at" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'last_displayed_at' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN last_displayed_at TIMESTAMP")
-                    if "on_tv" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'on_tv' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN on_tv INTEGER DEFAULT 0")
-                    if "is_favorite" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'is_favorite' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN is_favorite INTEGER DEFAULT 0")
-                    if "tags" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'tags' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN tags TEXT")
-                    if "category" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'category' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN category TEXT")
-                    if "deleted_at" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'deleted_at' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN deleted_at TIMESTAMP")
-                    if "source_file" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'source_file' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN source_file TEXT")
-                    if "width" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'width' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN width INTEGER")
-                    if "height" not in existing_cols:
-                        _LOGGER.info("DB Sync: adding 'height' column to art_library")
-                        conn.execute("ALTER TABLE art_library ADD COLUMN height INTEGER")
-
-                    # Preserve provenance and timestamps from the oldest schema.
-                    # COALESCE keeps any newer value that was already populated.
-                    if "date_added" in existing_cols:
-                        conn.execute(
-                            "UPDATE art_library SET created_at = "
-                            "COALESCE(created_at, date_added)"
-                        )
-                    if "last_seen" in existing_cols:
-                        conn.execute(
-                            "UPDATE art_library SET last_displayed_at = "
-                            "COALESCE(last_displayed_at, last_seen)"
-                        )
-                    if "source" in existing_cols:
-                        conn.execute(
-                            "UPDATE art_library SET source_file = "
-                            "COALESCE(NULLIF(TRIM(source_file), ''), "
-                            "NULLIF(TRIM(source), ''))"
-                        )
-
-                    # Existing source identities predate alias normalization.
-                    # Run this data migration once; future writes are normalized
-                    # by async_track_art/async_upload_image before persistence.
-                    schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
-                    if schema_version < ART_LIBRARY_SCHEMA_VERSION:
-                        source_rows = conn.execute(
-                            "SELECT content_id, source_file FROM art_library "
-                            "WHERE source_file IS NOT NULL "
-                            "AND TRIM(source_file) != ''"
-                        ).fetchall()
-                        for content_id, source_file in source_rows:
-                            canonical_source = _canonical_source_identity(
-                                self.hass,
-                                source_file,
-                            )
-                            if canonical_source != source_file:
-                                conn.execute(
-                                    "UPDATE art_library SET source_file = ? "
-                                    "WHERE content_id = ?",
-                                    (canonical_source, content_id),
-                                )
-                        conn.execute(
-                            f"PRAGMA user_version = {ART_LIBRARY_SCHEMA_VERSION}"
-                        )
-
-                    # Playlist, favourites, history and art_library.name.
-                    frame_store.ensure_frame_schema(conn, self._roots())
-                    conn.commit()
+            except ConfigEntryError:
+                raise
             except Exception as e:
                 _LOGGER.error("DB Init failed: %s", e)
                 raise
@@ -1227,7 +1159,7 @@ class SamsungFrameClient:
             self._ready_local_schemas.add(local_path)
 
     async def async_initialize_database(self, *, frame_only=False) -> None:
-        """Create or migrate the library database, raising on failure."""
+        """Initialize the databases, raising on failure."""
         await self._ensure_db(frame_only=frame_only)
 
 

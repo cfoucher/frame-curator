@@ -37,7 +37,9 @@ CREATE TABLE IF NOT EXISTS art_library (
     source_file TEXT,
     deleted_at TIMESTAMP,
     width INTEGER,
-    height INTEGER
+    height INTEGER,
+    name TEXT,
+    crop_fp TEXT
 )
 """
 
@@ -46,6 +48,7 @@ CREATE TABLE IF NOT EXISTS art_library (
 def conn():
     connection = sqlite3.connect(":memory:")
     connection.execute(_ART_LIBRARY)
+    connection.execute("PRAGMA user_version = 1")
     ensure_frame_schema(connection)
     connection.commit()
     yield connection

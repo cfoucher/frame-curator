@@ -1380,8 +1380,6 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
         if frame_path is None:
-            # Preserve legacy seeding. The enrolled branch
-            # never copies or migrates the authoritative database.
             entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
         else:
             entry_db_path, local_db_path = frame_path, library.primary.db_path

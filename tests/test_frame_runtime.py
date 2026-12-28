@@ -95,8 +95,9 @@ def frame_db(tmp_path):
             "CREATE TABLE art_library (content_id TEXT PRIMARY KEY, created_at TIMESTAMP, "
             "last_displayed_at TIMESTAMP, on_tv INTEGER DEFAULT 0, is_favorite INTEGER DEFAULT 0, "
             "tags TEXT, category TEXT, source_file TEXT, deleted_at TIMESTAMP, "
-            "width INTEGER, height INTEGER)"
+            "width INTEGER, height INTEGER, name TEXT, crop_fp TEXT)"
         )
+        conn.execute("PRAGMA user_version = 1")
     return path
 
 
