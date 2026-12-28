@@ -21,9 +21,11 @@ async def test_unfinished_split_is_refused(hass, marker):
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert entry.data == data
     assert entry.reason == (
-        'The config entry "Living room" (an unfinished upgrade) is in a format from before '
-        "Frame Curator 4.9.0, which this version cannot read. Install Frame Curator 4.9.0, "
-        "start Home Assistant until the upgrade is finished, then update again."
+        'The config entry "Living room" (version 4.2, unfinished upgrade) is in a format from before '
+        "Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
     )
 
 

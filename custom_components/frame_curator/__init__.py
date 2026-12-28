@@ -158,15 +158,22 @@ def _send_magic_packet(mac: str, broadcast_ips: list[str] | None = None) -> None
             raise last_error
 
 
+def _old_entry_error(entry: ConfigEntry, *, unfinished: bool = False) -> ConfigEntryError:
+    """Explain how to complete the upgrade in the last release that supports it."""
+    detail = ", unfinished upgrade" if unfinished else ""
+    return ConfigEntryError(
+        f'The config entry "{entry.title}" (version {entry.version}.{entry.minor_version}{detail}) '
+        "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+        "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
+        "and start Home Assistant until the upgrade is complete. "
+        "An enrolled Primary may need offline maintenance in 4.9.0."
+    )
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Refuse old config entry formats without changing the entry."""
     if (entry.version, entry.minor_version) < (4, 2):
-        raise ConfigEntryError(
-            f'The config entry "{entry.title}" (version {entry.version}.{entry.minor_version}) '
-            "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-            "Install Frame Curator 4.9.0, start Home Assistant once so it converts your data, "
-            "then update again."
-        )
+        raise _old_entry_error(entry)
     return entry.version == 4
 
 
@@ -1237,11 +1244,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
             clear_adoption_paths(hass, entry)
         return await async_setup_library(hass, entry)
     if "pending_library" in entry.data or entry.data.get("migrate_frame_data"):
-        raise ConfigEntryError(
-            f'The config entry "{entry.title}" (an unfinished upgrade) is in a format from before '
-            "Frame Curator 4.9.0, which this version cannot read. Install Frame Curator 4.9.0, "
-            "start Home Assistant until the upgrade is finished, then update again."
-        )
+        raise _old_entry_error(entry, unfinished=True)
     frame_path = None
     library = roles.library_runtime(hass)
     if enrolled_writes_required(hass):

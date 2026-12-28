@@ -6,7 +6,6 @@ import random
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -37,7 +36,7 @@ from custom_components.frame_curator.const import (
 )
 from custom_components.frame_curator.frame_runtime import FrameRuntime
 from custom_components.frame_curator.library_runtime import LibraryRuntime
-from custom_components.frame_curator.migration import _register_rule_differs_issue, pending_rule
+from custom_components.frame_curator.migration import pending_rule
 from custom_components.frame_curator.playlist import Playlist
 from custom_components.frame_curator.replica import ensure_replica_schema
 from custom_components.frame_curator.runtime import SamsungFrameRuntimeData
@@ -158,16 +157,38 @@ async def test_rule_text_applies_and_reports_error(hass, frame):
 
 
 @pytest.fixture
-def pending_rule_issue(hass, frame):
+async def pending_rule_issue(hass, hass_storage, frame):
     with closing(sqlite3.connect(frame.db_path)) as conn, conn:
         conn.execute("INSERT INTO frame_state VALUES (?, ?)", ("pending_rule", "nature"))
-    _register_rule_differs_issue(
-        hass, frame.entry,
-        SimpleNamespace(rule_differs=True, rule="nature", report=SimpleNamespace(playlist=1, rule_count=2)),
-    )
+    issue_id = f"rule_differs_{frame.entry.entry_id}"
+    hass_storage[ir.STORAGE_KEY] = {
+        "key": ir.STORAGE_KEY,
+        "version": 1,
+        "minor_version": 4,
+        "data": {"issues": [{
+            "breaks_in_ha_version": None,
+            "config_entry_id": None,
+            "config_subentry_id": None,
+            "created": "2026-01-04T12:00:00+00:00",
+            "data": {"entry_id": frame.entry.entry_id},
+            "dismissed_version": None,
+            "domain": DOMAIN,
+            "is_fixable": True,
+            "is_persistent": True,
+            "issue_id": issue_id,
+            "issue_domain": None,
+            "learn_more_url": None,
+            "severity": "warning",
+            "translation_key": "rule_differs",
+            "translation_placeholders": {
+                "frame": frame.entry.title, "rule": "nature", "playlist_count": "1", "rule_count": "2",
+            },
+        }]},
+    }
+    await ir.async_load(hass)
     frame.entry.mock_state(hass, ConfigEntryState.LOADED)
     try:
-        yield f"rule_differs_{frame.entry.entry_id}"
+        yield issue_id
     finally:
         frame.entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
@@ -179,7 +200,8 @@ async def test_existing_pending_rule_repair(hass, frame, pending_rule_issue, out
     assert await async_setup_component(hass, DOMAIN, {})
     assert await async_setup_component(hass, "repairs", {})
     registry = ir.async_get(hass)
-    assert registry.async_get_issue(DOMAIN, pending_rule_issue).is_persistent
+    issue = registry.async_get_issue(DOMAIN, pending_rule_issue)
+    assert issue.active and issue.is_persistent and issue.is_fixable
     manager = repairs_flow_manager(hass)
     form = await manager.async_init(DOMAIN, context={"issue_id": pending_rule_issue})
     assert form["type"] == "form"
