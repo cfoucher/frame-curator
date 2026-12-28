@@ -41,3 +41,5 @@ project's domain); the product and display name is **Frame Curator**.
 | **Art Mode on sequence** | Wake, wait, then verified Art Mode retries; one per frame at a time. |
 | **Marked Repair** | A Repair whose `data` asks for a phone message: `frame_curator_alert` (version 1), `after_minutes` and `group`. Repairs with the same group share one message. A companion integration registers its domain so that its marks count. |
 | **Problem message** | The message Frame Curator sends to the chosen `notify` actions for an open problem (a marked Repair, or one of the watched Repairs). It can be followed by one reminder after 7 days and by **Solved**. |
+
+For implementation notes and release checks, see the [maintainer guide](docs/maintainers.md).

@@ -5,10 +5,9 @@ Thanks for your interest in improving **Frame Curator**!
 ## Before you start
 - Read [`CONTEXT.md`](CONTEXT.md) for the domain terms and the decision records
   in [`docs/adr/`](docs/adr/).
-- Read [`ARCHITECTURE.md`](ARCHITECTURE.md) - it explains the module layout, the
-  SQLite data model, the key control flows, and **why** the TV‑API fallback logic
-  exists. The Samsung Art Mode API is undocumented and varies by model/firmware,
-  so prefer *adding* a guarded path over removing one.
+- Read the [maintainer guide](docs/maintainers.md) for code boundaries, control
+  flows, and release checks. The Samsung Art Mode API is undocumented and
+  varies by model and firmware. Prefer adding a guarded path over removing one.
 - This is a config-entry-only integration (no YAML). Its runtime minimum is
   **Home Assistant 2026.11.0** (`hacs.json`). Tests run only on the latest
   stable release, which `requirements_test.txt` pins.

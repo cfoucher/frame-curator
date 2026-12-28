@@ -1,5 +1,4 @@
-"""2.1.5 review: the media player's behaviour changes are documented where
-users look (CHANGELOG, release notes, the README's media player entry)."""
+"""Keep the 2.1.5 release and maintainer links and the live media player reference."""
 
 from __future__ import annotations
 
@@ -25,19 +24,23 @@ def _check(block: str, where: str) -> None:
     assert "tv_reachable" in flat, where
 
 
-def test_changelog_2_1_5_has_a_behaviour_changes_subsection():
-    entry = _section((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), "## 2.1.5")
-    assert "### Behaviour changes" in entry
-    _check(_section(entry, "### Behaviour changes", "#"), "CHANGELOG")
+def _media_player_section() -> str:
+    reference = (ROOT / "docs/reference.md").read_text(encoding="utf-8")
+    return _section(reference, "### Media player", "### ")
 
 
-def test_release_notes_2_1_5_have_the_behaviour_changes():
-    notes = _section((ROOT / "docs/local/release.md").read_text(encoding="utf-8"), "## 2.1.5")
-    assert "Behaviour changes" in notes
-    _check(notes, "release.md")
+def test_changelog_2_1_5_links_to_the_archived_release():
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    entry = next(line for line in changelog.splitlines() if line.startswith("- **2.1.5 ("))
+    assert "[Release](https://github.com/cfoucher/frame-curator/releases/tag/v2.1.5)" in entry
 
 
-def test_readme_media_player_entry_has_the_behaviour_changes():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    row = next(line for line in readme.splitlines() if line.startswith("| `media_player.samsung_frame`"))
-    _check(row, "README media player")
+def test_release_runbook_link_points_to_the_maintainer_guide():
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "[maintainer guide](docs/maintainers.md#release)" in changelog
+    notes = (ROOT / "docs/maintainers.md").read_text(encoding="utf-8")
+    assert "\n## Release\n" in notes
+
+
+def test_reference_media_player_section_has_the_behaviour_changes():
+    _check(_media_player_section(), "docs/reference.md")

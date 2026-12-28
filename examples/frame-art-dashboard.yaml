@@ -20,7 +20,7 @@
 #   `number.YOUR_FRAME_rotation_interval` directly; the old interval select
 #   entity is gone.
 # - Now Showing: tapping the picture opens the Art Library card's photo popup
-#   on the art that is on the TV (fire-dom-event, see the README). The Art
+#   on the art that is on the TV (fire-dom-event, see docs/reference.md). The Art
 #   Library card must stay on this view for that to work. Holding it opens the
 #   entity's details. The label on the picture shows the time until the next
 #   photo while Rotation and Art Mode are on. The line below shows the TV status.
