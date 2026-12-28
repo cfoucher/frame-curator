@@ -347,7 +347,7 @@
     },
     "export_unreadable": {
       "title": "Library export kept an unreadable library.json",
-      "description": "Frame Curator could not read {latest} ({error}), so it kept that file and saved the new export to {path}."
+      "description": "Frame Curator could not read {latest} ({error}), so it kept that file and saved the new export to {path}. Move that file somewhere safe, then run Export library now."
     },
     "bulk_delete_blocked_purge": {
       "title": "Purge database was not run",
