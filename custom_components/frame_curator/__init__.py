@@ -70,7 +70,6 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # The bulk_delete_blocked repair, worded for a refused Purge Database.
 ISSUE_PURGE_BLOCKED = "bulk_delete_blocked_purge"
-ISSUE_RESTORE_TARGET = "library_restore_target_deprecated"
 
 
 async def async_setup(hass: HomeAssistant, config) -> bool:
@@ -913,24 +912,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         supports_response=SupportsResponse.OPTIONAL,
     )
 
-    warned: set[str] = set()
-
-    def _deprecated_restore_target(also_check_db: bool) -> None:
-        if ISSUE_RESTORE_TARGET not in warned:
-            warned.add(ISSUE_RESTORE_TARGET)
-            _LOGGER.warning(
-                "library_restore: the field 'target' is deprecated; use 'check_db'%s",
-                " (both were given; check_db is used)" if also_check_db else "",
-            )
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            ISSUE_RESTORE_TARGET,
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key=ISSUE_RESTORE_TARGET,
-        )
-
     async def async_library_restore(call: ServiceCall):
         """Rebuild the library from an export; replace the live DB only when asked."""
         from pathlib import Path
@@ -949,11 +930,7 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             )
         primary = _require_primary()
         source = call.data.get("source")
-        # The deprecated `target` alias is easy to confuse with the action's target.
-        legacy = call.data.get("target")
-        if legacy is not None:
-            _deprecated_restore_target(bool(call.data.get("check_db")))
-        target = call.data.get("check_db") or legacy
+        target = call.data.get("check_db")
         if enrolled:
             from .primary_recovery import async_restore_check
 
@@ -1025,8 +1002,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             {
                 vol.Optional("source"): cv.string,
                 vol.Optional("check_db"): cv.string,
-                # Deprecated alias of check_db.
-                vol.Optional("target"): cv.string,
                 vol.Optional("replace_live", default=False): cv.boolean,
             }
         ),
