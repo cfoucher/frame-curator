@@ -45,15 +45,9 @@ adding the result as a comment and closing the issue.
 
 ## Triage labels
 
-| Canonical role    | GitHub label       | Meaning                                  |
-| ----------------- | ------------------ | ---------------------------------------- |
-| `needs-triage`    | `needs-triage`     | Maintainer needs to evaluate the issue   |
-| `needs-info`      | `needs-info`       | Waiting for more information             |
-| `ready-for-agent` | `ready-for-agent`  | Fully specified and ready for an agent   |
-| `ready-for-human` | `ready-for-human`  | Requires human implementation            |
-| `wontfix`         | `wontfix`          | Will not be actioned                      |
-
-When a skill mentions a canonical role, use the corresponding GitHub label.
+Use the [repository's current labels](https://github.com/cfoucher/frame-curator/labels).
+If the triage label you need does not exist, record the state in an issue
+comment instead.
 
 ## Domain docs
 

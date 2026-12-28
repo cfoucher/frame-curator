@@ -35,6 +35,8 @@ upgraded home. Do not depend on column order or remove harmless older fields.
   Keep its behavior consistent with a separate client home.
 - Paths must stay inside allowed media or configuration roots. Look up share
   names before opening files. Keep raw paths out of state and public IDs.
+- Local card thumbnail and image views require Home Assistant authentication.
+  The card index and Media Source return signed paths for browser requests.
 - Keep the remote and Art Mode WebSocket channels separate from IP Control.
   The latter uses its own port and credential. Do not start IP Control pairing
   from an action, at startup, or on a poll.

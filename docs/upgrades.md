@@ -8,7 +8,8 @@ Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert ol
 - Back up Home Assistant, including its configuration, Frame Curator databases, and saved rotations.
 - Back up the Inbox and Library folders and the library export separately if your Home Assistant backup does not include them.
 - If you share a library, update the primary home first, then each client home.
-  A client that updates first can keep small previews, so Medium and Large views can stay blurry.
+  Update order does not change preview size in 5.0.0. A Primary with writer
+  enrollment serves only a 420 px preview, even for Medium and Large views.
 - If the Primary uses writer enrollment, plan
   [offline maintenance](maintainers.md#offline-maintenance-for-an-enrolled-primary)
   before you start.

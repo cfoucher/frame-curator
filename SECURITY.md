@@ -15,6 +15,8 @@ Please update before reporting a problem that may already be fixed.
   Listing, renaming, and deleting saved rotations do not check frame control.
 - A client key can read every image, thumbnail, and tag in the shared Library.
   It grants no write access.
+- TV faults stay in the Home Assistant home that controls the TV. The share
+  API does not send TV faults to other households.
 - For URL uploads, `upload_art` trusts Home Assistant's `allowlist_external_urls`.
   It checks the original URL and each redirect against that list.
 

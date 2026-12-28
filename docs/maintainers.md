@@ -168,8 +168,8 @@ Writer enrollment is an advanced deployment choice. There is no enrollment
 command in Home Assistant or in this repository. Use the provisioning tools
 or operator that created the enrollment. A local frame requires a separate
 opt-in. An enrolled Primary accepts external producers only through
-`async_handoff_inbox`, not the version 1 producer procedure above. Directly
-replacing `gate.state` invalidates enrollment even if its contents match.
+`async_handoff_inbox`. Replacing `gate.state` directly invalidates enrollment
+even if its contents match.
 
 Exports require a pinned directory. A live library restore requires offline
 maintenance. After an enrolled write, only an orderly stop certifies the
@@ -185,6 +185,7 @@ gate for the next start. A crash or power loss requires offline re-enrollment.
    database. If you cannot prepare or validate that data offline, stop.
 4. Use the deployment's provisioning tools to install the enrollment,
    storage pins, gate records, and clean continuity record together.
+   After a live restore, enroll with a fresh enrollment ID before restart.
    Do not edit the old continuity record to force admission.
 5. Cold-start Home Assistant. For an upgrade through 4.9.0, restart on 4.9.0
    and confirm admission before you save a rotation or restart publishers.
