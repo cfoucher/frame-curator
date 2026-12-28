@@ -110,9 +110,10 @@ def _read_state(path: str) -> tuple[str | None, int | None]:
 def _apply(
     path: str, change: dict, cache: FrameCache, retry: set[str],
 ) -> tuple[ApplyResult, set[str]]:
-    with sqlite_connection(path) as conn:
+    with sqlite_connection(path, timeout=30) as conn:
+        # Wait for the write lock before reading, not during a lock upgrade.
+        conn.execute("BEGIN IMMEDIATE")
         # Do not publish the change before cache files have been checked.
-        conn.execute("BEGIN")
         ensure_replica_schema(conn)
         result = apply_changes(conn, change)
         names = retry.union(result.added, result.updated)
@@ -432,6 +433,8 @@ class LibrarySync:
     async def _run_steps(self) -> SyncStatus:
         # Step 1: changes since the replica state.
         state = await self._job(_read_state, self._replica)
+        if self._status.last_run is None:
+            self._status.items = await self._job(_item_count, self._replica)
         etag = self._etag if self._etag_state == state else None
         epoch, revision = state
         try:
