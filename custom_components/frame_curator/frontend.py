@@ -23,7 +23,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.start import async_at_started
 from homeassistant.loader import async_get_integration
 
-from .const import DOMAIN, LEGACY_CARD_URL_PATH
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,8 +32,8 @@ CARD_URL_PATH = f"/{DOMAIN}/{CARD_FILENAME}"
 # Not "frontend/": a package there would shadow this module.
 CARD_FILE = Path(__file__).parent / "www" / CARD_FILENAME
 LOCAL_CARD_URL_PATH = "/local/frameart/frame-art-browser.js"
-# Resources that are replaced by ours: the hand-installed copy, and 2.x's card.
-OLD_CARD_URL_PATHS = (LOCAL_CARD_URL_PATH, LEGACY_CARD_URL_PATH)
+# Replace the hand-installed copy with the bundled resource.
+OLD_CARD_URL_PATHS = (LOCAL_CARD_URL_PATH,)
 ISSUE_CARD_RESOURCE_MANUAL = "card_resource_manual"
 _REGISTERED_KEY = "frontend_registered"
 

@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.setup import async_setup_component
@@ -338,48 +337,6 @@ async def test_removed_entities_absent(hass, frame):
     # Kept entities.
     for suffix in ("slideshow_enabled", "slideshow_interval", "matte_style"):
         assert f"{entry.entry_id}_{suffix}" in unique_ids
-
-
-async def test_frame_setup_removes_superseded_registry_entries(
-    hass, tmp_path, library_loaded
-):
-    entry = MockConfigEntry(domain=DOMAIN, data={"host": "frame.local"}, options={})
-    entry.add_to_hass(hass)
-    registry = er.async_get(hass)
-    platforms = {"slideshow_filter": "text", "slideshow_source": "select", "favorites_filter": "switch"}
-    for suffix, platform in platforms.items():
-        registry.async_get_or_create(
-            platform, DOMAIN, f"{entry.entry_id}_{suffix}", config_entry=entry
-        )
-    kept = registry.async_get_or_create(
-        "switch", DOMAIN, f"{entry.entry_id}_slideshow_enabled", config_entry=entry
-    )
-    client = MagicMock()
-    client.token = None
-    client.async_initialize_database = AsyncMock()
-    client.async_connect_and_pair = AsyncMock()
-    client.async_disconnect = AsyncMock()
-
-    with (
-        patch.object(hass.config, "path", side_effect=lambda *parts: str(tmp_path.joinpath(*parts))),
-        patch(
-            "custom_components.frame_curator.api.SamsungFrameClient",
-            return_value=client,
-        ),
-        patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()),
-    ):
-        assert await api_init.async_setup_entry(hass, entry)
-        # Idempotent: a second pass finds nothing to remove.
-        api_init._remove_superseded_entities(hass, entry)
-
-    for suffix, platform in platforms.items():
-        assert registry.async_get_entity_id(platform, DOMAIN, f"{entry.entry_id}_{suffix}") is None
-    # Kept (the 3.1 entity-ID migration may rename it, so look it up by unique ID).
-    assert registry.async_get_entity_id("switch", DOMAIN, kept.unique_id) is not None
-    assert "button" in api_init.PLATFORMS
-
-    with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=True)):
-        assert await api_init.async_unload_entry(hass, entry)
 
 
 async def test_playlist_sensor_attributes(hass, frame, library):

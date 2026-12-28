@@ -12,11 +12,9 @@ from .const import (
     ART_MOTION_TIMER_OPTIONS,
     CONF_ENABLE_ART_SETTINGS,
     CONF_MATTE_COLOR,
-    CONF_MATTE_ENABLED,
     CONF_MATTE_STYLE,
     DEFAULT_ENABLE_ART_SETTINGS,
     DEFAULT_MATTE_COLOR,
-    DEFAULT_MATTE_STYLE,
     MATTE_COLORS,
     MATTE_STYLE_NONE,
     MATTE_STYLES,
@@ -63,11 +61,6 @@ class SamsungFrameMatteStyleSelect(SelectEntity):
     def current_option(self) -> str | None:
         """Return the selected matte style."""
         style = self._entry.options.get(CONF_MATTE_STYLE)
-        if style is None:
-            # Legacy installs only had the matte_enabled on/off switch.
-            if self._entry.options.get(CONF_MATTE_ENABLED):
-                return DEFAULT_MATTE_STYLE
-            return MATTE_STYLE_NONE
         return style if style in self._attr_options else MATTE_STYLE_NONE
 
     async def async_select_option(self, option: str) -> None:

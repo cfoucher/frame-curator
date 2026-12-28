@@ -1,6 +1,5 @@
 """The integration serves the card and registers it as a Lovelace resource."""
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,7 +9,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_setup_component
 
-from custom_components.frame_curator.const import DOMAIN, LEGACY_CARD_URL_PATH
+from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.frontend import (
     CARD_URL_PATH,
     ISSUE_CARD_RESOURCE_MANUAL,
@@ -128,21 +127,6 @@ async def test_legacy_resource_removed(hass):
     assert _items_with_path(resources, LOCAL_CARD_URL_PATH) == []
     assert "/local/other-card.js" in urls
     assert url in urls
-
-
-async def test_2x_resource_is_replaced_by_the_new_one(hass):
-    """The 2.x resource is replaced with one at the current manifest version."""
-    assert await async_setup_component(hass, "http", {})
-    resources = await _storage_resources(hass)
-    await resources.async_create_item({"res_type": "module", "url": f"{LEGACY_CARD_URL_PATH}?v=2.1.5"})
-    manifest = await hass.async_add_executor_job((CARD_FILE.parents[1] / "manifest.json").read_text, "utf-8")
-    version = json.loads(manifest)["version"]
-
-    await async_register_frontend(hass)
-    await hass.async_block_till_done()
-
-    assert [item["url"] for item in resources.async_items()] == [f"/frame_curator/frame-curator-card.js?v={version}"]
-    assert resources.async_items()[0]["type"] == "module"
 
 
 async def test_yaml_mode_raises_repair(hass):

@@ -7,9 +7,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import CoreState
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry
 from homeassistant.setup import async_setup_component
 
@@ -258,6 +259,130 @@ def assert_refused(what: str, *messages: str) -> None:
         f"{what} is in a format from before Frame Curator 4.9.0, which this version cannot read. "
         "Install Frame Curator 4.9.0, start Home Assistant once so it converts your data, then update again.",
     )
+
+
+async def _open_primary_form(hass):
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await flow.async_configure(result["flow_id"], {"next_step_id": "library"})
+    return await flow.async_configure(result["flow_id"], {"next_step_id": "library_primary"})
+
+
+@pytest.mark.no_library
+@pytest.mark.parametrize("filename", ["art_library.db", "library_replica.db", "art_library_old-frame.db"])
+async def test_version_2_store_without_entries_is_refused_and_left_untouched(hass, filename):
+    assert not hass.config_entries.async_entries(DOMAIN)
+    assert not hass.config_entries.async_entries("samsung_frame_art_" + "director")
+    old_dir = Path(hass.config.path("samsung_frame_" + "director"))
+    old_dir.mkdir()
+    source = old_dir / filename
+    with closing(sqlite3.connect(source)) as conn:
+        conn.executescript("CREATE TABLE sample (name); INSERT INTO sample VALUES ('a.jpg');")
+    journal = source.with_name(f"{filename}-journal")
+    journal.write_bytes(b"journal left by version 2")
+    before = {path: _file_state(path) for path in old_dir.iterdir()}
+    destination = Path(hass.config.path(DOMAIN))
+
+    result = await _open_primary_form(hass)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "legacy_store_present"
+    assert result["description_placeholders"] == {
+        "reason": (
+            f"The database {filename} in the old integration folder (version 2) "
+            "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
+            "Before you update again, install Frame Curator 4.9.0, start Home Assistant, "
+            'and add a Primary library with "Use the existing Frame Art' ' Director library data" selected if offered. '
+            f'An enrolled Primary may need offline maintenance in 4.9.0. Move the "{old_dir.name}" '
+            "folder out of your Home Assistant configuration directory to start with an empty library."
+        ),
+    }
+    assert not hass.config_entries.async_entries(DOMAIN)
+    assert {path: _file_state(path) for path in old_dir.iterdir()} == before
+    assert not destination.exists()
+
+
+@pytest.mark.no_library
+@pytest.mark.parametrize("former_client", [False, True], ids=["new-home", "former-client"])
+async def test_primary_starts_empty_after_moving_the_version_2_folder(hass, tmp_path, monkeypatch, former_client):
+    hass.set_state(CoreState.starting)
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", Path(hass.config.path("test-cache")))
+    old_dir = Path(hass.config.path("samsung_frame_" + "director"))
+    old_dir.mkdir()
+    filename = "library_replica.db" if former_client else "art_library.db"
+    source = old_dir / filename
+    if former_client:
+        _seed_sql(Path(hass.config.path(DOMAIN, filename)), "replica")
+        with closing(sqlite3.connect(source)) as conn:
+            conn.executescript("CREATE TABLE replica (name); INSERT INTO replica VALUES ('a.jpg');")
+    else:
+        with closing(sqlite3.connect(source)) as conn:
+            conn.executescript("CREATE TABLE local_art (file_path); INSERT INTO local_art VALUES ('a.jpg');")
+    before = _file_state(source)
+
+    refusal = await _open_primary_form(hass)
+    assert refusal["type"] is FlowResultType.ABORT
+    assert f'Move the "{old_dir.name}" folder' in refusal["description_placeholders"]["reason"]
+
+    moved_dir = old_dir.rename(tmp_path / "kept-version-2")
+    result = await _open_primary_form(hass)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            "library_dir": hass.config.path("art"),
+            "inbox_dir": hass.config.path("inbox"),
+            "ai_provider": "none",
+        },
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].state is ConfigEntryState.LOADED
+    db = Path(hass.config.path(DOMAIN, "art_library.db"))
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM local_art").fetchone() == (0,)
+    assert not old_dir.exists()
+    assert _file_state(moved_dir / filename) == before
+
+
+@pytest.mark.no_library
+async def test_4_9_0_library_can_be_configured_again_with_version_2_files_left_over(hass):
+    old = Path(hass.config.path("samsung_frame_" + "director", "art_library.db"))
+    old.parent.mkdir()
+    old.write_bytes(b"old database")
+    current = _seed_sql(Path(hass.config.path(DOMAIN, "art_library.db")), "library-fresh")
+    before = {path: _file_state(path) for path in (old, current)}
+
+    result = await _open_primary_form(hass)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "library_primary"
+    assert {path: _file_state(path) for path in (old, current)} == before
+
+
+@pytest.mark.no_library
+async def test_unfinished_version_2_adoption_is_refused_and_unchanged(hass, hass_storage):
+    document = _stored_entries(hass, (FRAME_ID,))
+    record, = document["data"]["entries"]
+    record["data"].pop("adopted")
+    record["data"]["adopt_frame_db"] = "/offline/art_library_old-frame.db"
+    hass_storage["core.config_entries"] = document
+    path = Path(hass.config.path(".storage", "core.config_entries"))
+    before = _file_state(path)
+    hass.set_state(CoreState.starting)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.config_entries.async_initialize()
+    entry = hass.config_entries.async_get_entry(FRAME_ID)
+
+    assert not await hass.config_entries.async_setup(FRAME_ID)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "version 4.2, unfinished upgrade" in entry.reason
+    assert "install Frame Curator 4.9.0" in entry.reason
+    assert entry.data == record["data"]
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    assert _file_state(path) == before
+    assert not Path(hass.config.path(DOMAIN, f"art_library_{FRAME_ID}.db")).exists()
 
 
 @pytest.mark.no_library

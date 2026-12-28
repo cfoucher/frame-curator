@@ -11,7 +11,7 @@ from homeassistant import config_entries
 from homeassistant.data_entry_flow import FlowResultType
 
 from custom_components.frame_curator.bridge import PairResult
-from custom_components.frame_curator.const import DOMAIN, RESULT_AUTH_MISSING, RESULT_SUCCESS
+from custom_components.frame_curator.const import DOMAIN, LEGACY_DOMAIN, RESULT_AUTH_MISSING, RESULT_SUCCESS
 from custom_components.frame_curator.ip_control import (
     IPControlAuthError,
     IPControlProtocolError,
@@ -63,9 +63,7 @@ def test_strings_use_the_product_name_and_a_source_error(path):
     strings = json.loads(path.read_text(encoding="utf-8"))
     assert strings["config"]["flow_title"].startswith("Frame Curator")
     assert "Frame Curator" in strings["config"]["step"]["discovery_confirm"]["description"]
-    # The old product name appears only in the 3.0 adoption label (A11 in test_rename.py).
-    lines = path.read_text(encoding="utf-8").splitlines()
-    assert not [line for line in lines if "Art" " Director" in line and '"adopt_legacy_library"' not in line]
+    assert "Art" " Director" not in path.read_text(encoding="utf-8")
     # The library client step reports an unreachable primary, not a TV
     # ("primary" in English, "Primärsystem" in German).
     for section in ("config", "options"):
@@ -73,6 +71,13 @@ def test_strings_use_the_product_name_and_a_source_error(path):
         assert "prim" in text
         assert "tv" not in text
     assert "cannot_connect" not in strings["options"]["error"]
+
+
+@pytest.mark.parametrize("path", _ALL_STRINGS)
+def test_version_2_abort_strings_show_the_upgrade_path(path):
+    aborts = json.loads(path.read_text(encoding="utf-8"))["config"]["abort"]
+    assert "Frame Curator 4.9.0" in aborts["legacy_entries_present"]
+    assert aborts["legacy_store_present"] == "{reason}"
 
 
 def test_de_frame_options_do_not_mention_the_ai_key():
@@ -98,6 +103,15 @@ async def _start_frame_flow(hass):
     return await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "frame"}
     )
+
+
+@pytest.mark.parametrize("source", [config_entries.SOURCE_USER, config_entries.SOURCE_IGNORE])
+async def test_a6_flow_aborts_while_old_entries_exist(hass, source):
+    MockConfigEntry(domain=LEGACY_DOMAIN, data={}, source=source).add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "legacy_entries_present"
 
 
 @pytest.mark.parametrize("reauth", [False, True])
@@ -139,7 +153,6 @@ async def test_pairing_creates_the_token_directory_off_the_event_loop(hass, tmp_
 
 
 async def test_user_flow_success(hass, tmp_path):
-    # Its own config dir: 2.x frame databases there would add the adoption step.
     hass.config.config_dir = str(tmp_path)
     _add_library(hass)
     with patch(

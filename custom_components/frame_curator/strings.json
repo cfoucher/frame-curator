@@ -31,8 +31,7 @@
           "openai_model": "OpenAI model",
           "anthropic_api_key": "Anthropic API key",
           "anthropic_model": "Anthropic model",
-          "focus_backfill": "Smart crop back-fill",
-          "adopt_legacy_library": "Use the existing Frame Art Director library data"
+          "focus_backfill": "Smart crop back-fill"
         },
         "data_description": {
           "library_dir": "Stores imported images. Use a path under /media, the Home Assistant configuration directory, or a configured media directory.",
@@ -44,8 +43,7 @@
           "openai_model": "The model for OpenAI tagging. Keep the default unless you need a different model.",
           "anthropic_api_key": "Required only when you select Anthropic. Otherwise, leave blank.",
           "anthropic_model": "The model for Anthropic tagging. Keep the default unless you need a different model.",
-          "focus_backfill": "Find subjects for Smart crop in the background for existing images that are not 16:9 and have no saved focus. Select Gemini as the provider and enter its API key to use this option.",
-          "adopt_legacy_library": "Copies the library database from the version 2 folder into this version's folder. The old folder is left untouched."
+          "focus_backfill": "Find subjects for Smart crop in the background for existing images that are not 16:9 and have no saved focus. Select Gemini as the provider and enter its API key to use this option."
         }
       },
       "library_client": {
@@ -75,16 +73,6 @@
       "pairing": {
         "title": "Pair the TV",
         "description": "Make sure {device} is on and showing TV, not Art Mode. Click Submit, then choose Allow on the TV within 30 seconds."
-      },
-      "frame_adopt": {
-        "title": "Existing frame data",
-        "description": "A frame database from version 2 was found. Using it keeps this frame's rotation rule, playlist and position, favorites, shown history and uploads. The old file is copied, never changed.\n\n{candidates}",
-        "data": {
-          "adopt_frame_db": "Use this frame data"
-        },
-        "data_description": {
-          "adopt_frame_db": "Pick the old frame this TV was, or leave it off to start with an empty playlist."
-        }
       },
       "reauth_confirm": {
         "title": "Re-authorize {device}",
@@ -137,7 +125,6 @@
       "invalid_url": "Enter an address that starts with http or https, without a user name or password.",
       "source_requires_https": "Use HTTPS for a new or changed public source URL. HTTP works with private, loopback, link-local, unique local IPv6 and carrier-grade NAT IP addresses, single-label names such as localhost, and names ending in .local, .lan, .home.arpa, .internal or .localdomain.",
       "cannot_reach_source": "Cannot reach the primary. Check the URL and that it is online.",
-      "adopt_failed": "Could not copy the existing data ({reason}). Nothing was changed in the old folder. Try again, or clear the checkbox to start with an empty library.",
       "overlapping_folders": "Choose a separate Inbox folder. Neither folder can contain the other.",
       "folders_unavailable": "Could not check the Inbox and Library folders. Check both paths and try again."
     },
@@ -151,7 +138,8 @@
       "ip_control_pairing_successful": "IP Control pairing was successful for this TV.",
       "library_required": "Add the library first, then add frames.",
       "use_library_options": "The library is changed in its options (Configure).",
-      "legacy_entries_present": "Remove the version 2 entries of this integration first (Settings > Devices & services), including ignored ones. Their data stays on disk and is offered for use during setup."
+      "legacy_entries_present": "Install Frame Curator 4.9.0 first if you want to keep version 2 data. To set up Frame Curator, remove the version 2 entries in Settings > Devices & services, including ignored ones.",
+      "legacy_store_present": "{reason}"
     }
   },
   "options": {

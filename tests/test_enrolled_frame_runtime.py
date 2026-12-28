@@ -425,7 +425,7 @@ async def test_frame_preflight_refuses_before_handshake(
     before = storage.db.read_bytes()
     transport = AsyncMock(side_effect=AssertionError("Frame started before preflight"))
     monkeypatch.setattr(api.SamsungFrameClient, "async_connect_and_pair", transport)
-    reason = {"migration": "unfinished upgrade", "adoption": "offline maintenance", "sidecar": "unsafe file"}
+    reason = {"migration": "unfinished upgrade", "adoption": "unfinished upgrade", "sidecar": "unsafe file"}
     with pytest.raises((ConfigEntryError, ConfigEntryNotReady), match=reason[fault]):
         await async_setup_entry(hass, frame_entry)
     assert not path.exists()

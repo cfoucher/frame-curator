@@ -41,10 +41,10 @@ ALLOWED_FILES = {"CHANGELOG.md", "docs/adr/0002-domain-rename-clean-install.md"}
 # Fork credits keep the original project's name: exactly these many lines,
 # and each may name nothing old except the credit itself.
 CREDIT_LINES = {"THIRD_PARTY_NOTICES.md": 1, "README.md": 2, "info.md": 2}
-# Code that must name the old integration to adopt its data, refuse to run
-# beside it, and clean up after it. All of it reads these constants.
+# Only the config flow needs the version 2 domain and folder names for refusal.
 LEGACY_CONSTANTS = re.compile(r"^LEGACY_[A-Z_]+ = ")
-LEGACY_LABEL = re.compile(r'^\s*"adopt_legacy_library": ')
+# The version 2 refusal quotes this exact 4.9.0 config flow option.
+LEGACY_LIBRARY_OPTION = f'"Use the existing Frame {OLD_PRODUCT} library data"'
 # The hand-installed card copy that frontend.py removes, and the
 # card_resource_manual repair hint that tells YAML users to remove it.
 LOCAL_CARD_PATH = re.compile(r"^LOCAL_CARD_URL_PATH = ")
@@ -128,7 +128,11 @@ def _stray_old_names(root: Path = ROOT, credit_lines: dict[str, int] = CREDIT_LI
                 continue
             if rel == "custom_components/frame_curator/const.py" and LEGACY_CONSTANTS.match(line):
                 continue
-            if rel in STRINGS_FILES and (LEGACY_LABEL.match(line) or CARD_RESOURCE_HINT.match(line)):
+            if rel == "custom_components/frame_curator/stored_format.py" and not OLD_NAMES.search(
+                line.replace(LEGACY_LIBRARY_OPTION, "", 1)
+            ):
+                continue
+            if rel in STRINGS_FILES and CARD_RESOURCE_HINT.match(line):
                 continue
             if rel == "custom_components/frame_curator/frontend.py" and LOCAL_CARD_PATH.match(line):
                 continue

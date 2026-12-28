@@ -75,26 +75,9 @@ CLIENT_NAME = "Frame Curator"
 DB_DIR = "frame_curator"
 DB_FILE = "art_library.db"
 
-# 3.0.0 clean break from the 2.x domain. Only these constants name it: the
-# config flow refuses to run beside 2.x entries, the library and frame data
-# are adopted (copied) from the 2.x folder, and the 2.x card resource and
-# repair issues are removed. Nothing else answers to the old names.
+# The config flow refuses version 2 entries and databases.
 LEGACY_DOMAIN = "samsung_frame_art_director"
 LEGACY_DB_DIR = "samsung_frame_director"
-LEGACY_CARD_URL_PATH = "/samsung_frame_art_director/frame-art-browser.js"
-
-# Adoption keys (config flow and entry data).
-CONF_ADOPT_LEGACY_LIBRARY = "adopt_legacy_library"
-CONF_ADOPT_FRAME_DB = "adopt_frame_db"
-CONF_ADOPTED = "adopted"
-CONF_ADOPTED_FROM = "adopted_from"
-CONF_ADOPTED_ROWS = "adopted_rows"
-# 3.1: the adopted 2.x frame database's old entry ID, kept when its path is
-# cleared so the config flow still knows that database is taken.
-CONF_ADOPTED_FRAME_ID = "adopted_frame_id"
-
-# 3.1: set in a frame entry's data once its entity IDs follow the 3.1 names.
-CONF_ENTITY_IDS_V31 = "entity_ids_v31"
 
 # Slideshow constants
 CONF_SLIDESHOW_INTERVAL = "slideshow_interval"
@@ -115,7 +98,6 @@ CONF_AI_MODEL = "ai_model"  # Legacy shared override; read for migration only.
 CONF_GEMINI_MODEL = "gemini_model"
 CONF_OPENAI_MODEL = "openai_model"
 CONF_ANTHROPIC_MODEL = "anthropic_model"
-CONF_MATTE_ENABLED = "matte_enabled"
 
 # AI vision providers used for auto-tagging
 AI_PROVIDER_GEMINI = "gemini"
@@ -190,7 +172,6 @@ MATTE_COLORS = [
     "skyblue",
     "turquoise",
 ]
-DEFAULT_MATTE_STYLE = "shadowbox"
 DEFAULT_MATTE_COLOR = "polar"
 
 # Art-mode motion-timer options (minutes, or "off") supported by the TV API.
@@ -201,16 +182,9 @@ def resolve_matte(options) -> str:
     """Resolve the configured matte id from entry options.
 
     Returns a matte id like ``"shadowbox_polar"`` or ``"none"``. Mattes are
-    ``"{style}_{color}"``. Installs configured before the style/color pickers
-    existed only had the on/off ``matte_enabled`` switch, so fall back to a
-    sensible default matte when that legacy flag is set.
+    ``"{style}_{color}"``.
     """
     style = options.get(CONF_MATTE_STYLE)
-    if style is None:
-        # Legacy: only the boolean matte_enabled switch existed.
-        if options.get(CONF_MATTE_ENABLED):
-            return f"{DEFAULT_MATTE_STYLE}_{DEFAULT_MATTE_COLOR}"
-        return "none"
     if not style or style == MATTE_STYLE_NONE:
         return "none"
     color = options.get(CONF_MATTE_COLOR) or DEFAULT_MATTE_COLOR
