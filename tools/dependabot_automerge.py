@@ -30,12 +30,6 @@ def parse_updates(message: str) -> dict[str, tuple[str, str]]:
     return updates
 
 
-def listed_dependencies(message: str) -> list[tuple[str, str | None]]:
-    """Read the dependency names and optional update types from Dependabot's YAML."""
-    dependencies, _ = _parse_dependencies(message)
-    return [(dependency["dependency-name"], dependency.get("update-type")) for dependency in dependencies]
-
-
 def _parse_dependencies(message: str) -> tuple[list[dict[str, str]], str]:
     invalid = [], "Expected one valid updated-dependencies block"
     headers = list(_DEPENDENCY_HEADER.finditer(message))

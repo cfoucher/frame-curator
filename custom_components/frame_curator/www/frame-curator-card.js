@@ -4045,9 +4045,6 @@ class FrameCuratorCard extends HTMLElement {
         .warn { color: var(--error-color); }
         .ok { color: var(--success-color, #43a047); }
         .exboth { color: var(--error-color); font-size: 12px; text-align: center; }
-        .favtoggle { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;
-          font-size: 12px; color: var(--secondary-text-color); }
-        .favtoggle .bt { margin-right: 2px; }
         .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }

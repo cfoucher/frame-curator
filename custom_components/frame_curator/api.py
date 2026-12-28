@@ -1422,13 +1422,6 @@ class SamsungFrameClient:
 
         return await asyncio.to_thread(_get)
 
-    async def async_get_thumbnail(self, media_id: str) -> tuple[bytes, str] | None:
-        """Get thumbnail bytes and MIME type for an opaque local media ID."""
-        artwork = await self.async_read_local_art(media_id)
-        if not artwork:
-            return None
-        return artwork["data"], artwork["content_type"]
-
     async def async_get_library_data(self) -> dict:
         """Get all library items for the dashboard card."""
         if not self._db_path:

@@ -74,39 +74,6 @@ def _jpeg(width: int, height: int) -> bytes:
     return buf.getvalue()
 
 
-def _cleanup_samsungtvws(available_ids, deleted_ids, current_ids=()):
-    """Return a fake TV boundary that records cleanup deletions."""
-
-    current_ids = iter(current_ids)
-
-    class FakeArt:
-        def get_current(self):
-            content_id = next(current_ids, None)
-            if content_id is None:
-                return None
-            return {"content_id": content_id}
-
-        def available(self):
-            return [{"content_id": content_id} for content_id in available_ids]
-
-        def delete_list(self, content_ids):
-            deleted_ids.extend(content_ids)
-
-    class FakeTV:
-        token = "token"
-
-        def __init__(self, *_args, **_kwargs):
-            self._art = FakeArt()
-
-        def art(self):
-            return self._art
-
-        def close(self):
-            return None
-
-    return SimpleNamespace(SamsungTVWS=FakeTV)
-
-
 async def test_preprocess_crop_outputs_target_size(hass):
     client = SamsungFrameClient(hass, "1.2.3.4")
     client.set_resize_mode("crop")
