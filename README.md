@@ -60,7 +60,13 @@ Samsung controls vary by model and firmware. See the [tested models and limits](
 2. Select the TV or enter its address. Select **Allow** on the TV within 30 seconds.
    Enter its PIN if the form asks for one.
 3. Install the two HACS frontend components listed in
-   [Set up a dashboard](docs/use.md#set-up-a-dashboard), then copy the
+   [Set up a dashboard](docs/use.md#set-up-a-dashboard): **Vertical Stack In
+   Card** (`custom:vertical-stack-in-card`,
+   `ofekashery/vertical-stack-in-card`) and **card-mod**
+   (`thomasloven/lovelace-card-mod`). In HACS open **Frontend**, search for
+   each, open its repository and select **Download**, then reload the browser.
+   In Home Assistant 2026.11 and later, use **Settings → Marketplace** instead
+   of **HACS → Frontend**. Then copy the
    [example dashboard](examples/frame-art-dashboard.yaml) for your TV and
    follow those steps.
 

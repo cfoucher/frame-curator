@@ -51,13 +51,18 @@ def test_example_now_showing_matches_the_live_stack_with_rounded_photo_corners()
     ]
     root_css = stack["card_mod"]["style"]["."]
     assert "overflow: hidden !important" in root_css
-    assert (
-        "border-radius: var(--ha-card-border-radius, 12px) !important" in root_css
-    )
+    assert "border-radius: var(--ha-card-border-radius, 12px) !important" in root_css
 
 
 def test_example_dashboard_docs_list_the_hacs_prerequisites():
-    use = (ROOT / "docs/use.md").read_text(encoding="utf-8")
+    documents = {
+        name: " ".join((ROOT / name).read_text(encoding="utf-8").split())
+        for name in (
+            "docs/use.md",
+            "README.md",
+            "examples/frame-art-dashboard.yaml",
+        )
+    }
     for text in (
         "Vertical Stack In Card",
         "ofekashery/vertical-stack-in-card",
@@ -66,8 +71,10 @@ def test_example_dashboard_docs_list_the_hacs_prerequisites():
         "thomasloven/lovelace-card-mod",
         "HACS",
         "Download",
+        "Marketplace",
     ):
-        assert text in use, text
+        for name, document in documents.items():
+            assert text in document, f"{name}: {text}"
 
 
 def test_example_label_reads_the_sensors_text_attribute():
