@@ -5,6 +5,14 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.0.1 (2026-12-29)
+
+### Changed
+
+- The Home Assistant Media source is named **Frame Curator Photos**, and its
+  library is **Frame Curator Photos Library**. The media source ID remains
+  `frame_curator`. No user action is required.
+
 ## 5.0.0 (2026-12-28)
 
 There is no direct update to 5.0.0 from a version before 4.9.0: install 4.9.0 first.

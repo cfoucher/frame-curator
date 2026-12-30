@@ -206,7 +206,7 @@ class SamsungFrameMediaPlayer(TvBackedEntity, CoordinatorEntity, MediaPlayerEnti
             raise HomeAssistantError("Only Home Assistant media-source items are supported")
         sourced = MediaSourceItem.from_uri(self.hass, media_id, None)
         if sourced.domain != DOMAIN:
-            raise HomeAssistantError("Only Samsung Frame Art library items can be sent to the Frame")
+            raise HomeAssistantError("Only Frame Curator Photos library items can be sent to the Frame")
 
         name = unquote(sourced.identifier or "")
         try:

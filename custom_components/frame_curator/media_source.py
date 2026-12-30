@@ -37,7 +37,7 @@ _BROWSE_SIGN_EXPIRY = timedelta(minutes=5)
 
 
 async def async_get_media_source(hass: HomeAssistant) -> ArtLibraryMediaSource:
-    """Set up the Samsung Frame art library media source."""
+    """Set up the Frame Curator art library media source."""
     return ArtLibraryMediaSource(hass)
 
 
@@ -66,7 +66,7 @@ def _replica_names(path: str, storage=None) -> list[str]:
 class ArtLibraryMediaSource(MediaSource):
     """Expose the library replica as a browsable media source."""
 
-    name = "Samsung Frame Art"
+    name = "Frame Curator Photos"
 
     def __init__(self, hass: HomeAssistant) -> None:
         super().__init__(DOMAIN)
@@ -112,7 +112,7 @@ class ArtLibraryMediaSource(MediaSource):
             identifier=None,
             media_class=_MEDIA_CLASS_DIRECTORY,
             media_content_type=_MEDIA_TYPE_IMAGE,
-            title="Samsung Frame Art Library",
+            title="Frame Curator Photos Library",
             can_play=False,
             can_expand=True,
             children=children,
