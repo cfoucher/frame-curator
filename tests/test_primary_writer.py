@@ -2187,33 +2187,6 @@ def loaded(hass, storage, legacy_loaded, monkeypatch):
     return legacy_loaded
 
 
-async def test_frame_upload_initializes_and_tracks_with_busy_primary_gate(
-    hass, storage, legacy_loaded, monkeypatch,
-):
-    frame_db = entry_database_path(hass, "offline-frame")
-    assert not Path(frame_db).exists()
-    client = api.SamsungFrameClient(hass, "192.0.2.1")
-    client.set_db_path(frame_db)
-    client.set_local_db_path(str(storage.db))
-    art = _UploadArt()
-    monkeypatch.setitem(sys.modules, "samsungtvws", _fake_samsungtvws(art))
-    image = io.BytesIO()
-    Image.new("RGB", (64, 36), "navy").save(image, "JPEG")
-    db_before = storage.db.read_bytes()
-    with _held_elsewhere(storage.lock):
-        result = await client.async_upload_image(image.getvalue(), tags="frame tag", crop_fp="crop")
-    assert result == "MY_OK"
-    assert art.upload_calls == art.select_calls == 1
-    with closing(sqlite3.connect(f"file:{frame_db}?mode=ro", uri=True)) as conn:
-        assert conn.execute("SELECT content_id, on_tv, tags, crop_fp FROM art_library").fetchall() == [
-            ("MY_OK", 1, "frame tag", "crop"),
-        ]
-        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'local_art'").fetchall() == []
-    assert storage.db.read_bytes() == db_before
-    assert storage.generation.read_bytes() == _generation(7)
-    assert storage.state.read_bytes() == READY
-
-
 async def test_reader_refuses_released_guard_reserved_for_queued_writer(hass, storage):
     from custom_components.frame_curator.primary_writer import try_reader_curator
 

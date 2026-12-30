@@ -65,7 +65,6 @@ from .const import (
 )
 from .database import sqlite_connection, sqlite_readonly
 from .discovery import async_offer_tvs
-from .enrolled_frames import FrameStorage
 from .export import ExportScheduler
 from .file_access import library_folders_overlap
 from .focus_backfill import SIGNAL_FOCUS_STATUS, FocusBackfill
@@ -73,7 +72,6 @@ from .frame_runtime import frame_library_available
 from .inbox_coordination import CONSUMER_HOLD, CoordinationBlocked, InboxCoordination
 from .library_db import prepare_library_database
 from .library_guard import curator_lock
-from .primary_writer import PrimaryWriter
 from .replica import REPLICA_FILE, ensure_replica_schema
 from .roles import LIBRARY_RUNTIME_KEY, frame_entries
 from .rules import known_tags
@@ -112,7 +110,6 @@ class PrimaryState:
     watcher: RevisionWatcher
     exporter: ExportScheduler | None = None
     inbox_coordination: InboxCoordination | None = None
-    writer: PrimaryWriter | None = None
 
 
 @dataclass
@@ -141,8 +138,6 @@ class LibraryRuntime:
     saved_rotations: SavedRotations | None = None
     verified_artwork: VerifiedArtwork | None = None
     retiring: bool = False
-    frame_storage: FrameStorage | None = None
-    frame_setups: set[asyncio.Future[None]] = field(default_factory=set)
 
     def register_frame(self, entry_id: str, view: FrameSyncView) -> None:
         self.frames[entry_id] = view

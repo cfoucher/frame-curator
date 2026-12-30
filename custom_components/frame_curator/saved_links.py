@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import HomeAssistant
@@ -89,7 +89,7 @@ async def async_settle_origin(
             state, error = await target.runtime.frame.follow_saved(
                 saved_id, old_rule, new_rule, permitted=may_control(hass, user, target.entry)
             )
-    except HomeAssistantError as err:  # enrolled storage refused the frame's database
+    except HomeAssistantError as err:
         state, error = FrameRuntime.FOLLOW_FAILED, str(err)
     if state == FrameRuntime.FOLLOW_DONE:
         return True, None
@@ -106,8 +106,6 @@ async def async_follow(
     new_rule: str,
     origin_entry_id: str | None,
     permitted: Callable[[targets.FrameActionTarget], bool] | None = None,
-    *,
-    admitted: Sequence[targets.FrameActionTarget] = (),
 ) -> tuple[list[str], list[dict[str, str]]]:
     """Switch every other loaded frame on ``saved_id`` and ``old_rule`` to ``new_rule``.
 
@@ -125,7 +123,6 @@ async def async_follow(
     if old_rule == new_rule:
         return followed, failed
     live = targets.loaded_frame_targets(hass)
-    live_ids = {target.entry.entry_id for target in live}
     for target in live:
         if target.entry.entry_id == origin_entry_id:
             continue
@@ -138,14 +135,4 @@ async def async_follow(
         elif state == FrameRuntime.FOLLOW_FAILED:
             _LOGGER.warning("%s did not follow the saved rotation: %s", target.entry.title, error)
             failed.append({"title": target.entry.title, "error": error or ""})
-    for target in admitted:
-        entry_id = target.entry.entry_id
-        frame = target.runtime.frame
-        if (
-            entry_id != origin_entry_id and entry_id not in live_ids
-            and frame.stored_link() == saved_id and frame.rule() == old_rule
-        ):
-            error = "The frame was unloaded"
-            _LOGGER.warning("%s did not follow the saved rotation: %s", target.entry.title, error)
-            failed.append({"title": target.entry.title, "error": error})
     return followed, failed

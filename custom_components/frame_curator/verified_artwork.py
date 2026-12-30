@@ -10,14 +10,12 @@ import re
 import sqlite3
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import dataclass, field, replace
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import library_db
 from .ai import DEFAULT_MAX_IMAGE_BYTES, normalize_analysis_tags
@@ -30,7 +28,6 @@ from .file_access import (
     same_file_version,
 )
 from .library_guard import async_run_library_job, async_wait_for_library_job, curator_lock, submit_library_job
-from .primary_writer import WriterUncertain, enrolled_writes_required, refuse_uncovered_write
 from .roles import entry_kind, library_runtime
 from .rules import known_tags, normalize_tag
 from .tag_files import MAX_TAG_FILE_BYTES, MAX_TAG_FILE_ENTRIES
@@ -41,9 +38,7 @@ if TYPE_CHECKING:
 
     from .library_runtime import LibraryRuntime, PrimaryState
     from .prepared_artwork import PreparedArtwork, PreparedArtworkAuthority, _PreparedRows
-    from .primary_writer import _ReadLease
 
-SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED = "frame_curator_verified_artwork_export_required"
 _MAX_ROWS = 10_000
 _MAX_DIRECTORY_ENTRIES = 20_000
 _MAX_LOOKUP_IDENTITIES = 512
@@ -55,7 +50,6 @@ _HASH_CHUNK = 1024 * 1024
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 
 type _Identity = tuple[str, int]
-type _MutationGeneration = tuple[str, int]
 
 
 class _Incomplete(OSError):
@@ -90,7 +84,6 @@ class ArtworkEvidence(TagMatch):
     sha256: str
     size: int
     _version: _RowVersion = field(repr=False)
-    _mutation: _MutationGeneration | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +105,6 @@ class TagMatches:
     matches: tuple[TagMatch, ...] = ()
     rows_examined: int | None = None
     _generation: object | None = field(default=None, repr=False)
-    _mutation: _MutationGeneration | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +119,6 @@ class AddResult:
 class _AddOutcome:
     result: AddResult
     export: bool = False
-    safe_to_release: bool = True
 
 
 def get_verified_artwork(hass: HomeAssistant, entry_id: str) -> VerifiedArtwork | None:
@@ -140,7 +131,7 @@ def get_verified_artwork(hass: HomeAssistant, entry_id: str) -> VerifiedArtwork 
 
 
 class VerifiedArtwork:
-    """Owned by one loaded runtime. Enrolled reads and writes use separate scopes."""
+    """The guarded artwork capability owned by one loaded runtime."""
 
     api_version = 1
 
@@ -149,7 +140,6 @@ class VerifiedArtwork:
         self._entry = entry
         self._runtime = runtime
         self._primary = primary
-        self._writer = primary.writer
         self._generation = object()
         self._owner: asyncio.Task | None = None
         self._issued_guard: GuardedArtwork | None = None
@@ -160,16 +150,12 @@ class VerifiedArtwork:
         return self._entry.entry_id
 
     def enable_prepared_artwork(self, authority: PreparedArtworkAuthority | None = None) -> PreparedArtwork:
-        """Opt in on the HA loop. Only legacy mode accepts a caller's authority."""
+        """Opt in on the HA loop with the caller's write-exclusion authority."""
         from .prepared_artwork import PreparedArtwork
 
-        if enrolled_writes_required(self._hass) and (authority is not None or self._writer is None):
-            refuse_uncovered_write(self._hass, "Caller-supplied prepared artwork authority")
         if not self._current():
-            if self._writer is not None:
-                self._writer.require_verified_coverage()
             raise RuntimeError("Prepared artwork requires a loaded Primary")
-        if self._writer is None and not callable(getattr(authority, "try_read", None)):
+        if not callable(getattr(authority, "try_read", None)):
             raise TypeError("Prepared artwork requires a writer exclusion authority")
         if self._prepared is None:
             self._prepared = PreparedArtwork(self, authority)
@@ -182,13 +168,6 @@ class VerifiedArtwork:
         from .library_runtime import primary_paths
 
         entry = self._entry
-        if self._writer is not None:
-            try:
-                self._writer.require_verified_coverage()
-            except ServiceValidationError:
-                return False
-        elif enrolled_writes_required(self._hass):
-            return False
         return (
             not self._runtime.retiring
             and self._hass.config_entries.async_get_entry(self.entry_id) is entry
@@ -203,81 +182,6 @@ class VerifiedArtwork:
         )
 
     @asynccontextmanager
-    async def async_read_guard(self):
-        """Yield an enrolled read scope or None. Use its final check before a reply."""
-        async with AsyncExitStack() as stack:
-            try:
-                guard = await stack.enter_async_context(self._async_enrolled_read())
-            except (OSError, RuntimeError, ServiceValidationError):
-                guard = None
-            yield guard
-
-    @asynccontextmanager
-    async def _async_enrolled_read(self):
-        if self._writer is None or not self._current():
-            raise ServiceValidationError("Current Primary writer coverage is required")
-        async with self._writer.async_read() as lease:
-            with self._guarded(True, lease) as guard:
-                yield guard
-
-    async def async_add_specified(
-        self, expected: ArtworkEvidence, tags: list[str] | tuple[str, ...], *,
-        expected_matches: tuple[TagMatches, ...] = (),
-    ) -> AddResult:
-        """Commit an approved addition after the read scope ends; never upgrade it."""
-        if (task := asyncio.current_task()) is not None and task.cancelling():
-            raise asyncio.CancelledError
-        writer = self._writer
-        if writer is None or task is self._owner or not self._current():
-            return AddResult("unknown")
-        normalized = _normalize_add(self, expected, tags, expected_matches)
-        if isinstance(normalized, AddResult):
-            return normalized
-        if expected._mutation is None or any(check._mutation != expected._mutation for check in expected_matches):
-            return AddResult("conflict")
-        result = AddResult("unknown")
-        potential_mutation = None
-        safe_to_release = False
-
-        async def work(scope):
-            nonlocal result, safe_to_release
-            writer.require_verified_coverage()
-            enrollment, counter = scope.generation
-            if expected._mutation != (enrollment, counter - 1):
-                result = AddResult("conflict")
-                safe_to_release = True
-                return result
-
-            def request_export():
-                nonlocal potential_mutation
-                potential_mutation = scope.generation
-
-            outcome = await scope.async_run_job(
-                _add_specified, self, expected, normalized, expected_matches, request_export,
-            )
-            result = outcome.result
-            safe_to_release = outcome.safe_to_release
-            if result.artwork is not None:
-                result = replace(result, artwork=replace(result.artwork, _mutation=scope.generation))
-            return result
-
-        async def verify(_scope):
-            # The worker either verified its commit or finished before any write.
-            return safe_to_release
-
-        try:
-            await writer.async_commit(work, verify)
-            return result if self._current() else AddResult("unknown")
-        except (OSError, RuntimeError, ServiceValidationError, WriterUncertain):
-            return AddResult("unknown")
-        finally:
-            if potential_mutation is not None:
-                # An export request does not grant admission or clear a hold.
-                async_dispatcher_send(
-                    self._hass, SIGNAL_VERIFIED_ARTWORK_EXPORT_REQUIRED, self.entry_id, potential_mutation,
-                )
-
-    @asynccontextmanager
     async def async_guard(self, *, external_writers_excluded: bool = False):
         """Serialize with the curator. Keep the scope on this task.
 
@@ -287,9 +191,7 @@ class VerifiedArtwork:
         """
         if asyncio.current_task() is self._owner:
             raise RuntimeError("Do not nest the Library guard")
-        refuse_uncovered_write(self._hass, "Legacy verified artwork guard")
         async with curator_lock(self._hass):
-            refuse_uncovered_write(self._hass, "Legacy verified artwork guard")
             with self._guarded(external_writers_excluded is True) as scope:
                 yield scope
 
@@ -297,7 +199,7 @@ class VerifiedArtwork:
     async def _async_try_guard(self):
         """Try the same curator guard after the caller acquires its external lease."""
         lock = curator_lock(self._hass)
-        if enrolled_writes_required(self._hass) or not await lock.try_acquire():
+        if not await lock.try_acquire():
             yield None
             return
         try:
@@ -307,8 +209,8 @@ class VerifiedArtwork:
             lock.release()
 
     @contextmanager
-    def _guarded(self, external_writers_excluded: bool, lease: _ReadLease | None = None) -> Iterator[GuardedArtwork]:
-        scope = GuardedArtwork(self, external_writers_excluded, lease)
+    def _guarded(self, external_writers_excluded: bool) -> Iterator[GuardedArtwork]:
+        scope = GuardedArtwork(self, external_writers_excluded)
         self._issued_guard = scope
         self._owner = asyncio.current_task()
         try:
@@ -322,12 +224,9 @@ class VerifiedArtwork:
 class GuardedArtwork:
     """Operations on the guarded runtime. The scope cannot be passed to a task."""
 
-    def __init__(
-        self, capability: VerifiedArtwork, external_writers_excluded: bool, lease: _ReadLease | None = None,
-    ):
+    def __init__(self, capability: VerifiedArtwork, external_writers_excluded: bool):
         self._capability = capability
         self._external_writers_excluded = external_writers_excluded
-        self._lease = lease
         self._closed = False
 
     def _active(self) -> bool:
@@ -338,37 +237,15 @@ class GuardedArtwork:
         cap = self._capability
         return not self._closed and cap._issued_guard is self and cap._owner is asyncio.current_task()
 
-    def still_trusted(self) -> bool:
-        """Recheck an enrolled read scope just before using its evidence."""
-        return self.mutation_generation() is not None
-
-    def mutation_generation(self) -> _MutationGeneration | None:
-        """Return the enrollment and counter only under the current owned lease."""
-        if self._owned() and self._lease is not None and (counter := self._lease.generation()) is not None:
-            return self._lease.writer.storage.enrollment, counter
-        return None
-
     async def _async_read[T](self, function, failure: T, *args) -> T:
-        if not (self._active() if self._lease is None else self.still_trusted()):
+        if not self._active():
             return failure
         cap = self._capability
         try:
-            if self._lease is not None:
-                args = (*args, True)
             result = await async_run_library_job(cap._hass, function, cap, *args)
         except (OSError, ValueError, sqlite3.Error):
             return failure
-        if self._lease is None:
-            return result if self._active() else failure
-        if (generation := self.mutation_generation()) is None:
-            return failure
-        if isinstance(result, IdentityRead):
-            return _stamp_identity(result, generation)
-        if isinstance(result, TagMatches):
-            return replace(result, _mutation=generation)
-        if isinstance(result, dict):
-            return {key: _stamp_identity(item, generation) for key, item in result.items()}
-        return result
+        return result if self._active() else failure
 
     async def async_read_exact(self, name: str) -> IdentityRead:
         """Read an exact registered name and its live file, without proving uniqueness."""
@@ -387,8 +264,7 @@ class GuardedArtwork:
         if not self._external_writers_excluded or not _valid_identities(identities):
             return None
         if not identities:
-            active = self._active() if self._lease is None else self.still_trusted()
-            return {} if active else None
+            return {} if self._active() else None
         try:
             return await self._async_read(_find_many, None, identities)
         except Exception:
@@ -412,8 +288,7 @@ class GuardedArtwork:
         if (task := asyncio.current_task()) is not None and task.cancelling():
             raise asyncio.CancelledError
         cap = self._capability
-        if (enrolled_writes_required(cap._hass) or self._lease is not None
-                or not self._external_writers_excluded or not self._active()):
+        if not self._external_writers_excluded or not self._active():
             return AddResult("unknown")
         normalized = _normalize_add(cap, expected, tags, expected_matches)
         if isinstance(normalized, AddResult):
@@ -430,12 +305,6 @@ class GuardedArtwork:
         )
         outcome = await async_wait_for_library_job(job)
         return outcome.result if self._active() else AddResult("unknown")
-
-
-def _stamp_identity(result: IdentityRead, generation: _MutationGeneration) -> IdentityRead:
-    if result.artwork is None:
-        return result
-    return replace(result, artwork=replace(result.artwork, _mutation=generation))
 
 
 def _normalize_add(cap, expected, tags, expected_matches):
@@ -585,18 +454,13 @@ def _inventory(cap: VerifiedArtwork, *, check: Callable[[], None] | None = None)
 
 @contextmanager
 def _locked_db(
-    cap: VerifiedArtwork, *, timeout: float = 5, read_only: bool = False,
+    cap: VerifiedArtwork, *, timeout: float = 5,
 ) -> Iterator[sqlite3.Connection]:
-    # An enrolled reader already excludes writers. Do not take a SQLite write
-    # reservation or touch sidecars with only the shared gate.
-    mode = "ro&immutable=1" if read_only else "rw"
-    uri = Path(cap._primary.db_path).absolute().as_uri() + f"?mode={mode}"
-    if read_only:
-        timeout = 0
+    uri = Path(cap._primary.db_path).absolute().as_uri() + "?mode=rw"
     with sqlite_connection(uri, uri=True, timeout=timeout) as conn:
         conn.row_factory = sqlite3.Row
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_ROW_BYTES)
-        conn.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
 
 
@@ -660,8 +524,8 @@ def _evidence(
     )
 
 
-def _read_exact(cap: VerifiedArtwork, name: str, read_only: bool = False) -> IdentityRead:
-    with _locked_db(cap, read_only=read_only) as conn:
+def _read_exact(cap: VerifiedArtwork, name: str) -> IdentityRead:
+    with _locked_db(cap) as conn:
         epoch = _epoch(conn)
         row = _exact_row(conn, name)
         if row is None:
@@ -724,15 +588,15 @@ def _lookup_many(
 
 
 def _find_many(
-    cap: VerifiedArtwork, identities: tuple[_Identity, ...], read_only: bool = False,
+    cap: VerifiedArtwork, identities: tuple[_Identity, ...],
 ) -> dict[_Identity, IdentityRead]:
-    with _locked_db(cap, read_only=read_only) as conn, _inventory(cap) as inventory:
+    with _locked_db(cap) as conn, _inventory(cap) as inventory:
         return _lookup_many(cap, conn, _epoch(conn), inventory, identities)
 
 
-def _find_content(cap: VerifiedArtwork, sha256: str, size: int, read_only: bool = False) -> IdentityRead:
+def _find_content(cap: VerifiedArtwork, sha256: str, size: int) -> IdentityRead:
     key = (sha256, size)
-    return _find_many(cap, (key,), read_only)[key]
+    return _find_many(cap, (key,))[key]
 
 
 def _tag_matches(
@@ -761,8 +625,8 @@ def _tag_matches(
     }
 
 
-def _read_matches(cap: VerifiedArtwork, tag: str, read_only: bool = False) -> TagMatches:
-    with _locked_db(cap, read_only=read_only) as conn:
+def _read_matches(cap: VerifiedArtwork, tag: str) -> TagMatches:
+    with _locked_db(cap) as conn:
         return _tag_matches(cap, conn, _epoch(conn), {tag})[tag]
 
 
@@ -783,13 +647,10 @@ def _write_tags(conn: sqlite3.Connection, current: ArtworkEvidence, missing: lis
 
 def _add_specified(
     cap: VerifiedArtwork, expected: ArtworkEvidence, tags: list[str], checks: tuple[TagMatches, ...],
-    request_export: Callable[[], None] | None = None,
 ) -> _AddOutcome:
-    enrolled = request_export is not None
     export = False
-    started_write = False
     try:
-        with _locked_db(cap, timeout=0 if enrolled else 5) as conn:
+        with _locked_db(cap) as conn:
             epoch = _epoch(conn)
             row = _exact_row(conn, expected.name)
             if (
@@ -804,10 +665,6 @@ def _add_specified(
                 if current is None or not _same_row(expected, current):
                     return _AddOutcome(AddResult("conflict"))
                 origins = _origins(row)
-                if enrolled and origins != TagMatch(
-                    expected.name, expected.combined_tags, expected.specified_tags, expected.ai_tags,
-                ):
-                    return _AddOutcome(AddResult("conflict"))
                 if checks:
                     matches = _tag_matches(cap, conn, epoch, {check.tag for check in checks})
                     if any(matches[check.tag].matches != check.matches for check in checks):
@@ -816,7 +673,6 @@ def _add_specified(
                 missing = [tag for tag in tags if tag not in specified]
                 revision = current.revision
                 if missing:
-                    started_write = True
                     origins, revision = _write_tags(conn, current, missing)
                 stored = _exact_row(conn, current.name)
                 if (
@@ -826,31 +682,17 @@ def _add_specified(
                     or _file_version(inventory.stat(current.name)) != current._version.file
                 ):
                     raise _Incomplete("Pre-commit evidence changed")
-            # Preserve the legacy request for a possible revision-neutral commit.
+            # Preserve the export request for a possible revision-neutral commit.
             export = bool(missing) and revision == current.revision
-            try:
-                conn.commit()
-            except BaseException:
-                # SQLite rolls back an open transaction on exit. If the
-                # transaction already ended, a failed acknowledgement can
-                # still mean that the change committed.
-                if started_write and request_export is not None and not conn.in_transaction:
-                    request_export()
-                raise
-            if started_write and request_export is not None:
-                request_export()
-        readback = (
-            _find_content(cap, expected.sha256, expected.size, True) if enrolled
-            else _find_content(cap, expected.sha256, expected.size)
-        )
+            conn.commit()
+        readback = _find_content(cap, expected.sha256, expected.size)
         after = readback.artwork
         if (
             after is None or after.epoch != epoch or after.revision != revision
             or after.name != current.name or after._version != current._version
-            or (enrolled and TagMatch(after.name, after.combined_tags, after.specified_tags, after.ai_tags) != origins)
             or not set(tags).issubset(known_tags([after.specified_tags]))
         ):
-            return _AddOutcome(AddResult("unknown"), export, safe_to_release=not started_write)
+            return _AddOutcome(AddResult("unknown"), export)
         return _AddOutcome(AddResult("added" if missing else "already_specified", after), export)
     except (OSError, ValueError, sqlite3.Error):
-        return _AddOutcome(AddResult("unknown"), export, safe_to_release=not started_write)
+        return _AddOutcome(AddResult("unknown"), export)

@@ -22,7 +22,6 @@ from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
-from .async_settlement import async_settle
 from .share_client import ShareClient, SourceError
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,8 +92,6 @@ class FrameCache:
         root: Path,
         cap_bytes: int = 4 * 1024**3,
         thumb_cap_bytes: int = 400 * 1024**2,
-        *,
-        validate_storage=None,
     ) -> None:
         self.root = Path(root)
         self.thumb_dir = self.root / _THUMBS
@@ -105,9 +102,6 @@ class FrameCache:
         # One download per (kind, name) at a time: concurrent requests for the
         # same thumbnail would otherwise share one ``.part`` path.
         self._locks: dict[tuple[str, str], list] = {}
-        self._validate_storage = validate_storage
-        self._downloads: set[asyncio.Task] = set()
-        self._closed = False
 
     # -- paths --------------------------------------------------------------
 
@@ -124,14 +118,10 @@ class FrameCache:
     def has(self, name: str) -> bool:
         """Blocking: True when the full image is cached."""
         path = self.path(name)
-        if self._validate_storage is not None:
-            self._validate_storage(name)
         return path.is_file()
 
     def names(self) -> set[str]:
         """Blocking: names of every cached full image, from one directory listing."""
-        if self._validate_storage is not None:
-            self._validate_storage()
         return {entry.name for entry in _cache_files(self.root)}
 
     def sizes(self, wanted: list[str]) -> dict[str, int]:
@@ -139,8 +129,6 @@ class FrameCache:
         names = set(wanted)
         if not names:
             return {}
-        if self._validate_storage is not None:
-            self._validate_storage()
         sizes = {}
         for entry in _cache_files(self.root):
             if entry.name in names:
@@ -161,14 +149,12 @@ class FrameCache:
                 path = self.path(name)
             except ValueError:
                 continue
-            if self._validate_storage is None and self.previews:
+            if self.previews:
                 for edge in _THUMB_EDGES:
                     _unlink(self.thumb_path(name, edge))
             if size is None and sha256 is None:
                 continue
             try:
-                if self._validate_storage is not None:
-                    self._validate_storage(name)
                 current = path.stat(follow_symlinks=False)
                 if not S_ISREG(current.st_mode):
                     continue
@@ -185,8 +171,6 @@ class FrameCache:
 
     def prepare(self) -> None:
         """Blocking: check write access and clean up parts from an earlier run."""
-        if self._validate_storage is not None:
-            self._validate_storage()
         self.root.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=self.root, prefix=".write-check-", suffix=_PART_SUFFIX) as probe:
             probe.write(b"\0")
@@ -203,32 +187,15 @@ class FrameCache:
         ``max_bytes`` limits the transfer when the expected size is unknown.
         """
         final = self.path(name)
-        if self._validate_storage is None:
-            return await self._fetch(client, name, final, size, sha256, max_bytes)
-        if self._closed:
-            raise SourceError("Frame cache is closing")
-        task = asyncio.create_task(self._fetch(client, name, final, size, sha256, max_bytes))
-        self._downloads.add(task)
-        try:
-            return await async_settle(task)
-        finally:
-            self._downloads.discard(task)
+        return await self._fetch(client, name, final, size, sha256, max_bytes)
 
     async def _fetch(self, client, name, final, size, sha256, max_bytes):
         async with self._lock("image", name):
             limit = size if size is not None else max_bytes
             return await self._verified_download(client, "image", name, final, size, sha256, limit)
 
-    async def async_stop(self) -> None:
-        """Reject new downloads and keep admitted ones owned through cleanup."""
-        self._closed = True
-        if self._downloads:
-            await asyncio.gather(*self._downloads, return_exceptions=True)
-
     async def thumb(self, client: ShareClient, name: str, edge: int = 420) -> Path:
         """Return the cached preview of that size, fetching it on a miss."""
-        if self._validate_storage is not None:
-            raise SourceError("Enrolled Frames serve thumbnails from the source")
         if not self.previews:
             raise SourceError("The preview folder of the frame cache holds originals")
         final = self.thumb_path(name, edge)
@@ -256,9 +223,6 @@ class FrameCache:
         **options: int,
     ) -> int:
         part = final.with_name(f"{final.name}.{os.getpid()}{_PART_SUFFIX}")
-        if self._validate_storage is not None:
-            # Leave an unexpected path alone, including during error cleanup.
-            await asyncio.to_thread(self._validate_storage, final.name, part.name)
         try:
             await asyncio.to_thread(final.parent.mkdir, parents=True, exist_ok=True)
             written = await client.download(kind, name, part, max_bytes=max_bytes, **options)
@@ -278,8 +242,6 @@ class FrameCache:
         priority first) until the cache fits, with a warning.
         In-flight ``.part`` files and thumbnails are never touched.
         """
-        if self._validate_storage is not None:
-            self._validate_storage()
         wanted = set(keep)
         removed: list[str] = []
         sizes: dict[str, int] = {}
@@ -336,9 +298,6 @@ class FrameCache:
     def sweep_parts(self) -> None:
         """Blocking: remove stale ``.part`` files left by an earlier run."""
         directories = (self.root, *(self._thumb_dirs() if self.previews else ()))
-        if self._validate_storage is not None:
-            self._validate_storage()
-            directories = (self.root,)
         for directory in directories:
             try:
                 with os.scandir(directory) as entries:

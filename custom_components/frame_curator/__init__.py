@@ -1131,8 +1131,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up a library entry or a frame entry."""
-    from .primary_writer import enrolled_writes_required
-
     if roles.entry_kind(entry) == KIND_LIBRARY:
         if retired_keys := retired_library_options_present(entry.options):
             keys = ", ".join(retired_keys)
@@ -1151,71 +1149,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         or (entry.data.get("adopt_frame_db") and not entry.data.get("adopted"))
     ):
         raise _old_entry_error(entry, unfinished=True)
-    frame_path = None
-    library = roles.library_runtime(hass)
-    if enrolled_writes_required(hass):
-        from .enrolled_frames import FRAME_RUNTIME_OPTION
-
-        primary_entry = roles.library_entry(hass)
-        if primary_entry is None or primary_entry.options.get(FRAME_RUNTIME_OPTION) is not True:
-            raise ConfigEntryError("Frame setup is disabled while the Primary uses writer enrollment")
-        if library is None or library.frame_storage is None or library.retiring or hass.is_stopping:
-            raise ConfigEntryNotReady("Enrolled Frame library is not ready")
-        data, options = entry.data, entry.options
-        try:
-            frame_path = await hass.async_add_executor_job(
-                library.frame_storage.frame_path, hass, entry.entry_id,
-            )
-        except ServiceValidationError as err:
-            raise ConfigEntryNotReady(str(err)) from err
-        if (
-            roles.library_runtime(hass) is not library or library.retiring or hass.is_stopping
-            or entry.data is not data or entry.options is not options
-        ):
-            raise ConfigEntryNotReady("Enrolled Frame setup changed during preflight")
-    if library is None:
+    if roles.library_runtime(hass) is None:
         # Library setup reloads waiting frames once it is loaded.
         raise ConfigEntryNotReady("library entry not loaded")
-    setup_done = None
     try:
-        if frame_path is None:
-            ok = await _async_setup_frame(hass, entry)
-        else:
-            from .async_settlement import async_settle
-
-            # Stop owns this setup until the outer entry setup finishes rollback.
-            setup_done = asyncio.get_running_loop().create_future()
-            library.frame_setups.add(setup_done)
-            setup_task = asyncio.create_task(
-                _async_setup_frame(hass, entry, library=library, frame_path=frame_path)
-            )
-            ok = await async_settle(setup_task)
-            if ok:
-                entry.async_on_unload(entry.add_update_listener(async_update_options))
-    except BaseException as err:
+        ok = await _async_setup_frame(hass, entry)
+    except BaseException:
         # A failed setup is never unloaded: turn its verbose logging off here.
-        try:
-            if isinstance(err, asyncio.CancelledError) and setup_done is not None:
-                runtime = getattr(entry, "runtime_data", None)
-                if runtime is not None and library.frames.get(entry.entry_id) is runtime.frame:
-                    cleanup = asyncio.create_task(_async_discard_enrolled_frame(hass, entry, runtime))
-                    try:
-                        await async_settle(cleanup)
-                    except Exception:  # noqa: BLE001 - preserve the setup cancellation
-                        _LOGGER.exception("Frame %s: cleanup after cancelled setup failed", entry.title)
-        finally:
-            _set_verbose_logging(entry.entry_id, False)
+        _set_verbose_logging(entry.entry_id, False)
         raise
-    finally:
-        if setup_done is not None:
-            setup_done.set_result(None)
-            library.frame_setups.discard(setup_done)
     if not ok:
         _set_verbose_logging(entry.entry_id, False)
     return ok
 
 
-async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry, *, library=None, frame_path=None) -> bool:
+async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> bool:
     """Set up one frame (TV) entry."""
     _LOGGER.info("Setting up Frame Curator for host=%s", entry.data.get("host"))
 
@@ -1270,7 +1218,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     # after authenticated startup succeeds.
     host = entry.data.get("host")
     safe_host = str(host).replace("/", "_").replace(".", "_")
-    token_file_path = None if frame_path else hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+    token_file_path = hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
     client = SamsungFrameClient(hass, host, entry.data.get("token"), token_file_path=token_file_path, port=entry.data.get("port"))
 
     # Persist a refreshed token whenever the TV (re)issues one during normal
@@ -1290,8 +1238,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     client.set_resize_mode(entry.options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE))
     # Uploads from these folders are library items: the frame cache, plus the
     # library folders uploads came from before the frame cache existed.
-    if library is None:
-        library = roles.library_runtime(hass)
+    library = roles.library_runtime(hass)
     library_config = roles.library_entry(hass)
     name_dirs = [
         str(library.cache.root) if library is not None else str(CACHE_DIR),
@@ -1305,19 +1252,10 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
 
     # Provide DB path for cleanup service (directory may not exist yet)
     try:
-        if frame_path is None:
-            entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
-        else:
-            entry_db_path, local_db_path = frame_path, library.primary.db_path
+        entry_db_path, local_db_path = await async_prepare_entry_database(hass, entry.entry_id)
         client.set_db_path(entry_db_path)
-        if frame_path is None:
-            client.set_local_db_path(local_db_path)
-            await client.async_initialize_database()
-        else:
-            client.set_local_db_path(local_db_path, read_only=True)
-            await client.async_initialize_database(frame_only=True)
-            if library.retiring or hass.is_stopping:
-                raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
+        client.set_local_db_path(local_db_path)
+        await client.async_initialize_database()
     except (ConfigEntryError, ConfigEntryNotReady):
         raise
     except Exception as err:  # noqa: BLE001
@@ -1332,10 +1270,7 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
 
     # Probe briefly at startup. Validate the saved token without pairing;
     # back off in the background while the DB, playlist and card work.
-    probe = {
-        "active": True, "stopped": False,
-        "retiring": lambda: frame_path is not None and library.retiring,
-    }
+    probe = {"active": True, "stopped": False}
     wake = asyncio.Event()
 
     def _start_loop():
@@ -1378,24 +1313,19 @@ async def _async_setup_frame(hass: HomeAssistant, entry: SamsungFrameConfigEntry
             )
         ok = await _async_setup_frame_runtime(
             hass, entry, client, library, entry_db_path,
-            stop_connect=_stop_connect_loop, enrolled=frame_path is not None,
+            stop_connect=_stop_connect_loop,
         )
     except BaseException:
         _stop_connect_loop()
-        if frame_path is not None:
-            await _async_reset_tv(client, close=True)
-            await client.async_disconnect()
         raise
     entry.runtime_data.kick_tv_connect = _kick_connect_loop
-    if frame_path is None:
-        def _cancel_connect_on_unload() -> None:
-            _stop_connect_loop()
+    def _cancel_connect_on_unload() -> None:
+        _stop_connect_loop()
 
-        entry.async_on_unload(_cancel_connect_on_unload)
-        # Enrolled unload already stops Art Mode in _async_quiesce_frame.
-        from .art_mode_on import abort_art_mode_on
+    entry.async_on_unload(_cancel_connect_on_unload)
+    from .art_mode_on import abort_art_mode_on
 
-        entry.async_on_unload(partial(abort_art_mode_on, entry.runtime_data))
+    entry.async_on_unload(partial(abort_art_mode_on, entry.runtime_data))
     return ok
 
 
@@ -1421,20 +1351,16 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
     """
     attempt = 0
     while True:
-        if probe.get("retiring", lambda: False)():
-            return "stopped"
         try:
             await client.async_connect_and_pair()
         except auth_error as err:
             _LOGGER.debug("Frame %s: saved token rejected: %r", client.host, err)
-            if not probe["active"] and not probe.get("retiring", lambda: False)():
+            if not probe["active"]:
                 entry.async_start_reauth(hass)
             return _CONNECT_AUTH
         except Exception as err:  # noqa: BLE001 - asleep or off the network
             _LOGGER.debug("Frame %s: TV not answering: %r", client.host, err)
         else:
-            if probe.get("retiring", lambda: False)():
-                return "stopped"
             if client.token and client.token != entry.data.get("token"):
                 _LOGGER.info("Token updated for host=%s; persisting", entry.data.get("host"))
                 hass.config_entries.async_update_entry(entry, data={**entry.data, "token": client.token})
@@ -1460,7 +1386,7 @@ async def _async_tv_connect_loop(hass, entry, client, probe, auth_error, wake=No
 
 async def _async_setup_frame_runtime(
     hass, entry, client, library, entry_db_path, *,
-    stop_connect=None, enrolled=False,
+    stop_connect=None,
 ) -> bool:
     """The TV-independent part of frame setup: runtime, Art Mode poll, platforms."""
     # Load before registering: the sync must never see an unloaded (empty)
@@ -1470,20 +1396,11 @@ async def _async_setup_frame_runtime(
     try:
         await frame.async_load()
 
-        def register() -> bool:
-            if enrolled and (library.retiring or hass.is_stopping):
-                return False
-            entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame, stop_tv_connect=stop_connect)
-            library.register_frame(entry.entry_id, frame)
-            return True
-
-        attached = await library.sync.async_attach_frame(frame, register) if enrolled else register()
+        entry.runtime_data = SamsungFrameRuntimeData(client=client, frame=frame, stop_tv_connect=stop_connect)
+        library.register_frame(entry.entry_id, frame)
     except Exception as err:  # noqa: BLE001
         await client.async_disconnect()
         raise ConfigEntryNotReady(f"Frame playlist could not be loaded: {err}") from err
-    if not attached:
-        await frame.async_shutdown()
-        raise ConfigEntryNotReady("Enrolled Frame library stopped before attachment")
     try:
         # The frame owns the Art Mode poll and listens before platforms start
         # to count the first refresh and work with entities disabled.
@@ -1495,22 +1412,15 @@ async def _async_setup_frame_runtime(
         async def _save_seen_on_stop(_event) -> None:
             await frame.async_save_seen()
 
-        if not enrolled:
-            entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
+        entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _save_seen_on_stop))
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
-        if enrolled:
-            try:
-                await _async_discard_enrolled_frame(hass, entry, entry.runtime_data)
-            except Exception:  # noqa: BLE001 - preserve the setup error
-                _LOGGER.exception("Could not clean up Frame %s after setup failed", entry.title)
-        else:
-            library.unregister_frame(entry.entry_id)
-            try:
-                await frame.async_shutdown()
-                await client.async_disconnect()
-            finally:
-                entry.runtime_data = None
+        library.unregister_frame(entry.entry_id)
+        try:
+            await frame.async_shutdown()
+            await client.async_disconnect()
+        finally:
+            entry.runtime_data = None
         raise
     # The cache window follows this frame from now on.
     library.sync.request_run()
@@ -1519,8 +1429,7 @@ async def _async_setup_frame_runtime(
         frame.request_fill()
 
     # Register update listener to reload entry when options change
-    if not enrolled:
-        entry.async_on_unload(entry.add_update_listener(async_update_options))
+    entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     return True
 
@@ -1556,38 +1465,6 @@ async def _async_reset_tv(client, *, close: bool) -> None:
         _LOGGER.debug("TV connection reset during unload failed", exc_info=True)
 
 
-async def _async_quiesce_frame(runtime) -> None:
-    """Stop one enrolled Frame once, even if its own entry unloads concurrently."""
-    from .art_mode_on import abort_art_mode_on
-    from .async_settlement import async_settle
-
-    connect_task = runtime.stop_tv_connect() if runtime.stop_tv_connect else None
-    if runtime.stop_task is None:
-        async def stop():
-            abort_art_mode_on(runtime)
-            await _async_reset_tv(runtime.client, close=True)
-            if connect_task is not None:
-                await asyncio.gather(connect_task, return_exceptions=True)
-            await runtime.frame.async_shutdown()
-            await runtime.client.async_disconnect()
-
-        runtime.stop_task = asyncio.create_task(stop())
-    await async_settle(runtime.stop_task)
-
-
-async def _async_discard_enrolled_frame(hass, entry, runtime) -> None:
-    """Undo Frame registration and platform setup after failure or cancellation."""
-    runtime.frame.library.unregister_frame(entry.entry_id)
-    try:
-        await _async_quiesce_frame(runtime)
-    finally:
-        try:
-            if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-                _LOGGER.error("Could not unload Frame %s platforms after setup failed", entry.title)
-        finally:
-            entry.runtime_data = None
-
-
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clear the entry's Repairs even if setup never completed."""
     if roles.entry_kind(entry) == KIND_LIBRARY:
@@ -1610,16 +1487,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry
     _LOGGER.info("Unloading Frame Curator")
     _set_verbose_logging(entry.entry_id, False)
 
-    from .enrolled_frames import frame_storage_for
-
     runtime = entry.runtime_data
-    if runtime.frame is not None and frame_storage_for(runtime.frame.library) is not None:
-        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-            return False
-        await _async_quiesce_frame(runtime)
-        runtime.frame.library.unregister_frame(entry.entry_id)
-        entry.runtime_data = None
-        return True
     if runtime.stop_tv_connect:
         runtime.stop_tv_connect()
     # A stuck TV worker must not hang the unload (or a reload): abort every

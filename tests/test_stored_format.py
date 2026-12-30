@@ -496,9 +496,8 @@ def test_older_replica_is_refused_and_left_untouched(tmp_path):
 
 
 @pytest.mark.no_library
-@pytest.mark.parametrize("enrolled", [False, True], ids=["standalone", "enrolled"])
 @pytest.mark.parametrize(("version", "minor"), [(1, 1), (2, 0)], ids=["1.1", "2.0"])
-async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_storage, caplog, enrolled, version, minor):
+async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_storage, caplog, version, minor):
     hass_storage[STORAGE_KEY] = {
         "version": version,
         "minor_version": minor,
@@ -507,7 +506,7 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     }
     path = Path(hass.config.path(".storage", STORAGE_KEY))
     before = _file_state(path)
-    saved = SavedRotations(hass, validate_storage=(lambda: None) if enrolled else None)
+    saved = SavedRotations(hass)
 
     await saved.async_load()
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
@@ -524,10 +523,7 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     assert _file_state(path) == before
     assert saved.list() == []
     message, = messages
-    assert_refused(
-        subject, message,
-        after_start="save one change to your saved rotations to rewrite the file" if enrolled else None,
-    )
+    assert_refused(subject, message)
 
 
 def test_new_library_database_has_the_4_9_0_shape(tmp_path):

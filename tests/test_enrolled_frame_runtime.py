@@ -1,8 +1,6 @@
 """Enrolled Frame attachment and local storage with synthetic transport."""
 
 import asyncio
-import hashlib
-import io
 import json
 import sqlite3
 import threading
@@ -19,7 +17,6 @@ from homeassistant.core import CoreState, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.helpers.start import async_at_started
-from PIL import Image
 
 from custom_components.frame_curator import api, async_setup_entry, frame_store, roles, saved_rotations, thumbs
 from custom_components.frame_curator import library_runtime as setup
@@ -80,58 +77,6 @@ def synthetic(monkeypatch):
     offer = AsyncMock()
     monkeypatch.setattr(setup, "async_offer_tvs", offer)
     return offer
-
-
-async def test_normal_frame_sync_browse_and_saved_rotation(
-    hass, enrolled_fixture, synthetic, aioclient_mock, hass_client,
-):
-    storage, entry, store = _enable(hass, enrolled_fixture)
-    store.write_text(json.dumps({
-        "version": 2, "minor_version": 1, "key": store.name,
-        "data": {"rotations": [{"id": "stable", "name": "Kept", "rule": "blue"}]},
-    }))
-    original = (storage.library / "art.png").read_bytes()
-    thumb = io.BytesIO()
-    Image.new("RGB", (4, 4), "blue").save(thumb, "JPEG")
-    aioclient_mock.get(f"{SOURCE}/library", json={
-        "epoch": "synthetic", "revision": 3, "full": True,
-        "rows": [{
-            "name": "art.png", "tags": "blue", "revision": 3,
-            "file_size": len(original), "sha256": hashlib.sha256(original).hexdigest(),
-        }],
-        "deleted": [],
-    })
-    aioclient_mock.get(f"{SOURCE}/image/art.png", content=original)
-    aioclient_mock.get(f"{SOURCE}/thumb/art.png", content=thumb.getvalue(), headers={"Content-Type": "image/jpeg"})
-    protected = [storage.db, storage.generation, storage.state]
-    before = [path.read_bytes() for path in protected]
-
-    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
-    frame_entry = _frame(hass)
-    assert await hass.config_entries.async_setup(frame_entry.entry_id)
-    runtime = _start_sync(entry)
-    await runtime.sync.run()
-    assert frame_entry.runtime_data.frame.library is runtime
-    assert runtime.frames[frame_entry.entry_id] is frame_entry.runtime_data.frame
-    assert runtime.saved_rotations.get("stable") == {"id": "stable", "name": "Kept", "rule": "blue"}
-    reply = await hass.services.async_call(
-        DOMAIN, "set_rule", {"rule": "blue", "saved_link": "stable"},
-        blocking=True, return_response=True,
-    )
-    assert reply == {"error": None, "count": 1}
-    await runtime.sync.run()
-    assert runtime.cache.path("art.png").read_bytes() == original
-    await runtime.saved_rotations.async_rename("Kept", "Renamed")
-    assert json.loads(store.read_text())["data"]["rotations"][0]["name"] == "Renamed"
-    assert frame_entry.runtime_data.frame.saved_link()["id"] == "stable"
-    media = await ArtLibraryMediaSource(hass).async_browse_media(SimpleNamespace(identifier=None))
-    assert [child.identifier for child in media.children] == ["art.png"]
-    client = await hass_client()
-    async with client.get(media.children[0].thumbnail) as response:
-        assert response.status == 200
-        assert await response.read() == thumb.getvalue()
-    assert not runtime.cache.thumb_dir.exists()
-    assert [path.read_bytes() for path in protected] == before
 
 
 async def test_browse_stays_read_only_after_replica_disappears(hass, enrolled_fixture, synthetic, aioclient_mock):

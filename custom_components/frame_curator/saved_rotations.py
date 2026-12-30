@@ -21,12 +21,11 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from . import roles
-from .async_settlement import async_settle
 from .const import DOMAIN
 from .stored_format import old_format_message
 
 if TYPE_CHECKING:
-    from .targets import FrameActionTarget
+    pass
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -221,57 +220,22 @@ class SavedRotations:
     ``<key>.corrupt-<timestamp>`` first.
     """
 
-    def __init__(self, hass: HomeAssistant, *, validate_storage=None) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         self._hass = hass
-        self._store = _CheckedStore(
-            hass, STORAGE_VERSION, STORAGE_KEY, atomic_writes=validate_storage is not None,
-        )
+        self._store = _CheckedStore(hass, STORAGE_VERSION, STORAGE_KEY, atomic_writes=False)
         self._items: dict[str, dict[str, str]] = {}
         self._lock = asyncio.Lock()
         # Held by a save or update from the store write until its frames have
         # followed, so a second change of the same rotation cannot follow first
         # and leave a frame on the older rule.
         self.follow_lock = asyncio.Lock()
-        self._admitted_followers: tuple[FrameActionTarget, ...] = ()
         self._damaged = False
         self._raw: Any = None
         self._listeners: list[Callable[[], None]] = []
-        self._validate_storage = validate_storage
-        self._closed = False
-
-    async def _async_load_enrolled(self):
-        def read():
-            self._validate_storage()
-            try:
-                with open(self._store.path, encoding="utf-8") as handle:
-                    return json.load(handle)
-            except FileNotFoundError:
-                return None
-
-        envelope = await self._hass.async_add_executor_job(read)
-        if envelope is None:
-            return None
-        version = envelope["version"]
-        if envelope["key"] != STORAGE_KEY or not isinstance(version, int) or version > STORAGE_VERSION:
-            raise ValueError("Unsupported saved rotations file")
-        minor_version = envelope.get("minor_version", 1)
-        if (version, minor_version) < (STORAGE_VERSION, self._store.minor_version):
-            raise HomeAssistantError(
-                old_format_message(
-                    "The saved rotations file",
-                    f"{version}.{minor_version}",
-                    after_start="save one change to your saved rotations to rewrite the file",
-                )
-            )
-        return envelope["data"]
 
     async def async_load(self) -> None:
         try:
-            # HA Store may rename corrupt files or persist a migration during
-            # load. For enrolled startup keep the read strictly read-only.
-            data = await (
-                self._async_load_enrolled() if self._validate_storage else self._store.async_load()
-            )
+            data = await self._store.async_load()
         except Exception as err:  # noqa: BLE001 - never block the library
             _LOGGER.warning(
                 "Saved rotations: cannot read %s (%s); starting with an empty list. "
@@ -430,24 +394,9 @@ class SavedRotations:
 
     async def _async_commit(self, items: dict[str, dict[str, str]]) -> list[dict[str, str]]:
         """Write ``items``; only a confirmed write replaces the list in memory."""
-        if self._closed:
-            raise _write_failed()
-        if self._validate_storage is not None:
-            return await async_settle(asyncio.create_task(self._async_write_items(items)))
         return await self._async_write_items(items)
 
-    async def async_stop(self) -> None:
-        """Refuse new commits and drain a committed change and its follow."""
-        self._closed = True
-        async with self.follow_lock, self._lock:
-            pass
-
     async def _async_write_items(self, items):
-        if self._validate_storage is not None:
-            try:
-                await self._hass.async_add_executor_job(self._validate_storage)
-            except HomeAssistantError as err:
-                raise _write_failed() from err
         if self._damaged:
             await self._async_backup()
         result = _sorted(items)
@@ -469,18 +418,6 @@ class SavedRotations:
         raw = self._raw
 
         def _copy() -> None:
-            if self._validate_storage is not None:
-                self._validate_storage()
-                # An existing name must not be overwritten or followed.
-                with open(backup, "xb") as destination:
-                    if os.path.exists(path):
-                        with open(path, "rb") as source:
-                            shutil.copyfileobj(source, destination)
-                    else:
-                        destination.write(json.dumps({
-                            "version": STORAGE_VERSION, "key": STORAGE_KEY, "data": raw,
-                        }).encode())
-                return
             if os.path.exists(path):
                 shutil.copy2(path, backup)
                 return
@@ -506,7 +443,7 @@ def _sorted(items: dict[str, dict[str, str]]) -> list[dict[str, str]]:
 async def _run(hass, connection, msg: dict, action) -> None:
     runtime = roles.library_runtime(hass)
     saved = None if runtime is None else runtime.saved_rotations
-    if saved is None or (saved._validate_storage is not None and runtime.retiring):
+    if saved is None:
         connection.send_error(msg["id"], ERR_NOT_LOADED, "The library is not loaded")
         return
     try:
@@ -535,25 +472,13 @@ async def _to_completion(
 
     async def run() -> dict:
         try:
-            if saved._validate_storage is not None:
-                from .targets import loaded_frame_targets
-
-                saved._admitted_followers = tuple(
-                    target for target in loaded_frame_targets(hass)
-                    if target.runtime.frame is not None
-                    and target.runtime.frame.library.saved_rotations is saved
-                )
             return await operation(saved)
         finally:
-            saved._admitted_followers = ()
             saved.follow_lock.release()
 
     try:
         name = f"{DOMAIN} saved rotation change"
-        task = (
-            asyncio.create_task(run(), name=name) if saved._validate_storage is not None
-            else hass.async_create_background_task(run(), name)
-        )
+        task = hass.async_create_background_task(run(), name)
     except BaseException:
         saved.follow_lock.release()
         raise
@@ -671,7 +596,6 @@ async def websocket_save(hass: HomeAssistant, connection: websocket_api.ActiveCo
             skip = origin if follow_origin else entry_id
             others, more = await async_follow(
                 hass, saved_id, old_rule, msg["rule"], skip, lambda t: may_control(hass, user, t.entry),
-                admitted=saved._admitted_followers,
             )
             followed += others
             failed += more
@@ -740,7 +664,6 @@ async def websocket_update(hass: HomeAssistant, connection: websocket_api.Active
         if old_rule != rule:
             others, more = await async_follow(
                 hass, saved_id, old_rule, rule, entry_id, lambda t: may_control(hass, user, t.entry),
-                admitted=saved._admitted_followers,
             )
             followed += others
             failed += more

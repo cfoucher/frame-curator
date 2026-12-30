@@ -251,9 +251,6 @@ def test_changed_name_drops_its_preview_copies(tmp_path):
         for name in ("a.jpg", "b.jpg"):
             _make(thumbs / edge / f"{name}.avif", 5)
 
-    FrameCache(tmp_path, validate_storage=lambda *_: None).invalidate_changed({"a.jpg": (1, None)})
-    assert len(_leftovers(thumbs)) == 4
-
     # No full image is cached: the previews still go.
     assert FrameCache(tmp_path).invalidate_changed({"a.jpg": (1, None)}) == set()
     assert _leftovers(thumbs) == ["b.jpg.avif", "b.jpg.avif"]

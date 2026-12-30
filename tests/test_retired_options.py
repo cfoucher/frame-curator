@@ -5,6 +5,7 @@ from contextlib import closing
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -13,12 +14,16 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.frame_curator import library_runtime
 from custom_components.frame_curator.const import (
     CONF_INBOX_COORDINATION_DIR,
+    CONF_KIND,
     CONF_NOTIFY_TV_FAULTS,
     DB_DIR,
     DB_FILE,
+    DOMAIN,
+    KIND_FRAME,
 )
 from custom_components.frame_curator.library_db import ensure_library_schema
 from custom_components.frame_curator.retired_options import retired_library_options_present
+from tests.ha_helpers import MockConfigEntry
 from tests.test_library_runtime import _primary
 
 pytestmark = pytest.mark.no_library
@@ -158,3 +163,20 @@ async def test_normal_setup_keeps_leftover_strict_files(hass, tmp_path, library_
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.primary.inbox_coordination is not None
     assert {name: (gate / name).read_bytes() for name in files} == before
+
+
+async def test_frame_waits_when_its_library_was_refused(hass, tmp_path, library_storage, monkeypatch):
+    gate, _ = library_storage
+    library = _library_entry(hass, tmp_path, gate, {RETIRED_KEYS[0]: True})
+    start_frame = AsyncMock(side_effect=AssertionError("A Frame must not reach TV setup until the Library loads"))
+    monkeypatch.setattr("custom_components.frame_curator._async_setup_frame", start_frame)
+
+    assert not await hass.config_entries.async_setup(library.entry_id)
+    frame = MockConfigEntry(domain=DOMAIN, version=4, data={CONF_KIND: KIND_FRAME, "host": "192.0.2.1"})
+    frame.add_to_hass(hass)
+    assert not await hass.config_entries.async_setup(frame.entry_id)
+
+    assert library.state is ConfigEntryState.SETUP_ERROR
+    assert frame.state is ConfigEntryState.SETUP_RETRY
+    assert frame.reason == "library entry not loaded"
+    start_frame.assert_not_awaited()
