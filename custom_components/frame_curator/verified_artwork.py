@@ -149,7 +149,7 @@ class VerifiedArtwork:
     def entry_id(self) -> str:
         return self._entry.entry_id
 
-    def enable_prepared_artwork(self, authority: PreparedArtworkAuthority | None = None) -> PreparedArtwork:
+    def enable_prepared_artwork(self, authority: PreparedArtworkAuthority) -> PreparedArtwork:
         """Opt in on the HA loop with the caller's write-exclusion authority."""
         from .prepared_artwork import PreparedArtwork
 

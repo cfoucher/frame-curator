@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from time import monotonic
-from typing import TYPE_CHECKING
 
 from aiohttp import hdrs, web
 from homeassistant.components.http import HomeAssistantView
@@ -46,9 +45,6 @@ from .thumbs import (
     render_lock,
     store_sha256,
 )
-
-if TYPE_CHECKING:
-    pass
 
 _LOGGER = logging.getLogger(__name__)
 

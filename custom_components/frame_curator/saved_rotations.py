@@ -11,7 +11,7 @@ import os
 import shutil
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
@@ -23,9 +23,6 @@ from homeassistant.util import dt as dt_util
 from . import roles
 from .const import DOMAIN
 from .stored_format import old_format_message
-
-if TYPE_CHECKING:
-    pass
 
 _LOGGER = logging.getLogger(__name__)
 

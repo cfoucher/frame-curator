@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.frame_curator import library_runtime
 from custom_components.frame_curator.const import (
@@ -163,6 +164,30 @@ async def test_normal_setup_keeps_leftover_strict_files(hass, tmp_path, library_
     assert entry.state is ConfigEntryState.LOADED
     assert entry.runtime_data.primary.inbox_coordination is not None
     assert {name: (gate / name).read_bytes() for name in files} == before
+
+
+async def test_retirement_does_not_override_a_producer_hold(hass, tmp_path, library_storage, aioclient_mock):
+    gate, (library_dir, inbox_dir, *_) = library_storage
+    state = gate / "gate.state"
+    hold = b"frame-curator-coordination-v1 producer-hold\n"
+    state.write_bytes(hold)
+    state.chmod(0o600)
+    entry = _library_entry(hass, tmp_path, gate, dict.fromkeys(RETIRED_KEYS, True))
+    aioclient_mock.get(library_runtime.loopback_url(hass) + "/api/frame_curator/share/library", status=304)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    hass.config_entries.async_update_entry(entry, options={k: v for k, v in entry.options.items() if k not in RETIRED_KEYS})
+    assert await hass.config_entries.async_reload(entry.entry_id), entry.reason
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+
+    before = _snapshot((library_dir, inbox_dir))
+    for action in ("process_inbox", "sync_library"):
+        with pytest.raises(HomeAssistantError, match="producer-hold"):
+            await hass.services.async_call(DOMAIN, action, {}, blocking=True)
+    assert _snapshot((library_dir, inbox_dir)) == before
+    assert state.read_bytes() == hold
 
 
 async def test_frame_waits_when_its_library_was_refused(hass, tmp_path, library_storage, monkeypatch):

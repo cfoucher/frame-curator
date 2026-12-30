@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
-## 5.1.0
+## 5.1.0 (2026-12-30)
 
 ### Removed
 

@@ -37,7 +37,6 @@ from homeassistant.components import websocket_api
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -568,10 +567,7 @@ class LocalImageView(HomeAssistantView):
         def _open():
             return _open_cached(library.cache.path(name))
 
-        try:
-            opened = await self.hass.async_add_executor_job(_open)
-        except ServiceValidationError:
-            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+        opened = await self.hass.async_add_executor_job(_open)
         if opened is not None:
             return await self._from_file(request, name, *opened)
         if library.client is None:

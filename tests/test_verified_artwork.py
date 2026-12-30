@@ -408,6 +408,10 @@ async def test_prepared_busy_or_cold_read_never_holds_a_lease(hass, primary):
 async def test_prepared_requires_a_lease_authority_to_opt_in(hass, primary):
     entry, _ = primary
     cap = _cap(hass, entry)
+    with pytest.raises(TypeError, match="missing .*'authority'"):
+        cap.enable_prepared_artwork()
+    with pytest.raises(TypeError, match="writer exclusion authority"):
+        cap.enable_prepared_artwork(None)
     with pytest.raises(TypeError):
         cap.enable_prepared_artwork(True)
     assert cap.enable_prepared_artwork(_TestAuthority()) is not None

@@ -46,14 +46,28 @@ Library uses Strict mode.
 5. Keep `inbox_coordination_dir` if publishers use the normal
    [Shared Inbox gate](maintainers.md#shared-inbox-gate). A publisher that calls
    the removed handoff API must switch to the normal protocol before restart.
-6. Start Home Assistant. Check that the Library entry loads before you restart
-   publishers.
+6. Start Home Assistant. Check that the Library entry loads. If you kept
+   coordination, also check `gate.state` before you restart publishers.
+   A leftover `producer-hold` still blocks **Process Inbox** and **Sync Library**
+   even when the Library loads. Follow the [Shared Inbox recovery checks](maintainers.md#recover-a-shared-inbox-hold).
+   The publisher owns producer recovery. Do not clear the hold by hand or
+   disable coordination to bypass it.
 
-If you updated before retirement and the Library refuses setup, reinstall
-v5.0.1. The keys remain, so v5.0.1 can use the original mode under its
-original recovery rules. If you removed the keys, v5.0.1 also uses normal
-mode. Re-enrollment after retirement is not tested. Keep the original records
-and your backup if you need to attempt it.
+**Alternative to step 3:** After you back up the Home Assistant configuration
+and reconcile the files, use Home Assistant to remove only the Library entry.
+Add it again as a Primary with the same Library and Inbox folders. Do not
+remove the Frame entries or delete any files. The existing Library database
+and saved rotations stay in place. The new entry does not inherit the old
+options. Reapply any settings you need, including the coordination folder
+if you use the normal gate. Issue new Share client keys and update the clients.
+Keep publishers stopped until you finish these checks.
+
+**Rollback:** If the Library refuses setup and you did not change its options
+or replace the entry, reinstall v5.0.1. Strict mode still needs its original
+recovery procedure. If you removed the keys or re-added the Library, v5.0.1
+also starts in normal mode. Reinstalling alone does not restore Strict mode,
+old options, or Share client keys. Keep the pre-retirement backup and gate
+records. This upgrade does not test re-enrollment after retirement.
 
 The config format stays at 4.2. The Share minimum client version does not
 change. There is no data migration to undo.
