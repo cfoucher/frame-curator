@@ -20,7 +20,7 @@ from . import library_db
 from .async_settlement import Drain, async_settle
 from .const import CONF_INBOX_COORDINATION_DIR, CONF_ROLE, DB_DIR, DB_FILE, DOMAIN, ROLE_PRIMARY
 from .file_access import is_enrolled_image_name, is_single_link_regular_file
-from .library_guard import async_run_library_job, curator_lock, submit_library_job
+from .library_guard import LibraryReadBusy, async_run_library_job, curator_lock, submit_library_job
 from .log_safety import exception_message_for_log
 from .roles import library_entry, library_runtime
 
@@ -54,7 +54,7 @@ class WriterUncertain(HomeAssistantError):
     """The caller must reconcile before further Primary writes."""
 
 
-class WriterReadBusy(WriterBlocked):
+class WriterReadBusy(WriterBlocked, LibraryReadBusy):
     """A participant owns a lock or reserved the next turn."""
 
 

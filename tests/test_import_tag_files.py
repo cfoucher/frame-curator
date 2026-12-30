@@ -19,7 +19,7 @@ from PIL import Image
 
 from custom_components.frame_curator import curator as curator_module
 from custom_components.frame_curator import tag_files
-from custom_components.frame_curator.primary_metadata import metadata_connection
+from custom_components.frame_curator.library_db import metadata_connection
 
 from .test_inbox_coordination import READY, call, provision_gate, setup_actions
 from .test_local_import import prepare

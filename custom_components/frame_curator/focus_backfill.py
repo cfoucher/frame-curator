@@ -28,7 +28,8 @@ from . import library_db
 from .ai import FOCUS_MAX_EDGE
 from .crop import RATIO_TOLERANCE, TARGET_RATIO, no_box_marker, parse_focus
 from .file_access import same_file_version
-from .primary_metadata import async_commit_row, metadata_connection, read_media_row
+from .library_db import metadata_connection
+from .primary_metadata import async_commit_row, read_media_row
 from .primary_writer import enrolled_writes_required
 
 _LOGGER = logging.getLogger(__name__)

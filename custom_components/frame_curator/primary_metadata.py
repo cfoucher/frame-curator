@@ -7,8 +7,8 @@ from pathlib import Path
 
 from . import inbox_coordination as gate
 from . import library_db
-from .database import sqlite_connection
 from .file_access import is_library_image, open_regular_local_file, same_file_version
+from .library_db import metadata_connection
 
 
 class MediaChanged(OSError):
@@ -41,10 +41,6 @@ class MediaRow:
             self.version.st_dev, self.version.st_ino, self.version.st_size,
             self.version.st_mtime_ns, self.version.st_ctime_ns,
         )
-
-
-def metadata_connection(db_path, mode="ro"):
-    return sqlite_connection(f"{Path(db_path).as_uri()}?mode={mode}", uri=True)
 
 
 def _row(conn, name):

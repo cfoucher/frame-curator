@@ -15,10 +15,12 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
+from pathlib import Path
 from typing import TypeGuard
 
 from homeassistant.exceptions import ConfigEntryError
 
+from .database import sqlite_connection
 from .rules import known_tags, normalize_tag
 from .stored_format import old_format_message
 
@@ -236,6 +238,10 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     )
     ensure_revision_schema(conn)
     ensure_tag_suppression_column(conn)
+
+
+def metadata_connection(db_path, mode="ro"):
+    return sqlite_connection(f"{Path(db_path).as_uri()}?mode={mode}", uri=True)
 
 
 def prepare_library_database(path: str) -> None:

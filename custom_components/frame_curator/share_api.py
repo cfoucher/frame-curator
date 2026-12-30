@@ -33,9 +33,9 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN, MIN_CLIENT_HEADER, MIN_CLIENT_VERSION
 from .file_access import LIBRARY_IMAGE_SUFFIXES, image_content_type, same_file_version
-from .library_db import changes_since, current_epoch, library_schema, max_revision, published_epoch
+from .library_db import changes_since, current_epoch, library_schema, max_revision, metadata_connection, published_epoch
 from .library_guard import async_run_library_job
-from .primary_metadata import MediaChanged, media_row_matches, metadata_connection, open_media_file, read_media_row
+from .primary_metadata import MediaChanged, media_row_matches, open_media_file, read_media_row
 from .primary_share import async_published_read, require_observed_publication
 from .primary_writer import WriterBlocked, enrolled_writes_required
 from .share_auth import ClientKey, LastSeen, keys_from_options, verify

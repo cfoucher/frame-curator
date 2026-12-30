@@ -9,8 +9,9 @@ from .ai import normalize_analysis_tags
 from .api import _local_art_path_for_media_id
 from .file_access import is_local_media_identifier
 from .inbox_coordination import require_local_fence
+from .library_db import metadata_connection
 from .library_guard import async_run_library_job, curator_lock
-from .primary_metadata import _confirm_row, media_row_matches, metadata_connection, read_media_row
+from .primary_metadata import _confirm_row, media_row_matches, read_media_row
 from .primary_writer import WriterBlocked, refuse_uncovered_write
 
 

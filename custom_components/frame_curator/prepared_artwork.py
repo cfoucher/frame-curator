@@ -12,8 +12,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from . import verified_artwork as va
-from .library_guard import curator_lock
-from .primary_writer import WriterReadBusy
+from .library_guard import LibraryReadBusy, curator_lock
 
 if TYPE_CHECKING:
     import os
@@ -171,7 +170,7 @@ class PreparedArtwork:
                 return
             async with self._cap._async_try_guard() as guard:
                 if guard is None:
-                    raise WriterReadBusy("Primary curator guard is busy")
+                    raise LibraryReadBusy("Primary curator guard is busy")
                 yield guard, *admission
 
     async def async_prepare_slice(self, demand: int, sizes: tuple[int, ...]) -> PreparationStatus:
@@ -247,7 +246,7 @@ class PreparedArtwork:
             if complete:
                 return "ready"
             return "pending" if self._stage is stage else "unknown"
-        except WriterReadBusy:
+        except LibraryReadBusy:
             return "busy"
         except _DeadlineExpired:
             self._stage = None
@@ -275,7 +274,7 @@ class PreparedArtwork:
             async with AsyncExitStack() as stack:
                 try:
                     admission = await stack.enter_async_context(self._async_admission())
-                except WriterReadBusy:
+                except LibraryReadBusy:
                     admission = None
                 except Exception:
                     self._invalidate()

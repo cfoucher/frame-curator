@@ -31,9 +31,9 @@ from .const import DOMAIN
 from .file_access import library_unreadable_reason, open_regular_local_file, same_file_version
 from .image_access import UnsafeImageError, open_image
 from .inbox_coordination import CoordinationBlocked
-from .library_db import library_schema
+from .library_db import library_schema, metadata_connection
 from .library_guard import async_run_library_job, curator_lock
-from .primary_metadata import async_commit_row, media_row_matches, metadata_connection, open_media_file, read_media_row
+from .primary_metadata import async_commit_row, media_row_matches, open_media_file, read_media_row
 from .primary_writer import WriterBlocked, enrolled_writes_required
 from .roles import LIBRARY_RUNTIME_KEY
 from .thumbnail_storage import (

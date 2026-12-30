@@ -11,6 +11,10 @@ _LOGGER = logging.getLogger(__name__)
 _CURATOR_LOCKS = WeakKeyDictionary()
 
 
+class LibraryReadBusy(Exception):
+    """A writer owns or is queued for the Library guard."""
+
+
 class _CuratorLock(asyncio.Lock):
     """Track pending acquisitions through the handoff between tasks."""
 

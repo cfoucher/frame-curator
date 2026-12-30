@@ -73,9 +73,10 @@ from .file_access import (
 )
 from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
 from .inbox_coordination import ConsumerEffects, CoordinationBlocked, FinalizationError, require_local_fence
+from .library_db import metadata_connection
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
-from .primary_metadata import async_commit_row, metadata_connection, read_media_row
+from .primary_metadata import async_commit_row, read_media_row
 from .primary_writer import WriterBlocked, WriterUncertain, enrolled_writes_required, refuse_uncovered_write
 from .roles import library_entry, library_runtime
 from .rules import known_tags

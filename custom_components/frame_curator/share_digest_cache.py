@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from typing import BinaryIO
 
 from .inbox_coordination import CoordinationBlocked
-from .primary_metadata import MediaChanged, metadata_connection, open_media_file, read_media_row
+from .library_db import metadata_connection
+from .primary_metadata import MediaChanged, open_media_file, read_media_row
 from .primary_writer import WriterBlocked
 from .thumbs import verified_media_digest
 
