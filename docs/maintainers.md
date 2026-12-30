@@ -44,9 +44,8 @@ After a change set commits, sync notifies frames so their playlists and
 windows can update. Sync then computes the union of requested names and
 fetches in priority order. Cache writes use temporary files and check size
 and digest before replacement. A changed image invalidates cached previews.
-The ordinary primary makes 420 px and 960 px AVIF previews from one decode.
-An enrolled primary keeps one 420 px JPEG. Local card views can send JPEG
-when the browser does not accept AVIF.
+The primary makes 420 px and 960 px AVIF previews from one decode.
+Local card views can send JPEG when the browser does not accept AVIF.
 
 Home-to-home updates must keep the existing share contract. In particular,
 send `X-Frame-Curator-Min-Client` on library responses with status 200 or 304.
@@ -78,7 +77,7 @@ other users to write. Provision regular mode `0600` files `gate.lock` and
 Each participant opens the same lock inode for read and write. It takes an
 exclusive, nonblocking `flock` before reading `gate.state`. The state file
 contains exactly `frame-curator-coordination-v1 <state>` followed by one
-newline. Enroll with `producer-hold` until the publisher verifies its work.
+newline. Start with `producer-hold` until the publisher verifies its work.
 Under the lock, a participant changes `ready` to its own hold before it acts.
 It releases the hold only after it verifies safe completion. To update the
 state, sync a new file, replace `gate.state` in the same directory, and sync
@@ -113,7 +112,7 @@ restore, and crash recovery on the actual mounts before deployment.
 
 Imports fail before work if the gate is busy, unavailable, or on
 `producer-hold`. The publisher owns producer recovery. If a state update
-cannot confirm a hold, stop all participants and reconcile before you re-enroll.
+cannot confirm a hold, stop all participants and reconcile the files and rows.
 Do not clear a hold by hand or disable coordination to bypass it.
 
 The consumer checks `consumer-hold` at startup, about every 15 minutes while
@@ -139,63 +138,18 @@ all items. A missing mount can look like an empty Library. Do not remove its
 rows. A storage call that hangs can delay the check, tag edits, reload, and
 shutdown until the storage answers.
 
-### Enrolled writers
+### Legacy: Strict mode on earlier releases
 
-Primary writer enrollment is separate from enrollment for local frames.
-The runtime takes no shortcuts around storage verification, generation
-checks, or continuity. Keep admission and recovery separate.
+Strict mode is not available for new setups. Before you update an existing
+Strict mode Library, follow [Retiring Strict mode](upgrades.md#retiring-strict-mode).
+Do not treat the legacy handoff protocol as the Shared Inbox gate.
 
-| Modules | Boundary |
-|---|---|
-| `primary_writer.py` | Admit writes against the current verified storage and generation. Fence work that cannot finish safely. |
-| `primary_imports.py`, `reserved_inbox.py` | Prepare work outside the lease. Revalidate the file and row before committing. Only import the reserved Inbox names in a handoff. |
-| `primary_metadata.py`, `primary_tags.py`, `primary_crop.py` | Bind metadata changes to the same file and row the preparation observed. |
-| `primary_share.py`, `share_digest_cache.py` | Acquire nonblocking read leases and keep current file proofs bounded. |
-| `inbox_handoff.py` | Publish Inbox files for a local caller and store owner-bound receipts. Keep the existing receipt format and verify ownership when reading one. |
-| `primary_recovery.py`, `thumbnail_storage.py` | Isolate output paths for exports, restore checks, and thumbnails. |
-| `enrolled_frames.py` | Verify local frame storage separately from the primary database. |
-
-The writer compares the SQLite column declarations, not just their names.
-Match the type, default, primary key, and `NOT NULL` flags of the 4.9.0 shape.
-Some valid enrolled databases lack `suppressed_tags`. Do not make that
-column a precondition for admission. Keep the name backfill for current
-frame uploads and the existing treatment of uploads without a crop
-fingerprint. An extra field from an older install is not by itself an error.
-
-### Offline maintenance for an enrolled Primary
-
-Writer enrollment is an advanced deployment choice. There is no enrollment
-command in Home Assistant or in this repository. Use the provisioning tools
-or operator that created the enrollment. A local frame requires a separate
-opt-in. An enrolled Primary accepts external producers only through
-`async_handoff_inbox`. Replacing `gate.state` directly invalidates enrollment
-even if its contents match.
-
-Exports require a pinned directory. A live library restore requires offline
-maintenance. After an enrolled write, only an orderly stop certifies the
-gate for the next start. A crash or power loss requires offline re-enrollment.
-
-1. Stop the publishers, then stop Home Assistant. Back up the Inbox, Library,
-   databases and SQLite sidecars, gate files, and `continuity.record`.
-2. Reconcile outstanding `.frame-curator-*` claims. Confirm that Library rows
-   match the files and finish any required SQLite recovery on offline storage.
-3. For a 5.0.0 upgrade, verify the recovered data against 4.9.0 before you
-   re-enroll. If the database needs conversion, use 4.9.0 on a separate copy
-   with no publishers and validate the result before it replaces the enrolled
-   database. If you cannot prepare or validate that data offline, stop.
-4. Use the deployment's provisioning tools to install the enrollment,
-   storage pins, gate records, and clean continuity record together.
-   After a live restore, enroll with a fresh enrollment ID before restart.
-   Do not edit the old continuity record to force admission.
-5. Cold-start Home Assistant. For an upgrade through 4.9.0, restart on 4.9.0
-   and confirm admission before you save a rotation or restart publishers.
-   Return to the [upgrade steps](upgrades.md#update-through-490).
-
-The handoff reports `merged` for byte-identical photos. `specified_tags`
-lists tags from the Inbox sidecar. After recovery from a preparation failure,
-`preparation_error` names the exception type. The Primary prunes verified
-receipts only when older than 64 generations and at least seven days old.
-An expired receipt can return `unknown`. Use a fresh operation ID per handoff.
+For offline recovery on v5.0.1 or earlier, use the
+[legacy operator procedure](https://github.com/cfoucher/frame-curator/blob/v5.0.1/docs/maintainers.md#offline-maintenance-for-an-enrolled-primary).
+Stop publishers and Home Assistant first. Keep offline copies of the files,
+database and sidecars, gate files, `continuity.record`, and handoff receipts.
+Reconcile outstanding claims and confirm that the Library rows match the files.
+Do not edit the continuity record or replace `gate.state` to force admission.
 
 ## Frame lifecycle
 

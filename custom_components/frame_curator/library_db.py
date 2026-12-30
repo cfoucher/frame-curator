@@ -15,17 +15,19 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import IntEnum
+from pathlib import Path
 from typing import TypeGuard
 
 from homeassistant.exceptions import ConfigEntryError
 
+from .database import sqlite_connection
 from .rules import known_tags, normalize_tag
 from .stored_format import old_format_message
 
 # Tables that identify the shared library schema on an attached connection.
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
 
-# ``suppressed_tags`` remains optional for enrolled databases.
+# Older databases can add suppressed_tags on use, so it is not required here.
 LIBRARY_COLUMNS = frozenset({
     "file_path", "tags", "description", "processed_at", "width", "height", "file_size",
     "is_favorite", "legacy_playlist_marker", "specified_tags", "ai_tags", "ai_tagged_at",
@@ -166,7 +168,7 @@ def tag_suppression_sql(conn: sqlite3.Connection) -> str:
 
 
 def ensure_tag_suppression_column(conn: sqlite3.Connection) -> None:
-    """Allow older enrolled databases to upgrade under writer admission."""
+    """Add tag suppression if the caller opened an older Library database."""
     if tag_suppression_sql(conn) == "''":
         conn.execute(f"ALTER TABLE {_q(conn)}local_art ADD COLUMN suppressed_tags TEXT NOT NULL DEFAULT ''")
 
@@ -236,6 +238,10 @@ def ensure_library_schema(conn: sqlite3.Connection) -> None:
     )
     ensure_revision_schema(conn)
     ensure_tag_suppression_column(conn)
+
+
+def metadata_connection(db_path, mode="ro"):
+    return sqlite_connection(f"{Path(db_path).as_uri()}?mode={mode}", uri=True)
 
 
 def prepare_library_database(path: str) -> None:

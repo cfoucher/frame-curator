@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -508,11 +509,16 @@ def starting_tv(hass, command_tv, clock, monkeypatch):
                 faulted_at = clock.seconds
             return faulted_at is not None or clock.seconds >= until
 
+        class SimulationComplete(asyncio.CancelledError):
+            """Model the normal connection task cancellation when the probe ends."""
+
         class Backoff:
             """Replace each retry delay with simulated time, polls included."""
 
             async def wait(self):
                 nonlocal attempts, next_poll
+                if done():
+                    raise SimulationComplete
                 end = clock.seconds + TV_RECONNECT_DELAYS[min(attempts, len(TV_RECONNECT_DELAYS) - 1)]
                 attempts += 1
                 while next_poll <= end:
@@ -521,14 +527,19 @@ def starting_tv(hass, command_tv, clock, monkeypatch):
                     await hass.async_block_till_done(wait_background_tasks=True)
                     next_poll += 31
                 clock.seconds = end
+                if done():
+                    raise SimulationComplete
                 raise TimeoutError
 
             def clear(self):
                 pass
 
-        await _async_tv_connect_loop(
-            hass, entry, client, {"active": False, "retiring": done}, AuthenticationRejectedError, Backoff()
-        )
+        try:
+            await _async_tv_connect_loop(
+                hass, entry, client, {"active": False}, AuthenticationRejectedError, Backoff()
+            )
+        except SimulationComplete:
+            pass
         return faulted_at
 
     return client, tv, art, coordinator, connect

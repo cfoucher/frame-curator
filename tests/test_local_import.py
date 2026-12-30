@@ -1,5 +1,6 @@
 """Local import and explicit later tagging using the real library database."""
 
+import os
 from datetime import datetime
 from io import BytesIO
 from types import SimpleNamespace
@@ -13,6 +14,19 @@ from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.crop import place
 from custom_components.frame_curator.curator import ContentCurator
 from custom_components.frame_curator.thumbs import preview_path, render_previews
+
+
+async def test_normal_sync_accepts_previous_filename_and_link_shapes(hass, tmp_path):
+    curator, api, _, library = await prepare(hass, tmp_path)
+    linked = library / "linked.png"
+    backslash = library / "literal\\name.png"
+    for image in (linked, backslash):
+        Image.new("RGB", (9, 13), "purple").save(image)
+        image.with_name(f"{image.name}.tags.json").write_text('{"tags":["Winter","gallery"]}')
+    os.link(linked, tmp_path / "other-link.png")
+    summary = await curator.async_sync_library()
+    assert summary["added"] == 2
+    assert set(await api.async_get_local_art_paths()) == {str(linked), str(backslash)}
 
 
 async def test_tagging_action_uses_selected_entry_and_reports_result(hass):

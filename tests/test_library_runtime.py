@@ -22,6 +22,7 @@ from custom_components.frame_curator.const import (
     CONF_CLIENT_KEYS,
     CONF_INTERNAL_KEY,
     CONF_KIND,
+    CONF_NOTIFY_ACTIONS,
     CONF_ROLE,
     CONF_SOURCE_KEY,
     CONF_SOURCE_URL,
@@ -31,12 +32,10 @@ from custom_components.frame_curator.const import (
     ROLE_CLIENT,
     ROLE_PRIMARY,
 )
-from custom_components.frame_curator.enrolled_frames import FrameStorage
 from custom_components.frame_curator.library_runtime import (
     LibraryRuntime,
     PrimaryState,
 )
-from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
 from custom_components.frame_curator.roles import (
     LIBRARY_RUNTIME_KEY,
     entry_kind,
@@ -115,6 +114,28 @@ def _client_entry():
             "sync_interval_min": 30,
         },
     )
+
+
+@pytest.mark.parametrize("role", ["primary", "client"])
+async def test_saving_notify_actions_does_not_reload_the_library(
+    http, hass, tmp_path, cache_root, monkeypatch, role,
+):
+    # No sync and no exports: nothing here talks to a source.
+    monkeypatch.setattr(runtime_module, "async_at_started", lambda *_: lambda: None)
+    entry = _primary(tmp_path)[0] if role == "primary" else _client_entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+    runtime = entry.runtime_data
+
+    with patch.object(hass.config_entries, "async_schedule_reload") as reload:
+        hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_NOTIFY_ACTIONS: ["notify.phone_example"]})
+        await hass.async_block_till_done()
+        reload.assert_not_called()
+        assert entry.runtime_data is runtime
+
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "cache_cap_gb": 7})
+        await hass.async_block_till_done()
+        reload.assert_called_once_with(entry.entry_id)
 
 
 async def test_roles_helpers(hass):
@@ -745,16 +766,14 @@ async def test_client_never_runs_the_focus_backfill(http, hass, cache_root, aioc
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def _tag_replica(hass, tmp_path, role, *, enrolled=False):
+async def _tag_replica(hass, tmp_path, role):
     entry = _primary(tmp_path)[0] if role == ROLE_PRIMARY else _client_entry()
     entry.add_to_hass(hass)
-    if enrolled:
-        hass.config_entries.async_update_entry(entry, options={**entry.options, ENROLLMENT_OPTION: {}})
     path = str(tmp_path / "tag_replica.db")
     await hass.async_add_executor_job(
         _seed_replica, path, _change("E", 2, [_row("a.jpg", 1, "holiday,Blue"), _row("b.jpg", 2, "city-museum")], full=True),
     )
-    runtime = SimpleNamespace(replica_path=path, frame_storage=None, retiring=False)
+    runtime = SimpleNamespace(replica_path=path, retiring=False)
     hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = runtime
     return runtime
 
@@ -766,10 +785,8 @@ async def test_library_tags_of_this_home(hass, tmp_path, role):
 
 
 async def test_library_tags_reads_without_writing(hass, tmp_path, monkeypatch):
-    runtime = await _tag_replica(hass, tmp_path, ROLE_PRIMARY, enrolled=True)
+    await _tag_replica(hass, tmp_path, ROLE_PRIMARY)
     steps = []
-    runtime.frame_storage = MagicMock(spec=FrameStorage)
-    runtime.frame_storage.validate_replica.side_effect = lambda: steps.append("validate")
     connect = database.sqlite_connection
 
     def open_record(*args, **kwargs):
@@ -783,26 +800,17 @@ async def test_library_tags_reads_without_writing(hass, tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_module, "ensure_replica_schema", schema)
 
     assert await runtime_module.async_library_tags(hass) == ["blue", "city-museum", "holiday"]
-    assert steps == ["validate", "open"]
+    assert steps == ["open"]
     call, = opened.call_args_list
     assert call.args[0].endswith("?mode=ro")
     assert call.kwargs == {"uri": True}
     schema.assert_not_called()
 
 
-@pytest.mark.parametrize(("role", "enrolled", "state"), [
-    (ROLE_PRIMARY, True, "writer-only"),
-    (ROLE_PRIMARY, True, "retiring"),
-    (ROLE_PRIMARY, True, "stopping"),
-    (ROLE_PRIMARY, False, "retiring"),
-    (ROLE_PRIMARY, False, "stopping"),
-    (ROLE_CLIENT, False, "retiring"),
-    (ROLE_CLIENT, False, "stopping"),
-])
-async def test_library_tags_skip_database_when_runtime_unavailable(hass, tmp_path, monkeypatch, role, enrolled, state):
-    runtime = await _tag_replica(hass, tmp_path, role, enrolled=enrolled)
-    if enrolled and state != "writer-only":
-        runtime.frame_storage = MagicMock(spec=FrameStorage)
+@pytest.mark.parametrize("role", [ROLE_PRIMARY, ROLE_CLIENT])
+@pytest.mark.parametrize("state", ["retiring", "stopping"])
+async def test_library_tags_skip_database_when_runtime_unavailable(hass, tmp_path, monkeypatch, role, state):
+    runtime = await _tag_replica(hass, tmp_path, role)
     runtime.retiring = state == "retiring"
     previous = hass.state
     if state == "stopping":

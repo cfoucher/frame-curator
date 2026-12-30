@@ -37,7 +37,6 @@ from homeassistant.components import websocket_api
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -46,10 +45,8 @@ from . import crop as crop_mod
 from . import frame_store, replica, roles, saved_rotations
 from .cache import check_name
 from .const import CONF_DUID, DOMAIN
-from .database import sqlite_connection, sqlite_readonly
-from .enrolled_frames import frame_storage_for
+from .database import sqlite_connection
 from .file_access import image_content_type, is_library_image
-from .primary_writer import enrolled_writes_required
 from .rules import normalize_tag, picture_id
 from .share_client import CHUNK_SIZE, SourceError
 from .sync import SIGNAL_SYNC_STATUS
@@ -163,13 +160,10 @@ class _SignedUrls:
     urls: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
-def _frame_rows(db_path: str, storage=None) -> tuple[set[str], dict[str, str], dict[str, str]]:
+def _frame_rows(db_path: str) -> tuple[set[str], dict[str, str], dict[str, str]]:
     """Blocking: the frame's favourites, its uploads still on the TV, and when
     each item was last shown on it."""
-    if storage is not None:
-        storage.validate_frame(db_path)
-    connect = sqlite_readonly if storage is not None else sqlite_connection
-    with connect(db_path) as conn:
+    with sqlite_connection(db_path) as conn:
         try:
             favourites = frame_store.favorites(conn)
         except sqlite3.OperationalError:
@@ -205,7 +199,6 @@ def build_index_data(
     frame_db_path: str,
     cache_names: Callable[[], set[str]],
     mode: str = crop_mod.MODE_SMART,
-    storage=None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], dict[str, str]]:
     """Blocking: (items, tag summary, favourites, on-TV names, on-TV name -> content id).
 
@@ -213,14 +206,10 @@ def build_index_data(
     one listing of the cache directory. ``crop`` is the decision for this
     frame's fit ``mode``.
     """
-    if storage is not None:
-        storage.validate_replica()
-    connect = sqlite_readonly if storage is not None else sqlite_connection
-    with connect(replica_path) as conn:
-        if storage is None:
-            replica.ensure_replica_schema(conn)
+    with sqlite_connection(replica_path) as conn:
+        replica.ensure_replica_schema(conn)
         rows = replica.all_rows(conn)
-    favourites, uploaded, shown = _frame_rows(frame_db_path, storage)
+    favourites, uploaded, shown = _frame_rows(frame_db_path)
     try:
         cached = cache_names()
     except OSError as err:
@@ -337,7 +326,6 @@ class CardIndex:
                 frame.db_path,
                 library.cache.names,
                 mode,
-                frame_storage_for(library),
             )
             built = _Built(
                 frame=frame,
@@ -521,25 +509,9 @@ class LocalThumbView(HomeAssistantView):
         library = roles.library_runtime(self.hass)
         if library is None or library.client is None:
             return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
-        if enrolled_writes_required(self.hass) and frame_storage_for(library) is None:
-            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
         async with _THUMB_SEMAPHORE:
-            if enrolled_writes_required(self.hass):
-                # Recheck after waiting: the legacy cache touches and evicts
-                # files. Enrolled requests only stream an existing Share thumb.
-                if (
-                    roles.library_runtime(self.hass) is not library
-                    or frame_storage_for(library) is None
-                    or library.retiring or self.hass.is_stopping
-                ):
-                    return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
-                return await LocalImageView._from_source(
-                    request, name, library.client, kind="thumb", published_only=True,
-                )
             edge = preview_edge(request.query.get("width"))
             for _attempt in range(2):
-                if enrolled_writes_required(self.hass):
-                    return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
                 try:
                     path = await library.cache.thumb(library.client, name, edge)
                 except SourceError as err:
@@ -593,15 +565,9 @@ class LocalImageView(HomeAssistantView):
             return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
         # Opened once: an eviction after this point cannot cut the response.
         def _open():
-            storage = frame_storage_for(library)
-            if storage is not None:
-                storage.validate_cache(name)
             return _open_cached(library.cache.path(name))
 
-        try:
-            opened = await self.hass.async_add_executor_job(_open)
-        except ServiceValidationError:
-            return web.Response(status=HTTPStatus.SERVICE_UNAVAILABLE)
+        opened = await self.hass.async_add_executor_job(_open)
         if opened is not None:
             return await self._from_file(request, name, *opened)
         if library.client is None:
@@ -625,16 +591,13 @@ class LocalImageView(HomeAssistantView):
 
     @staticmethod
     async def _from_source(
-        request: web.Request, name: str, client, *, kind="image", published_only=False,
+        request: web.Request, name: str, client,
     ) -> web.StreamResponse:
         response: web.StreamResponse | None = None
         try:
-            stream = client.stream(kind, name, published_only=True) if published_only else client.stream(kind, name)
-            async with stream as source:
+            async with client.stream("image", name) as source:
                 response = web.StreamResponse(headers={hdrs.CACHE_CONTROL: _CACHE_CONTROL})
-                response.content_type = (
-                    _THUMB_CONTENT_TYPE if kind == "thumb" else image_content_type(name)
-                )
+                response.content_type = image_content_type(name)
                 length = source.headers.get(hdrs.CONTENT_LENGTH)
                 if length is not None and length.isdigit():
                     response.content_length = int(length)

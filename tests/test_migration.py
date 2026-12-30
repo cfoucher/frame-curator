@@ -24,8 +24,7 @@ async def test_unfinished_split_is_refused(hass, marker):
         'The config entry "Living room" (version 4.2, unfinished upgrade) is in a format from before '
         "Frame Curator 4.9.0, which this version cannot read. "
         "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        "and start Home Assistant until the upgrade is complete. "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
+        "and start Home Assistant until the upgrade is complete."
     )
 
 

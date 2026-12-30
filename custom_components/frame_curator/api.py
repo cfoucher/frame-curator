@@ -29,7 +29,7 @@ from .async_settlement import async_executor_job, async_settle, async_thread_job
 from .cache import CACHE_DIR
 from .cache import check_name as check_cache_name
 from .const import CLIENT_NAME, DEFAULT_LIBRARY_DIR, DOMAIN
-from .database import sqlite_connection, sqlite_readonly
+from .database import sqlite_connection
 from .file_access import (
     UnsafeLocalPathError,
     ensure_allowed_local_path,
@@ -42,7 +42,6 @@ from .health import FrameHealth
 from .image_access import UnsafeImageError
 from .log_safety import artwork_source_for_log
 from .preview_deadline import bound_preview_reads
-from .primary_writer import PURGE_REFUSAL, UNLINK_REFUSAL, refuse_uncovered_write, validate_frame_write_path
 from .rules import normalize_tag
 from .stored_format import old_format_message
 
@@ -371,7 +370,6 @@ class SamsungFrameClient:
         # DB path (set on demand by caller)
         self._db_path: str | None = None
         self._local_db_path: str | None = None
-        self._local_db_read_only = False
         self._db_write_job = async_thread_job
         self._db_schema_lock = asyncio.Lock()
         self._ready_frame_schemas: set[str] = set()
@@ -441,10 +439,9 @@ class SamsungFrameClient:
         if self._local_db_path is None:
             self._local_db_path = path
 
-    def set_local_db_path(self, path: str, *, read_only: bool = False) -> None:
+    def set_local_db_path(self, path: str) -> None:
         """Set the shared local-art metadata database path."""
         self._local_db_path = path
-        self._local_db_read_only = read_only
 
     @property
     def local_db_path(self) -> str | None:
@@ -1043,17 +1040,10 @@ class SamsungFrameClient:
         # A client without a TV has only the library database, which is never a frame database.
         db_path = db_path or self._db_path or (None if frame_only else self._local_db_path)
         local_db_path = None if frame_only else self._local_db_path or db_path
-        if self._local_db_read_only and write and not frame_only:
-            refuse_uncovered_write(self.hass, "Legacy library write")
-        if (write and frame_only) or self._local_db_read_only:
-            validate_frame_write_path(self.hass, db_path)
-        connect = sqlite_readonly if self._local_db_read_only and not write else sqlite_connection
         try:
-            with connect(db_path) as conn:
+            with sqlite_connection(db_path) as conn:
                 if local_db_path and local_db_path != db_path:
                     local_db = local_db_path
-                    if self._local_db_read_only:
-                        local_db = Path(local_db_path).as_uri() + "?mode=ro"
                     conn.execute(
                         "ATTACH DATABASE ? AS shared_local",
                         (local_db,),
@@ -1071,8 +1061,6 @@ class SamsungFrameClient:
 
     async def _ensure_db(self, *, frame_only=False) -> None:
         """Check each needed schema once per path for this loaded client."""
-        if not frame_only:
-            refuse_uncovered_write(self.hass, "Legacy library schema initialization")
         async with self._db_schema_lock:
             frame_path = self._db_path
             local_path = None if frame_only else self._local_db_path or frame_path
@@ -1102,7 +1090,6 @@ class SamsungFrameClient:
         def _init_db():
             try:
                 if frame_path is not None:
-                    validate_frame_write_path(self.hass, frame_path)
                     os.makedirs(os.path.dirname(frame_path), exist_ok=True)
                     with self._get_db(write=True, frame_only=True, db_path=frame_path) as conn:
                         # DDL does not start a transaction. Keep the schema check,
@@ -1267,7 +1254,6 @@ class SamsungFrameClient:
 
     async def async_delete_art(self, media_id: str) -> bool:
         """Delete one tracked local item addressed by its opaque media ID."""
-        refuse_uncovered_write(self.hass, "Direct artwork unlink", reason=UNLINK_REFUSAL)
         if not self._db_path or not media_id:
             return False
 
@@ -1327,14 +1313,12 @@ class SamsungFrameClient:
         """Read one tracked local artwork by its opaque media identifier."""
         if not self._db_path or not is_local_media_identifier(media_id):
             return None
-        if not self._local_db_read_only:
-            await self._ensure_db()
+        await self._ensure_db()
 
         def _get():
 
             try:
-                connect = sqlite_readonly(self._local_db_path) if self._local_db_read_only else self._get_db()
-                with connect as conn:
+                with self._get_db() as conn:
                     tracked_path = _local_art_path_for_media_id(conn, media_id)
                 if tracked_path:
                     path = ensure_allowed_local_path(self.hass, tracked_path)
@@ -2906,7 +2890,6 @@ class SamsungFrameClient:
 
     async def async_purge_database(self) -> None:
         """Wipe all library and local metadata while keeping connection tokens."""
-        refuse_uncovered_write(self.hass, "Purge Database", reason=PURGE_REFUSAL)
         if not self._db_path:
             return
 

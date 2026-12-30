@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.1.0 (2026-12-30)
+
+### Removed
+
+- Strict mode. A Library with either retired option refuses setup until you
+  follow [Retiring Strict mode](docs/upgrades.md#retiring-strict-mode).
+- The Python APIs `async_process_reserved_inbox`, `async_handoff_inbox`,
+  `async_inbox_handoff_receipt`, and `read_inbox_handoff_receipt_offline`.
+
+The config format stays at 4.2, and the Share minimum client version does not
+change. Normal Shared Inbox coordination remains available.
+
 ## 5.0.1 (2026-12-29)
 
 ### Changed

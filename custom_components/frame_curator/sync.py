@@ -44,12 +44,10 @@ from urllib.parse import quote
 
 import aiohttp
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
-from .async_settlement import async_settle
 from .cache import FrameCache
 from .const import DOMAIN
 from .database import sqlite_connection
@@ -226,7 +224,6 @@ class LibrarySync:
         cache: FrameCache,
         frames: Callable[[], list[FrameSyncView]],
         *,
-        validate_replica=None,
         defer_start=False,
     ) -> None:
         self.hass = hass
@@ -234,7 +231,6 @@ class LibrarySync:
         self._client = client
         self._cache = cache
         self._frames = frames
-        self._validate_replica = validate_replica
         self._started = not defer_start
         self._lock = asyncio.Lock()
         self._queued = False
@@ -292,23 +288,7 @@ class LibrarySync:
             except Exception:  # noqa: BLE001 - one listener must not stop the sync
                 _LOGGER.exception("Library sync: a photo tags listener failed")
 
-    async def async_attach_frame(self, frame: FrameSyncView, register: Callable[[], bool]) -> bool:
-        """Reconcile against the current replica before exposing a cache window."""
-        async with self._lock:
-            if self._stopped:
-                return False
-            error = await frame.on_library_changed(ApplyResult())
-            if error is not None:
-                raise HomeAssistantError(error)
-            return register()
-
     async def _job(self, func, *args):
-        if self._validate_replica is not None:
-            def validated():
-                self._validate_replica()
-                return func(*args)
-
-            return await async_settle(asyncio.get_running_loop().run_in_executor(None, validated))
         return await self.hass.async_add_executor_job(func, *args)
 
     async def run(self) -> SyncStatus:

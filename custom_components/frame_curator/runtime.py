@@ -34,7 +34,6 @@ class SamsungFrameRuntimeData:
     # One shared Art Mode On task per frame, including wake and retries.
     # Both the Art Mode switch and set_artmode join it.
     art_on_task: asyncio.Task | None = None
-    stop_task: asyncio.Task | None = None
     # Reads the TV's settings again when the TV or Art Mode comes back.
     tv_settings: TvSettingsReread = field(default_factory=TvSettingsReread)
 

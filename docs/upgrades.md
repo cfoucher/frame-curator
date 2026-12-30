@@ -1,7 +1,7 @@
 # Upgrade Frame Curator
 
-Do not update to 5.0.0 directly from a version before 4.9.0.
-Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert older data.
+Do not update directly from a version before 4.9.0.
+Frame Curator reads data in the format that 4.9.0 writes. It does not convert older data.
 
 ## Before you update
 
@@ -9,11 +9,6 @@ Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert ol
 - Back up the Inbox and Library folders and the library export separately if your Home Assistant backup does not include them.
 - In automations and scripts that call `frame_curator.library_restore`, change `target:` under `data:` to `check_db:`. Version 4.9.0 already accepts `check_db:`.
 - If you share a library, update the primary home first, then each client home.
-  Update order does not change preview size in 5.0.0. A Primary with writer
-  enrollment serves only a 420 px preview, even for Medium and Large views.
-- If the Primary uses writer enrollment, plan
-  [offline maintenance](maintainers.md#offline-maintenance-for-an-enrolled-primary)
-  before you start.
 
 ## Update through 4.9.0
 
@@ -21,9 +16,6 @@ Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert ol
    Follow the [4.9.0 instructions](https://github.com/cfoucher/frame-curator/blob/v4.9.0/README.md) for your starting version.
    In particular, 2.x uses another integration ID and needs a clean reinstall. Preserve its files before you remove its entries.
 2. Start Home Assistant with 4.9.0. Enable any disabled entries whose data you want to keep.
-   If an enrolled Primary requires offline maintenance, use
-   [Offline maintenance for an enrolled Primary](maintainers.md#offline-maintenance-for-an-enrolled-primary)
-   before setup continues. Restart on 4.9.0 and confirm the Primary loads.
    Allow the library and each frame to finish setup.
    Check **Settings → System → Repairs** and the logs. Resolve old data or setup errors before you continue.
 3. If the home has no Frame Curator entries and you want to keep its version 2 library, add a **Primary** in 4.9.0.
@@ -32,11 +24,57 @@ Version 5.0.0 reads data in the format that 4.9.0 writes. It does not convert ol
 4. While Home Assistant runs on 4.9.0, save one change if you keep saved rotations. That rewrites the file.
    For example, rename a saved rotation, then change its name back.
 5. Check that your pictures, rules, playlists, and saved rotations are present in 4.9.0. Take a fresh backup.
-6. Install 5.0.0 and restart Home Assistant. Check the library, each frame, and the saved rotations again.
+6. Install the new version and restart Home Assistant. Check the library, each frame, and the saved rotations again.
+
+## Retiring Strict mode
+
+Version 5.1.0 removes Strict mode. A Library with either retired option refuses
+setup before Frame Curator opens its storage. Follow these steps only if your
+Library uses Strict mode.
+
+1. Stop every writer and publisher that touches the Library or Inbox. Stop
+   Home Assistant before you change its stored configuration.
+2. Back up the Library, Inbox, claims, and SQLite databases with their
+   sidecars. Reconcile the claims, files, and database rows before you continue.
+3. Remove `primary_writer_enrollment` and `enrolled_frame_runtime` from the
+   Library entry options. Use the operator procedure that provisioned Strict
+   mode. Frame Curator never removes these keys. Setup refuses if either key
+   exists, even if its value is `false`, `null`, empty, or malformed.
+4. Keep `gate.lock`, `gate.state`, `gate.generation`, `continuity.record`,
+   `handoff-*.json`, the databases, saved rotations, client keys, epoch and
+   revision metadata, and format 2 exports. Do not delete them to clear an error.
+5. Keep `inbox_coordination_dir` if publishers use the normal
+   [Shared Inbox gate](maintainers.md#shared-inbox-gate). A publisher that calls
+   the removed handoff API must switch to the normal protocol before restart.
+6. Start Home Assistant. Check that the Library entry loads. If you kept
+   coordination, also check `gate.state` before you restart publishers.
+   A leftover `producer-hold` still blocks **Process Inbox** and **Sync Library**
+   even when the Library loads. Follow the [Shared Inbox recovery checks](maintainers.md#recover-a-shared-inbox-hold).
+   The publisher owns producer recovery. Do not clear the hold by hand or
+   disable coordination to bypass it.
+
+**Alternative to step 3:** After you back up the Home Assistant configuration
+and reconcile the files, use Home Assistant to remove only the Library entry.
+Add it again as a Primary with the same Library and Inbox folders. Do not
+remove the Frame entries or delete any files. The existing Library database
+and saved rotations stay in place. The new entry does not inherit the old
+options. Reapply any settings you need, including the coordination folder
+if you use the normal gate. Issue new Share client keys and update the clients.
+Keep publishers stopped until you finish these checks.
+
+**Rollback:** If the Library refuses setup and you did not change its options
+or replace the entry, reinstall v5.0.1. Strict mode still needs its original
+recovery procedure. If you removed the keys or re-added the Library, v5.0.1
+also starts in normal mode. Reinstalling alone does not restore Strict mode,
+old options, or Share client keys. Keep the pre-retirement backup and gate
+records. This upgrade does not test re-enrollment after retirement.
+
+The config format stays at 4.2. The Share minimum client version does not
+change. There is no data migration to undo.
 
 ## Restore a format 1 backup
 
-Version 5.0.0 restores format 2 only. If your backup is format 1, use an unenrolled Primary on **4.9.0**:
+Frame Curator restores format 2 only. If your backup is format 1, use a normal Primary on **4.9.0**:
 
 1. Keep a separate copy of the backup and of your current data.
 2. Run `frame_curator.library_restore` with `source` set to the format 1 JSON file.
@@ -44,19 +82,18 @@ Version 5.0.0 restores format 2 only. If your backup is format 1, use an unenrol
 3. If the check result is correct, run the action again with the same `source` and `replace_live: true`.
 4. Check the restored tags, then export the library from 4.9.0 to get a format 2 backup before you update.
 
-If the Primary uses offline writer enrollment, plan an offline restore instead of replacing its live database.
 See [backup and restore](library.md#backup-and-restore-of-tags) for paths and check database options.
 
-## If 5.0.0 refuses old data
+## If the update refuses old data
 
-Version 5.0.0 leaves refused files in place when it first reads them.
+Frame Curator leaves refused files in place when it first reads them.
 Do not delete them to clear an error.
 Look in the Home Assistant logs and setup details to see which data it refused:
 
 | What it refuses | Where to look |
 |---|---|
 | An old config entry or unfinished entry upgrade | The entry shows a setup or migration error. Entries at stored version 4.1 or earlier cannot load. |
-| An old frame database | Setup reports the stored version. Install 4.9.0, enable the frame entry if disabled, and start Home Assistant until the upgrade completes. An enrolled Primary may need offline maintenance. |
+| An old frame database | Setup reports the stored version. Install 4.9.0, enable the frame entry if disabled, and start Home Assistant until the upgrade completes. |
 | An old library database or local library copy | Setup identifies the database. Follow the 4.9.0 steps above. |
 | An old saved rotations file | The log names the file. The card shows an empty list. The next change to the list backs up the old file with a `.corrupt-*` suffix and replaces it. Recover it in 4.9.0 before you change the list. |
 | A format 1 library backup | The restore action names the JSON file. Use the restore procedure above. |

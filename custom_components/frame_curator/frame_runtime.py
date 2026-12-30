@@ -60,9 +60,9 @@ from .const import (
     DOMAIN,
     resolve_matte,
 )
-from .database import sqlite_connection, sqlite_readonly
-from .enrolled_frames import frame_storage_for
+from .database import sqlite_connection
 from .playlist import Playlist
+from .roles import library_entry
 from .rules import (
     ERROR_EMPTY,
     known_tags,
@@ -100,6 +100,11 @@ RULE_DRAIN_SECONDS = 10
 # The seen-time account is saved at most this often while it counts (and at
 # once on every reset, and on unload).
 SEEN_SAVE_SECONDS = 60
+
+
+def frame_library_available(hass):
+    """Return whether a Library entry is configured for pairing."""
+    return library_entry(hass) is not None
 
 
 def _monotonic() -> float:
@@ -292,9 +297,6 @@ class FrameRuntime:
 
     async def _db(self, func, *args):
         def _run():
-            storage = frame_storage_for(self.library)
-            if storage is not None:
-                storage.validate_frame(self.db_path)
             with sqlite_connection(self.db_path) as conn:
                 return func(conn, *args)
 
@@ -376,8 +378,6 @@ class FrameRuntime:
     async def async_load(self) -> None:
         """Create the frame tables, claim the DB's next generation, read the state."""
         await self._run_writer(self._load_frame)
-        if frame_storage_for(self.library) is not None:
-            return  # The admitted library owns replica initialization.
 
         def _replica_schema() -> None:
             # Once here, not on every crop lookup (the library creates it too).
@@ -390,10 +390,6 @@ class FrameRuntime:
             _LOGGER.debug("Frame %s: replica schema check failed: %s", self.entry.title, err)
 
     def _read_replica(self):
-        storage = frame_storage_for(self.library)
-        if storage is not None:
-            storage.validate_replica()
-            return sqlite_readonly(self.library.replica_path)
         return sqlite_connection(self.library.replica_path)
 
     def auto_shuffle(self) -> bool:
@@ -568,8 +564,7 @@ class FrameRuntime:
 
         def _row():
             with self._read_replica() as conn:
-                if frame_storage_for(self.library) is None:
-                    replica.ensure_replica_schema(conn)
+                replica.ensure_replica_schema(conn)
                 return replica.row(conn, name)
 
         item = await self.hass.async_add_executor_job(_row)
@@ -1245,8 +1240,6 @@ class FrameRuntime:
         """Run fill and trim in the background; requests during a run coalesce."""
         if self._closed or getattr(self.library, "retiring", False) is True:
             return
-        if frame_storage_for(self.library) is not None and self.library.frames.get(self.entry.entry_id) is not self:
-            return  # Initial reconciliation is still private to setup.
         if self._fill_task is not None and not self._fill_task.done():
             self._fill_again = True
             return
@@ -1399,8 +1392,7 @@ class FrameRuntime:
 
         def _read():
             with self._read_replica() as conn:
-                if frame_storage_for(self.library) is None:
-                    replica.ensure_replica_schema(conn)
+                replica.ensure_replica_schema(conn)
                 return replica.all_rows(conn), replica.names_by_processed_at(conn)
 
         rows, order = await self.hass.async_add_executor_job(_read)
@@ -1526,8 +1518,6 @@ class FrameRuntime:
         try:
             return await self._run_writer(follow)
         except frame_store.StaleGeneration:
-            if frame_storage_for(self.library) is not None and self._saved_id == saved_id and self._rule == old_rule:
-                return self.FOLLOW_FAILED, "The frame was unloaded"
             return self.FOLLOW_SKIPPED, None
         except sqlite3.Error as err:
             return self.FOLLOW_FAILED, f"Cannot save the rotation rule: {err}"

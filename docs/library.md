@@ -13,8 +13,7 @@ mount. You can change its address and key under **Configure → Primary URL and 
 Each home keeps a local copy of the library's names and tags and caches what
 its frames need. The **Cache and sync** options set the cache cap (1–100 GB,
 default 4 GB) and sync interval (1–1,440 minutes, default 15).
-A primary with writer enrollment and no local frame support does not use that
-cache. Primary changes usually reach its local copy within about a minute.
+Primary changes usually reach its local copy within about a minute.
 
 With the default windows, each frame needs about 30 photos, or about 80 MB.
 Items that do not fit under the cap remain pending. If the primary or the
@@ -249,7 +248,7 @@ Check from outside your network: a request without a key, or with a revoked key,
 
 Use the optional **Inbox coordination folder** only if your publisher uses the
 same [Shared Inbox gate](maintainers.md#shared-inbox-gate). Leave the field
-blank for regular imports. Frame Curator does not create or enroll a gate.
+blank for regular imports. Frame Curator does not create a gate.
 
 #### How an import hold clears
 
@@ -259,13 +258,6 @@ files with the library entries. If all library files seem missing, check the
 storage mount. Do not delete the entries or clear a hold by hand.
 Frame Curator checks consumer holds again after you correct the files.
 The publisher owns producer holds. See the [gate recovery checks](maintainers.md#recover-a-shared-inbox-hold).
-
-### Offline writer enrollment
-
-This advanced setup is not available in the library options. Enrolled
-Primaries cannot purge or delete art through the integration. For recovery
-or a live library restore, use
-[offline maintenance for an enrolled Primary](maintainers.md#offline-maintenance-for-an-enrolled-primary).
 
 ## Backup and restore of tags
 
@@ -315,14 +307,14 @@ data:
 response_variable: restore
 ```
 
-Read the response. On a primary without offline writer enrollment, the default
-check database is `<config>/frame_curator/restore-check.db`. You can reuse it
-by naming that path or omitting `check_db`. For a custom check, use a new `.db`
-file in `<config>/frame_curator/` or the export folder. Choose a name with no existing
-file, `.part` file or SQLite sidecars. With offline writer enrollment, use an
-unused `.db` file in the pinned restore check directory.
-On an unenrolled primary, to replace the live library,
-run it again with `replace_live: true`. If the first run used a custom check database,
+Read the response. The default check database is
+`<config>/frame_curator/restore-check.db`. You can reuse it by naming that path
+or omitting `check_db`. For a custom check, use a new `.db` file in
+`<config>/frame_curator/` or the export folder. Choose a name with no existing
+file, `.part` file or SQLite sidecars.
+
+To replace the live library, run the action again with `replace_live: true`.
+If the first run used a custom check database,
 omit `check_db` on the second run or choose a new `.db` name. Frame Curator
 first copies the live database to `art_library.db.pre-restore`, and every client
 then resyncs in full.

@@ -353,7 +353,7 @@ def _validate_export(document, filename):
         raise _LegacyExportFormatError(
             "This version cannot read format 1 library backups. "
             "Frame Curator 4.9.0 can restore this file. "
-            "On an isolated, non-enrolled 4.9.0 Primary, run frame_curator.library_restore "
+            "On an isolated 4.9.0 Primary, run frame_curator.library_restore "
             "with source set to the backup path. This builds a check database. "
             "Check the result, then run the same action with replace_live: true to replace that Primary's library."
         )
@@ -657,22 +657,14 @@ class ExportScheduler:
         A failure or a refused shrink is logged and raised as a repair issue;
         the next normal export clears both.
         """
-        from .primary_writer import refuse_uncovered_write
-
         async with self._lock:
             if self._retiring:
                 raise HomeAssistantError("The Library exporter has stopped")
             primary = self._primary
             try:
-                if writer := getattr(primary, "writer", None):
-                    from .primary_recovery import async_export_enrolled
-
-                    path = await async_export_enrolled(writer, dt_util.now(), accept_shrink)
-                else:
-                    refuse_uncovered_write(self.hass, "Library export without active admission")
-                    path = await async_run_library_job(
-                        self.hass, write_export, primary.db_path, Path(primary.export_dir), dt_util.now(), accept_shrink,
-                    )
+                path = await async_run_library_job(
+                    self.hass, write_export, primary.db_path, Path(primary.export_dir), dt_util.now(), accept_shrink,
+                )
             except ExportShrunk as err:
                 _LOGGER.error("Library export refused: %s", err)
                 ir.async_delete_issue(self.hass, DOMAIN, ISSUE_EXPORT_FAILED)

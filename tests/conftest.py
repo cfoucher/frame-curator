@@ -18,10 +18,6 @@ from custom_components.frame_curator.sync import LibrarySync
 pytest_plugins = ["tests.ha_fixtures"]
 
 _ALLOWED_SKIPS = {
-    (
-        "tests/test_restart_fence.py::test_restart_child",
-        "Skipped: invoked by a restart fixture in a fresh Python process",
-    ),
     # Each compatibility cleanup removes its own entry when it adds a refusal.
     *(
         (

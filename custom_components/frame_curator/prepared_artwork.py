@@ -12,8 +12,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from . import verified_artwork as va
-from .library_guard import curator_lock
-from .primary_writer import WriterReadBusy
+from .library_guard import LibraryReadBusy, curator_lock
 
 if TYPE_CHECKING:
     import os
@@ -79,10 +78,10 @@ class _View:
 class PreparedArtwork:
     """One staged demand and one published view. Use only on the HA loop."""
 
-    def __init__(self, capability: va.VerifiedArtwork, authority: PreparedArtworkAuthority | None):
+    def __init__(self, capability: va.VerifiedArtwork, authority: PreparedArtworkAuthority):
         self._cap = capability
         self._authority = authority
-        self._generation = -1 if authority is None else 0
+        self._generation = 0
         self._revoked = False
         self._demand = 0
         self._running = False
@@ -113,9 +112,8 @@ class PreparedArtwork:
             generation = lease.generation()
         except Exception:
             generation = None
-        minimum = 0 if self._authority is None else 1
         if (
-            not self._current() or type(generation) is not int or not minimum <= generation <= _MAX_COUNTER
+            not self._current() or type(generation) is not int or not 1 <= generation <= _MAX_COUNTER
             or generation < self._generation or (generation == self._generation and self._revoked)
         ):
             self._invalidate()
@@ -131,7 +129,7 @@ class PreparedArtwork:
     @contextmanager
     def _lease(self) -> Iterator[tuple[PreparedArtworkLease, int] | None]:
         try:
-            lease = self._authority.try_read() if self._authority is not None and self._current() else None
+            lease = self._authority.try_read() if self._current() else None
         except Exception:
             lease = None
         if lease is None:
@@ -155,23 +153,13 @@ class PreparedArtwork:
 
     @asynccontextmanager
     async def _async_admission(self):
-        if self._authority is None:
-            async with self._cap._async_enrolled_read() as guard:
-                lease = guard._lease
-                generation = self._admit(lease)
-                try:
-                    yield None if generation is None else (guard, lease, generation)
-                finally:
-                    if generation is not None:
-                        self._same_generation(lease, generation)
-            return
         with self._lease() as admission:
             if admission is None:
                 yield None
                 return
             async with self._cap._async_try_guard() as guard:
                 if guard is None:
-                    raise WriterReadBusy("Primary curator guard is busy")
+                    raise LibraryReadBusy("Primary curator guard is busy")
                 yield guard, *admission
 
     async def async_prepare_slice(self, demand: int, sizes: tuple[int, ...]) -> PreparationStatus:
@@ -247,7 +235,7 @@ class PreparedArtwork:
             if complete:
                 return "ready"
             return "pending" if self._stage is stage else "unknown"
-        except WriterReadBusy:
+        except LibraryReadBusy:
             return "busy"
         except _DeadlineExpired:
             self._stage = None
@@ -275,7 +263,7 @@ class PreparedArtwork:
             async with AsyncExitStack() as stack:
                 try:
                     admission = await stack.enter_async_context(self._async_admission())
-                except WriterReadBusy:
+                except LibraryReadBusy:
                     admission = None
                 except Exception:
                     self._invalidate()
@@ -311,13 +299,6 @@ class GuardedPreparedArtwork:
             and prepared._view is not None
             and monotonic() < self._deadline
         )
-
-    def mutation_generation(self) -> va._MutationGeneration | None:
-        """Return the enrolled publication generation while the prepared scope is valid."""
-        writer = self._prepared._cap._writer
-        if writer is not None and self.still_trusted():
-            return writer.storage.enrollment, self._generation
-        return None
 
     async def async_lookup_many(self, identities: tuple[va._Identity, ...]) -> dict[va._Identity, va.IdentityRead] | None:
         """Read current row evidence using prepared digests, or return no evidence."""
@@ -376,7 +357,7 @@ def _db_identity(path: Path) -> tuple[int, int]:
 
 @contextmanager
 def _prepared_inputs(
-    cap: va.VerifiedArtwork, deadline: float, slots: bytearray, read_only: bool,
+    cap: va.VerifiedArtwork, deadline: float, slots: bytearray,
 ) -> Iterator[tuple[sqlite3.Connection, va._Inventory, str, _PreparedRows]]:
     def _check_deadline() -> None:
         if monotonic() >= deadline:
@@ -385,7 +366,7 @@ def _prepared_inputs(
     _check_deadline()
     path = Path(cap._primary.db_path)
     db_identity = _db_identity(path)
-    with va._locked_db(cap, timeout=0, read_only=read_only) as conn, va._inventory(cap, check=_check_deadline) as inventory:
+    with va._locked_db(cap, timeout=0) as conn, va._inventory(cap, check=_check_deadline) as inventory:
         epoch = va._epoch(conn)
         rows = _PreparedRows(epoch, inventory, db_identity, slots)
         yield conn, inventory, epoch, rows
@@ -394,8 +375,8 @@ def _prepared_inputs(
     _check_deadline()
 
 
-def _prepare_slice(cap: va.VerifiedArtwork, stage: _Stage, read_only: bool = False) -> tuple[bytes, int, bool]:
-    with _prepared_inputs(cap, stage.deadline, stage.slots, read_only) as (conn, inventory, _, rows):
+def _prepare_slice(cap: va.VerifiedArtwork, stage: _Stage) -> tuple[bytes, int, bool]:
+    with _prepared_inputs(cap, stage.deadline, stage.slots) as (conn, inventory, _, rows):
         scanned = []
         for row in va._rows(conn, va._IDENTITY_FIELDS):
             name = va._file_name(inventory, row)
@@ -425,9 +406,8 @@ def _prepare_slice(cap: va.VerifiedArtwork, stage: _Stage, read_only: bool = Fal
 
 def _find_prepared(
     cap: va.VerifiedArtwork, deadline: float, view: _View, identities: tuple[va._Identity, ...],
-    read_only: bool = False,
 ) -> dict[va._Identity, va.IdentityRead]:
-    with _prepared_inputs(cap, deadline, view.slots, read_only) as (conn, inventory, epoch, rows):
+    with _prepared_inputs(cap, deadline, view.slots) as (conn, inventory, epoch, rows):
         result = va._lookup_many(cap, conn, epoch, inventory, identities, prepared=rows)
         if rows.fingerprint() != view.roster:
             raise va._Incomplete("Registered inventory changed after preparation")

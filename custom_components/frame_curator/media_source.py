@@ -23,10 +23,8 @@ from homeassistant.exceptions import ServiceValidationError
 
 from . import replica, roles
 from .const import DOMAIN
-from .database import sqlite_connection, sqlite_readonly
-from .enrolled_frames import frame_storage_for
+from .database import sqlite_connection
 from .index import content_type_for, signed_local_url
-from .primary_writer import enrolled_writes_required
 
 _MEDIA_CLASS_DIRECTORY = "directory"
 _MEDIA_CLASS_IMAGE = "image"
@@ -53,11 +51,7 @@ def _media_type(name: str) -> str:
     return mime if mime.startswith("image/") else _MEDIA_TYPE_IMAGE
 
 
-def _replica_names(path: str, storage=None) -> list[str]:
-    if storage is not None:
-        storage.validate_replica()
-        with sqlite_readonly(path) as conn:
-            return [row["name"] for row in replica.all_rows(conn)]
+def _replica_names(path: str) -> list[str]:
     with sqlite_connection(path) as conn:
         replica.ensure_replica_schema(conn)
         return [row["name"] for row in replica.all_rows(conn)]
@@ -80,16 +74,11 @@ class ArtLibraryMediaSource(MediaSource):
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Return the (single-level) list of library images."""
         library = roles.library_runtime(self.hass)
-        storage = frame_storage_for(library)
-        if enrolled_writes_required(self.hass) and (
-            storage is None or library.retiring or self.hass.is_stopping
-        ):
-            raise BrowseError("Media Source browse is disabled during Primary writer enrollment")
         names = []
         if library is not None:
             try:
                 names = await self.hass.async_add_executor_job(
-                    _replica_names, library.replica_path, storage,
+                    _replica_names, library.replica_path,
                 )
             except (OSError, sqlite3.Error, ServiceValidationError) as err:
                 raise BrowseError("Frame replica is unavailable") from err

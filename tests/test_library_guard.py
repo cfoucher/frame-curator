@@ -8,7 +8,34 @@ from types import SimpleNamespace
 
 import pytest
 
-from custom_components.frame_curator.library_guard import async_run_library_job, async_wait_for_library_job, submit_library_job
+from custom_components.frame_curator.library_guard import (
+    async_run_library_job,
+    async_wait_for_library_job,
+    curator_lock,
+    submit_library_job,
+)
+
+
+async def test_try_acquire_leaves_released_guard_to_queued_writer(hass):
+    guard = curator_lock(hass)
+    waiting = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def writer():
+        waiting.set()
+        async with guard:
+            entered.set()
+
+    async with guard:
+        task = asyncio.create_task(writer())
+        await waiting.wait()
+
+    # The lock is released, but an earlier waiter owns the next turn.
+    assert not guard.locked()
+    assert not entered.is_set()
+    assert not await guard.try_acquire()
+    await asyncio.wait_for(task, 5)
+    assert entered.is_set()
 
 
 async def test_thread_start_failure_disarms_job_already_in_executor_queue(monkeypatch):

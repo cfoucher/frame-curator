@@ -8,6 +8,7 @@ from datetime import datetime
 
 import pytest
 
+from custom_components.frame_curator import library_db
 from custom_components.frame_curator.api import SamsungFrameClient
 from custom_components.frame_curator.export import restore_export, write_export
 from custom_components.frame_curator.library_db import (
@@ -48,6 +49,36 @@ def _insert(conn, file_path: str, tags: str) -> None:
 
 def epoch_of(conn) -> str:
     return current_epoch(conn)
+
+
+def test_metadata_connection_defaults_to_read_only(tmp_path):
+    path = tmp_path / "art_library.db"
+    prepare_library_database(str(path))
+
+    with library_db.metadata_connection(path) as conn:
+        assert conn.execute("SELECT count(*) FROM local_art").fetchone() == (0,)
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("CREATE TABLE write_check (value INTEGER)")
+
+
+def test_metadata_connection_can_write_to_an_existing_database(tmp_path):
+    path = tmp_path / "art_library.db"
+    prepare_library_database(str(path))
+
+    with library_db.metadata_connection(path, "rw") as conn:
+        conn.execute("CREATE TABLE write_check (value INTEGER)")
+
+    with library_db.metadata_connection(path) as conn:
+        assert conn.execute("SELECT count(*) FROM write_check").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("mode", ["ro", "rw"])
+def test_metadata_connection_does_not_create_missing_database(tmp_path, mode):
+    path = tmp_path / "missing.db"
+    with pytest.raises(sqlite3.OperationalError, match="unable to open database file"):
+        with library_db.metadata_connection(path, mode):
+            pytest.fail("The connection opened a missing database")
+    assert not path.exists()
 
 
 def test_insert_update_delete_bump_revision(tmp_path):

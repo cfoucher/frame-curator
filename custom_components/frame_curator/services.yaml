@@ -333,7 +333,7 @@ sync_library:
 
 library_restore:
   name: "Restore library from export"
-  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. When you request live replacement, Frame Curator backs up the live database to art_library.db.pre-restore and each client resyncs. With offline writer enrollment, live restore requires offline maintenance."
+  description: "Primary only. Rebuilds the library table from a JSON export into a check database and reports the row counts and a sample diff. When you request live replacement, Frame Curator backs up the live database to art_library.db.pre-restore and each client resyncs."
   fields:
     source:
       name: "Source"
@@ -343,7 +343,7 @@ library_restore:
         text:
     check_db:
       name: "Check database"
-      description: "Use or omit the default frame_curator/restore-check.db in the config folder to reuse it. For a custom path, choose a new .db file in the Frame Curator config folder or export folder. The custom file, its .part file and SQLite sidecars must not exist. With offline writer enrollment, use a new .db file in the pinned restore check directory."
+      description: "Use or omit the default frame_curator/restore-check.db in the config folder to reuse it. For a custom path, choose a new .db file in the Frame Curator config folder or export folder. The custom file, its .part file and SQLite sidecars must not exist."
       example: "/config/frame_curator/my-check.db"
       selector:
         text:
@@ -356,7 +356,7 @@ library_restore:
 
 export_now:
   name: "Export library now"
-  description: "Primary only. Attempts a library export now. If the existing library.json is unreadable or the total or tagged row count fell by more than 20 rows or 5%, Frame Curator keeps it, writes a library-suspect file and raises a repair issue. The optional response contains exported and path. Offline writer enrollment requires a pinned export directory."
+  description: "Primary only. Attempts a library export now. If the existing library.json is unreadable or the total or tagged row count fell by more than 20 rows or 5%, Frame Curator keeps it, writes a library-suspect file and raises a repair issue. The optional response contains exported and path."
   fields:
     accept_export_shrink:
       name: "Override export protection"
@@ -423,7 +423,7 @@ set_crop:
 
 purge_database:
   name: "Purge database"
-  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export. Unavailable with offline writer enrollment."
+  description: "Primary only. Wipes the library table (tags and descriptions) and the selected Frame's upload records. Does NOT delete image files from the library folder. The empty library reaches every box until Sync library re-registers the images; restoring from the export keeps the tags. Requires confirm_bulk_delete and a successful export."
   target:
     entity:
       domain: media_player
@@ -437,7 +437,7 @@ purge_database:
 
 delete_art:
   name: "Delete art"
-  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected. Unavailable with offline writer enrollment."
+  description: "Permanently delete a tracked local artwork file and its library records. Raw filesystem paths and untracked files are rejected."
   target:
     entity:
       domain: media_player

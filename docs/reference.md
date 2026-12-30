@@ -405,7 +405,7 @@ triggers:
 # trigger.to_state.attributes.count: how many photos were added
 ```
 
-A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Photos that **Sync library** registers again after **Purge Database** do not count either. Edits and removals do not count; a renamed file has a new name, so it can count as added. A reload or a stop just as a sync has saved new photos loses that count. The event holds only the count, no file names or pictures. A primary with writer enrollment but without the enrolled Frame runtime does not sync its own copy, so its event does not fire.
+A client counts new photos at its own next successful sync. The first sync and a rebuilt or replaced library only set the starting point. Photos that **Sync library** registers again after **Purge Database** do not count either. Edits and removals do not count; a renamed file has a new name, so it can count as added. A reload or a stop just as a sync has saved new photos loses that count. The event holds only the count, no file names or pictures.
 
 ## Companion notifications
 

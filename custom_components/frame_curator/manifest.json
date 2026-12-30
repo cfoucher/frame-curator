@@ -32,7 +32,7 @@
       "st": "urn:schemas-upnp-org:device:MediaRenderer:1"
     }
   ],
-  "version": "5.0.1",
+  "version": "5.1.0",
   "zeroconf": [
     "_samsungmsf._tcp.local."
   ]

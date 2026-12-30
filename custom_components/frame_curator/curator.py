@@ -26,7 +26,6 @@ from pathlib import Path
 from tempfile import mkdtemp
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 
 from . import library_db
@@ -73,10 +72,9 @@ from .file_access import (
 )
 from .image_access import MAX_LIBRARY_IMAGE_PIXELS, UnsafeImageError, display_dimensions, open_image
 from .inbox_coordination import ConsumerEffects, CoordinationBlocked, FinalizationError, require_local_fence
+from .library_db import metadata_connection
 from .library_guard import async_run_library_job, async_wait_for_library_job
 from .library_guard import curator_lock as _curator_lock
-from .primary_metadata import async_commit_row, metadata_connection, read_media_row
-from .primary_writer import WriterBlocked, WriterUncertain, enrolled_writes_required, refuse_uncovered_write
 from .roles import library_entry, library_runtime
 from .rules import known_tags
 from .tag_files import InvalidTagFile, TagFile, read_tag_file_snapshot, tag_file_path
@@ -107,16 +105,6 @@ _OPTIONAL_METADATA_ERRORS = {errno.EACCES, errno.EPERM, errno.ENOSYS, errno.EOPN
 _UNSUPPORTED_LINK_ERRORS = {errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV}
 _PRIMARY_CHANGED = "The library primary changed before this operation"
 
-
-def _untagged_names(db_path):
-    with metadata_connection(db_path) as conn:
-        return [row[0] for row in conn.execute(
-            "SELECT name FROM local_art WHERE ai_tagged_at IS NULL AND name IS NOT NULL ORDER BY rowid"
-        )]
-
-
-def _tag_media(conn, media, *args):
-    return library_db.tag_local_art(conn, str(media.path), *args, provenance_only_when_unchanged=True)
 
 
 class _ImportFileChangedError(OSError):
@@ -1540,51 +1528,10 @@ class ContentCurator:
         """Serialize and process all images in the inbox."""
         if error := await self._async_inbox_folder_error():
             return {"count": 0, "skipped": 0, "error": error}
-        if enrolled_writes_required(self.hass):
-            return await self._enrolled_imports().async_process()
         stale = {"count": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
         return await self._async_with_inbox_coordination("Process Inbox", stale, self._async_process_inbox_locked)
 
-    async def async_process_reserved_inbox(self, inventory):
-        """Run the optional, exact-inventory importer for an enrolled caller."""
-        from .reserved_inbox import async_process_reserved_inbox
-
-        return await async_process_reserved_inbox(self, inventory)
-
-    async def async_handoff_inbox(
-        self, operation_id, expected_generation, inbox, library, additions, *, library_limit, publish, authorize,
-    ):
-        """Publish and transfer one exact Inbox batch through the enrolled writer."""
-        from .inbox_handoff import async_handoff_inbox
-
-        return await async_handoff_inbox(
-            self, operation_id, expected_generation, inbox, library, additions,
-            library_limit=library_limit, publish=publish, authorize=authorize,
-        )
-
-    async def async_inbox_handoff_receipt(self, operation_id):
-        """Read historical evidence without repeating an operation."""
-        from .inbox_handoff import async_inbox_handoff_receipt
-
-        return await async_inbox_handoff_receipt(self, operation_id)
-
-    async def _async_enrolled_inbox_imports(self):
-        """Check the media folders before admitting a reserved Inbox write."""
-        if error := await self._async_inbox_folder_error():
-            raise WriterBlocked(error)
-        return self._enrolled_imports()
-
-    def _enrolled_imports(self):
-        from .primary_imports import EnrolledImports
-
-        writer = getattr(self._primary, "writer", None)
-        if (writer is None or not self._primary_is_current()
-                or (self.api is not None and self.api.local_db_path != self._primary.db_path)):
-            raise WriterBlocked("Primary import runtime is no longer current")
-        return EnrolledImports(self, writer)
-
     async def _async_with_inbox_coordination(self, action, stale, work, *args):
-        refuse_uncovered_write(self.hass, action)
         require_local_fence(self.hass)
         lock = _curator_lock(self.hass)
         if lock.locked():
@@ -1592,7 +1539,6 @@ class ContentCurator:
             if gate is not None or CONF_INBOX_COORDINATION_DIR in options:
                 raise CoordinationBlocked("busy")
         async with lock:
-            refuse_uncovered_write(self.hass, action)
             # A request queued before opt-in still sees the current gate.
             if not self._primary_is_current():
                 _, gate, options = self._coordination_settings()
@@ -1991,8 +1937,6 @@ class ContentCurator:
 
     async def async_sync_library(self, confirm_bulk_delete: bool = False):
         """Serialize a full library reconciliation."""
-        if enrolled_writes_required(self.hass):
-            return await self._enrolled_imports().async_sync(confirm_bulk_delete)
         stale = {"added": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
         return await self._async_with_inbox_coordination("Sync Library", stale, self._async_sync_library_locked, confirm_bulk_delete)
 
@@ -2368,19 +2312,12 @@ class ContentCurator:
 
     async def async_tag_untagged(self):
         """Classify registered images the AI has not seen; never move files."""
-        if enrolled_writes_required(self.hass):
-            primary = self._primary
-            if primary is not None and primary.writer is not None and self._primary_is_current():
-                return await self._async_tag_rows(primary)
-            refuse_uncovered_write(self.hass, "Tag Untagged")
         async with _curator_lock(self.hass):
-            refuse_uncovered_write(self.hass, "Tag Untagged")
             if not self._primary_is_current():
                 return {"tagged": 0, "skipped": 0, "error": _PRIMARY_CHANGED}
-            return await self._async_tag_rows(None)
+            return await self._async_tag_rows()
 
-    async def _async_tag_rows(self, primary):
-        provider = self._configured_provider()
+    async def _async_tag_rows(self):
         analyzer, api_key, error = self._build_analyzer()
         summary = {"tagged": 0, "skipped": 0}
         if error or analyzer is None:
@@ -2390,42 +2327,14 @@ class ContentCurator:
         executor = self.hass.async_add_executor_job
         failures = AnalysisFailures("Tag Untagged")
 
-        def current():
-            if primary is not None:
-                try:
-                    primary.writer._require_current()
-                except ServiceValidationError:
-                    return False
-            return self._primary_is_current() and provider == self._configured_provider()
-
-        rows = (
-            await executor(_untagged_names, primary.db_path) if primary is not None
-            else await self.api.async_get_untagged_local_art_paths()
-        )
+        rows = await self.api.async_get_untagged_local_art_paths()
         for item in rows:
             name = item
             try:
-                if primary is None:
-                    path = Path(item)
-                else:
-                    if not current():
-                        summary["error"] = _PRIMARY_CHANGED
-                        break
-                    media = await executor(read_media_row, primary, item)
-                    if media is None or media.row["ai_tagged_at"] is not None:
-                        summary["skipped"] += 1
-                        continue
-                    path = media.path
+                path = Path(item)
                 name = path.name
                 image = await executor(_read_library_image, self.hass, path)
                 payload = await executor(_ai_payload, image.original, limits)
-                if primary is not None:
-                    if not current():
-                        summary["error"] = _PRIMARY_CHANGED
-                        break
-                    if not same_file_version(image.version, media.version):
-                        summary["skipped"] += 1
-                        continue
                 result = await async_analyze_tags(analyzer, payload, api_key)
                 if "error" in result:
                     summary["skipped"] += 1
@@ -2435,18 +2344,10 @@ class ContentCurator:
                 failures.reset_streak()
                 tags = ",".join(result.get("tags", []))
                 description, focus = result.get("description", ""), result.get("focus")
-                if primary is not None:
-                    tagged = await async_commit_row(
-                        primary, media, _tag_media, tags, description, focus,
-                        current=current,
-                    )
-                else:
-                    tagged = await async_wait_for_library_job(asyncio.create_task(self.api.async_tag_local_art(
-                        item, tags, description, focus=focus,
-                    )))
+                tagged = await async_wait_for_library_job(asyncio.create_task(self.api.async_tag_local_art(
+                    item, tags, description, focus=focus,
+                )))
                 summary["tagged" if tagged else "skipped"] += 1
-            except WriterUncertain:
-                raise
             except Exception as err:  # noqa: BLE001
                 # Do not expose provider payloads or credentials in errors.
                 _LOGGER.warning("Tag Untagged: Could not process '%s' (%s)", name, type(err).__name__)

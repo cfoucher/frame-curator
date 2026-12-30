@@ -16,7 +16,7 @@ from homeassistant.helpers import issue_registry
 from homeassistant.setup import async_setup_component
 
 from custom_components import frame_curator
-from custom_components.frame_curator import export, library_db, library_runtime, primary_writer, replica
+from custom_components.frame_curator import export, library_db, library_runtime, replica
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, AlertSender
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
@@ -262,8 +262,7 @@ def assert_refused(what: str, message: str, *, after_start: str | None = None) -
     assert message == (
         f"{what} is in a format from before Frame Curator 4.9.0, which this version cannot read. "
         "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        f"and start Home Assistant{start} "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
+        f"and start Home Assistant{start}"
     )
 
 
@@ -299,7 +298,7 @@ async def test_version_2_store_without_entries_is_refused_and_left_untouched(has
             "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
             "Before you update again, install Frame Curator 4.9.0, start Home Assistant, "
             'and add a Primary library with "Use the existing Frame Art' ' Director library data" selected if offered. '
-            f'An enrolled Primary may need offline maintenance in 4.9.0. Move the "{old_dir.name}" '
+            f'Move the "{old_dir.name}" '
             "folder out of your Home Assistant configuration directory to start with an empty library."
         ),
     }
@@ -496,9 +495,8 @@ def test_older_replica_is_refused_and_left_untouched(tmp_path):
 
 
 @pytest.mark.no_library
-@pytest.mark.parametrize("enrolled", [False, True], ids=["standalone", "enrolled"])
 @pytest.mark.parametrize(("version", "minor"), [(1, 1), (2, 0)], ids=["1.1", "2.0"])
-async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_storage, caplog, enrolled, version, minor):
+async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_storage, caplog, version, minor):
     hass_storage[STORAGE_KEY] = {
         "version": version,
         "minor_version": minor,
@@ -507,7 +505,7 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     }
     path = Path(hass.config.path(".storage", STORAGE_KEY))
     before = _file_state(path)
-    saved = SavedRotations(hass, validate_storage=(lambda: None) if enrolled else None)
+    saved = SavedRotations(hass)
 
     await saved.async_load()
     hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
@@ -524,10 +522,7 @@ async def test_older_saved_rotations_are_refused_and_left_untouched(hass, hass_s
     assert _file_state(path) == before
     assert saved.list() == []
     message, = messages
-    assert_refused(
-        subject, message,
-        after_start="save one change to your saved rotations to rewrite the file" if enrolled else None,
-    )
+    assert_refused(subject, message)
 
 
 def test_new_library_database_has_the_4_9_0_shape(tmp_path):
@@ -535,7 +530,6 @@ def test_new_library_database_has_the_4_9_0_shape(tmp_path):
     path = tmp_path / "art_library.db"
     library_db.prepare_library_database(str(path))
     with closing(sqlite3.connect(golden)) as actual, closing(sqlite3.connect(path)) as expected:
-        primary_writer._compare_schema(actual, expected)
         for table in ("local_art", "local_art_deleted", "library_meta"):
             pragma = f"PRAGMA table_xinfo({table})"
             assert actual.execute(pragma).fetchall() == expected.execute(pragma).fetchall()
@@ -549,13 +543,17 @@ def test_new_library_database_has_the_4_9_0_shape(tmp_path):
 
 
 @pytest.mark.parametrize("suppression", [True, False])
-def test_enrolled_schema_check_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
+def test_normal_library_setup_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
     path = load_sql(tmp_path, "library-upgraded")
-    with closing(sqlite3.connect(path)) as actual, closing(sqlite3.connect(":memory:")) as expected:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE extra (value TEXT)")
+        conn.execute("INSERT INTO extra VALUES ('kept')")
         if not suppression:
-            actual.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
-        library_db.ensure_library_schema(expected)
-        primary_writer._compare_schema(actual, expected)
+            conn.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
+    library_db.prepare_library_database(str(path))
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT value FROM extra").fetchall() == [("kept",)]
+        assert library_db.tag_suppression_sql(conn) == "suppressed_tags"
 
 
 @pytest.mark.parametrize(

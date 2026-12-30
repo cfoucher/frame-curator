@@ -372,10 +372,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_library_primary(self, user_input: dict | None = None):
         """The primary: library and inbox folders, AI tagging."""
-        from .primary_writer import enrolled_writes_required
-
-        if enrolled_writes_required(self.hass):
-            return self.async_abort(reason="already_configured")
         if not await self.hass.async_add_executor_job(os.path.exists, self.hass.config.path(DB_DIR, DB_FILE)):
             old_dir = Path(self.hass.config.path(LEGACY_DB_DIR))
             has_old_db = await self.hass.async_add_executor_job(
@@ -436,7 +432,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_frame(self, user_input: dict | None = None):
         """Pair a TV. A frame needs the library first."""
-        from .enrolled_frames import frame_library_available
+        from .frame_runtime import frame_library_available
 
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
@@ -496,9 +492,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         return OptionsFlowHandler(config_entry)
 
     async def async_step_pairing(self, user_input: dict | None = None):
-        from .enrolled_frames import frame_library_available
-        from .primary_writer import enrolled_writes_required
-
         _LOGGER.debug(
             "Flow step_pairing: host=%s port=%s token_present=%s submitted=%s",
             self._host,
@@ -507,22 +500,17 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             bool(user_input),
         )
         errors: dict[str, str] = {}
-        enrolled = enrolled_writes_required(self.hass)
-        if enrolled and not frame_library_available(self.hass):
-            return self.async_abort(reason="library_required")
         if user_input is not None:
             assert self._host and self._port
             # Use a persistent token_file path to guarantee we can read the token after acceptance
             safe_host = str(self._host).replace("/", "_").replace(".", "_")
-            token_file_path = None
-            if not enrolled:
-                token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
-                try:
-                    await self.hass.async_add_executor_job(
-                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+            token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+            try:
+                await self.hass.async_add_executor_job(
+                    partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                )
+            except Exception:  # noqa: BLE001
+                pass
             _LOGGER.debug("Pairing token_file_path=%s", token_file_path)
             result = await async_try_connect(self._host, self._port, self._token, token_file_path=token_file_path)
             if result.result == RESULT_SUCCESS:
@@ -552,11 +540,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def async_step_encrypted_pairing(self, user_input: dict | None = None):
-        from .enrolled_frames import frame_library_available
-        from .primary_writer import enrolled_writes_required
-
-        if enrolled_writes_required(self.hass) and not frame_library_available(self.hass):
-            return self.async_abort(reason="library_required")
         _LOGGER.debug("Flow step_encrypted_pairing: host=%s submitted=%s", self._host, bool(user_input))
         errors: dict[str, str] = {}
         if self._encrypted_auth is None and self._host:
@@ -582,9 +565,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         )
 
     async def _async_finish_frame(self, data: dict[str, Any]):
-        """Create the paired frame entry if the library still admits it."""
-        from .enrolled_frames import frame_library_available
-        from .primary_writer import enrolled_writes_required
+        """Create the paired Frame entry."""
 
         data = {
             CONF_KIND: KIND_FRAME,
@@ -594,8 +575,6 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
             CONF_DUID: self._duid,
             **data,
         }
-        if enrolled_writes_required(self.hass) and not frame_library_available(self.hass):
-            return self.async_abort(reason="library_required")
         return self.async_create_entry(title=self._name or self._host, data=data)
 
     async def async_step_reauth(self, entry_data: dict[str, Any]):
@@ -612,24 +591,16 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
 
     async def async_step_reauth_confirm(self, user_input: dict | None = None):
         """Re-pair with the TV and update the stored token."""
-        from .enrolled_frames import frame_library_available
-        from .primary_writer import enrolled_writes_required
-
-        enrolled = enrolled_writes_required(self.hass)
-        if enrolled and not frame_library_available(self.hass):
-            return self.async_abort(reason="library_required")
         errors: dict[str, str] = {}
         if user_input is not None and self._host:
             safe_host = str(self._host).replace("/", "_").replace(".", "_")
-            token_file_path = None
-            if not enrolled:
-                token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
-                try:
-                    await self.hass.async_add_executor_job(
-                        partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
+            token_file_path = self.hass.config.path(f"pairing_tokens/token_{safe_host}.txt")
+            try:
+                await self.hass.async_add_executor_job(
+                    partial(os.makedirs, os.path.dirname(token_file_path), exist_ok=True)
+                )
+            except Exception:  # noqa: BLE001
+                pass
             # Re-pair without the old token to force a fresh acceptance + token.
             result = await async_try_connect(self._host, self._port or 8002, None, token_file_path=token_file_path)
             if result.result == RESULT_SUCCESS:
@@ -702,7 +673,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="frame_curator"):
         duid) per TV, so the second source aborts with ``already_in_progress``.
         The probe is quiet: discovery runs unasked and logs at debug only.
         """
-        from .enrolled_frames import frame_library_available
+        from .frame_runtime import frame_library_available
 
         if self._legacy_entries_present():
             return self.async_abort(reason="legacy_entries_present")
@@ -921,16 +892,10 @@ class LibraryOptionsFlow(config_entries.OptionsFlow):
         return self.async_create_entry(title="", data={**self._options(), **updates})
 
     async def async_step_init(self, user_input: dict | None = None):
-        from .enrolled_frames import FRAME_RUNTIME_OPTION
-        from .primary_writer import ENROLLMENT_OPTION
-
         if self._entry.data.get(CONF_ROLE) == ROLE_CLIENT:
             menu = ["source", "cache"]
         else:
-            options = self._entry.options
-            menu = ["ai", "folders"]
-            if ENROLLMENT_OPTION not in options or options.get(FRAME_RUNTIME_OPTION):
-                menu.append("cache")
+            menu = ["ai", "folders", "cache"]
             menu.extend(["client_keys_add", "client_keys_revoke", "recreate_internal_key"])
         menu.append("notifications")
         # Own step id: "init" carries the frame form's translations.
