@@ -47,6 +47,11 @@ async def test_factory_returns_source(hass):
     assert source.domain == "frame_curator"
 
 
+async def test_media_source_display_name(hass):
+    source = await async_get_media_source(hass)
+    assert source.name == "Frame Curator Photos"
+
+
 async def test_browse_lists_replica_items(hass, library):
     assert await async_setup_component(hass, "http", {})
     source = ArtLibraryMediaSource(hass)
@@ -54,6 +59,7 @@ async def test_browse_lists_replica_items(hass, library):
     result = await source.async_browse_media(types.SimpleNamespace(identifier=None))
 
     assert result.can_expand is True
+    assert result.title == "Frame Curator Photos Library"
     assert [child.identifier for child in result.children] == ["a.jpg", "b.png", "c.webp"]
     first = result.children[0]
     assert first.can_play is True
@@ -148,7 +154,7 @@ async def test_media_source_play_rejects_other_domains(hass, library):
     frame.show_now = AsyncMock(return_value=True)
     entity, _client = _media_player(hass, frame)
 
-    with pytest.raises(HomeAssistantError):
+    with pytest.raises(HomeAssistantError, match="Only Frame Curator Photos library items"):
         await entity.async_play_media("image", "media-source://other/a.jpg")
     with pytest.raises(HomeAssistantError):
         await entity.async_play_media("image", "https://example.test/a.jpg")
