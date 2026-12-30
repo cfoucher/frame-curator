@@ -19,7 +19,6 @@ from custom_components.frame_curator.curator import ContentCurator
 from custom_components.frame_curator.primary_imports import EnrolledImports
 from custom_components.frame_curator.primary_writer import WriterUncertain
 from custom_components.frame_curator.roles import library_runtime
-from tests.test_local_import import prepare
 from tests.test_primary_writer import HOLD, READY, _entry, _generation, _import_image, _import_service, _load_enrolled
 from tests.test_primary_writer import enrolled_fixture as enrolled_fixture
 
@@ -286,13 +285,3 @@ async def test_cold_admission_refuses_folded_lookup_without_exact_registered_ent
     assert library_runtime(hass) is None
     assert storage.state.read_bytes() == READY
     assert storage.generation.read_bytes() == _generation(7)
-
-
-async def test_legacy_sync_accepts_previous_filename_and_link_shapes(hass, tmp_path):
-    curator, api, _, library = await prepare(hass, tmp_path)
-    linked, _ = _import_image(library, "linked.png")
-    os.link(linked, tmp_path / "other-link.png")
-    backslash, _ = _import_image(library, "literal\\name.png")
-    summary = await curator.async_sync_library()
-    assert summary["added"] == 2
-    assert set(await api.async_get_local_art_paths()) == {str(path) for path in (linked, backslash)}

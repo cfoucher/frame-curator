@@ -645,21 +645,12 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     # Register Services
     async def async_service_handler(call: ServiceCall) -> dict | None:
         """Handle service calls."""
-        from .primary_writer import enrolled_writes_required, refuse_uncovered_write
-
         primary_action = call.service in ("process_inbox", "sync_library", "tag_untagged")
-        if call.service == "purge_database" and enrolled_writes_required(hass):
-            await _async_guard_purge(call)
-        elif not primary_action:
-            refuse_uncovered_write(hass, call.service.replace("_", " "))
         # These act on the authoritative table and the mount: primary only.
         library = roles.library_entry(hass)
         if library is not None and library.data.get(CONF_ROLE) == ROLE_CLIENT:
             raise ServiceValidationError("Only available on the library primary")
-        if primary_action and enrolled_writes_required(hass):
-            # These actions belong to the enrolled Primary, independently of a TV.
-            owners = [(library, None)]
-        elif primary_action and not _names_a_target(call) and (primary := _loaded_primary(hass, library)):
+        if primary_action and not _names_a_target(call) and (primary := _loaded_primary(hass, library)):
             # Without a target these actions never use a TV: a TV's client writes
             # through that TV's writer and database, and both stop when it unloads.
             owners = [(library, _library_database_client(hass, primary.db_path))]
@@ -757,11 +748,8 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         """Refuse a purge without confirmation, or when the export fails."""
         from .curator import ISSUE_BULK_DELETE_BLOCKED
         from .export import ExportScheduler
-        from .primary_writer import PURGE_REFUSAL, enrolled_writes_required, refuse_uncovered_write
 
         if not call.data.get("confirm_bulk_delete", False):
-            if enrolled_writes_required(hass):
-                raise ServiceValidationError(f"Purge requires confirm_bulk_delete. Enrolled purge is unavailable: {PURGE_REFUSAL}")
             ir.async_create_issue(
                 hass,
                 DOMAIN,
@@ -774,7 +762,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
                 "Purge Database empties the library on every box. Nothing was "
                 "deleted; run it again with confirm_bulk_delete enabled"
             )
-        refuse_uncovered_write(hass, "Purge Database", reason=PURGE_REFUSAL)
         primary = _require_primary()
         exporter = getattr(primary, "exporter", None)
         if not isinstance(exporter, ExportScheduler):
@@ -852,8 +839,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
         from . import crop as crop_mod
         from . import library_db
-        from .primary_crop import async_set_enrolled_crop
-        from .primary_writer import refuse_uncovered_write
 
         primary = _require_primary()
         name = call.data["name"]
@@ -861,16 +846,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
         window = call.data.get("crop")
         if action == "crop" and window is None:
             raise ServiceValidationError("set_crop needs crop: [x0, y0, x1, y1] fractions")
-        if writer := getattr(primary, "writer", None):
-            focus = await async_set_enrolled_crop(hass, primary, writer, name, action, window)
-            if primary.exporter is not None:
-                primary.exporter.async_request()
-            runtime = roles.library_runtime(hass)
-            if (runtime is not None and runtime.primary is primary
-                    and runtime.frame_storage is not None and not runtime.retiring):
-                runtime.sync.request_run()
-            return {"name": name, "focus": focus}
-        refuse_uncovered_write(hass, "Crop without active admission")
 
         def _write() -> dict | None:
             with closing(sqlite3.connect(primary.db_path)) as conn, conn:
@@ -919,28 +894,12 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
 
         from .const import DB_DIR
         from .export import RESTORE_CHECK_FILE, restore_export
-        from .primary_writer import WriterBlocked, enrolled_writes_required, refuse_uncovered_write
         from .replica import REPLICA_FILE
 
-        enrolled = enrolled_writes_required(hass)
         replace_live = bool(call.data.get("replace_live", False))
-        if enrolled and replace_live:
-            raise WriterBlocked(
-                "Live restore requires offline maintenance: stop all participants, keep a verified backup, "
-                "reconcile the restored database and enroll with a fresh enrollment ID before restart"
-            )
         primary = _require_primary()
         source = call.data.get("source")
         target = call.data.get("check_db")
-        if enrolled:
-            from .primary_recovery import async_restore_check
-
-            if (writer := getattr(primary, "writer", None)) is None:
-                raise WriterBlocked("Restore check requires a current enrolled Primary")
-            try:
-                return await async_restore_check(hass, writer, source or None, target or None)
-            except (ValueError, OSError, sqlite3.Error) as err:
-                raise ServiceValidationError(f"Restore check failed: {err}") from err
         source = source or str(Path(primary.export_dir) / "library.json")
         default_target = hass.config.path(DB_DIR, RESTORE_CHECK_FILE)
         target = target or default_target
@@ -984,7 +943,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
             from .library_guard import async_run_library_job, curator_lock
 
             async with curator_lock(hass):
-                refuse_uncovered_write(hass, "Restore and check output")
                 runtime = roles.library_runtime(hass)
                 if _require_primary() is not primary or getattr(runtime, "retiring", False) is True:
                     raise ServiceValidationError("The library primary changed before restore")
@@ -1152,9 +1110,6 @@ def _register_domain_actions(hass: HomeAssistant) -> None:
     )
 
     async def async_fav_handler(call: ServiceCall) -> None:
-        from .primary_writer import UNLINK_REFUSAL, refuse_uncovered_write
-
-        refuse_uncovered_write(hass, "Direct artwork unlink", reason=UNLINK_REFUSAL)
         targets = await async_resolve_action_targets(hass, call)
         for target in targets:
             client = target.runtime.client

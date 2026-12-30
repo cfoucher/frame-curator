@@ -141,3 +141,20 @@ async def test_error_names_the_keys_and_the_doc(hass, tmp_path, library_storage,
     assert ', '.join(RETIRED_KEYS) in entry.reason
     assert '"Retiring Strict mode" in docs/upgrades.md' in entry.reason
     assert any(entry.reason in record.getMessage() for record in caplog.records)
+
+
+async def test_normal_setup_keeps_leftover_strict_files(hass, tmp_path, library_storage, aioclient_mock):
+    gate, _ = library_storage
+    (gate / "gate.state").chmod(0o600)
+    (gate / "gate.generation").write_bytes(b"frame-curator-generation-v1 0123456789abcdef0123456789abcdef 7\n")
+    (gate / "handoff-0001.json").write_bytes(b'{"legacy":true}')
+    files = ("gate.lock", "gate.state", "gate.generation", "continuity.record", "handoff-0001.json")
+    before = {name: (gate / name).read_bytes() for name in files}
+    entry = _library_entry(hass, tmp_path, gate, {})
+    aioclient_mock.get(library_runtime.loopback_url(hass) + "/api/frame_curator/share/library", status=304)
+
+    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.primary.inbox_coordination is not None
+    assert {name: (gate / name).read_bytes() for name in files} == before

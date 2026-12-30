@@ -1418,16 +1418,22 @@ async def test_restore_check_guards_export_folder_inside_library(hass, primary):
     data = {"check_db": str(path)}
     lock = curator_lock(hass)
 
-    # If enrollment begins as the service enters the lock, the real guard
-    # must refuse the now-uncovered write before creating the check database.
-    with patch(
-        "custom_components.frame_curator.primary_writer.enrolled_writes_required",
-        side_effect=lambda _hass: lock.locked(),
-    ):
-        with pytest.raises(ServiceValidationError, match="disabled while the Primary uses writer enrollment"):
-            await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
-    assert not path.exists()
+    acquire = lock.acquire
+    queued = asyncio.Event()
 
-    result = await hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
+    async def notice_wait():
+        queued.set()
+        return await acquire()
+
+    async with lock:
+        with patch.object(lock, "acquire", notice_wait):
+            restore = asyncio.create_task(
+                hass.services.async_call(DOMAIN, "library_restore", data, blocking=True, return_response=True)
+            )
+            await asyncio.wait_for(queued.wait(), 5)
+            assert not restore.done()
+            assert not path.exists()
+
+    result = await restore
     assert result == {"rows": 1, "target_rows": 1, "sample_diff": []}
     assert path.is_file()

@@ -3,17 +3,12 @@
 import logging
 from unittest.mock import patch
 
-import pytest
 from homeassistant.exceptions import ServiceValidationError
 
-from custom_components.frame_curator import library_runtime as setup
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, STORE_KEY
 from custom_components.frame_curator.const import CONF_NOTIFY_ACTIONS, DOMAIN
 from tests import test_primary_writer as primary_tests
 from tests.test_alert_sender import PHONE, flush, mark
-from tests.test_library_runtime import _client_entry, _primary, cache_root, http
-
-__all__ = ["cache_root", "http"]  # fixtures of the library's tests
 
 enrolled_fixture = primary_tests.enrolled_fixture
 enrolled_service = primary_tests.enrolled_service
@@ -49,19 +44,6 @@ async def assert_saving_notify_actions_keeps_the_runtime(hass, entry) -> None:
         await hass.async_block_till_done()
 
         reload.assert_called_once_with(entry.entry_id)
-
-
-@pytest.mark.parametrize("role", ["primary", "client"])
-async def test_saving_notify_actions_does_not_reload_the_library(
-    http, hass, tmp_path, cache_root, monkeypatch, role,
-):
-    # No sync and no exports: nothing here talks to a source.
-    monkeypatch.setattr(setup, "async_at_started", lambda *_: lambda: None)
-    entry = _primary(tmp_path)[0] if role == "primary" else _client_entry()
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id), entry.reason
-
-    await assert_saving_notify_actions_keeps_the_runtime(hass, entry)
 
 
 async def test_saving_notify_actions_does_not_reload_an_enrolled_primary(hass, enrolled_service):

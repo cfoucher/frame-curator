@@ -16,7 +16,7 @@ from homeassistant.helpers import issue_registry
 from homeassistant.setup import async_setup_component
 
 from custom_components import frame_curator
-from custom_components.frame_curator import export, library_db, library_runtime, primary_writer, replica
+from custom_components.frame_curator import export, library_db, library_runtime, replica
 from custom_components.frame_curator.alert_sender import ALERT_SENDER_KEY, AlertSender
 from custom_components.frame_curator.api import DeviceUnavailableError, SamsungFrameClient
 from custom_components.frame_curator.const import DOMAIN
@@ -535,7 +535,6 @@ def test_new_library_database_has_the_4_9_0_shape(tmp_path):
     path = tmp_path / "art_library.db"
     library_db.prepare_library_database(str(path))
     with closing(sqlite3.connect(golden)) as actual, closing(sqlite3.connect(path)) as expected:
-        primary_writer._compare_schema(actual, expected)
         for table in ("local_art", "local_art_deleted", "library_meta"):
             pragma = f"PRAGMA table_xinfo({table})"
             assert actual.execute(pragma).fetchall() == expected.execute(pragma).fetchall()
@@ -549,13 +548,17 @@ def test_new_library_database_has_the_4_9_0_shape(tmp_path):
 
 
 @pytest.mark.parametrize("suppression", [True, False])
-def test_enrolled_schema_check_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
+def test_normal_library_setup_accepts_4_9_0_library_with_extra_table(tmp_path, suppression):
     path = load_sql(tmp_path, "library-upgraded")
-    with closing(sqlite3.connect(path)) as actual, closing(sqlite3.connect(":memory:")) as expected:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE extra (value TEXT)")
+        conn.execute("INSERT INTO extra VALUES ('kept')")
         if not suppression:
-            actual.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
-        library_db.ensure_library_schema(expected)
-        primary_writer._compare_schema(actual, expected)
+            conn.execute("ALTER TABLE local_art DROP COLUMN suppressed_tags")
+    library_db.prepare_library_database(str(path))
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT value FROM extra").fetchall() == [("kept",)]
+        assert library_db.tag_suppression_sql(conn) == "suppressed_tags"
 
 
 @pytest.mark.parametrize(

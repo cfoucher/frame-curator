@@ -28,6 +28,7 @@ from custom_components.frame_curator import async_setup, curator, inbox_coordina
 from custom_components.frame_curator.api import LocalArtConflictError
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.frame_runtime import FrameRuntime
+from custom_components.frame_curator.library_guard import curator_lock
 from custom_components.frame_curator.verified_artwork import get_verified_artwork
 from tests.ha_helpers import MockConfigEntry
 from tests.test_local_import import prepare
@@ -236,6 +237,73 @@ with (gate / 'gate.lock').open('r+b') as lock:
             await asyncio.to_thread(child.wait, 5)
         finally:
             child.stdout.close()
+
+
+async def test_standalone_gate_streams_large_mount_table(gate, tmp_path, monkeypatch):
+    fd = os.open(gate, os.O_RDONLY)
+    try:
+        mount_id = inbox_coordination._mount_id(fd)
+    finally:
+        os.close(fd)
+    fake_mountinfo = tmp_path / "mountinfo"
+    with fake_mountinfo.open("w") as file:
+        for index in range(15000):
+            file.write(f"{1000000 + index} 1 0:1 / /synthetic/{'p' * 80} ro - tmpfs none ro\n")
+        file.write(f"{mount_id} 1 0:2 / /storage rw - ext4 offline rw\n")
+    assert fake_mountinfo.stat().st_size > 1024 * 1024
+    builtin_open = open
+
+    def open_mountinfo(path, *args, **kwargs):
+        return builtin_open(fake_mountinfo if path == "/proc/self/mountinfo" else path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", open_mountinfo)
+    with inbox_coordination._lease(str(gate), (tmp_path / "library", tmp_path / "inbox"), [None]) as directory:
+        assert (gate / "gate.state").read_bytes() == READY
+        inbox_coordination.ConsumerEffects(directory).begin()
+        assert (gate / "gate.state").read_bytes() == CONSUMER_HOLD
+        async with external_lock(gate, probe=True) as (_, status):
+            assert status == b"busy"
+    async with external_lock(gate, probe=True) as (_, status):
+        assert status == b"locked"
+
+
+async def test_normal_library_setup_is_independent_of_busy_gate(hass, tmp_path, gate, monkeypatch):
+    cache = tmp_path / "cache-busy"
+    cache.mkdir()
+    part = cache / "stale.jpg.123.part"
+    part.write_bytes(b"unfinished")
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", cache)
+    async with external_lock(gate) as (_, status):
+        assert status == b"locked"
+        entry, _, _, _ = await setup_actions(hass, tmp_path, gate, monkeypatch)
+    assert library_runtime.roles.library_runtime(hass) is entry.runtime_data
+    assert Path(entry.runtime_data.replica_path).is_file()
+    assert not (gate / "gate.generation").exists()
+    assert not part.exists()
+
+
+async def test_cancelled_lock_handoff_wakes_next_writer(hass):
+    guard = curator_lock(hass)
+    entered = []
+    queued = asyncio.Event()
+
+    async def writer(name):
+        if name == "next":
+            queued.set()
+        async with guard:
+            entered.append(name)
+
+    async with guard:
+        first = asyncio.create_task(writer("first"))
+        second = asyncio.create_task(writer("next"))
+        await queued.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await asyncio.wait_for(second, 5)
+    assert entered == ["next"]
+    assert await guard.try_acquire()
+    guard.release()
 
 
 async def test_both_actions_refuse_cross_process_contention_and_restart_hold(hass, tmp_path, gate, monkeypatch):

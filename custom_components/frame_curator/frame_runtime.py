@@ -63,6 +63,7 @@ from .const import (
 from .database import sqlite_connection, sqlite_readonly
 from .enrolled_frames import frame_storage_for
 from .playlist import Playlist
+from .roles import library_entry
 from .rules import (
     ERROR_EMPTY,
     known_tags,
@@ -100,6 +101,11 @@ RULE_DRAIN_SECONDS = 10
 # The seen-time account is saved at most this often while it counts (and at
 # once on every reset, and on unload).
 SEEN_SAVE_SECONDS = 60
+
+
+def frame_library_available(hass):
+    """Return whether a Library entry is configured for pairing."""
+    return library_entry(hass) is not None
 
 
 def _monotonic() -> float:

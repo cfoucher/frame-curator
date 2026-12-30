@@ -275,45 +275,6 @@ async def test_enrolled_local_thumb_cannot_touch_alias(hass, enrolled_service, h
     assert storage.generation.read_bytes() == _generation(7)
 
 
-async def test_local_thumb_refuses_enrollment_after_wait(
-    hass, storage, legacy_loaded, hass_client_no_auth, monkeypatch,
-):
-    from custom_components.frame_curator import index
-
-    waiting = asyncio.Event()
-
-    class ObservedSemaphore(asyncio.Semaphore):
-        async def acquire(self):
-            waiting.set()
-            return await super().acquire()
-
-    semaphore = ObservedSemaphore(0)
-    monkeypatch.setattr(index, "_THUMB_SEMAPHORE", semaphore)
-    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *_: None)
-    original = storage.library / "cached.png"
-    Image.new("RGB", (8, 11), "blue").save(original)
-    legacy_loaded.runtime_data.cache.thumb_dir.symlink_to(storage.library, target_is_directory=True)
-    os.utime(original, ns=(1_000_000_000, 1_000_000_000))
-
-    assert await async_setup_component(hass, "http", {})
-    hass.http.register_view(index.LocalThumbView(hass))
-    client = await hass_client_no_auth()
-    url = index.signed_local_url(hass, "thumb", original.name)
-    async with asyncio.timeout(10), asyncio.TaskGroup() as requests:
-        request = requests.create_task(client.get(url))
-        await waiting.wait()
-        assert hass.config_entries.async_update_entry(
-            legacy_loaded, options={**legacy_loaded.options, ENROLLMENT: storage.enrollment},
-        )
-        semaphore.release()
-
-    response = request.result()
-    await response.read()
-    assert response.status == 503
-    assert original.stat().st_mtime_ns == 1_000_000_000
-    assert storage.generation.read_bytes() == _generation(7)
-
-
 @pytest.mark.parametrize("stage", ["cold", "write"])
 @pytest.mark.parametrize("maximum_in", ["row", "tombstone"])
 @pytest.mark.parametrize("offset", [0, -1], ids=["equal", "behind"])
@@ -555,16 +516,6 @@ async def test_real_enrolled_startup_and_crop_commit(hass, enrolled_fixture, mon
         assert storage.state.read_bytes() == READY
         assert _available_elsewhere(storage.lock)
     assert consumed == [_generation(counter) for counter in (8, 9, 10)]
-
-
-async def test_legacy_runtime_cannot_reload_into_enrollment(hass, storage, legacy_loaded, monkeypatch):
-    monkeypatch.setattr(hass.config_entries, "async_schedule_reload", lambda *_: None)
-    assert hass.config_entries.async_update_entry(
-        legacy_loaded, options={**legacy_loaded.options, ENROLLMENT: deepcopy(storage.enrollment)},
-    )
-    with pytest.raises(ConfigEntryError, match="offline restart"):
-        await setup.async_setup_library(hass, legacy_loaded)
-    assert storage.generation.read_bytes() == _generation(7)
 
 
 @pytest.mark.parametrize("change", ["file", "row", "runtime"])
@@ -1868,33 +1819,6 @@ async def test_verified_cleanup_error_blocks_admission_even_when_ready(hass, ver
     assert storage.generation.read_bytes() == _generation(8)
 
 
-def test_legacy_standalone_gate_streams_large_mount_table(storage, tmp_path, monkeypatch):
-    mount_id = _pin(storage.gate)[0]
-    fake_mountinfo = tmp_path / "mountinfo"
-    with fake_mountinfo.open("w") as file:
-        for index in range(15000):
-            file.write(f"{1000000 + index} 1 0:1 / /synthetic/{'p' * 80} ro - tmpfs none ro\n")
-        file.write(f"{mount_id} 1 0:2 / /storage rw - ext4 offline rw\n")
-    assert fake_mountinfo.stat().st_size > 1024 * 1024
-    mountinfo_name = "/proc/self/mountinfo"
-    os_open = os.open
-
-    def fake_os_open(path, *args, **kwargs):
-        return os_open(fake_mountinfo if path == mountinfo_name else path, *args, **kwargs)
-
-    def fake_open(path, *args, **kwargs):
-        return open(fake_mountinfo if path == mountinfo_name else path, *args, **kwargs)
-
-    monkeypatch.setattr(coordination.os, "open", fake_os_open)
-    monkeypatch.setattr(coordination, "open", fake_open, raising=False)
-    with coordination._lease(str(storage.gate), (storage.library, storage.inbox), [None]) as directory:
-        assert storage.state.read_bytes() == READY
-        coordination.ConsumerEffects(directory).begin()
-        assert storage.state.read_bytes() == HOLD
-        assert not _available_elsewhere(storage.lock, "shared")
-    assert _available_elsewhere(storage.lock)
-
-
 async def test_enrolled_shutdown_drains_pending_shared_acquisition(hass, verified_enrolled, monkeypatch):
     storage, entry, _ = verified_enrolled
     cap = _verified(hass, entry)
@@ -2261,20 +2185,6 @@ def loaded(hass, storage, legacy_loaded, monkeypatch):
         legacy_loaded, options={**legacy_loaded.options, ENROLLMENT: deepcopy(storage.enrollment)},
     )
     return legacy_loaded
-
-
-async def test_legacy_startup_is_independent_of_generation_and_gate(hass, storage):
-    storage.generation.unlink()
-    entry = _entry(hass, storage, enrolled=False)
-    with _held_elsewhere(storage.lock):
-        assert await setup.async_setup_library(hass, entry)
-    try:
-        assert library_runtime(hass) is entry.runtime_data
-        assert storage.replica.is_file()
-        assert not storage.part.exists()
-        assert not storage.generation.exists()
-    finally:
-        await setup._async_teardown(hass, entry, entry.runtime_data)
 
 
 async def test_frame_upload_initializes_and_tracks_with_busy_primary_gate(
@@ -2867,32 +2777,6 @@ async def test_unexpected_ready_state_during_work_is_refenced(hass, storage, loa
         await writer.async_commit(work, _verify)
     assert storage.state.read_bytes() == HOLD
     assert storage.generation.read_bytes() == _generation(8)
-
-
-async def test_cancelled_handoff_wakes_next_writer(hass):
-    guard = curator_lock(hass)
-    entered = []
-    queued = asyncio.Event()
-
-    async def writer(name):
-        if name == "next":
-            queued.set()
-        async with guard:
-            entered.append(name)
-
-    async with guard:
-        first = asyncio.create_task(writer("first"))
-        second = asyncio.create_task(writer("next"))
-        await queued.wait()
-    first.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await first
-    # The queued writer may already own and release the guard by the time
-    # cancellation reaches this task. Its progress must never be stranded.
-    await asyncio.wait_for(second, 5)
-    assert entered == ["next"]
-    assert await guard.try_acquire()
-    guard.release()
 
 
 async def test_scope_refuses_nesting_and_expires_after_commit(hass, storage, loaded):

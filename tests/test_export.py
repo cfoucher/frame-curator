@@ -60,7 +60,7 @@ _TAG_ORIGIN_FIELDS = ("specified_tags", "ai_tags", "ai_tagged_at")
 _FORMAT_1_REFUSAL = (
     "This version cannot read format 1 library backups. "
     "Frame Curator 4.9.0 can restore this file. "
-    "On an isolated, non-enrolled 4.9.0 Primary, run frame_curator.library_restore "
+    "On an isolated 4.9.0 Primary, run frame_curator.library_restore "
     "with source set to the backup path. This builds a check database. "
     "Check the result, then run the same action with replace_live: true to replace that Primary's library."
 )

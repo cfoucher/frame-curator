@@ -39,7 +39,7 @@ _REASONS = {
     "producer-hold": "publication requires explicit recovery",
     CONSUMER_HOLD: 'photo imports are paused until the files and the library agree; see the repair "Photo imports are paused"',
     "shutting-down": "the library does not accept new work",
-    "unfenced": "stop all participants and reconcile the gate, files, and rows before re-enrollment",
+    "unfenced": "stop all participants and reconcile the gate, files, and rows before restoring coordination",
 }
 # A later successful run removes both. The second one also has the result of finished work.
 _FINALIZE_NOTES = ("frame_curator_finalize", "frame_curator_finalize_result")
