@@ -32,7 +32,7 @@ Samsung controls vary by model and firmware. See the [tested models and limits](
 2. If the link does not work, open **Settings → Marketplace**.
    Open the three-dot menu and select **Custom repositories**.
    Add `https://github.com/cfoucher/frame-curator` as an **Integration**.
-3. Open **Frame Curator** and select **Download**.
+3. Open **Frame Curator** and select **Install**.
 4. Restart Home Assistant.
 
 ### Manual install

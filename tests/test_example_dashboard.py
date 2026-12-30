@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -54,14 +55,35 @@ def test_example_now_showing_matches_the_live_stack_with_rounded_photo_corners()
     assert "border-radius: var(--ha-card-border-radius, 12px) !important" in root_css
 
 
+def _prerequisite_text(path: str, start: str, end: str) -> str:
+    text = (ROOT / path).read_text(encoding="utf-8")
+    begin = text.index(start)
+    block = text[begin : text.index(end, begin)]
+    lines = []
+    for line in block.splitlines():
+        line = re.sub(r"^\s*(?:#+|[-*]|\d+\.)\s*", "", line)
+        line = line.replace("**", "").replace("`", "")
+        lines.append(line.strip())
+    return " ".join(" ".join(lines).split())
+
+
 def test_example_dashboard_docs_list_the_marketplace_prerequisites():
     documents = {
-        name: " ".join((ROOT / name).read_text(encoding="utf-8").split())
-        for name in (
+        "docs/use.md": _prerequisite_text(
             "docs/use.md",
+            "### Install the example prerequisites",
+            "Then set up the dashboard:",
+        ),
+        "README.md": _prerequisite_text(
             "README.md",
+            "3. Install the two frontend components",
+            "Repeat the TV steps",
+        ),
+        "examples/frame-art-dashboard.yaml": _prerequisite_text(
             "examples/frame-art-dashboard.yaml",
-        )
+            "# Prerequisites:",
+            "# Create one dashboard",
+        ),
     }
     for text in (
         "Vertical Stack In Card",
@@ -70,12 +92,22 @@ def test_example_dashboard_docs_list_the_marketplace_prerequisites():
         "card-mod",
         "thomasloven/lovelace-card-mod",
         "Settings → Marketplace",
-        "Install",
+        "select Install",
     ):
         for name, document in documents.items():
             assert text in document, f"{name}: {text}"
     for name, document in documents.items():
+        assert "select Download" not in document, name
         assert "HACS" not in document, name
+
+
+def test_readme_marketplace_install_uses_install():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    marketplace = readme.split("### Home Assistant Marketplace", 1)[1].split(
+        "### Manual install", 1
+    )[0]
+    assert "select **Install**" in marketplace
+    assert "select **Download**" not in marketplace
 
 
 def test_example_label_reads_the_sensors_text_attribute():
