@@ -1,5 +1,24 @@
 # Frame Curator: example dashboard for ONE frame.
 #
+# Prerequisites: this example needs two frontend components from the Home
+# Assistant Marketplace:
+#   - Vertical Stack In Card (custom:vertical-stack-in-card), repository
+#     ofekashery/vertical-stack-in-card
+#   - card-mod, repository thomasloven/lovelace-card-mod
+# Install both before you paste this file:
+#   1. Open Settings → Marketplace.
+#   2. Search for Vertical Stack In Card (custom:vertical-stack-in-card), open
+#      ofekashery/vertical-stack-in-card, and select Install.
+#   3. Search for card-mod, open thomasloven/lovelace-card-mod, and select
+#      Install.
+#   4. Reload the Home Assistant browser page.
+# Both repositories are in the default catalog, so no custom-repository step is
+# needed.
+#
+# Without these components, the Now Showing photo does not stack with its
+# status line and Art Mode switch, and the card_mod CSS does not round the
+# photo's top corners to match the card.
+#
 # Create one dashboard (or one view) per frame. To use it:
 #   1. Settings -> Dashboards -> Add dashboard -> "New dashboard from scratch".
 #   2. Open it, select the pencil, then the three-dot menu -> "Raw configuration editor".
@@ -12,8 +31,9 @@
 # pinned to one frame by its `frame:` line; it finds that frame's rule, cache
 # and favorite entities by itself.
 #
-# Everything below uses built-in cards plus the card and the interval row that
-# Frame Curator registers itself; no Marketplace plugin is needed.
+# Everything below uses built-in cards, the card and the interval row that
+# Frame Curator registers itself, and the two frontend components above for
+# the Now Showing card.
 #
 # - Interval: custom:frame-curator-interval-row shows the Rotation interval
 #   number as a dropdown of presets (15 min to 24 h). It sets
@@ -42,59 +62,72 @@ views:
         cards:
           - type: heading
             heading: Now Showing
-          - type: picture-elements
-            image_entity: image.YOUR_FRAME_art_preview
-            elements:
-              - type: image
+          - type: custom:vertical-stack-in-card
+            cards:
+              - type: picture-elements
                 image_entity: image.YOUR_FRAME_art_preview
-                tap_action:
-                  action: fire-dom-event
-                  frame_curator:
-                    open: current
-                    frame: media_player.YOUR_FRAME
-                style:
-                  top: 50%
-                  left: 50%
-                  width: 100%
-                hold_action:
-                  action: more-info
-              - type: conditional
-                conditions:
-                  - condition: state
-                    entity: sensor.YOUR_FRAME_playlist
-                    attribute: next_photo_text
-                    state_not: unknown
                 elements:
-                  - type: state-label
-                    entity: sensor.YOUR_FRAME_playlist
-                    attribute: next_photo_text
+                  - type: image
+                    image_entity: image.YOUR_FRAME_art_preview
                     tap_action:
-                      action: none
-                    hold_action:
-                      action: none
+                      action: fire-dom-event
+                      frame_curator:
+                        open: current
+                        frame: media_player.YOUR_FRAME
                     style:
-                      top: auto
-                      left: auto
-                      right: 8px
-                      bottom: 8px
-                      transform: none
-                      background: rgba(0,0,0,.6)
-                      color: '#fff'
-                      border-radius: 999px
-                      font-size: 12px
-                      line-height: 8px
-                      pointer-events: none
-          - type: markdown
-            text_only: true
-            content: |
-              {% set tv = 'media_player.YOUR_FRAME' %}
-              {% if not is_state_attr(tv, 'connected', true) %}⚫ Offline — Home Assistant cannot reach the TV.
-              {% elif is_state_attr(tv, 'art_mode_status', 'on') %}🟢 Art Mode — art is on the wall.
-              {% else %}⚪ Connected — the TV is not in Art Mode.{% endif %}
-          - type: entities
-            entities:
-              - entity: switch.YOUR_FRAME_art_mode
-                name: Art mode
+                      top: 50%
+                      left: 50%
+                      width: 100%
+                    hold_action:
+                      action: more-info
+                  - type: conditional
+                    conditions:
+                      - condition: state
+                        entity: sensor.YOUR_FRAME_playlist
+                        attribute: next_photo_text
+                        state_not: unknown
+                    elements:
+                      - type: state-label
+                        entity: sensor.YOUR_FRAME_playlist
+                        attribute: next_photo_text
+                        tap_action:
+                          action: none
+                        hold_action:
+                          action: none
+                        style:
+                          top: auto
+                          left: auto
+                          right: 8px
+                          bottom: 8px
+                          transform: none
+                          background: rgba(0,0,0,.6)
+                          color: '#fff'
+                          border-radius: 999px
+                          font-size: 12px
+                          line-height: 8px
+                          pointer-events: none
+              - type: markdown
+                content: >-
+                  {% if not is_state_attr('media_player.YOUR_FRAME','connected', true) %}⚫ Offline — the integration cannot reach the TV.{% elif is_state_attr('media_player.YOUR_FRAME','art_mode_status','on') %}🟢 Art mode — art is on the wall.{% else %}⚪ Connected — the TV is not in Art mode.{% endif %}
+              - type: entities
+                entities:
+                  - entity: switch.YOUR_FRAME_art_mode
+                    name: Art Mode
+                    icon: mdi:image-frame
+            styles:
+              background: transparent
+              border-radius: 0px
+              border: none
+              box-shadow: none
+            card_mod:
+              style:
+                ".": |
+                  ha-card { overflow: hidden !important; border-radius: var(--ha-card-border-radius, 12px) !important; }
+                  ha-card > div > * { margin: 0 !important; }
+                "hui-markdown-card$": |
+                  ha-card { background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 0 !important; }
+                "hui-entities-card$": |
+                  ha-card { background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 0 !important; }
       - type: grid
         cards:
           - type: heading

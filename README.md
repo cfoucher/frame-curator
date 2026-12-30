@@ -32,7 +32,7 @@ Samsung controls vary by model and firmware. See the [tested models and limits](
 2. If the link does not work, open **Settings → Marketplace**.
    Open the three-dot menu and select **Custom repositories**.
    Add `https://github.com/cfoucher/frame-curator` as an **Integration**.
-3. Open **Frame Curator** and select **Download**.
+3. Open **Frame Curator** and select **Install**.
 4. Restart Home Assistant.
 
 ### Manual install
@@ -59,8 +59,14 @@ Samsung controls vary by model and firmware. See the [tested models and limits](
    Open the discovered **Frame Curator** entry or select **Add a frame (TV)**.
 2. Select the TV or enter its address. Select **Allow** on the TV within 30 seconds.
    Enter its PIN if the form asks for one.
-3. Copy the [example dashboard](examples/frame-art-dashboard.yaml) for your TV.
-   Follow the steps in [Set up a dashboard](docs/use.md#set-up-a-dashboard).
+3. Install the two frontend components listed in
+   [Set up a dashboard](docs/use.md#set-up-a-dashboard) from **Settings →
+   Marketplace**: **Vertical Stack In Card** (`custom:vertical-stack-in-card`,
+   `ofekashery/vertical-stack-in-card`) and **card-mod**
+   (`thomasloven/lovelace-card-mod`). Search for each, open its repository and
+   select **Install**, then reload the browser. Then copy the
+   [example dashboard](examples/frame-art-dashboard.yaml) for your TV and
+   follow those steps.
 
 Repeat the TV steps for each TV. You need only one library per home.
 

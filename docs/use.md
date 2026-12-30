@@ -98,6 +98,26 @@ for the maximum wait and automation errors.
 
 ## Set up a dashboard
 
+### Install the example prerequisites
+
+The example needs two frontend components from the Home Assistant Marketplace.
+Install both before you paste the example; without them, the Now Showing photo
+does not stack with its status line and Art Mode switch, and its top corners
+stay square.
+
+1. Open **Settings → Marketplace**.
+2. Search for **Vertical Stack In Card** (`custom:vertical-stack-in-card`), open
+   `ofekashery/vertical-stack-in-card`, and select **Install**.
+3. Search for **card-mod**, open `thomasloven/lovelace-card-mod`, and select
+   **Install**.
+4. Reload the Home Assistant browser page.
+
+Both repositories are in the default catalog, so you do not need to add a
+custom repository. Frame Curator requires Home Assistant 2026.11.0 or later,
+which includes the Marketplace.
+
+Then set up the dashboard:
+
 1. Under **Settings → Dashboards**, add a new dashboard from scratch.
 2. Edit it and open **⋮ → Raw configuration editor**. Paste the
    [example dashboard](../examples/frame-art-dashboard.yaml).
@@ -105,8 +125,9 @@ for the maximum wait and automation errors.
    use `samsung_frame` for `media_player.samsung_frame`. Omit controls that
    your TV or frame options do not expose.
 
-Make a copy for each frame. The example uses built-in cards and the card and
-interval row that Frame Curator supplies. It needs no other card add-on.
+Make a copy for each frame. The example uses built-in cards, the card and
+interval row that Frame Curator supplies, and the two frontend components above
+(`custom:vertical-stack-in-card` and card-mod) for the Now Showing card.
 See the [card options and popup events](reference.md#dashboard-contract).
 
 ### Browse and play
