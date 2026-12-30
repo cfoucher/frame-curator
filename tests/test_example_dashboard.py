@@ -61,7 +61,7 @@ def _prerequisite_text(path: str, start: str, end: str) -> str:
     block = text[begin : text.index(end, begin)]
     lines = []
     for line in block.splitlines():
-        line = re.sub(r"^\s*(?:#+|[-*]|\d+\.)\s*", "", line)
+        line = re.sub(r"^\s*(?:#+|(?:-|\*(?!\*))|\d+\.)\s*", "", line)
         line = line.replace("**", "").replace("`", "")
         lines.append(line.strip())
     return " ".join(" ".join(lines).split())
