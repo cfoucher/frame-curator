@@ -2,16 +2,42 @@
 
 import asyncio
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import BinaryIO
 
+from .file_access import same_file_version
 from .inbox_coordination import CoordinationBlocked
 from .library_db import metadata_connection
 from .primary_metadata import MediaChanged, open_media_file, read_media_row
 from .primary_writer import WriterBlocked
-from .thumbs import verified_media_digest
+from .thumbs import _file_sha256
 
 MAX_PROOFS = 384
+
+def _prepare_hash(media, source=None):
+    with (nullcontext(source) if source is not None else open_media_file(media.path, media.mount_id)) as file:
+        if not same_file_version(media.version, os.fstat(file.fileno())):
+            return None
+        digest = _file_sha256(file)
+        if not same_file_version(media.version, os.fstat(file.fileno())):
+            return None
+    return digest if media.matches_file() else None
+
+
+def verified_media_digest(media, source=None):
+    """Prove the row's stored digest describes this exact source version."""
+    expected = media.row["sha256"]
+    if expected:
+        try:
+            if _prepare_hash(media, source) == expected:
+                return expected
+        except (OSError, ValueError, CoordinationBlocked):
+            pass
+    return None
+
+
+
 
 
 def known_digests(conn):

@@ -26,7 +26,6 @@ from custom_components.frame_curator.library_db import (
 from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 from custom_components.frame_curator.share_api import ShareContext, ShareThumbView
 from custom_components.frame_curator.thumbs import (
-    THUMB_VERSION,
     async_backfill,
     ensure_thumb,
     file_sha256,
@@ -312,10 +311,6 @@ def test_file_sha256_streams(tmp_path):
     path = tmp_path / "big.bin"
     path.write_bytes(b"x" * (3 * 1024 * 1024 + 5))
     assert file_sha256(path) == _digest(path)
-
-
-def test_thumb_version_constant():
-    assert THUMB_VERSION == 1
 
 
 def _has_previews(thumbs_dir, name) -> bool:

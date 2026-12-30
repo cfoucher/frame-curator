@@ -138,7 +138,7 @@ class ShareClient:
 
     @asynccontextmanager
     async def stream(
-        self, kind: Literal["image", "thumb"], name: str, *, published_only: bool = False,
+        self, kind: Literal["image", "thumb"], name: str,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         """Open ``kind/name`` and yield the 200 response for the caller to read.
 
@@ -150,8 +150,6 @@ class ShareClient:
         if timeout is None:
             raise ValueError(f"unknown download kind: {kind!r}")
         url = f"{self._base}/{kind}/{quote(name, safe='')}"
-        if published_only:
-            url += "?published_only=1"
         try:
             resp = await self._session.get(
                 url, headers=self._headers(), timeout=timeout, ssl=self._verify_ssl

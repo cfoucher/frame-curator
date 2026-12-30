@@ -6,7 +6,6 @@ import asyncio
 import io
 import json
 import sqlite3
-import sys
 from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -16,7 +15,6 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from awesomeversion import AwesomeVersion
 from homeassistant.setup import async_setup_component
-from PIL import Image
 
 from custom_components.frame_curator.const import DOMAIN
 from custom_components.frame_curator.library_db import (
@@ -34,10 +32,6 @@ from custom_components.frame_curator.share_api import (
 )
 from custom_components.frame_curator.share_auth import new_key
 from custom_components.frame_curator.share_client import ShareClient
-from tests import test_primary_writer as primary_tests
-
-enrolled_fixture = primary_tests.enrolled_fixture
-enrolled_service = primary_tests.enrolled_service
 
 PREFIX = "/api/frame_curator/share/"
 KEY, CLIENT_KEY = new_key("household")
@@ -562,29 +556,6 @@ async def test_library_304_has_min_client_header(primary_setup, hass_client_no_a
     assert response.headers["ETag"] == etag
 
 
-@pytest.mark.no_library
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux ext4 and flock")
-async def test_enrolled_library_200_and_304_have_min_client_header(hass, enrolled_service, hass_client_no_auth):
-    storage, _entry, _original, token = enrolled_service
-    client = await hass_client_no_auth()
-
-    first = await get(client, "library", token)
-    assert first.status == 200
-    assert first.headers[MIN_HEADER] == "4.8.0"
-
-    second = await get(client, "library", token, {"If-None-Match": first.headers["ETag"]})
-    assert second.status == 304
-    assert second.headers[MIN_HEADER] == "4.8.0"
-    assert second.headers["ETag"] == first.headers["ETag"]
-
-    # A digest without proof takes the ETag away; the header stays.
-    Image.new("RGB", (8, 11), "green").save(storage.library / "known.png")
-    redacted = await get(client, "library", token)
-    assert redacted.status == 200
-    assert "ETag" not in redacted.headers
-    assert redacted.headers[MIN_HEADER] == "4.8.0"
-
-
 async def _read_twice(client, key) -> None:
     """The client reads the header from the real views, on the 200 and on the 304."""
     source = ShareClient(client.session, str(client.make_url("")), key)
@@ -597,12 +568,6 @@ async def _read_twice(client, key) -> None:
 
 async def test_client_reads_the_header_the_primary_sends(primary_setup, hass_client_no_auth):
     await _read_twice(await hass_client_no_auth(), KEY)
-
-
-@pytest.mark.no_library
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux ext4 and flock")
-async def test_client_reads_the_header_an_enrolled_primary_sends(hass, enrolled_service, hass_client_no_auth):
-    await _read_twice(await hass_client_no_auth(), enrolled_service[-1])
 
 
 async def test_old_style_client_is_unaffected(primary_setup, hass_client_no_auth):

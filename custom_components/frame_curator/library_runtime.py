@@ -81,7 +81,6 @@ from .saved_rotations import SavedRotations
 from .share_api import SHARE_CONTEXT_KEY, ShareContext
 from .share_auth import ClientKey, LastSeen, keys_from_options
 from .share_client import ShareClient
-from .share_digest_cache import LibraryDigestCache
 from .source_health import SourceHealth, async_clear_source_issues
 from .sync import SIGNAL_SYNC_STATUS, FrameSyncView, LibrarySync, RevisionWatcher, SyncStatus
 from .thumbs import PREVIEW_EDGES, async_backfill, previews_allowed
@@ -114,7 +113,6 @@ class PrimaryState:
     exporter: ExportScheduler | None = None
     inbox_coordination: InboxCoordination | None = None
     writer: PrimaryWriter | None = None
-    digest_cache: LibraryDigestCache = field(default_factory=LibraryDigestCache, repr=False, compare=False)
 
 
 @dataclass
