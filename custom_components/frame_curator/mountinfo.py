@@ -1,4 +1,4 @@
-"""Linux mount table paths for output isolation checks."""
+"""Look up the Linux filesystem type for the Shared Inbox gate."""
 
 
 

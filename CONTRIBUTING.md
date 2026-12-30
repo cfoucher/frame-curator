@@ -38,11 +38,8 @@ CI runs Ruff, the Node tests and the full Python suite. The **Validate** workflo
 Feature branches run CI through their pull requests. Direct `main` pushes also
 run CI.
 
-Run the writer suites on Linux with the pytest temporary directory on ext4.
-The storage fixture in `tests/test_primary_writer.py` skips on other
-filesystems. The restart suites skip on non-Linux platforms. CI uses
-`--strict-skips` and allows only the restart child test, which the restart
-fixture runs in a subprocess.
+Run the Shared Inbox gate tests on Linux with the pytest temporary directory
+on ext4. CI uses `--strict-skips` to reject unexpected skips.
 Use Node 24 for the card tests, as CI does.
 
 The fixtures in `tests/ha_fixtures.py` start real HA instances with temporary

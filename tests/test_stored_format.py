@@ -262,8 +262,7 @@ def assert_refused(what: str, message: str, *, after_start: str | None = None) -
     assert message == (
         f"{what} is in a format from before Frame Curator 4.9.0, which this version cannot read. "
         "Before you update again, install Frame Curator 4.9.0, enable the entry if it is disabled, "
-        f"and start Home Assistant{start} "
-        "An enrolled Primary may need offline maintenance in 4.9.0."
+        f"and start Home Assistant{start}"
     )
 
 
@@ -299,7 +298,7 @@ async def test_version_2_store_without_entries_is_refused_and_left_untouched(has
             "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
             "Before you update again, install Frame Curator 4.9.0, start Home Assistant, "
             'and add a Primary library with "Use the existing Frame Art' ' Director library data" selected if offered. '
-            f'An enrolled Primary may need offline maintenance in 4.9.0. Move the "{old_dir.name}" '
+            f'Move the "{old_dir.name}" '
             "folder out of your Home Assistant configuration directory to start with an empty library."
         ),
     }

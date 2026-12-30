@@ -27,7 +27,7 @@ from .stored_format import old_format_message
 # Tables that identify the shared library schema on an attached connection.
 SHARED_LIBRARY_TABLES = ("local_art", "library_meta", "local_art_deleted")
 
-# ``suppressed_tags`` remains optional for enrolled databases.
+# Older databases can add suppressed_tags on use, so it is not required here.
 LIBRARY_COLUMNS = frozenset({
     "file_path", "tags", "description", "processed_at", "width", "height", "file_size",
     "is_favorite", "legacy_playlist_marker", "specified_tags", "ai_tags", "ai_tagged_at",
@@ -168,7 +168,7 @@ def tag_suppression_sql(conn: sqlite3.Connection) -> str:
 
 
 def ensure_tag_suppression_column(conn: sqlite3.Connection) -> None:
-    """Allow older enrolled databases to upgrade under writer admission."""
+    """Add tag suppression if the caller opened an older Library database."""
     if tag_suppression_sql(conn) == "''":
         conn.execute(f"ALTER TABLE {_q(conn)}local_art ADD COLUMN suppressed_tags TEXT NOT NULL DEFAULT ''")
 

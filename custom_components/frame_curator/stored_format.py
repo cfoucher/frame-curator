@@ -30,6 +30,5 @@ def old_format_message(
     return (
         f"{subject} "
         "is in a format from before Frame Curator 4.9.0, which this version cannot read. "
-        f"Before you update again, install Frame Curator 4.9.0, {upgrade} "
-        f"An enrolled Primary may need offline maintenance in 4.9.0.{fresh_start}"
+        f"Before you update again, install Frame Curator 4.9.0, {upgrade}{fresh_start}"
     )
