@@ -53,14 +53,24 @@ Library uses Strict mode.
    The publisher owns producer recovery. Do not clear the hold by hand or
    disable coordination to bypass it.
 
-**Alternative to step 3:** After you back up the Home Assistant configuration
-and reconcile the files, use Home Assistant to remove only the Library entry.
-Add it again as a Primary with the same Library and Inbox folders. Do not
-remove the Frame entries or delete any files. The existing Library database
-and saved rotations stay in place. The new entry does not inherit the old
-options. Reapply any settings you need, including the coordination folder
-if you use the normal gate. Issue new Share client keys and update the clients.
-Keep publishers stopped until you finish these checks.
+**Alternative to step 3:** Stop writers and publishers as in step 1, but keep
+Home Assistant running. Pause automations that call **Process Inbox** or
+**Sync Library** before you remove the entry. Do not run either action by hand.
+After you back up the Home Assistant configuration and reconcile the files,
+use Home Assistant to remove only the Library entry. Add it again as a Primary
+with the same Library and Inbox folders. Do not remove the Frame entries or
+delete any files. The existing Library database and saved rotations stay in place.
+
+The new Primary form sets only the folder and AI fields. The new entry does not
+inherit the old options. If you use the Shared Inbox gate, restore **Inbox
+coordination folder** after setup under **Configure → Library and inbox folders**.
+Until you restore it, either action can run even if `gate.state` still says
+`producer-hold`. Keep those automations paused and do not run either action
+until you restore the folder and check `gate.state` as in step 6. Follow the
+recovery checks in that step if a hold remains.
+
+Reapply the other settings you need. Issue new Share client keys and update
+the clients. Keep publishers stopped until you finish these checks.
 
 **Rollback:** If the Library refuses setup and you did not change its options
 or replace the entry, reinstall v5.0.1. Strict mode still needs its original

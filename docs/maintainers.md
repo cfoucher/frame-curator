@@ -65,7 +65,8 @@ commit proves a copy, or that recent file times prove either operation.
 
 These rules apply to the optional [Inbox coordination folder](library.md#shared-inbox-coordination),
 not to ordinary imports. `inbox_coordination.py` owns the lock and state file.
-`mountinfo.py` checks for overlaps, including bind-mount aliases.
+`mountinfo.py` provides the filesystem lookup and path-overlap check.
+The check does not detect bind-mount aliases. Do not use them for these paths.
 
 Use one trusted directory per Inbox and Library pair, outside both media
 roots. The directory must be on local Linux ext4. All participants must use
