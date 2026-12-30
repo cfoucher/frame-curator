@@ -1,0 +1,143 @@
+"""A Library with retired options cannot open its storage."""
+
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.frame_curator import library_runtime
+from custom_components.frame_curator.const import (
+    CONF_INBOX_COORDINATION_DIR,
+    CONF_NOTIFY_TV_FAULTS,
+    DB_DIR,
+    DB_FILE,
+)
+from custom_components.frame_curator.library_db import ensure_library_schema
+from custom_components.frame_curator.retired_options import retired_library_options_present
+from tests.test_library_runtime import _primary
+
+pytestmark = pytest.mark.no_library
+
+RETIRED_KEYS = ("primary_writer_enrollment", "enrolled_frame_runtime")
+RETIRED_VALUES = [True, False, None, "", 0, "garbage", {}, [], {"unexpected": 1}]
+
+
+@pytest.fixture
+def library_storage(hass, tmp_path, monkeypatch):
+    """Keep real Library files and active SQLite sidecars in disposable directories."""
+    library = tmp_path / "FrameArt" / "library"
+    inbox = tmp_path / "FrameArt" / "inbox"
+    gate = tmp_path / "coordination"
+    cache = tmp_path / "cache"
+    database = Path(hass.config.path(DB_DIR, DB_FILE))
+    for root in (library, inbox, gate, database.parent):
+        root.mkdir(parents=True)
+    (library / "library.jpg").write_bytes(b"registered photo")
+    (inbox / "inbox.jpg").write_bytes(b"waiting photo")
+    (gate / "gate.lock").touch(mode=0o600)
+    (gate / "gate.state").write_bytes(b"frame-curator-coordination-v1 ready\n")
+    (gate / "continuity.record").write_bytes(b"legacy continuity")
+    monkeypatch.setattr(library_runtime, "CACHE_DIR", cache)
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        ensure_library_schema(conn)
+        conn.commit()
+        assert (database.parent / f"{database.name}-wal").is_file()
+        assert (database.parent / f"{database.name}-shm").is_file()
+        yield gate, (library, inbox, gate, database.parent, cache)
+
+
+def _snapshot(roots):
+    return {
+        path: sha256(path.read_bytes()).digest() if path.is_file() else None
+        for root in roots
+        if root.exists()
+        for path in (root, *root.rglob("*"))
+    }
+
+
+def _library_entry(hass, tmp_path, gate, options):
+    entry, _, _ = _primary(tmp_path)
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_INBOX_COORDINATION_DIR: str(gate), **options}
+    )
+    return entry
+
+
+@pytest.mark.parametrize("key", RETIRED_KEYS)
+@pytest.mark.parametrize("value", RETIRED_VALUES)
+def test_presence_counts_whatever_the_value(key, value):
+    assert retired_library_options_present({key: value}) == (key,)
+
+
+def test_both_keys_reported_in_fixed_order():
+    assert retired_library_options_present(dict.fromkeys(reversed(RETIRED_KEYS))) == RETIRED_KEYS
+
+
+def test_normal_options_pass():
+    assert retired_library_options_present({CONF_INBOX_COORDINATION_DIR: "/coordination"}) == ()
+
+
+@pytest.mark.parametrize("key", RETIRED_KEYS)
+@pytest.mark.parametrize("value", RETIRED_VALUES)
+async def test_setup_refused_and_nothing_written(hass, tmp_path, library_storage, key, value):
+    gate, roots = library_storage
+    entry = _library_entry(hass, tmp_path, gate, {key: value})
+    options = deepcopy(dict(entry.options))
+    before = _snapshot(roots)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert key in entry.reason
+    assert entry.options == options
+    assert (entry.version, entry.minor_version) == (4, 2)
+    assert _snapshot(roots) == before
+
+
+async def test_reload_keeps_refusing_and_keeps_keys(hass, tmp_path, library_storage):
+    gate, roots = library_storage
+    entry = _library_entry(hass, tmp_path, gate, dict(zip(RETIRED_KEYS, [None, False], strict=True)))
+    options = deepcopy(dict(entry.options))
+    before = _snapshot(roots)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert entry.options == options
+    assert _snapshot(roots) == before
+
+
+async def test_options_flow_never_strips_retired_keys(hass, tmp_path, library_storage):
+    gate, _ = library_storage
+    retired = dict(zip(RETIRED_KEYS, [None, {"invalid": 1}], strict=True))
+    entry = _library_entry(hass, tmp_path, gate, retired)
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "notifications"})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_NOTIFY_TV_FAULTS: True})
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_NOTIFY_TV_FAULTS] is True
+    assert {key: entry.options[key] for key in RETIRED_KEYS} == retired
+    assert not await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+
+
+async def test_error_names_the_keys_and_the_doc(hass, tmp_path, library_storage, caplog):
+    gate, _ = library_storage
+    entry = _library_entry(hass, tmp_path, gate, dict.fromkeys(RETIRED_KEYS))
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+
+    assert ', '.join(RETIRED_KEYS) in entry.reason
+    assert '"Retiring Strict mode" in docs/upgrades.md' in entry.reason
+    assert any(entry.reason in record.getMessage() for record in caplog.records)

@@ -60,6 +60,7 @@ from .ip_control_actions import (
 )
 from .log_safety import artwork_source_for_log, install_credential_log_filters
 from .playlist import current as playlist_current
+from .retired_options import retired_library_options_present
 from .runtime import SamsungFrameConfigEntry, SamsungFrameRuntimeData
 from .stored_format import old_format_message
 from .targets import async_resolve_action_targets
@@ -1178,6 +1179,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
     from .primary_writer import enrolled_writes_required
 
     if roles.entry_kind(entry) == KIND_LIBRARY:
+        if retired_keys := retired_library_options_present(entry.options):
+            keys = ", ".join(retired_keys)
+            raise ConfigEntryError(
+                "Frame Curator no longer supports Strict mode for the main library. "
+                f"This Library still has retired options ({keys}). Setup is refused so the Library "
+                'is not opened in normal mode by accident. Follow "Retiring Strict mode" in docs/upgrades.md.'
+            )
+
         from .library_runtime import async_setup_library
 
         return await async_setup_library(hass, entry)
