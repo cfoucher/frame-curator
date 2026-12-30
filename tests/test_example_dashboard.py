@@ -54,7 +54,7 @@ def test_example_now_showing_matches_the_live_stack_with_rounded_photo_corners()
     assert "border-radius: var(--ha-card-border-radius, 12px) !important" in root_css
 
 
-def test_example_dashboard_docs_list_the_hacs_prerequisites():
+def test_example_dashboard_docs_list_the_marketplace_prerequisites():
     documents = {
         name: " ".join((ROOT / name).read_text(encoding="utf-8").split())
         for name in (
@@ -69,12 +69,13 @@ def test_example_dashboard_docs_list_the_hacs_prerequisites():
         "custom:vertical-stack-in-card",
         "card-mod",
         "thomasloven/lovelace-card-mod",
-        "HACS",
-        "Download",
-        "Marketplace",
+        "Settings → Marketplace",
+        "Install",
     ):
         for name, document in documents.items():
             assert text in document, f"{name}: {text}"
+    for name, document in documents.items():
+        assert "HACS" not in document, name
 
 
 def test_example_label_reads_the_sensors_text_attribute():

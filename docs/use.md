@@ -100,22 +100,21 @@ for the maximum wait and automation errors.
 
 ### Install the example prerequisites
 
-The example needs two HACS frontend components. Install both before you paste
-the example; without them, the Now Showing photo does not stack with its status
-line and Art Mode switch, and its top corners stay square.
+The example needs two frontend components from the Home Assistant Marketplace.
+Install both before you paste the example; without them, the Now Showing photo
+does not stack with its status line and Art Mode switch, and its top corners
+stay square.
 
-Install them with HACS:
-
-1. Open **HACS → Frontend**.
-2. Search for **Vertical Stack In Card** (`custom:vertical-stack-in-card`),
-   open `ofekashery/vertical-stack-in-card`, and select **Download**.
+1. Open **Settings → Marketplace**.
+2. Search for **Vertical Stack In Card** (`custom:vertical-stack-in-card`), open
+   `ofekashery/vertical-stack-in-card`, and select **Install**.
 3. Search for **card-mod**, open `thomasloven/lovelace-card-mod`, and select
-   **Download**.
+   **Install**.
 4. Reload the Home Assistant browser page.
 
-In Home Assistant 2026.11 and later, open **Settings → Marketplace** instead of
-**HACS → Frontend** and use the same searches and **Download** button. Both
-repositories are in the default catalog.
+Both repositories are in the default catalog, so you do not need to add a
+custom repository. Frame Curator requires Home Assistant 2026.11.0 or later,
+which includes the Marketplace.
 
 Then set up the dashboard:
 
@@ -127,8 +126,8 @@ Then set up the dashboard:
    your TV or frame options do not expose.
 
 Make a copy for each frame. The example uses built-in cards, the card and
-interval row that Frame Curator supplies, and the two HACS frontend components
-above (`custom:vertical-stack-in-card` and card-mod) for the Now Showing card.
+interval row that Frame Curator supplies, and the two frontend components above
+(`custom:vertical-stack-in-card` and card-mod) for the Now Showing card.
 See the [card options and popup events](reference.md#dashboard-contract).
 
 ### Browse and play

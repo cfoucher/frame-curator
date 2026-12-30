@@ -1,19 +1,19 @@
 # Frame Curator: example dashboard for ONE frame.
 #
-# Prerequisites: this example needs two HACS frontend components:
+# Prerequisites: this example needs two frontend components from the Home
+# Assistant Marketplace:
 #   - Vertical Stack In Card (custom:vertical-stack-in-card), repository
 #     ofekashery/vertical-stack-in-card
 #   - card-mod, repository thomasloven/lovelace-card-mod
 # Install both before you paste this file:
-#   1. Open HACS -> Frontend.
+#   1. Open Settings → Marketplace.
 #   2. Search for Vertical Stack In Card (custom:vertical-stack-in-card), open
-#      ofekashery/vertical-stack-in-card, and select Download.
+#      ofekashery/vertical-stack-in-card, and select Install.
 #   3. Search for card-mod, open thomasloven/lovelace-card-mod, and select
-#      Download.
+#      Install.
 #   4. Reload the Home Assistant browser page.
-# In Home Assistant 2026.11 and later, open Settings -> Marketplace instead of
-# HACS -> Frontend and use the same searches and Download button. Both
-# repositories are in the default catalog.
+# Both repositories are in the default catalog, so no custom-repository step is
+# needed.
 #
 # Without these components, the Now Showing photo does not stack with its
 # status line and Art Mode switch, and the card_mod CSS does not round the
@@ -32,8 +32,8 @@
 # and favorite entities by itself.
 #
 # Everything below uses built-in cards, the card and the interval row that
-# Frame Curator registers itself, and the two HACS frontend components above
-# for the Now Showing card.
+# Frame Curator registers itself, and the two frontend components above for
+# the Now Showing card.
 #
 # - Interval: custom:frame-curator-interval-row shows the Rotation interval
 #   number as a dropdown of presets (15 min to 24 h). It sets
