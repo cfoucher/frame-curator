@@ -89,13 +89,13 @@ def read_limited_bytes(handle: BinaryIO, max_bytes: int) -> bytes:
     return data
 
 
-def same_file_version(first: os.stat_result, second: os.stat_result, *, ignore_ctime: bool = False) -> bool:
+def same_file_version(first: os.stat_result, second: os.stat_result) -> bool:
     """Compare identity and content metadata without comparing access time."""
     return (
         os.path.samestat(first, second)
         and first.st_size == second.st_size
         and first.st_mtime_ns == second.st_mtime_ns
-        and (ignore_ctime or first.st_ctime_ns == second.st_ctime_ns)
+        and first.st_ctime_ns == second.st_ctime_ns
     )
 
 
@@ -106,11 +106,6 @@ def same_file_identity_and_attributes(first: os.stat_result, second: os.stat_res
         and (first.st_size, first.st_mode, first.st_nlink, first.st_uid, first.st_gid)
         == (second.st_size, second.st_mode, second.st_nlink, second.st_uid, second.st_gid)
     )
-
-
-def is_single_link_regular_file(info: os.stat_result) -> bool:
-    """An enrolled image must not have another hard link."""
-    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
 
 
 def has_exact_entry_name(path: Path) -> bool:
@@ -162,11 +157,6 @@ LIBRARY_PILLOW_FORMATS = tuple(sorted(set(_SUFFIX_FORMATS.values())))
 def is_library_image(name: str | os.PathLike[str]) -> bool:
     """Whether a file name has a library image suffix (case-insensitive)."""
     return Path(name).suffix.lower() in LIBRARY_IMAGE_SUFFIXES
-
-
-def is_enrolled_image_name(name: object) -> bool:
-    """A name that can be registered in an enrolled Primary."""
-    return isinstance(name, str) and not any(char in name for char in ("/", "\\", "\0")) and is_library_image(name)
 
 
 def library_unreadable_reason(

@@ -2,7 +2,6 @@
 import json
 import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,7 +21,6 @@ from custom_components.frame_curator.const import (
     CONF_NOTIFY_TV_FAULTS,
     DOMAIN,
 )
-from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
 from custom_components.frame_curator.roles import LIBRARY_RUNTIME_KEY
 from tests.test_alert_sender import GONE, PHONE, SECOND, Phone, entry
 
@@ -75,21 +73,9 @@ def shown(result) -> tuple[list[str], bool]:
     return field(result, CONF_NOTIFY_ACTIONS)[0].default(), field(result, "send_test")[0].default()
 
 
-@pytest.mark.parametrize(
-    ("role", "options"),
-    [
-        ("primary", {}),
-        ("client", {}),
-        ("primary", {"enrollment": {}, "frame_runtime": False}),
-        ("primary", {"enrollment": {}, "frame_runtime": True}),
-    ],
-)
-async def test_menu_has_notifications_for_primary_client_and_enrolled_primary(hass, role, options):
-    from custom_components.frame_curator.enrolled_frames import FRAME_RUNTIME_OPTION
-    from custom_components.frame_curator.primary_writer import ENROLLMENT_OPTION
-
-    names = {"enrollment": ENROLLMENT_OPTION, "frame_runtime": FRAME_RUNTIME_OPTION}
-    mock = library(hass, role, **{names[key]: value for key, value in options.items()})
+@pytest.mark.parametrize("role", ["primary", "client"])
+async def test_menu_has_notifications_for_primary_and_client(hass, role):
+    mock = library(hass, role)
 
     result = await hass.config_entries.options.async_init(mock.entry_id)
 
@@ -429,9 +415,9 @@ async def test_unreadable_library_keeps_the_saved_tags(hass, monkeypatch):
     assert (await submit(hass, result, []))["data"][CONF_NOTIFY_PHOTO_TAGS] == ["holiday"]
 
 
-async def test_writer_only_primary_keeps_the_saved_tags(hass, monkeypatch):
-    mock = library(hass, notify_photo_tags=["holiday"], **{ENROLLMENT_OPTION: {}})
-    hass.data.setdefault(DOMAIN, {})[LIBRARY_RUNTIME_KEY] = SimpleNamespace(frame_storage=None, retiring=False)
+async def test_primary_without_a_runtime_keeps_the_saved_tags(hass, monkeypatch):
+    mock = library(hass, notify_photo_tags=["holiday"])
+    monkeypatch.delitem(hass.data[DOMAIN], LIBRARY_RUNTIME_KEY, raising=False)
     menu = await hass.config_entries.options.async_init(mock.entry_id)
     opened = MagicMock(wraps=database.sqlite_connection)
     connects = MagicMock(wraps=sqlite3.connect)

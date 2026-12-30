@@ -138,10 +138,10 @@ def test_token_logger_stays_clamped_without_the_option(levels):
 def test_credential_logging_is_redacted_in_a_late_module(caplog):
     with patch.object(logging.Logger.manager, "loggerDict", {}):
         install_credential_log_filters()
-        logger = logging.getLogger("custom_components.frame_curator.primary_writer")
+        logger = logging.getLogger("custom_components.frame_curator.share_api")
         logger.warning("authorization: fixture-value")
-        logger.warning("writer ready")
-    assert caplog.messages == ["[Credential-bearing TV log payload redacted]", "writer ready"]
+        logger.warning("share ready")
+    assert caplog.messages == ["[Credential-bearing TV log payload redacted]", "share ready"]
 
 
 async def test_failed_frame_setup_restores_the_level(hass, tmp_path, levels):

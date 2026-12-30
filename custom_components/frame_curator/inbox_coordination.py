@@ -31,7 +31,6 @@ _STATES = {state: f"frame-curator-coordination-v1 {state}\n".encode()
            for state in (READY, "producer-hold", CONSUMER_HOLD)}
 _STATE_LIMIT = max(map(len, _STATES.values())) + 1
 _CONSUMER_TEMP_PREFIX = ".state-consumer-"
-_STATE_TEMP_PREFIX = ".state-"
 _V1_TEMP_AGE_NS = 3600 * 10**9
 _REASONS = {
     "unavailable": "check the configured directory, filesystem, permissions, and state",
@@ -105,13 +104,13 @@ def _attach_cleanup_errors(error, errors):
             error.add_note(f"Could not close the coordination {resource} descriptor: {cause}")
 
 
-def _open_directory(path, stack, errors, *, private=True):
+def _open_directory(path, stack, errors):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = _track_close(stack, os.open("/", flags), "directory", errors)
     for part in path.parts[1:]:
         fd = _track_close(stack, os.open(part, flags, dir_fd=fd), "directory", errors)
     info = os.fstat(fd)
-    if private and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise CoordinationBlocked("unavailable")
     return fd
 
@@ -137,25 +136,13 @@ def _mount_id(fd):
     raise CoordinationBlocked("unavailable")
 
 
-def _local_mounts():
-    return {
-        line.split(" ", 1)[0]
-        for line in _proc_text("/proc/self/mountinfo", 1024 * 1024).split("\n")
-        if line.partition(" - ")[2].startswith("ext4 ")
-    }
-
-
-def _require_local_mount(fd, mounts=None):
+def _require_local_mount(fd):
     mount_id = _mount_id(fd)
-    if mounts is not None:
-        if mount_id in mounts:
+    try:
+        if mount_filesystem(mount_id) == b"ext4":
             return mount_id
-    else:
-        try:
-            if mount_filesystem(mount_id) == b"ext4":
-                return mount_id
-        except ValueError as err:
-            raise CoordinationBlocked("unavailable") from err
+    except ValueError as err:
+        raise CoordinationBlocked("unavailable") from err
     raise CoordinationBlocked("unavailable")
 
 
@@ -177,15 +164,12 @@ def _read_state(directory, mount_id):
     raise CoordinationBlocked("unavailable")
 
 
-def _write_state(directory, state, *, standalone=False):
-    if standalone:
-        _replace_gate_file(directory, "gate.state", _STATES[state], temporary_prefix=_CONSUMER_TEMP_PREFIX)
-    else:
-        _replace_gate_file(directory, "gate.state", _STATES[state])
+def _write_state(directory, state):
+    _replace_gate_file(directory, "gate.state", _STATES[state])
 
 
-def _replace_gate_file(directory, name, data, *, temporary_prefix=_STATE_TEMP_PREFIX):
-    temporary = f"{temporary_prefix}{secrets.token_hex(16)}"
+def _replace_gate_file(directory, name, data):
+    temporary = f"{_CONSUMER_TEMP_PREFIX}{secrets.token_hex(16)}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         try:
@@ -207,11 +191,10 @@ def _replace_gate_file(directory, name, data, *, temporary_prefix=_STATE_TEMP_PR
     os.fsync(directory)
 
 
-def _remove_stale_temporaries(directory, *, standalone=False):
+def _remove_stale_temporaries(directory):
     """Remove abandoned state writes while the caller owns the exclusive lease."""
-    prefix = _CONSUMER_TEMP_PREFIX if standalone else _STATE_TEMP_PREFIX
-    pattern = re.compile(rf"{re.escape(prefix)}[0-9a-f]{{32}}")
-    cutoff = time.time_ns() - _V1_TEMP_AGE_NS if standalone else None
+    pattern = re.compile(rf"{re.escape(_CONSUMER_TEMP_PREFIX)}[0-9a-f]{{32}}")
+    cutoff = time.time_ns() - _V1_TEMP_AGE_NS
     removed = False
     with os.scandir(directory) as entries:
         for entry in entries:
@@ -219,29 +202,25 @@ def _remove_stale_temporaries(directory, *, standalone=False):
                 info = entry.stat(follow_symlinks=False)
                 if (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
                         and info.st_uid == os.geteuid() and info.st_nlink == 1
-                        and (cutoff is None or info.st_mtime_ns < cutoff)):
+                        and info.st_mtime_ns < cutoff):
                     os.unlink(entry.name, dir_fd=directory)
                     removed = True
     if removed:
         os.fsync(directory)
 
 
-def _fence(directory, state=CONSUMER_HOLD, *, standalone=False):
+def _fence(directory):
     """Publish a durable hold or durably invalidate admission."""
     try:
-        if standalone:
-            _write_state(directory, state, standalone=True)
-        else:
-            _write_state(directory, state)
+        _write_state(directory, CONSUMER_HOLD)
     except OSError:
-        if standalone:
-            try:
-                # On a full disk nothing was replaced: the hold is still there, and deleting it would last for good.
-                if _read_state(directory, _mount_id(directory)) == state:
-                    os.fsync(directory)
-                    return True
-            except (OSError, CoordinationBlocked):
-                pass
+        try:
+            # On a full disk nothing was replaced: the hold is still there, and deleting it would last for good.
+            if _read_state(directory, _mount_id(directory)) == CONSUMER_HOLD:
+                os.fsync(directory)
+                return True
+        except (OSError, CoordinationBlocked):
+            pass
         try:
             try:
                 os.unlink("gate.state", dir_fd=directory)
@@ -253,7 +232,7 @@ def _fence(directory, state=CONSUMER_HOLD, *, standalone=False):
     return True
 
 
-def _open_gate(configured_path, media_roots, stack, errors, *, read_only=False, shared=False, expected_state=READY):
+def _open_gate(configured_path, media_roots, stack, errors, *, expected_state=READY):
     if sys.platform != "linux" or not isinstance(configured_path, str):
         raise CoordinationBlocked("unavailable")
     path = Path(configured_path)
@@ -265,14 +244,12 @@ def _open_gate(configured_path, media_roots, stack, errors, *, read_only=False, 
             raise CoordinationBlocked("unavailable")
     directory = _open_directory(path, stack, errors)
     mount_id = _require_local_mount(directory)
-    access = os.O_RDONLY if read_only or shared else os.O_RDWR
     lock = _track_close(stack, os.open(
-        "gate.lock", access | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory,
+        "gate.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory,
     ), "lock", errors)
     _require_private_regular_file(lock, mount_id)
     try:
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-        fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as err:
         if err.errno in (errno.EAGAIN, errno.EACCES):
             raise CoordinationBlocked("busy") from err
@@ -294,7 +271,7 @@ def _lease(configured_path, media_roots, result, expected_state=READY, found=Non
                 directory, _, mount_id = _open_gate(configured_path, media_roots, stack, errors, expected_state=expected_state)
                 if found is not None:
                     found.append(_read_state(directory, mount_id))
-                _remove_stale_temporaries(directory, standalone=True)
+                _remove_stale_temporaries(directory)
             except (OSError, ValueError, RuntimeError) as err:
                 raise CoordinationBlocked("unavailable") from err
             yield directory
@@ -309,9 +286,9 @@ def _lease(configured_path, media_roots, result, expected_state=READY, found=Non
 
 def _finalize(directory, result):
     try:
-        _write_state(directory, READY, standalone=True)
+        _write_state(directory, READY)
     except OSError as err:
-        raise FinalizationError(result, _fence(directory, standalone=True)) from err
+        raise FinalizationError(result, _fence(directory)) from err
 
 
 class ConsumerEffects:
@@ -328,7 +305,7 @@ class ConsumerEffects:
             # Replacement can happen before a failed directory sync.
             self.held = True
             try:
-                _write_state(self.directory, CONSUMER_HOLD, standalone=True)
+                _write_state(self.directory, CONSUMER_HOLD)
             except OSError as err:
                 try:
                     # On a full disk nothing was replaced. Ready is still true, because no work ran.
