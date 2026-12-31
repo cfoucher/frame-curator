@@ -6979,7 +6979,7 @@ class FrameCuratorCard extends HTMLElement {
     this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
   }
 
-  // ---- open a picture or tag grid from another card ----
+  // ---- open a picture, tag grid or Manage Rotation from another card ----
   // A picture card's `tap_action: { action: fire-dom-event, frame_curator:
   // { open: current, frame: media_player.x } }` makes HA fire `ll-custom`
   // (bubbles, composed; detail = the action config) up to window.
@@ -7018,7 +7018,11 @@ class FrameCuratorCard extends HTMLElement {
     }
 
     let request;
-    if ("gallery" in spec) {
+    if ("manage" in spec) {
+      if (detail.action !== "fire-dom-event" || spec.manage !== true || "open" in spec || "gallery" in spec) return;
+      if ("frame" in spec && (typeof spec.frame !== "string" || !spec.frame.trim())) return;
+      request = { manage: true };
+    } else if ("gallery" in spec) {
       const { gallery } = spec;
       if (detail.action !== "fire-dom-event" || "open" in spec
           || !gallery || typeof gallery !== "object" || Array.isArray(gallery)
@@ -7059,7 +7063,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   async _openFromAction(request) {
-    const { open, tag } = request;
+    const { open, tag, manage } = request;
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
     const entryId = this._frame?.entry_id;
@@ -7089,6 +7093,12 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (!this._index || (gallery && !freshIndex)) {
       this._toast("The Art Library is not loaded yet");
+      return;
+    }
+
+    if (manage) {
+      this._close({ reopening: true });
+      this._openBuilder();
       return;
     }
 

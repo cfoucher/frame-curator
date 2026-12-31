@@ -191,6 +191,117 @@ function click(c, selector, dataset) {
 const button = (c, act, extra = {}) => click(c, "button[data-act]", { act, ...extra });
 const tile = (c, id) => click(c, ".tile", { id });
 const gridIds = (c) => [...c.shadowRoot.innerHTML.matchAll(/<div class="tile" data-id="([^"]+)"/g)].map((match) => match[1]);
+const manage = (target = {}) => action({ manage: true, ...target });
+
+test("manage opens Manage Rotation with a fresh history and leaves the draft intact", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  button(c, "all");
+  tile(c, "b.jpg");
+  button(c, "open-tag", { tag: "fav" });
+  button(c, "nav-back");
+  assert.ok(c._nav.back.length && c._nav.fwd.length, "both histories have an entry");
+  c._loadDraft("all, fav");
+
+  win.fire(manage({ frame: FRAME_A.media_player }));
+  await flush();
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.deepEqual([c._nav.back, c._nav.fwd], [[], []]);
+  assert.equal(c._lightbox, null);
+  assert.match(c.shadowRoot.innerHTML, /role="dialog" aria-modal="true" aria-label="Manage Rotation"/);
+  assert.equal(c._draftText(), "all, fav");
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("manage without a frame opens on the only card", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  win.fire(manage());
+  await flush();
+  assert.equal(c._nav.cur.kind, "builder");
+});
+
+test("manage ignores a wrong frame and an ambiguous request; one card answers a tap", async () => {
+  const hass = hassFor({ frames: [FRAME_A, FRAME_B] });
+  const { win, made } = await cards(hass, [
+    { frame: FRAME_A.media_player }, { frame: FRAME_A.media_player }, { frame: FRAME_B.media_player },
+  ]);
+  const before = hass.calls.ws.length;
+  win.fire(manage({ frame: "media_player.kitchen_frame" }));
+  win.fire(manage());
+  await flush();
+  assert.ok(made.every((c) => c._nav.cur === null));
+  assert.ok(made.every((c) => c._status === ""), "no message");
+  assert.equal(hass.calls.ws.length, before, "no load");
+
+  const detail = manage({ frame: FRAME_A.media_player });
+  win.fire(detail);
+  await flush();
+  assert.deepEqual(made.map((c) => c._nav.cur?.kind ?? null), ["builder", null, null]);
+  made[0]._close();
+  win.fire(detail); // HA can reuse the config, but each tap has its own event.
+  await flush();
+  assert.deepEqual(made.map((c) => c._nav.cur?.kind ?? null), ["builder", null, null]);
+});
+
+test("malformed manage requests open nothing, and never a picture", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  const invalid = [
+    action({ manage: false }), action({ manage: "true" }), action({ manage: 1 }), action({ manage: null }),
+    action({ manage: {} }), action([{ manage: true }]),
+    manage({ open: "current" }), manage({ open: null }), manage({ gallery: { tag: "collection-name" } }),
+    manage({ frame: "" }), manage({ frame: " \t " }), manage({ frame: 7 }), manage({ frame: null }),
+    { ...manage(), action: "navigate" }, { frame_curator: { manage: true } },
+  ];
+  for (const detail of invalid) {
+    win.fire(detail);
+    await flush();
+    assert.equal(c._nav.cur, null, JSON.stringify(detail));
+    assert.equal(c._lightbox, null, JSON.stringify(detail));
+    assert.equal(c._status, "", JSON.stringify(detail));
+  }
+});
+
+test("manage reads an index that is not loaded yet, then opens", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  c._index = null;
+  win.fire(manage({ frame: FRAME_A.media_player }));
+  await flush();
+  assert.ok(c._index);
+  assert.equal(c._nav.cur.kind, "builder");
+});
+
+test("manage reports an index that cannot be read and opens nothing", async () => {
+  const hass = hassFor();
+  const { win, made: [c] } = await cards(hass, [{}]);
+  c._index = null;
+  const callWS = hass.callWS;
+  hass.callWS = (message) => message.type === "frame_curator/index"
+    ? Promise.reject(new Error("Library unavailable"))
+    : callWS(message);
+
+  win.fire(manage());
+  await flush();
+  assert.equal(c._nav.cur, null);
+  assert.equal(c._status, "The Art Library is not loaded yet");
+});
+
+test("closing Manage Rotation returns focus to the control that asked", async () => {
+  const focused = [];
+  const row = { isConnected: true, getRootNode: () => ({}), focus: (options) => focused.push(options) };
+  const document = {
+    visibilityState: "visible", documentElement: { style: { overflow: "" } }, body: { style: { overflow: "" } },
+    addEventListener() {}, removeEventListener() {},
+    createElement: () => ({ innerHTML: "", content: { firstElementChild: null } }),
+    activeElement: row,
+  };
+  const { win, made: [c] } = await cards(hassFor(), [{}], undefined, { document });
+  win.fire(manage());
+  await flush();
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.deepEqual(focused, []);
+  c._close();
+  assert.deepEqual(focused, [{ preventScroll: true }]);
+});
 
 // The new group button stands in the open editor: open it first.
 function addTag(c) {
