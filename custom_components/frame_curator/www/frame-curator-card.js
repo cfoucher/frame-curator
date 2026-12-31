@@ -172,7 +172,7 @@ const CARD_STYLE = `
            settings use the second row. Windows keep the host's 40px height. */
         .head { --fab-header-h: 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "views views" "search cfg"; align-items: center; gap: var(--fab-header-gap); margin-bottom: 10px; }
         .head .views { grid-area: views; display: flex; box-sizing: border-box; height: var(--fab-header-h); min-width: 0; border: 1px solid var(--divider-color); border-radius: 999px; overflow: hidden; background: var(--card-background-color); }
-        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 100%; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border: 0; border-radius: 0; font-size: .78125rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 100%; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border: 0; border-radius: 0; font-family: inherit; font-size: .78125rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
         /* Keep the divider out of the flex sizing so all wide parts are equal. */
         .views .chip + .chip { box-shadow: inset 1px 0 var(--divider-color); }
         /* The group clips anything outside its border. Draw the focus ring inside. */

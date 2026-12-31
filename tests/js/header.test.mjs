@@ -151,6 +151,7 @@ test("label and count are inline at every width, with smaller text on a phone", 
   assert.doesNotMatch(css, /\.views \.chip[^{}]*\{[^}]*(flex-direction|flex-wrap|white-space:\s*normal)/);
   assert.doesNotMatch(css, /\.views \.chip \.(lbl|c)[^{}]*\{[^}]*display:\s*block/);
   assert.match(chip, /padding:\s*0 6px/);
+  assert.match(chip, /font-family:\s*inherit/);
   assert.match(chip, /font-size:\s*\.78125rem/);
   assert.match(rule(css, ".views .chip .c"), /font-size:\s*1em/);
   assert.match(rule(css, ".views .chip .c"), /margin-left:\s*5px/);
