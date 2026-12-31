@@ -127,6 +127,35 @@ const exceptionId = (term) => {
   return match ? match[1].toLowerCase() : null;
 };
 
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// HTML parsing normalizes literal CR to LF. Keep CR bytes within a term.
+const escapeRuleText = (text) => escapeHtml(text).replace(/\r/g, "&#13;");
+
+// The readable format uses bare hyphens inside a tag and spaced operators
+// between terms. Keep the separators as text so the rule can be copied.
+function ruleDisplayHtml(readable) {
+  if (!readable) return "";
+  const term = (text, op) => `<span class="rt${op === "-" ? " x" : ""}">${escapeRuleText(text)}</span>`;
+  const operator = (op) => `<b class="ro${op === "-" ? " x" : ""}">${op}</b>`;
+  const groups = readable.split(", ");
+  return groups.map((group, index) => {
+    const leading = /^[+-] /.test(group) ? group[0] : "";
+    const [first, ...rest] = (leading ? group.slice(2) : group).split(/ ([+-]) /);
+    let html = (leading ? `${operator(leading)} ` : "") + term(first, leading);
+    for (let i = 0; i < rest.length; i += 2) {
+      html += ` ${operator(rest[i])} ${term(rest[i + 1], rest[i])}`;
+    }
+    return `<span class="rg">${html}${index + 1 < groups.length ? "," : ""}</span>`;
+  }).join(" ");
+}
+
+const RULE_DISPLAY_STYLE = `
+        .rt { white-space: pre; }
+        .ro { font-weight: 800; }
+        :is(.rt, .ro).x { color: var(--rotation-red); }
+`;
+
 const TILE_OUT = `<em class="tile-out">Excluded</em>`;
 
 const CARD_STYLE = `
@@ -653,7 +682,9 @@ const CARD_STYLE = `
         .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
         .rule-line.open { align-items: flex-start; }
-        .rule-line.open .rule-text { white-space: normal; overflow-wrap: anywhere; max-height: 86px; overflow: auto; }
+        .rule-line.open .rule-text { white-space: normal; overflow-wrap: normal; max-height: 86px; overflow: auto; }
+        .rule-line.open .rule-text .rg { display: block; }
+        ${RULE_DISPLAY_STYLE}
         .rule-text:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .rule-caret { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-block: -6px; padding: 0;
           border: 0; border-radius: 8px; background: transparent; color: var(--rotation-blue); cursor: pointer; }
@@ -2405,6 +2436,22 @@ class FrameCuratorCard extends HTMLElement {
     return merged;
   }
 
+  _readableRule(text) {
+    const groups = [];
+    for (const raw of String(text ?? "").split(",")) {
+      const item = ruleTrim(raw);
+      const [first, ...rest] = this._termSpans(item);
+      if (!first) continue;
+      const prefix = first.op === "-" || item[first.start] === "+" ? `${first.op} ` : "";
+      groups.push(prefix + first.text + rest.map(({ op, text: term }) => ` ${op} ${term}`).join(""));
+    }
+    return groups.join(", ");
+  }
+
+  _ruleHtml(text) {
+    return ruleDisplayHtml(this._readableRule(text));
+  }
+
   // rules.py parse_rule: {groups, include, exclude}. Picture exceptions are
   // rotation-level wherever they are written; an item of only exceptions is
   // not a group.
@@ -3876,13 +3923,14 @@ class FrameCuratorCard extends HTMLElement {
     const rows = list.map((item) => {
       const name = this._esc(item.name);
       const key = this._rotationKey(item.rule);
-      const rule = this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX));
+      const readable = this._readableRule(item.rule);
+      const title = escapeRuleText(this._shortRule(readable, SAVED_TITLE_MAX));
       const status = key === rotation.applied
         ? `${this._savedSignHtml("saved")}Applied to this frame`
         : manager && key === rotation.edited ? "Matches edits"
-        : kind === "edited" && item.id === this._frameSaved().id ? `${this._savedSignHtml("edited")}Edited on this frame` : rule;
+        : kind === "edited" && item.id === this._frameSaved().id ? `${this._savedSignHtml("edited")}Edited on this frame` : ruleDisplayHtml(readable);
       return `<div class="srow">
-          <div class="saved-description" title="${rule}">
+          <div class="saved-description" title="${title}">
             <strong class="sname">${name}</strong><span class="saved-status">${status}</span>
           </div>
           <button class="pill saved-apply" data-act="saved-switch" data-name="${name}" aria-label="Apply ${name} to this frame"${switchOff}>
@@ -4525,7 +4573,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    return escapeHtml(value);
   }
 
   // Keep filter text in card state (`_tagFilter`) because a full repaint
@@ -5722,7 +5770,8 @@ class FrameCuratorCard extends HTMLElement {
     const disabled = this._applying || !changed ? " disabled" : "";
     const expanded = !!this._nav.cur?.summary;
     const count = this._draftCount();
-    const rule = this._esc(this._ruleText());
+    const raw = this._ruleText();
+    const rule = raw === "none yet" ? raw : this._ruleHtml(raw);
     const more = expanded ? "Show less" : "Show the whole rule";
     // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">

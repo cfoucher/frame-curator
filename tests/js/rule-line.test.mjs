@@ -82,11 +82,25 @@ test("the line is label, rule, count and a separate caret; the rule shows once",
   const { c } = await card();
   act(c, "builder");
   const draft = c._rotationDraftHtml();
-  assert.match(draft, /<div class="rule-line">\s*<span class="rl-label">Current Rotation:<\/span><b class="rule-text" id="manager-rule">winter, snow\+mountains<\/b><span class="summary-count">2 photos<\/span>\s*<button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="false" aria-label="Show the whole rule" title="Show the whole rule" hidden>/);
+  assert.match(draft, /<div class="rule-line">\s*<span class="rl-label">Current Rotation:<\/span><b class="rule-text" id="manager-rule"><span class="rg"><span class="rt">winter<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span> <b class="ro">\+<\/b> <span class="rt">mountains<\/span><\/span><\/b><span class="summary-count">2 photos<\/span>\s*<button class="rule-caret" data-act="manager-summary" aria-controls="manager-rule" aria-expanded="false" aria-label="Show the whole rule" title="Show the whole rule" hidden>/);
   assert.doesNotMatch(win(c), /draft-preview|class="manager-summary"/);
-  assert.equal(win(c).split("winter, snow+mountains").length - 1, 1);
+  assert.equal(win(c).split('id="manager-rule"').length - 1, 1);
+  assert.equal(c._ruleText(), "winter, snow+mountains");
   act(c, "manager-summary");
   assert.match(c._rotationDraftHtml(), /<div class="rule-line open">[\s\S]*aria-expanded="true" aria-label="Show less" title="Show less">/);
+});
+
+test("an empty draft shows 'none yet' as plain text", async () => {
+  const { c } = await card("");
+  act(c, "builder");
+  assert.match(c._rotationDraftHtml(), /id="manager-rule">none yet<\/b>/);
+});
+
+test("an open line puts each group on its own line and preserves the whitespace in a term", async () => {
+  const { c } = await card();
+  assert.match(css(c), /\.rule-line\.open \.rule-text \.rg \{ display: block; \}/);
+  assert.match(css(c), /\.rt \{ white-space: pre; \}/);
+  assert.doesNotMatch(css(c), /\.rt \{[^}]*nowrap/);
 });
 
 test("the manager, a tag view with its editor and an opened photo have the same line", async () => {

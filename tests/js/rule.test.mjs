@@ -81,6 +81,7 @@ test("apply rejects an exclude-only group like validate_groups", async () => {
 // rules.py is checked against the same file; the card must agree on every one.
 
 const VECTORS = JSON.parse(readFileSync(new URL("../fixtures/rule_vectors.json", import.meta.url), "utf8"));
+const READABLE = JSON.parse(readFileSync(new URL("../fixtures/readable_vectors.json", import.meta.url), "utf8"));
 
 function vectorCard(vector) {
   const { Card } = loadCard();
@@ -94,6 +95,53 @@ function vectorCard(vector) {
   };
   return card;
 }
+
+const readableCard = (c) => vectorCard({ rows: [], rule: "", ...c });
+const displayText = (html) => html.replace(/<[^>]+>/g, "")
+  .replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/&#13;/g, "\r").replace(/&amp;/g, "&");
+
+for (const c of READABLE) {
+  test(`readable rule: ${c.name}`, () => {
+    assert.equal(readableCard(c)._readableRule(c.rule), c.readable);
+  });
+}
+
+for (const c of [...VECTORS, ...READABLE]) {
+  test(`readable rule parses to the same rule: ${c.name}`, () => {
+    const card = readableCard(c);
+    const shown = card._readableRule(c.rule);
+    assert.deepEqual(card._parseRule(shown), card._parseRule(c.rule));
+    assert.equal(card._readableRule(shown), shown);
+  });
+}
+
+test("the displayed rule escapes term text and keeps the comma inside the group", () => {
+  const card = readableCard({ known_tags: ['a<b&"', "x"] });
+  const html = card._ruleHtml('a<b&"-x, x');
+  assert.equal(displayText(html), 'a<b&" - x, x');
+  assert.match(html, /<span class="rt">a&lt;b&amp;&quot;<\/span> <b class="ro x">-<\/b> <span class="rt x">x<\/span>,<\/span> <span class="rg">/);
+});
+
+test("the display keeps the spaces inside a term", () => {
+  const card = readableCard({ known_tags: ["holiday decoration", "blue", "holiday decoration-blue"] });
+  const html = card._ruleHtml("holiday   decoration-blue");
+  assert.equal(displayText(html), "holiday   decoration - blue");
+  assert.match(html, /<span class="rt">holiday   decoration<\/span> <b class="ro x">-<\/b> <span class="rt x">blue<\/span>/);
+  const again = card._parseRule(displayText(html)).groups[0];
+  assert.deepEqual([[...again.inc], [...again.exc]], [["holiday decoration"], ["blue"]]);
+});
+
+test("the display encodes carriage returns so HTML parsing does not rewrite the term", () => {
+  const card = readableCard({ known_tags: ["holiday decoration", "blue"] });
+  const html = card._ruleHtml("holiday\t\r\ndecoration-blue");
+  assert.ok(html.includes("holiday\t&#13;\ndecoration"));
+  assert.equal(displayText(html), "holiday\t\r\ndecoration - blue");
+});
+
+test("an explicit leading plus is shown; an implicit one is not added", () => {
+  const card = readableCard({ known_tags: ["nature", "sky"] });
+  assert.match(card._ruleHtml("+nature, sky"), /^<span class="rg"><b class="ro">\+<\/b> <span class="rt">nature<\/span>,<\/span> <span class="rg"><span class="rt">sky<\/span><\/span>$/);
+});
 
 test("the shared rule vectors are all there", () => {
   assert.ok(VECTORS.length >= 30, `${VECTORS.length} vectors`);
