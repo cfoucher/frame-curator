@@ -1231,7 +1231,10 @@ async def test_readable_rule_falls_back_when_replica_cannot_be_read(hass, frame,
         await second.async_shutdown()
 
 
-async def test_readable_rule_follows_a_library_change_that_matches_nothing(hass, frame, replica_path):
+async def test_readable_rule_follows_a_library_change_that_matches_nothing(frame, tv, replica_path):
+    # A fill from set_rule can also notify listeners. Keep the TV out of Art
+    # Mode so this test observes only notifications from library changes.
+    tv.async_get_artmode_status.return_value = "off"
     _add_replica_row(replica_path, "deco.jpg", "art, gilt", "2026-03-01")
     assert await frame.set_rule("art-deco+gilt") is None
     assert frame.readable_rule() == "art - deco + gilt"
