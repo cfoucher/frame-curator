@@ -5,6 +5,8 @@ joined by ``+`` (must carry the tag) and ``-`` (must not carry the tag), for
 example ``"winter+snow-neon, favorites"``. The words in ``FAV_KEYWORDS`` refer
 to the favourite flag instead of a tag. A hyphenated term stays whole when the
 joined name is a known library tag, so ``black-and-white`` is one tag.
+Spaces around operators are allowed. The readable display uses them, as in
+``"winter + snow - neon, favorites"``.
 
 3.4.0: picture exceptions. A term ``#xxxxxxxx`` (8 hex digits, any case) is a
 picture ID (see ``picture_id``): ``+#id`` or a bare ``#id`` always includes
@@ -191,6 +193,23 @@ def parse_rule(rule: str, known_tags: set[str]) -> ParsedRule:
         include_ids=frozenset(include_ids),
         exclude_ids=frozenset(exclude_ids),
     )
+
+
+def readable_rule(rule: str, known_tags: set[str]) -> str:
+    """Show the parsed terms with spaced operators, without changing term text."""
+    groups = []
+    for raw in rule.split(","):
+        text = _trim(raw)
+        terms = _split_group(text, known_tags)
+        if not terms:
+            continue
+
+        # The splitter returns the last leading operator. Only print it when
+        # the group starts with an explicit operator at all.
+        op, term = terms[0]
+        first = f"{op} {term}" if text[0] in "+-" else term
+        groups.append(first + "".join(f" {op} {term}" for op, term in terms[1:]))
+    return ", ".join(groups)
 
 
 def validate_rule(parsed: ParsedRule) -> str | None:
