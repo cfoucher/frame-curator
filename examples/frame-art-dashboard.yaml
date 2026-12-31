@@ -172,6 +172,7 @@ views:
                 name: Motion sensitivity
               - entity: select.YOUR_FRAME_motion_timer
                 name: Motion timer
+      # Keep the Art Library full width. Its tag grid scrolls with the dashboard.
       - type: grid
         column_span: 3
         cards:

@@ -5,7 +5,7 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
-## 5.2.0
+## 5.2.0 (2026-12-31)
 
 ### Added
 
@@ -19,6 +19,17 @@ current smoke checks.
 - The rotation rule displays with spaces and bold operators. Exclusions
   appear in red. The card keeps each term intact, including its inner spaces.
   Stored rules and saved rotations stay unchanged.
+- The Art Library shows tag tiles with photo and rotation counts. Choose
+  **All tags** or **In rotation**. Sort by **A–Z** or **Most photos** and
+  press again to switch to **Z–A** or **Fewest photos**. On a wide card,
+  jump to a letter in either name order. The grid scrolls with the dashboard.
+- **All**, **Favorites**, and **Current Rotation** share one compact control.
+  Each label and count stays on one line. Search fills the space it has.
+
+### Removed
+
+- The Art Library's **Refresh** button. The card still reads the library
+  again by itself. **Retry** stays on errors. Reload the page to force a read.
 
 No user action is required. The example dashboard uses the new rule row.
 

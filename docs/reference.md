@@ -345,6 +345,10 @@ resource. In YAML mode a repair gives the line to add.
 | `title` | Defaults to `Art Library`. Set `title: ""` to hide it. |
 | `page_size` | Defaults to 60. The card limits it to 12–500. |
 
+Tag tiles flow in the dashboard. `page_size` limits each batch in a photo
+gallery, not the tag grid. The browser remembers tag sort and direction
+per frame. **Search tags** looks in all tags, even with **In rotation** selected.
+
 The card resolves related entities from the frame's device.
 `custom:frame-curator-interval-row` requires `entity` set to the frame's
 rotation interval number. It offers 15 min, 30 min, 1 h, 2 h, 4 h, 6 h, 12 h,

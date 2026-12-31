@@ -133,9 +133,21 @@ See the [card options and popup events](reference.md#dashboard-contract).
 
 ### Browse and play
 
-- **All**, **Favorites**, and a tag chip open galleries. Scroll to load more
-  photos. The card remembers the chosen sort per frame. **Filter tags** narrows
-  the chips until you clear it or reload the dashboard.
+- **All**, **Favorites**, and a tag tile open galleries. Scroll in a gallery
+  to load more photos. The card remembers its sort per frame.
+- Each tag tile shows its photo count. A tinted tile also shows how many of
+  those photos are in the rotation. Select **All tags** or **In rotation** to
+  choose which tags to show. A reload starts at **All tags**.
+- Select **A–Z** or **Most photos** to sort the tags. Select the same button
+  again to reverse the order (**Z–A** or **Fewest photos**). The arrow shows
+  the direction. The card remembers the tag sort and direction per frame.
+- The tag grid scrolls with the dashboard. A large library makes a long page.
+  On a wide card with a name sort, select a letter to jump to its first tag.
+  **Search tags** looks in all tags, even with **In rotation** selected.
+  Clear the search or reload the page to see the scope again.
+- The card reads the library again after a library sync or a rotation change.
+  There is no **Refresh** button. Reload the page to force a read, or select
+  **Retry** if the card shows a load error.
 - **S**, **M**, and **L** change the preview size. Large shows whole pictures
   in 16:9 tiles. The selected size applies to all views on that device.
 - **Current Rotation** shows the play order. Select **Previous**, **Next**, or
@@ -322,7 +334,7 @@ even if its Repair remains. See [library entities](reference.md#library-entities
 | The card says no Frame Curator frame is loaded | Open **Settings → Devices & services → Frame Curator**. [Add a frame](#connect-a-tv) if none is set up. If Home Assistant just started, wait for the frame to load. |
 | The card says a specific frame is not loaded | Check the frame in **Settings → Devices & services → Frame Curator**. If the message lists loaded frames, use the correct `media_player` entity ID in the card's `frame:` field. |
 | "The TV is asleep or off the network" | Turn the TV on and check its network connection. To wake it from Home Assistant, set up [Wake-on-LAN](#wake-on-lan). |
-| The card says a saved crop has not appeared | Press **Refresh** on the card. If the crop still does not appear, check the **Library sync** sensor. |
+| The card says a saved crop has not appeared | Reload the page. If the crop still does not appear, check the **Library sync** sensor. |
 | Tapping the Now Showing picture does nothing | The Art Library card for that frame must be on the same dashboard view, and `frame:` in the `frame_curator` block must match the card's frame. |
 | The Now Showing picture shows no time | Rotation and Art Mode must be on, the playlist needs at least 2 items, `sensor.<frame>_playlist` must be enabled, and the label's condition must be `state_not: unknown`. After Next, or a photo picked on the TV, the time returns within about a minute. |
 | No message arrives on the phone | Under the library entry's **Configure → Notifications**, check the chosen phone and send a test message. A message waits during quiet hours, for 15 minutes after a start, and until the problem has lasted long enough. See [When messages arrive](#when-messages-arrive). |
