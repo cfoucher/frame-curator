@@ -207,7 +207,22 @@ const CARD_STYLE = `
           animation: fa-spin 0.9s linear infinite; }
         @keyframes fa-spin { to { transform: rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-        .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+        .lib { margin-bottom: 10px; }
+        .lib-bar { padding: 0 0 8px; }
+        .lib .taglist { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+        .lib .tag-pick { scroll-margin-top: calc(var(--header-height, 56px) + 8px); }
+        .lib .taglist .tag-pick:not([hidden]) { display: grid; align-content: center; justify-content: stretch; gap: 0;
+          grid-template-columns: minmax(0, 1fr); min-height: 46px; height: max(46px, 3.25em); line-height: 1.25; contain-intrinsic-size: auto 40px; }
+        .lib .tag-pick.active { outline: 2px solid var(--rotation-blue); outline-offset: -2px; }
+        .lib .tag-note { overflow: hidden; text-overflow: ellipsis; }
+        .lib-in { font-style: normal; color: var(--rotation-blue); }
+        .lib-dir { font-style: normal; margin-left: 4px; }
+        .lib-empty[hidden] { display: none; }
+        @container fab-card (max-width: 1000px) { .lib .picker-letters { display: none; } }
+        @container fab-card (max-width: 480px) {
+          .lib .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .lib .picker-bar :is(.picker-which, .picker-order) button { min-height: 38px; padding: 0 8px; }
+        }
         .chip { border: 1px solid var(--divider-color); background: var(--card-background-color);
           color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
         .chip.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
@@ -431,7 +446,7 @@ const CARD_STYLE = `
         .match.no { color: var(--rotation-red); }
         .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
-        .panel.window {
+        .lib, .panel.window {
           --rotation-padding: 22px;
           --rotation-surface: var(--card-background-color);
           --rotation-muted: var(--secondary-background-color);
@@ -442,7 +457,7 @@ const CARD_STYLE = `
         }
         .panel.window.builder { padding: 16px var(--rotation-padding) 20px; font-size: 14px; }
         @supports (color: color-mix(in srgb, red, blue)) {
-          .panel.window {
+          .lib, .panel.window {
             --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
             --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
             --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
@@ -1041,7 +1056,9 @@ class FrameCuratorCard extends HTMLElement {
     this._fitWidth = 0;       // the body width that the place was measured at
     this._managerBefore = null; // the place before a repaint
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
-    this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
+    this._tagFilter = "";
+    this._libScope = "all";
+    this._tagSorts = new Map();
     this._builder = false;
     // The draft rule text (`_items`, see _loadDraft) is the source of truth.
     // The groups and picture exceptions (pids, no "#") are derived from it.
@@ -2058,6 +2075,28 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._resetPaging();
     this._render();
+  }
+
+  _tagSort() {
+    const value = this._tagSorts.get(this._frame?.entry_id) ?? this._sortPrefs().tags;
+    return ["az", "za", "most", "fewest"].includes(value) ? value : "az";
+  }
+
+  _setTagSort(value) {
+    if (!["az", "za", "most", "fewest"].includes(value)) return;
+    this._tagSorts.set(this._frame?.entry_id, value);
+    try {
+      localStorage.setItem(this._sortStoreKey(), JSON.stringify({ ...this._sortPrefs(), tags: value }));
+    } catch (err) {
+      /* storage full or disabled: keep the value for this frame in memory */
+    }
+    this._render();
+  }
+
+  _toggleTagSort(key) {
+    const sort = this._tagSort();
+    if (key === "az") this._setTagSort(sort === "az" ? "za" : "az");
+    else if (key === "most") this._setTagSort(sort === "most" ? "fewest" : "most");
   }
 
   // Back to page 1 at the top (a sort or filter change).
@@ -4581,12 +4620,96 @@ class FrameCuratorCard extends HTMLElement {
   // Keep filter text in card state (`_tagFilter`) because a full repaint
   // rebuilds the input. Do not store it across reloads.
 
-  _tagShown(tag) {
-    const query = String(this._tagFilter || "").trim().toLowerCase();
-    return !query || String(tag || "").toLowerCase().includes(query);
+  _tagQuery() {
+    return this._tagFilter.trim().toLowerCase();
   }
 
-  // Sync the live DOM with the state: the input's text, which chips show,
+  _tagRotationCounts() {
+    const playlist = this._playlist();
+    return this._kept("tagRotation", [this._index, playlist], () => {
+      const counts = new Map();
+      const names = new Set(playlist);
+      const library = this._libraryTags();
+      for (const item of this._index?.items || []) {
+        if (!names.has(item.id)) continue;
+        for (const tag of new Set(item.tags.map((name) => name.toLowerCase()))) {
+          if (library.has(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
+        }
+      }
+      return counts;
+    });
+  }
+
+  _libraryShows(name, query = this._tagQuery(), counts = this._tagRotationCounts()) {
+    const key = String(name ?? "").toLowerCase();
+    if (query) return key.includes(query);
+    return this._libScope !== "rotation" || counts.has(key);
+  }
+
+  _libraryBarHtml(counts, total, query, shown = 0) {
+    if (query) {
+      return `<span class="picker-found">${shown} of ${total} tags</span><button class="save-link" data-act="clear-tag-filter">Clear search</button>`;
+    }
+    const scope = this._segHtml({ cls: "picker-which", label: "Which tags", act: "lib-scope", name: "scope", options: [
+      { value: "all", on: this._libScope === "all", text: `All tags · ${total}` },
+      { value: "rotation", on: this._libScope === "rotation", off: counts.size === 0, text: `In rotation · ${counts.size}` },
+    ] });
+    const sort = this._tagSort();
+    const byName = sort === "az" || sort === "za";
+    const up = '<i class="lib-dir" aria-hidden="true">↑</i>';
+    const down = '<i class="lib-dir" aria-hidden="true">↓</i>';
+    const order = this._segHtml({ cls: "picker-order", label: "Order", act: "lib-sort", name: "sort", options: [
+      sort === "za"
+        ? { value: "az", on: true, text: "Z–A", say: "Z–A, descending. Activate to sort A to Z.", mark: down }
+        : { value: "az", on: byName, text: "A–Z", say: `A–Z, ascending${byName ? ". Activate to sort Z to A." : ""}`, mark: up },
+      sort === "fewest"
+        ? { value: "most", on: true, text: "Fewest photos", say: "Fewest photos, ascending. Activate for most photos.", mark: up }
+        : { value: "most", on: !byName, text: "Most photos", say: `Most photos, descending${byName ? "" : ". Activate for fewest photos."}`, mark: down },
+    ] });
+    const letters = byName ? this._kept("libLetters", [this._index, counts, this._libScope], () => {
+      const keys = this._libScope === "rotation" ? counts.keys() : this._libraryTags().keys();
+      return this._lettersHtml("lib-letter", new Set([...keys].map((tag) => tag[0]?.toUpperCase())));
+    }) : "";
+    return scope + order + letters;
+  }
+
+  _libraryHtml() {
+    const library = this._libraryTags();
+    const counts = this._tagRotationCounts();
+    if (!counts.size) this._libScope = "all";
+    const query = this._tagQuery();
+    const sort = this._tagSort();
+    const { byName, byCount, byFewest } = this._tagSorters(library, counts);
+    const compare = sort === "most" ? byCount : sort === "fewest" ? byFewest : sort === "za" ? (a, b) => byName(b, a) : byName;
+    const keys = this._kept("libOrder", [library, sort], () => [...library.keys()].sort(compare));
+    let shown = 0;
+    const tiles = keys.map((key) => {
+      const { name, count } = library.get(key);
+      const inRotation = counts.get(key);
+      const total = `${count} ${count === 1 ? "photo" : "photos"}`;
+      const hidden = !this._libraryShows(key, query, counts);
+      if (!hidden) shown += 1;
+      return this._tagTileHtml({
+        name, act: "tag", classes: ` lib-tag${inRotation ? " on" : ""}${this._view === name ? " active" : ""}`,
+        attrs: ` data-tag="${this._esc(name)}"`,
+        note: `${total}${inRotation ? `<i class="lib-in"> · ${inRotation} in rotation</i>` : ""}`, hidden,
+      });
+    }).join("");
+    return `<div class="lib">
+      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, library.size, query, shown)}</div>
+      <div class="taglist lib-grid">${tiles}</div>
+      <p class="muted pad lib-empty"${query && shown === 0 ? "" : " hidden"}>No tags match.</p>
+    </div>`;
+  }
+
+  _libraryLetter(letter) {
+    const target = this._letterTile(this.shadowRoot.querySelectorAll("ha-card .lib-grid .tag-pick"), letter);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  }
+
+  // Sync the live DOM with the state: the input's text, which tiles show,
   // and the clear button. Runs on typing, after every render and patch.
   _applyTagFilter() {
     const root = this.shadowRoot;
@@ -4594,9 +4717,18 @@ class FrameCuratorCard extends HTMLElement {
     const filter = this._tagFilter || "";
     const input = root.querySelector(".head .search");
     if (input && input.value !== filter) input.value = filter;
-    for (const chip of root.querySelectorAll(".chip.tag") || []) {
-      if (chip && chip.style) chip.style.display = this._tagShown(chip.dataset && chip.dataset.tag) ? "" : "none";
+    const query = this._tagQuery();
+    const counts = this._tagRotationCounts();
+    if (!counts.size) this._libScope = "all";
+    const shown = this._filterTiles(root.querySelectorAll("ha-card .lib-grid .tag-pick"),
+      (tile) => this._libraryShows(tile.dataset.tag, query, counts));
+    const bar = root.querySelector("ha-card .lib-bar");
+    if (bar) {
+      const markup = this._libraryBarHtml(counts, this._libraryTags().size, query, shown);
+      if (bar.innerHTML !== markup) bar.innerHTML = markup;
     }
+    const empty = root.querySelector("ha-card .lib-empty");
+    if (empty) empty.hidden = !query || shown > 0;
     const clear = root.querySelector(".head .search-clear");
     if (clear) clear.hidden = !filter;
   }
@@ -4646,6 +4778,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     if (this._holdRender()) return;
     const filterFocus = this._tagFilterFocus();
+    const libraryFocus = this._focusIn(this.shadowRoot.querySelector("ha-card .lib"));
     const windowFocus = this._focusIn(this._windowNode());
     const managerSearchFocus = this._tagFilterFocus("manager-search");
     const managerButton = this._builder && this._shownEntry === this._nav.cur
@@ -4663,6 +4796,9 @@ class FrameCuratorCard extends HTMLElement {
     // The tag list stayed, so a control focused in it still has the focus.
     if (patched && !this._savedFocus && this._windowNode().contains(this.shadowRoot.activeElement)) return;
     this._restoreTagFilterFocus(filterFocus);
+    if (libraryFocus && !this._windowOpen() && !this.shadowRoot.activeElement) {
+      this._restoreControl(this.shadowRoot.querySelector("ha-card .lib"), libraryFocus);
+    }
     if (focusWindow || windowFocus) this._focusWindow(windowFocus);
     this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
     if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
@@ -4674,21 +4810,14 @@ class FrameCuratorCard extends HTMLElement {
     const total = this._index ? this._index.items.length : 0;
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
     const rotationCount = this._playlist().length;
-    const tags = this._index
-      ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag))
-      : [];
-
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
       `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     const filter = this._tagFilter || "";
-    const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
-      + `<button class="search-clear" data-act="clear-tag-filter" title="Clear tag filter" aria-label="Clear tag filter"${filter ? "" : " hidden"}>×</button>`;
-    const tagChips = tags
-      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${this._esc(t.count)}</span></button>`)
-      .join("");
+    const searchInput = `<input class="search" type="search" placeholder="Search ${this._index?.tags.length ?? 0} tags…" aria-label="Search tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
+      + `<button class="search-clear" data-act="clear-tag-filter" title="Clear search" aria-label="Clear search"${filter ? "" : " hidden"}>×</button>`;
 
     const windowHtml = this._windowOpen()
       ? `<div class="overlay" data-panel="window">
@@ -4715,7 +4844,7 @@ class FrameCuratorCard extends HTMLElement {
           <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>
           <button class="hbtn" data-act="refresh" title="Refresh" aria-label="Refresh">${FrameCuratorCard.ICON_REFRESH}</button>` : ""}
         </div>
-        ${ready ? `<div class="chips">${tagChips}</div>` : ""}
+        ${ready ? this._libraryHtml() : ""}
         ${body}
         ${windowHtml ? "" : this._statusHtml(this._status)}
       </ha-card>
@@ -4788,7 +4917,6 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("touchmove", (event) => this._onSwipeMove(event), { passive: true });
       root.addEventListener("touchend", (event) => this._onSwipeEnd(event), { passive: true });
     }
-    this._applyTagFilter();
   }
 
   // Navigation repaints the same window element in place. Edits and refreshes
@@ -7604,6 +7732,15 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "press") { this._press(button.dataset.key); return; }
       if (act === "clear-tag-filter") { this._clearTagFilter(); return; }
+      if (act === "lib-scope") {
+        if (button.dataset.scope === "all" || (button.dataset.scope === "rotation" && this._tagRotationCounts().size)) {
+          this._libScope = button.dataset.scope;
+          this._render();
+        }
+        return;
+      }
+      if (act === "lib-sort") { this._toggleTagSort(button.dataset.sort); return; }
+      if (act === "lib-letter") { this._libraryLetter(button.dataset.letter); return; }
       if (act === "lb-prev") { this._stepLightbox(-1); return; }
       if (act === "lb-next") { this._stepLightbox(1); return; }
       if (act === "crop-start" && this._lightbox) {

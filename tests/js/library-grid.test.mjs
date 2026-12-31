@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FRAME_A, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
+import { FRAME_A, frameRegistry, makeHass, makeIndex, makeStorage, mountCard } from "./helpers.mjs";
 
 const TAGS = [
   { tag: "Alps", count: 3 }, { tag: "birds", count: 5 },
@@ -120,4 +120,253 @@ test("letter lookup skips hidden and untagged tiles", async () => {
   assert.equal(card._letterTile(tiles, "c"), tiles[2]);
   assert.equal(card._letterTile(tiles, "A"), tiles[0]);
   assert.equal(card._letterTile(tiles, "Z"), null);
+});
+
+const html = (card) => card.shadowRoot.innerHTML;
+const lib = (card) => html(card).split('<div class="lib">')[1]?.split("</ha-card>")[0] || "";
+const bar = (card) => lib(card).split('<div class="taglist lib-grid">')[0];
+const tagTiles = (card) => [...lib(card).matchAll(/<button class="tag-pick lib-tag[^"]*" data-act="tag" data-tag="([^"]+)"([^>]*)>/g)];
+const tags = (card, onlyShown = false) => tagTiles(card).filter((m) => !onlyShown || !/\shidden\b/.test(m[2])).map((m) => m[1]);
+const type = (card, value) => card.shadowRoot.dispatch("input", {
+  target: { value, classList: { contains: (s) => s === "search" } },
+});
+const STORE = "frame_curator.sort.v1:entryA";
+
+test("the library shows a grid of tiles with total and rotation counts", async () => {
+  const { card } = await mounted();
+  assert.match(lib(card), /<div class="taglist lib-grid">/);
+  assert.doesNotMatch(html(card), /class="chips"|class="chip tag/);
+  assert.match(lib(card), /<button class="tag-pick lib-tag on" data-act="tag" data-tag="Alps" title="Alps"><b class="tag-name">Alps<\/b><span class="tag-note">3 photos<i class="lib-in"> · 2 in rotation<\/i><\/span><\/button>/);
+  assert.match(lib(card), /class="tag-pick lib-tag" data-act="tag" data-tag="birds" title="birds"><b class="tag-name">birds<\/b><span class="tag-note">5 photos<\/span>/);
+  for (const [markup] of tagTiles(card)) {
+    assert.deepEqual([...markup.matchAll(/\b(data-[\w-]+)=/g)].map((m) => m[1]), ["data-act", "data-tag"]);
+  }
+});
+
+test("rotation counts count each tag once per photo, ignoring case", async () => {
+  const { card } = await mounted({ items: [
+    { id: "a.jpg", tags: ["Alps", "ALPS", "alps"] }, { id: "b.jpg", tags: ["alps"] },
+  ], playlist: ["a.jpg", "b.jpg", "missing.jpg"] });
+  assert.match(lib(card), /data-tag="Alps"[^>]*>[^]*?3 photos<i class="lib-in"> · 2 in rotation/);
+  assert.match(bar(card), /In rotation · 1/);
+});
+
+test("the scope and sort controls name their counts, order and next direction", async () => {
+  const { card } = await mounted();
+  for (const [sort, name, count, letters] of [
+    ["az", ["A–Z", "ascending. Activate to sort Z to A.", "↑", true], ["Most photos", "descending", "↓", false], true],
+    ["za", ["Z–A", "descending. Activate to sort A to Z.", "↓", true], ["Most photos", "descending", "↓", false], true],
+    ["most", ["A–Z", "ascending", "↑", false], ["Most photos", "descending. Activate for fewest photos.", "↓", true], false],
+    ["fewest", ["A–Z", "ascending", "↑", false], ["Fewest photos", "ascending. Activate for most photos.", "↑", true], false],
+  ]) {
+    card._setTagSort(sort);
+    const markup = bar(card);
+    assert.match(markup, /All tags · 4/);
+    assert.equal(markup.split("In rotation").length - 1, 1);
+    assert.match(markup, /In rotation · 2/);
+    const buttons = [...markup.matchAll(/<button data-act="lib-sort"[^>]*>[^]*?<\/button>/g)].map((m) => m[0]);
+    assert.deepEqual(buttons, [name, count].map(([label, say, arrow, on], i) =>
+      `<button data-act="lib-sort" data-sort="${i === 0 ? "az" : "most"}" aria-pressed="${on}" aria-label="${label}, ${say}">${label}<i class="lib-dir" aria-hidden="true">${arrow}</i></button>`));
+    assert.doesNotMatch(markup, /data-dir=|aria-sort=/);
+    assert.deepEqual([...markup.matchAll(/data-letter="([A-Z])"/g)].map((m) => m[1]), letters ? [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"] : []);
+  }
+});
+
+test("sort toggles the current direction and starts the other sort in its default direction", async () => {
+  const { card } = await mounted();
+  for (const [button, expected, order] of [
+    ["az", "za", [TAGS[3].tag, "city", "birds", "Alps"]],
+    ["az", "az", ["Alps", "birds", "city", TAGS[3].tag]],
+    ["most", "most", ["birds", "city", "Alps", TAGS[3].tag]],
+    ["most", "fewest", [TAGS[3].tag, "Alps", "birds", "city"]],
+    ["az", "az", ["Alps", "birds", "city", TAGS[3].tag]],
+    ["az", "za", [TAGS[3].tag, "city", "birds", "Alps"]],
+    ["most", "most", ["birds", "city", "Alps", TAGS[3].tag]],
+  ]) {
+    click(card, "lib-sort", { sort: button });
+    assert.equal(card._tagSort(), expected);
+    assert.deepEqual(tags(card), order);
+  }
+  click(card, "lib-sort", { sort: "bogus" });
+  click(card, "lib-sort");
+  assert.equal(card._tagSort(), "most");
+});
+
+test("sort preferences persist by frame without replacing gallery sorts", async () => {
+  const storage = makeStorage({ [STORE]: JSON.stringify({ tag: "name" }) });
+  const load = { storage };
+  const { card } = await mounted({ load });
+  click(card, "lib-sort", { sort: "most" });
+  click(card, "lib-sort", { sort: "most" });
+  assert.deepEqual(JSON.parse(storage.getItem(STORE)), { tag: "name", tags: "fewest" });
+  assert.match(bar((await mounted({ load })).card), /aria-pressed="true" aria-label="Fewest photos, ascending/);
+  for (const value of ["za", "most", "az", "rotation", "bogus", 7, null, { by: "az", dir: "desc" }]) {
+    storage.setItem(STORE, JSON.stringify({ tags: value }));
+    const { card: again } = await mounted({ load });
+    assert.equal(again._tagSort(), ["za", "most"].includes(value) ? value : "az");
+    assert.equal(bar(again).includes('class="picker-letters"'), value !== "most");
+  }
+});
+
+test("an unavailable storage write keeps the choice in memory only for that frame", async () => {
+  const storage = makeStorage({ [STORE]: JSON.stringify({ tags: "az" }) });
+  const { card } = await mounted({ load: { storage } });
+  storage.setItem = () => { throw new Error("quota exceeded"); };
+  click(card, "lib-sort", { sort: "most" });
+  click(card, "lib-sort", { sort: "most" });
+  card._setTagSort("rotation");
+  card._setTagSort("bogus");
+  assert.equal(card._tagSort(), "fewest");
+  assert.match(bar(card), /aria-pressed="true" aria-label="Fewest photos, ascending/);
+  assert.deepEqual(tags(card), [TAGS[3].tag, "Alps", "birds", "city"]);
+  const frame = card._frame;
+  card._frame = { entry_id: "entryB" };
+  assert.equal(card._tagSort(), "az");
+  card._frame = frame;
+  assert.equal(card._tagSort(), "fewest");
+});
+
+test("rotation scope filters tiles, but search looks in all tags and scope is not persisted", async () => {
+  const storage = makeStorage();
+  const { card } = await mounted({ load: { storage } });
+  click(card, "lib-scope", { scope: "rotation" });
+  assert.deepEqual(tags(card, true), ["Alps", "city"]);
+  type(card, "BIR");
+  card._render();
+  assert.deepEqual(tags(card, true), ["birds"]);
+  assert.match(bar(card), /1 of 4 tags.*Clear search/);
+  click(card, "clear-tag-filter");
+  card._render();
+  assert.deepEqual(tags(card, true), ["Alps", "city"]);
+  const { card: again } = await mounted({ load: { storage } });
+  assert.match(bar(again), /data-scope="all" aria-pressed="true"/);
+  assert.deepEqual(tags(again, true), tags(again));
+});
+
+test("scope returns to All tags if a fresh index has no tags in rotation", async () => {
+  const playlist = ["a.jpg"];
+  const { card } = await mounted({ playlist });
+  click(card, "lib-scope", { scope: "rotation" });
+  click(card, "lib-sort", { sort: "az" });
+  assert.deepEqual(tags(card, true), ["Alps"]);
+  playlist.pop();
+  await card._load();
+  assert.match(bar(card), /data-scope="rotation" aria-pressed="false" disabled>In rotation · 0/);
+  assert.match(bar(card), /data-scope="all" aria-pressed="true"/);
+  assert.deepEqual(tags(card, true), [TAGS[3].tag, "city", "birds", "Alps"]);
+});
+
+test("typing updates only tile visibility, the result bar and the empty message", async () => {
+  const { card } = await mounted();
+  const tiles = TAGS.map(({ tag }) => ({ dataset: { tag }, hidden: false }));
+  const result = { innerHTML: "" };
+  const empty = { hidden: true };
+  const root = card.shadowRoot;
+  root.querySelectorAll = (s) => s === "ha-card .lib-grid .tag-pick" ? tiles : [];
+  root.querySelector = (s) => ({ "ha-card .lib-bar": result, "ha-card .lib-empty": empty })[s] || null;
+  const snapshot = root.innerHTML;
+  let builds = 0;
+  Object.defineProperty(root, "innerHTML", { get: () => snapshot, set: () => { builds++; } });
+  type(card, "cIt");
+  assert.deepEqual(tiles.filter((tile) => !tile.hidden).map((tile) => tile.dataset.tag), ["city"]);
+  assert.match(result.innerHTML, /1 of 4 tags/);
+  assert.equal(empty.hidden, true);
+  type(card, "zebra");
+  assert.match(result.innerHTML, /0 of 4 tags/);
+  assert.ok(tiles.every((tile) => tile.hidden));
+  assert.equal(empty.hidden, false);
+  assert.equal(builds, 0);
+});
+
+test("a tag opens its gallery without changing the rule; the tile receives focus again", async () => {
+  const { card, hass } = await mounted();
+  const focused = [];
+  const tile = { dataset: { act: "tag", tag: "Alps" }, tagName: "BUTTON", tabIndex: 0, isConnected: false,
+    getClientRects: () => [1], focus: (opts) => focused.push(opts) };
+  card.shadowRoot.querySelectorAll = (s) => s.startsWith("button,") ? [tile] : [];
+  card._onClick({ target: {
+    closest: (s) => s === "button[data-act]" ? tile : null,
+    classList: { contains: () => false }, dataset: {},
+  } });
+  assert.equal(card._view, "Alps");
+  assert.match(lib(card), /class="tag-pick lib-tag on active" data-act="tag" data-tag="Alps"/);
+  assert.equal(card._index.frame.rule, "Alps, city");
+  assert.deepEqual(hass.calls.services, []);
+  click(card, "close");
+  assert.deepEqual(focused, [{ preventScroll: true }]);
+});
+
+test("a sort flip restores focus without moving the page", async () => {
+  const scrolls = [];
+  const { card } = await mounted({ load: { globals: { window: { scrollTo: (...args) => scrolls.push(args) } } } });
+  const focused = [];
+  const before = { tagName: "BUTTON", dataset: { act: "lib-sort", sort: "az" } };
+  const after = { ...before, tabIndex: 0, getClientRects: () => [1], focus: (opts) => focused.push(opts) };
+  const root = card.shadowRoot;
+  root.activeElement = before;
+  root.querySelector = (s) => s === "ha-card .lib"
+    ? { contains: (el) => el === before, querySelectorAll: () => [after] } : null;
+  let markup = root.innerHTML;
+  Object.defineProperty(root, "innerHTML", {
+    get: () => markup, set: (value) => { markup = value; root.activeElement = null; },
+  });
+  click(card, "lib-sort", { sort: "az" });
+  assert.match(bar(card), /data-sort="az" aria-pressed="true" aria-label="Z–A, descending/);
+  assert.deepEqual(focused, [{ preventScroll: true }]);
+  click(card, "lib-scope", { scope: "rotation" });
+  assert.deepEqual(scrolls, []);
+});
+
+test("a letter jumps to the first shown tile in page order and gives it focus", async () => {
+  const { card } = await mounted();
+  const calls = [];
+  const asked = [];
+  const tile = (tag, hidden = false) => ({ dataset: { tag }, hidden,
+    scrollIntoView: (opts) => calls.push(["scroll", tag, opts]), focus: (opts) => calls.push(["focus", tag, opts]),
+  });
+  const tiles = [tile("castle", true), tile("city"), tile("coast")];
+  card.shadowRoot.querySelectorAll = (s) => { asked.push(s); return s === "ha-card .lib-grid .tag-pick" ? tiles : []; };
+  card.shadowRoot.querySelector = (s) => { asked.push(s); return null; };
+  click(card, "lib-letter", { letter: "C" });
+  click(card, "lib-letter", { letter: "Z" });
+  tiles.reverse();
+  click(card, "lib-letter", { letter: "C" });
+  assert.deepEqual(calls, ["city", "coast"].flatMap((tag) => [
+    ["scroll", tag, { block: "start" }], ["focus", tag, { preventScroll: true }],
+  ]));
+  assert.ok(!asked.some((s) => [".bgrid.scroll", ".picker-stick", ".taglist .tag-pick"].includes(s)));
+});
+
+test("a picker letter never scrolls a library tile", async () => {
+  const card = await picker();
+  const libraryTile = { dataset: { tag: "Alps" },
+    scrollIntoView: () => assert.fail("the picker scrolled a library tile"),
+    focus: () => assert.fail("the picker focused a library tile") };
+  card.shadowRoot.querySelectorAll = (s) => {
+    if (s === ".taglist .tag-pick") assert.fail("the picker queried tiles on the root");
+    return s === "ha-card .lib-grid .tag-pick" ? [libraryTile] : [];
+  };
+  click(card, "picker-letter", { letter: "A" });
+  assert.ok(card._builder);
+});
+
+test("the tile tag and visible name are escaped", async () => {
+  const { card } = await mounted({ tags: [{ tag: 'a<b"c', count: 2 }] });
+  assert.match(lib(card), /data-tag="a&lt;b&quot;c" title="a&lt;b&quot;c"><b class="tag-name">a&lt;b&quot;c<\/b>/);
+  assert.doesNotMatch(lib(card), /<b"c/);
+});
+
+test("library styles keep hidden tiles hidden and place tiles in the page", async () => {
+  const { card } = await mounted();
+  const css = html(card).split("</style>")[0];
+  assert.doesNotMatch(html(card), /lib-scroll/);
+  assert.doesNotMatch(css, /\.lib(?:-bar|-grid)?\s*\{[^}]*(max-height|overflow|mask|position:\s*sticky)/);
+  assert.deepEqual(Object.keys(card._scroll).sort(), ["builder", "light", "view"]);
+  assert.match(css, /\.lib \.taglist \.tag-pick:not\(\[hidden\]\) \{ display: grid; [^}]*height: max\(46px, 3\.25em\);/);
+  assert.match(css, /\.taglist \.tag-pick\[hidden\] \{ display: none; \}/);
+  assert.match(css, /\.taglist \.tag-pick \{[^}]*content-visibility: auto;/);
+  assert.match(css, /\.lib \.tag-pick \{ scroll-margin-top: calc\(var\(--header-height, 56px\) \+ 8px\); \}/);
+  assert.match(css, /\.tag-pick \{ scroll-margin-top: calc\(var\(--stick-h, 170px\) \+ 4px\); \}/);
+  assert.equal([...css.matchAll(/\.lib, \.panel\.window \{/g)].length, 2);
+  assert.match(css, /@container fab-card \(max-width: 480px\) \{\s*\.lib \.taglist \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
 });

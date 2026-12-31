@@ -32,11 +32,11 @@ function click(card, act, dataset = {}) {
 
 const searchInput = (html) => (html.match(/<input class="search"[^>]*>/) || [""])[0];
 
-// Tags shown in the chip row (not hidden by the filter).
+// Tag tiles shown in the library (not hidden by the filter).
 function shownTags(html) {
-  const row = html.slice(html.indexOf('<div class="chips">'));
-  return [...row.matchAll(/<button class="chip tag[^"]*" data-act="tag" data-tag="([^"]+)"([^>]*)>/g)]
-    .filter(([, , rest]) => !/display:\s*none/.test(rest))
+  const row = html.slice(html.indexOf('<div class="taglist lib-grid">'));
+  return [...row.matchAll(/<button class="tag-pick lib-tag[^"]*" data-act="tag" data-tag="([^"]+)"([^>]*)>/g)]
+    .filter(([, , rest]) => !/\shidden\b/.test(rest))
     .map(([, tag]) => tag);
 }
 
@@ -77,7 +77,7 @@ test("an in-place patch re-applies the chip filtering", async () => {
   click(card, "all");
   type(card, "sn");
   // A fake DOM for the open view: the chips and one tile per shown item.
-  const chips = ["black-and-white", "snow", "summer", "winter"].map((tag) => ({ dataset: { tag }, style: { display: "" } }));
+  const chips = ["black-and-white", "snow", "summer", "winter"].map((tag) => ({ dataset: { tag }, hidden: false }));
   const ids = card._visibleIds();
   const tiles = ids.map((id) => {
     const head = { innerHTML: "" };
@@ -86,14 +86,14 @@ test("an in-place patch re-applies the chip filtering", async () => {
   });
   const input = { value: "sn" };
   card.shadowRoot.querySelector = (s) => (s === ".panel.viewer .grid" ? {} : s === ".head .search" || s === "input.search" ? input : null);
-  card.shadowRoot.querySelectorAll = (s) => (s === ".chip.tag" ? chips : s === ".panel.viewer .grid .tile" ? tiles : []);
+  card.shadowRoot.querySelectorAll = (s) => (s === "ha-card .lib-grid .tag-pick" ? chips : s === ".panel.viewer .grid .tile" ? tiles : []);
   let renders = 0;
   const render = card._render.bind(card);
   card._render = () => { renders += 1; render(); };
-  for (const chip of chips) chip.style.display = ""; // as if something reset them
+  for (const chip of chips) chip.hidden = false; // as if something reset them
   card._update();
   assert.equal(renders, 0, "patched in place");
-  assert.deepEqual(chips.filter((c) => c.style.display !== "none").map((c) => c.dataset.tag), ["snow"]);
+  assert.deepEqual(chips.filter((c) => !c.hidden).map((c) => c.dataset.tag), ["snow"]);
 });
 
 test("stepping through the photo popup keeps the filter", async () => {
@@ -116,7 +116,7 @@ test("the clear button shows only with text, and clears the filter", async () =>
   card._render();
   assert.doesNotMatch(clearBtn(card.shadowRoot.innerHTML), /\shidden/);
   assert.match(clearBtn(card.shadowRoot.innerHTML), /data-act="clear-tag-filter"/);
-  assert.match(clearBtn(card.shadowRoot.innerHTML), /aria-label="Clear tag filter"/);
+  assert.match(clearBtn(card.shadowRoot.innerHTML), /aria-label="Clear search"/);
   click(card, "clear-tag-filter");
   card._render();
   const html = card.shadowRoot.innerHTML;

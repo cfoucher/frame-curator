@@ -95,7 +95,7 @@ function fakeWindow(c, parsed) {
     },
   });
   const html = c.shadowRoot.innerHTML;
-  const live = model(html);
+  const live = model(html.slice(html.indexOf('<div class="panel window')));
   const attribute = (pattern) => html.match(pattern)?.[1] ?? "";
   const classes = new Set();
   const w = { live, full: 0, replaced: [], status: { textContent: "" }, controls: [],

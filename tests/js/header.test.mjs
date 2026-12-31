@@ -15,8 +15,8 @@ async function mounted(title = "Art") {
 }
 
 function head(html) {
-  const match = html.match(/<div class="head">([^]*?)<\/div>\s*<div class="chips">/);
-  assert.ok(match, "the head is followed by the tag chip row");
+  const match = html.match(/<div class="head">([^]*?)<\/div>\s*<div class="lib">/);
+  assert.ok(match, "the head is followed by the tag library");
   return match[1];
 }
 
@@ -63,7 +63,7 @@ test("header items come in order: pills, filter, settings, refresh", async () =>
   );
   // The tag row no longer holds the view chips or the tools.
   const html = card.shadowRoot.innerHTML;
-  const tagRow = html.slice(html.indexOf('<div class="chips">'));
+  const tagRow = html.slice(html.indexOf('<div class="lib">'));
   assert.doesNotMatch(tagRow.slice(0, tagRow.indexOf("</div>")), /data-act="(all|favs|rotation|builder|refresh)"/);
 });
 
@@ -155,7 +155,7 @@ test("header controls keep working", async () => {
   assert.equal(loads, 1);
   // The filter keeps its class, so the live tag filter still finds it
   // (2.1.3: an empty filter renders no value attribute).
-  assert.match(head(card.shadowRoot.innerHTML), /<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags">/);
+  assert.match(head(card.shadowRoot.innerHTML), /<input class="search" type="search" placeholder="Search 4 tags…" aria-label="Search tags">/);
 });
 
 test("narrow pills: the label ellipsizes in its own span, the count stays", async () => {

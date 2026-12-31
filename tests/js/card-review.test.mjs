@@ -741,9 +741,10 @@ for (const [act, data, message] of [
   });
 }
 
-test("C16: tag count markup is escaped", async () => {
+test("C16: a nonnumeric tag count cannot inject tile markup", async () => {
   const { card } = await mountCard(hassFor({ indexes: { entryA: index({ tags: [{ tag: "sea", count: "<b>2</b>" }] }) } }));
-  assert.match(card.shadowRoot.innerHTML, /sea <span class="c">&lt;b&gt;2&lt;\/b&gt;<\/span>/);
+  assert.match(card.shadowRoot.innerHTML, /<b class="tag-name">sea<\/b><span class="tag-note">0 photos<\/span>/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /<b>2<\/b>/);
 });
 
 test("C17: evaluating the card twice does not duplicate the picker entry", () => {

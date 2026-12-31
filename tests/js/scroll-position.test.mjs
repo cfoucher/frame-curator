@@ -130,11 +130,13 @@ test("two cards share one lock: saved once, restored once", async () => {
 
 test("no focus call can scroll the page", () => {
   const source = readFileSync(CARD_PATH, "utf8");
-  assert.doesNotMatch(source, /scrollIntoView\s*\(/);
+  // The explicit library letter jump is the one exception to the page scroll rule.
+  assert.doesNotMatch(source.replace(/  _libraryLetter\(letter\) \{[^]*?\n  \}/, (jump) =>
+    jump.replace('target.scrollIntoView({ block: "start" });', "")), /scrollIntoView\s*\(/);
   for (const match of source.matchAll(/\.focus\(([^)]*)\)/g)) {
     assert.match(match[1], /preventScroll:\s*true/, `focus(${match[1]})`);
   }
-  // Only the panels' own scroll boxes are scrolled, never the window.
+  // No direct window scroll except when the scroll lock restores the page.
   assert.doesNotMatch(source.replace(/window\.scrollTo\(0, (?:saved|shared\.scrollY)\)/g, ""), /window\.scrollTo\(|scrollTo\(0,\s*0\)/);
 });
 
