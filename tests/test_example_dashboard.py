@@ -10,7 +10,7 @@ import yaml
 from custom_components.frame_curator.sensor import ATTR_NEXT_PHOTO_TEXT
 
 ROOT = Path(__file__).parent.parent
-OUR_CARDS = {"custom:frame-curator-card", "custom:frame-curator-interval-row"}
+OUR_CARDS = {"custom:frame-curator-card", "custom:frame-curator-interval-row", "custom:frame-curator-rule-row"}
 REQUIRED_HACS_CARDS = {"custom:vertical-stack-in-card"}
 
 
@@ -23,14 +23,36 @@ def _mappings(node):
             yield from _mappings(item)
 
 
-def _example() -> list[dict]:
+def _dashboard() -> dict:
     text = (ROOT / "examples/frame-art-dashboard.yaml").read_text(encoding="utf-8")
-    return list(_mappings(yaml.safe_load(text)))
+    return yaml.safe_load(text)
 
 
-def test_example_uses_only_standard_cards_our_two_elements_and_required_hacs_card():
+def _example() -> list[dict]:
+    return list(_mappings(_dashboard()))
+
+
+def test_example_uses_only_standard_cards_our_three_elements_and_required_hacs_card():
     types = {node["type"] for node in _example() if isinstance(node.get("type"), str)}
     assert {name for name in types if name.startswith("custom:")} == OUR_CARDS | REQUIRED_HACS_CARDS
+
+
+def test_example_shows_the_rule_in_the_rule_row_on_the_library_cards_view():
+    views = [list(_mappings(view)) for view in _dashboard()["views"]]
+    [(row, view)] = [
+        (node, view)
+        for view in views
+        for node in view
+        if node.get("entity") == "text.YOUR_FRAME_rotation_rule"
+    ]
+    assert row == {
+        "type": "custom:frame-curator-rule-row",
+        "entity": "text.YOUR_FRAME_rotation_rule",
+        "frame": "media_player.YOUR_FRAME",
+        "name": "Rotation rule",
+    }
+    cards = [node for node in view if node.get("type") == "custom:frame-curator-card"]
+    assert [card["frame"] for card in cards] == [row["frame"]]
 
 
 def test_example_now_showing_matches_the_live_stack_with_rounded_photo_corners():

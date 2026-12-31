@@ -118,7 +118,7 @@ test("unavailable entity renders disabled", async () => {
 test("the row registers alongside the card, but is not a picker card", () => {
   const window = {};
   const { defined } = loadCard({ globals: { window } });
-  assert.deepEqual(Object.keys(defined).sort(), ["frame-curator-card", "frame-curator-interval-row"]);
+  assert.deepEqual(Object.keys(defined).sort(), ["frame-curator-card", "frame-curator-interval-row", "frame-curator-rule-row"]);
   assert.deepEqual(window.customCards.map((c) => c.type), ["frame-curator-card"]);
 });
 
@@ -192,7 +192,7 @@ test("loading the module twice does not define either element twice", () => {
   };
   const first = loadCard({ globals: { customElements } });
   assert.doesNotThrow(() => loadCard({ globals: { customElements } }));
-  assert.deepEqual(Object.keys(registry).sort(), ["frame-curator-card", "frame-curator-interval-row"]);
+  assert.deepEqual(Object.keys(registry).sort(), ["frame-curator-card", "frame-curator-interval-row", "frame-curator-rule-row"]);
   // The first load's classes stay registered.
   assert.equal(registry["frame-curator-card"], first.Card);
 });
