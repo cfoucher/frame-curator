@@ -5062,6 +5062,7 @@ class FrameCuratorCard extends HTMLElement {
         if (overlay && nextOverlay) overlay.replaceWith(nextOverlay);
         else if (overlay) overlay.remove();
         else if (nextOverlay) container.append(nextOverlay);
+        if (statusSlot && status.textContent !== this._status) status.textContent = this._status;
         return;
       }
       if (replacement || statusSlot) {
