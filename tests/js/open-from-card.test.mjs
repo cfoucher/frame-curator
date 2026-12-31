@@ -189,6 +189,8 @@ function click(c, selector, dataset) {
 }
 
 const button = (c, act, extra = {}) => click(c, "button[data-act]", { act, ...extra });
+// A load that reads the entity registry again, as the former Refresh button did.
+const reload = (c) => { c._refreshEntities = true; c._load(); };
 const tile = (c, id) => click(c, ".tile", { id });
 const gridIds = (c) => [...c.shadowRoot.innerHTML.matchAll(/<div class="tile" data-id="([^"]+)"/g)].map((match) => match[1]);
 const manage = (target = {}) => action({ manage: true, ...target });
@@ -446,7 +448,7 @@ test("rapid external gallery taps share one unsent index read and open only the 
   assert.deepEqual(hass.calls.ws.slice(before), [{ type: "frame_curator/index", entry_id: "entryA" }]);
 });
 
-test("a native tag chip uses the mounted index until manual Refresh", async () => {
+test("a native tag tile uses the mounted index until the next load", async () => {
   const hass = hassFor();
   const { made: [c] } = await cards(hass, [{}]);
   const before = hass.calls.ws.length;
@@ -461,7 +463,7 @@ test("a native tag chip uses the mounted index until manual Refresh", async () =
   button(c, "tag", { tag: "collection-name" });
   assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
   assert.deepEqual(hass.calls.ws.slice(before), []);
-  button(c, "refresh");
+  reload(c);
   await flush();
   assert.deepEqual(gridIds(c), ["a.jpg"]);
   assert.deepEqual(hass.calls.ws.slice(before), [
@@ -1695,7 +1697,7 @@ for (const timing of ["pending", "elapsed during frame preparation", "newer sync
   const newerSync = timing === "newer sync after dispatch";
   test(newerSync
     ? "a library sync after the queued index request starts still refreshes the gallery"
-    : `a queued Refresh uses one post-tap read with the library timer ${timing}`, async () => {
+    : `a queued load uses one post-tap read with the library timer ${timing}`, async () => {
     const hass = hassFor();
     const clock = refreshClock();
     const { win, made: [c] } = await cards(hass, [{}], undefined, clock.globals);
@@ -1725,9 +1727,9 @@ for (const timing of ["pending", "elapsed during frame preparation", "newer sync
       c.hass = hass;
     };
 
-    button(c, "refresh");
+    reload(c);
     await firstStarted.promise;
-    button(c, "refresh");
+    reload(c);
     let resolving;
     if (timing === "elapsed during frame preparation") {
       c._entitiesFor = null;

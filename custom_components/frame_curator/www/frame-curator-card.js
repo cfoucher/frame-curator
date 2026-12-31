@@ -168,13 +168,16 @@ const CARD_STYLE = `
            variables with HA's defaults as fallbacks). The 12px card padding
            plus 4px gives the header's 16px inset. */
         .card-header { margin: 0; padding: 0 4px 12px; color: var(--ha-card-header-color, var(--primary-text-color)); font-family: var(--ha-card-header-font-family, inherit); font-size: var(--ha-card-header-font-size, var(--ha-font-size-2xl, 24px)); font-weight: var(--ha-font-weight-normal, 400); line-height: var(--ha-line-height-expanded, 1.5); letter-spacing: -0.012em; }
-        /* Header row. Narrow cards: row 1 filter, settings, refresh; row 2 the
-           three view pills across the full width. Wide cards: one row. */
-        .head { display: grid; grid-template-columns: 1fr auto auto; grid-template-areas: "search cfg ref" "views views views"; align-items: center; gap: var(--fab-header-gap); margin-bottom: 10px; }
-        .head .views { grid-area: views; display: flex; align-items: center; gap: var(--fab-header-gap); min-width: 0; }
-        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: var(--fab-header-h); display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+        /* The joined views fill the first row on narrow cards. Search and
+           settings use the second row. Windows keep the host's 40px height. */
+        .head { --fab-header-h: 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "views views" "search cfg"; align-items: center; gap: var(--fab-header-gap); margin-bottom: 10px; }
+        .head .views { grid-area: views; display: flex; box-sizing: border-box; height: var(--fab-header-h); min-width: 0; border: 1px solid var(--divider-color); border-radius: 999px; overflow: hidden; background: var(--card-background-color); }
+        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 100%; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border: 0; border-left: 1px solid var(--divider-color); border-radius: 0; font-size: .78125rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+        .views .chip:first-child { border-left: 0; }
+        /* The group clips anything outside its border. Draw the focus ring inside. */
+        .views .chip:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
         .views .chip .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-        .views .chip .c { flex: 0 0 auto; font-size: .85rem; }
+        .views .chip .c { flex: 0 0 auto; font-size: 1em; margin-left: 5px; }
         .head .search { grid-area: search; min-width: 0; width: 100%; box-sizing: border-box; height: var(--fab-header-h); padding: 0 36px 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); }
         /* 2.1.3: one clear button in every browser, over the input's right end. */
         .head .search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
@@ -183,20 +186,19 @@ const CARD_STYLE = `
         .head .search-clear[hidden] { display: none; }
         .head .hbtn { box-sizing: border-box; width: var(--fab-header-h); height: var(--fab-header-h); padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
         .head .hbtn:hover { background: var(--secondary-background-color); }
-        .head .hbtn svg { pointer-events: none; }
+        .head .hbtn svg { pointer-events: none; width: 18px; height: 18px; }
         .head [data-act="builder"] { grid-area: cfg; }
-        .head [data-act="refresh"] { grid-area: ref; }
-        /* One row needs about 694px inside ha-card (a card of 720px): pills ~450
-            with 4-digit counts (All ~92, Favorites ~140, "Current rotation 1880"
-           ~196, two gaps), filter >= 140, two 40px buttons, three 8px gaps. */
-        @container fab-card (min-width: 694px) {
-          .head { grid-template-columns: auto minmax(140px, 1fr) auto auto; grid-template-areas: "views search cfg ref"; }
-          .views .chip { flex: 0 0 auto; }
+        /* At 672px inside ha-card, the 438px track less its 6px margin
+           caps the group at 432px. The margin and grid gap give 14px. */
+        @container fab-card (min-width: 672px) {
+          .head { grid-template-columns: minmax(0, 438px) minmax(140px, 1fr) auto; grid-template-areas: "views search cfg"; }
+          .head .views { margin-right: 6px; }
+          .views .chip { flex: 1 1 0; }
         }
-        /* Very narrow cards: smaller pills rather than a third row. */
-        @container fab-card (max-width: 334px) {
-          .views .chip { padding: 0 8px; font-size: .9rem; }
-          .views .chip .c { font-size: .75rem; margin-left: 2px; }
+        @container fab-card (max-width: 480px) {
+          .head { --fab-header-h: 30px; }
+          .views .chip { padding: 0 2px; font-size: .625rem; letter-spacing: -.02em; }
+          .views .chip .c { margin-left: 3px; }
         }
         .muted { color: var(--secondary-text-color); font-size: 12px; }
         .pad { padding: 18px 4px; }
@@ -1027,7 +1029,6 @@ class FrameCuratorCard extends HTMLElement {
   static ICON_PREVIOUS = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M6,18V6H8V18H6M9.5,12L18,6V18L9.5,12Z"/></svg>';
   static ICON_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16,18H18V6H16M6,18L14.5,12L6,6V18Z"/></svg>';
   static ICON_SHUFFLE = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17,3L22.25,7.5L17,12L22.25,16.5L17,21V18H14.26L11.44,15.18L13.56,13.06L15.5,15H17V12L17,9H15.5L6.5,18H2V15H5.26L14.26,6H17V3M2,6H6.5L9.32,8.82L7.2,10.94L5.26,9H2V6Z"/></svg>';
-  static ICON_REFRESH = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></svg>';
 
   constructor() {
     super();
@@ -4839,10 +4840,9 @@ class FrameCuratorCard extends HTMLElement {
     this._replaceWindowMarkup(this.shadowRoot, `${CARD_STYLE}
       <ha-card${windowHtml ? " inert" : ""}>
         ${this._titleHtml()}<div class="head">
-          ${ready ? `<div class="views">${pills}</div>
+          ${ready ? `<div class="views" role="group" aria-label="View">${pills}</div>
           ${searchInput}
-          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>
-          <button class="hbtn" data-act="refresh" title="Refresh" aria-label="Refresh">${FrameCuratorCard.ICON_REFRESH}</button>` : ""}
+          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>` : ""}
         </div>
         ${ready ? this._libraryHtml() : ""}
         ${body}
@@ -7154,7 +7154,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._detached || !edit?.savedAction || edit !== this._cropEdit) return;
     this._clearCropEdit();
     this._update();
-    this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
+    this._flasher("The crop was saved, but the library has not shown it yet. Reload the page.", 4000);
   }
 
   // ---- open a picture, tag grid or Manage Rotation from another card ----
@@ -7751,7 +7751,6 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "crop-save") { this._saveCrop("crop", button.dataset.id); return; }
       if (act === "crop-whole") { this._saveCrop("whole", button.dataset.id); return; }
       if (act === "crop-reset") { this._saveCrop("reset", button.dataset.id); return; }
-      if (act === "refresh") { this._refreshEntities = true; this._load(); return; }
       if (act === "retry") { this._load(); return; }
       if (act === "process-inbox") { this._processInbox(); return; }
       if (act === "more") { this._loadNextPage(); return; }

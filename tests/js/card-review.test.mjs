@@ -373,7 +373,7 @@ test("reattaching during an entity retry does not queue another lookup after suc
   assert.equal(attempts, 2);
 });
 
-test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {
+test("C5: a missing entity resolves to its new name", async () => {
   const a = frameRegistry(FRAME_A, "living", "a");
   const lib = librarySyncRegistry();
   const oldId = a.ids.next;
@@ -388,12 +388,7 @@ test("C5: a missing entity resolves to its new name, and Refresh checks the regi
   delete full[oldId];
   card.hass = { ...hass, states: { [newId]: { state: "" } } };
   await flush();
-  const resolved = card._entities.next;
-  const before = hass.calls.ws.length;
-  click(card, "refresh");
-  await flush();
-  assert.ok(hass.calls.ws.slice(before).some((m) => m.type === "config/entity_registry/get_entries"));
-  assert.equal(resolved, newId);
+  assert.equal(card._entities.next, newId);
 });
 
 test("C5: registry discovery catches a rename that arrives during a lookup", async () => {
