@@ -68,6 +68,7 @@ from .rules import (
     known_tags,
     parse_rule,
     picture_id,
+    readable_rule,
     rule_matches,
     shorten,
     validate_rule,
@@ -179,6 +180,7 @@ class FrameRuntime:
         self._rng = rng or random.Random()
         self._playlist = Playlist([], -1)
         self._rule = ""
+        self._known_tags: set[str] | None = None
         # Linked saved rotation; an empty ID means none.
         self._saved_id = ""
         self._auto_shuffle = False
@@ -261,6 +263,12 @@ class FrameRuntime:
     def rule(self) -> str:
         return self._rule
 
+    def readable_rule(self) -> str | None:
+        """Show the stored rule with spaced operators once the library tags are known."""
+        if self._known_tags is None:
+            return None
+        return readable_rule(self._rule, self._known_tags)
+
     async def presence(self) -> tuple[int, int]:
         """(on the TV, in the cache) counts for the playlist's items."""
         names = list(self._playlist.names)
@@ -286,7 +294,12 @@ class FrameRuntime:
         (the stored rule still empty) is waited for, not skipped.
         An empty rule or one with no matches leaves the playlist unchanged.
         """
+        before = self._known_tags
         error = await self._apply_rule(None, store=False)
+        if error and self._known_tags != before:
+            # An unsuccessful rebuild does not announce a playlist. The text
+            # entity still needs the new split of the stored rule.
+            self._notify()
         if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
         if error == ERROR_EMPTY or isinstance(error, _NoMatchingArt):
@@ -379,14 +392,17 @@ class FrameRuntime:
         """Create the frame tables, claim the DB's next generation, read the state."""
         await self._run_writer(self._load_frame)
 
-        def _replica_schema() -> None:
+        def _replica_schema() -> set[str]:
             # Once here, not on every crop lookup (the library creates it too).
             with sqlite_connection(self.library.replica_path) as conn:
                 replica.ensure_replica_schema(conn)
+                tags = replica.tag_strings(conn)
+            return known_tags(tags)
 
         try:
-            await self.hass.async_add_executor_job(_replica_schema)
+            self._known_tags = await self.hass.async_add_executor_job(_replica_schema)
         except (sqlite3.Error, OSError, TypeError) as err:
+            self._known_tags = None
             _LOGGER.debug("Frame %s: replica schema check failed: %s", self.entry.title, err)
 
     def _read_replica(self):
@@ -1405,7 +1421,8 @@ class FrameRuntime:
                 favourites.add(name)
             else:
                 favourites.discard(name)
-        parsed = parse_rule(rule, known_tags(item["tags"] for item in rows))
+        self._known_tags = known_tags(item["tags"] for item in rows)
+        parsed = parse_rule(rule, self._known_tags)
         error = validate_rule(parsed)
         if error:
             return [], error

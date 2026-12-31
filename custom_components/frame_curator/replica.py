@@ -153,6 +153,11 @@ def all_rows(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
+def tag_strings(conn: sqlite3.Connection) -> list[str | None]:
+    """Read just the tags column, including rows with no tags."""
+    return [tags for (tags,) in conn.execute("SELECT tags FROM replica").fetchall()]
+
+
 def count(conn: sqlite3.Connection) -> int:
     """Return the number of replica rows."""
     return conn.execute("SELECT COUNT(*) FROM replica").fetchone()[0]

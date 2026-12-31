@@ -22,6 +22,7 @@ _LOGGER = logging.getLogger(__name__)
 RULE_STATE_MAX = 255
 ATTR_FULL_RULE = "full_rule"
 ATTR_FULL_LENGTH = "full_length"
+ATTR_READABLE_RULE = "readable_rule"
 
 
 def shortened_rule(rule: str) -> str:
@@ -61,7 +62,7 @@ class FrameRotationRuleText(TextEntity):
     _attr_native_min = 0
     _attr_native_max = RULE_STATE_MAX
     # The full rule can be several kB; the recorder keeps only its length.
-    _unrecorded_attributes = frozenset({ATTR_FULL_RULE})
+    _unrecorded_attributes = frozenset({ATTR_FULL_RULE, ATTR_READABLE_RULE})
 
     def __init__(self, entry: SamsungFrameConfigEntry, frame: FrameRuntime) -> None:
         self._entry = entry
@@ -76,7 +77,11 @@ class FrameRotationRuleText(TextEntity):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         rule = self._frame.rule()
-        return {ATTR_FULL_RULE: rule, ATTR_FULL_LENGTH: len(rule)}
+        return {
+            ATTR_FULL_RULE: rule,
+            ATTR_FULL_LENGTH: len(rule),
+            ATTR_READABLE_RULE: self._frame.readable_rule(),
+        }
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

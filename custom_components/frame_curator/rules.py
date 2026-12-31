@@ -87,7 +87,7 @@ def normalize_tag(value: str) -> str:
     return " ".join(_trim(value).split()).lower()
 
 
-def known_tags(tag_strings: Iterable[str]) -> set[str]:
+def known_tags(tag_strings: Iterable[str | None]) -> set[str]:
     """Collect normalized tag names from comma-separated tag strings."""
     known: set[str] = set()
     for raw in tag_strings:

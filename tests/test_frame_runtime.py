@@ -1198,6 +1198,59 @@ async def test_library_change_without_rule_keeps_playlist(hass, frame):
     assert frame.playlist() == Playlist(["a.jpg"], 0)
 
 
+async def test_readable_rule_is_none_before_load(hass, frame, tv, library):
+    fresh = FrameRuntime(hass, frame.entry, tv, library, frame.db_path)
+    assert fresh.readable_rule() is None
+
+
+async def test_readable_rule_is_known_after_a_restart(hass, frame, tv, library, replica_path):
+    _add_replica_row(replica_path, "deco.jpg", "art-deco", "2026-03-01")
+    assert await frame.set_rule("art-deco") is None
+    await frame.async_shutdown()
+
+    second = FrameRuntime(hass, frame.entry, tv, library, frame.db_path)
+    await second.async_load()
+    try:
+        assert second.rule() == "art-deco"
+        assert second.readable_rule() == "art-deco"
+    finally:
+        await second.async_shutdown()
+
+
+async def test_readable_rule_falls_back_when_replica_cannot_be_read(hass, frame, tv, library, tmp_path):
+    assert await frame.set_rule("nature-city") is None
+    await frame.async_shutdown()
+    library.replica_path = str(tmp_path / "missing" / "replica.db")
+
+    second = FrameRuntime(hass, frame.entry, tv, library, frame.db_path)
+    await second.async_load()
+    try:
+        assert second.rule() == "nature-city"
+        assert second.readable_rule() is None
+    finally:
+        await second.async_shutdown()
+
+
+async def test_readable_rule_follows_a_library_change_that_matches_nothing(hass, frame, replica_path):
+    _add_replica_row(replica_path, "deco.jpg", "art, gilt", "2026-03-01")
+    assert await frame.set_rule("art-deco+gilt") is None
+    assert frame.readable_rule() == "art - deco + gilt"
+    before = frame.playlist()
+    heard = []
+    frame.async_add_listener(lambda: heard.append(frame.readable_rule()))
+
+    # The tag is now "art-deco", and no picture has "gilt".
+    _add_replica_row(replica_path, "deco.jpg", "art-deco", "2026-03-01")
+    assert await frame.on_library_changed(ApplyResult(updated=["deco.jpg"])) is None
+    assert frame.playlist() == before
+    assert frame.rule() == "art-deco+gilt"
+    assert frame.readable_rule() == "art-deco + gilt"
+    assert heard == ["art-deco + gilt"]
+
+    assert await frame.on_library_changed(ApplyResult(updated=["deco.jpg"])) is None
+    assert heard == ["art-deco + gilt"]
+
+
 async def test_playlist_mutators_save_and_request_sync(hass, frame):
     await _set_playlist(frame, ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], 0)
 
