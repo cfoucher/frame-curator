@@ -1231,7 +1231,8 @@ async def test_readable_rule_falls_back_when_replica_cannot_be_read(hass, frame,
         await second.async_shutdown()
 
 
-async def test_readable_rule_follows_a_library_change_that_matches_nothing(frame, tv, replica_path):
+@pytest.mark.parametrize("refused_edit", [False, True], ids=["direct", "after-refused-rule"])
+async def test_readable_rule_follows_a_library_change_that_matches_nothing(frame, tv, replica_path, refused_edit):
     # A fill from set_rule can also notify listeners. Keep the TV out of Art
     # Mode so this test observes only notifications from library changes.
     tv.async_get_artmode_status.return_value = "off"
@@ -1244,6 +1245,10 @@ async def test_readable_rule_follows_a_library_change_that_matches_nothing(frame
 
     # The tag is now "art-deco", and no picture has "gilt".
     _add_replica_row(replica_path, "deco.jpg", "art-deco", "2026-03-01")
+    if refused_edit:
+        assert await frame.set_rule("does not exist") is not None
+        assert frame.readable_rule() == "art-deco + gilt"
+        assert heard == []
     assert await frame.on_library_changed(ApplyResult(updated=["deco.jpg"])) is None
     assert frame.playlist() == before
     assert frame.rule() == "art-deco+gilt"

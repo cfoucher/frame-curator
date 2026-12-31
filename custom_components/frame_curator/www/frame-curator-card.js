@@ -7924,6 +7924,8 @@ if (!customElements.get("frame-curator-interval-row")) {
 // An entities-card row for the frame's Rotation rule text. Keep the host
 // focusable so a rule update cannot replace the window's focus return target.
 class FrameCuratorRuleRow extends HTMLElement {
+  static _nextDescriptionId = 0;
+
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -7939,6 +7941,17 @@ class FrameCuratorRuleRow extends HTMLElement {
     this.setAttribute("tabindex", "0");
     this.setAttribute("role", "button");
     this.setAttribute("aria-haspopup", "dialog");
+    if (!this._description) {
+      // An ARIA ID reference from the host cannot reach into its shadow root.
+      // A hidden light-DOM node in the same tree supplies the description.
+      const description = this.ownerDocument.createElement("span");
+      description.id = `frame-curator-rule-description-${++FrameCuratorRuleRow._nextDescriptionId}`;
+      description.hidden = true;
+      description.textContent = this._descriptionText || "—";
+      this.appendChild(description);
+      this._description = description;
+      this.setAttribute("aria-describedby", description.id);
+    }
   }
 
   setConfig(config) {
@@ -7984,6 +7997,8 @@ class FrameCuratorRuleRow extends HTMLElement {
     if (sig === this._sig) return;
     this._sig = sig;
     this.setAttribute("aria-label", name);
+    this._descriptionText = text || "—";
+    if (this._description) this._description.textContent = this._descriptionText;
     this.shadowRoot.innerHTML = `<style>
         :host { display: flex; align-items: flex-start; gap: 12px; min-height: 40px; overflow-x: auto; cursor: pointer;
           --rotation-red: var(--error-color, #d34539); }

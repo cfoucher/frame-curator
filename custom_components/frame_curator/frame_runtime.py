@@ -181,6 +181,7 @@ class FrameRuntime:
         self._playlist = Playlist([], -1)
         self._rule = ""
         self._known_tags: set[str] | None = None
+        self._announced_tags: set[str] | None = None
         # Linked saved rotation; an empty ID means none.
         self._saved_id = ""
         self._auto_shuffle = False
@@ -233,6 +234,7 @@ class FrameRuntime:
 
     @callback
     def _notify(self) -> None:
+        self._announced_tags = self._known_tags
         for update in list(self._listeners):
             try:
                 update()
@@ -294,11 +296,10 @@ class FrameRuntime:
         (the stored rule still empty) is waited for, not skipped.
         An empty rule or one with no matches leaves the playlist unchanged.
         """
-        before = self._known_tags
         error = await self._apply_rule(None, store=False)
-        if error and self._known_tags != before:
-            # An unsuccessful rebuild does not announce a playlist. The text
-            # entity still needs the new split of the stored rule.
+        if error and error != ERROR_CLOSED and self._known_tags != self._announced_tags:
+            # A refused edit may already have read the new tags without
+            # announcing them. The text entity still needs the new split.
             self._notify()
         if error and error not in (ERROR_EMPTY, ERROR_CLOSED):
             _LOGGER.debug("Frame %s: library change left the playlist: %s", self.entry.title, error)
@@ -404,6 +405,8 @@ class FrameRuntime:
         except (sqlite3.Error, OSError, TypeError) as err:
             self._known_tags = None
             _LOGGER.debug("Frame %s: replica schema check failed: %s", self.entry.title, err)
+        # Entities read the initial rule after load, before any notification.
+        self._announced_tags = self._known_tags
 
     def _read_replica(self):
         return sqlite_connection(self.library.replica_path)

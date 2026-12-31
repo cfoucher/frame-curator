@@ -7,7 +7,11 @@ const FRAME = "media_player.living_room_frame";
 const state = (value, attributes = {}) => ({ entity_id: ENTITY, state: value, attributes });
 
 class Host {
-  constructor() { Object.assign(this, { attrs: {}, listeners: {}, events: [], writes: 0 }); }
+  constructor() {
+    Object.assign(this, { attrs: {}, listeners: {}, events: [], writes: 0, children: [] });
+    this.ownerDocument = { createElement: (tagName) => ({ tagName, textContent: "" }) };
+  }
+  appendChild(child) { this.children.push(child); }
   attachShadow() {
     const host = this;
     let html = "";
@@ -150,6 +154,26 @@ test("the host is the only tab stop and it advertises a dialog", () => {
   assert.equal(mountRow(value).attrs["aria-label"], "Entity name");
   assert.equal(mountRow(state("a-b")).attrs["aria-label"], ENTITY);
   assert.doesNotMatch(html(row), /role="button"|tabindex=/);
+});
+
+test("the rule is a separate accessible description in the host's own tree", () => {
+  const row = mountRow(state("a-b", { readable_rule: "a - b" }), { name: "Rotation rule" });
+  const description = row.children.find((node) => node.id && node.id === row.attrs["aria-describedby"]);
+  assert.ok(description, "aria-describedby resolves outside the shadow root");
+  assert.equal(description.hidden, true);
+  assert.equal(description.textContent, "a - b");
+  assert.equal(row.attrs["aria-label"], "Rotation rule");
+
+  row.hass = hassFor(state("favorites", { readable_rule: "favorites" }));
+  row.connectedCallback();
+  assert.deepEqual(row.children, [description]);
+  assert.equal(description.textContent, "favorites");
+  const second = new row.constructor();
+  second.setConfig({ entity: ENTITY });
+  second.hass = hassFor(state("winter", { readable_rule: "winter" }));
+  second.connectedCallback();
+  assert.notEqual(second.attrs["aria-describedby"], row.attrs["aria-describedby"]);
+  assert.equal(second.children[0].textContent, "winter");
 });
 
 test("the rule, name and icon are escaped", () => {
