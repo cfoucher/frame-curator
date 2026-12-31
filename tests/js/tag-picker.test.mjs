@@ -40,6 +40,14 @@ const hidden = (c) => names(c).filter((name) => / hidden>/.test(tagButton(c, nam
 const bar = (c) => win(c).match(/<div class="picker-bar wide-bar">([\s\S]*?)<\/div>\s*<\/div>\s*<div class="picker-bar phone-bar">/)?.[1] ?? "";
 const chosen = (c) => win(c).match(/<div class="picker-chosen">([\s\S]*?)<\/div>/)?.[1] ?? "";
 
+function pickerDom(c, { rows = [], bars = [], field = null, stick = null, body = null } = {}) {
+  const panel = { contains: () => false,
+    querySelector: (s) => ({ ".manager-search": field, ".picker-stick": stick })[s] || null,
+    querySelectorAll: (s) => s === ".taglist .tag-pick" ? rows : s === ".picker-bar" ? bars : [],
+  };
+  c.shadowRoot.querySelector = (s) => ({ ".panel.window": panel, ".bgrid.scroll": body })[s] || null;
+}
+
 // The buttons of a list as fake nodes; `written` counts the notes written.
 function fakeButtons(c) {
   const list = { written: [], buttons: [] };
@@ -231,8 +239,11 @@ test("search covers all tags and only hides and shows", async () => {
   const bars = [{ innerHTML: "" }, { innerHTML: "" }];
   let writes = 0;
   const list = { set innerHTML(html) { writes += 1; } };
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? rows : s === ".picker-bar" ? bars : []);
-  c.shadowRoot.querySelector = (s) => (s === ".taglist" ? list : null);
+  const find = c.shadowRoot.querySelector;
+  pickerDom(c, { rows, bars });
+  const panel = c._windowNode();
+  const query = panel.querySelector;
+  panel.querySelector = (s) => (s === ".taglist" ? list : query(s));
   type(c, "SE");
   assert.deepEqual(rows.filter((row) => !row.hidden).map((row) => row.dataset.libraryTag), ["sea"]);
   assert.equal(writes, 0);
@@ -242,6 +253,7 @@ test("search covers all tags and only hides and shows", async () => {
     assert.match(node.innerHTML, /<button class="save-link" data-act="picker-clear">Clear search<\/button>/);
     assert.doesNotMatch(node.innerHTML, /picker-which|picker-order|picker-letter/);
   }
+  c.shadowRoot.querySelector = find;
   c._render();
   assert.match(win(c), /class="manager-search"[^>]*value="SE"/);
   assert.deepEqual(hidden(c), ["favorites", "antique-etchings", "winter"]);
@@ -254,8 +266,7 @@ test("Clear search empties the field, shows the filtered tags again and focuses 
   type(c, "se");
   const rows = names(c).map((name) => ({ dataset: { libraryTag: name }, hidden: true }));
   const field = { value: "se", focused: [], focus(options) { this.focused.push(options); } };
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? rows : []);
-  c.shadowRoot.querySelector = (s) => (s === ".manager-search" ? field : null);
+  pickerDom(c, { rows, field });
   act(c, "picker-clear");
   assert.equal(field.value, "");
   assert.equal("search" in c._nav.cur, false);
@@ -267,7 +278,7 @@ test("Escape and Clear search use the same rule as typing", async () => {
   const c = await builder();
   act(c, "manager-pick", { sign: "inc" });
   const rows = names(c).map((name) => ({ dataset: { libraryTag: name }, hidden: false }));
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? rows : []);
+  pickerDom(c, { rows });
   for (const text of ["se", ""]) {
     c._pickerSearch(text);
     for (const row of rows) assert.equal(row.hidden, !c._pickerShows(row.dataset.libraryTag), `${text} ${row.dataset.libraryTag}`);
@@ -416,7 +427,7 @@ function layout(c, width) {
   const section = node("section", { getBoundingClientRect: () => ({ top: 100 + 40 - body.scrollTop }) });
   const field = node("search", { value: "" });
   const window_ = node("window", { clientWidth: width, contains: () => false, className: "",
-    querySelector: (s) => ({ ".manager-search": field, "#manager-picker": section })[s] || null });
+    querySelector: (s) => ({ ".manager-search": field, "#manager-picker": section })[s] || null, querySelectorAll: () => [] });
   const map = { ".panel.window": window_, ".bgrid.scroll": body, ".tag-picker": section, ".manager-search": field,
     '.add-term[data-sign="inc"]': node("add inc"), '.add-term[data-sign="exc"]': node("add exc"),
     '.picker-sign[data-sign="exc"]': node("sign exc") };
@@ -480,9 +491,7 @@ test("a letter brings the first shown tag of that letter below the controls", as
   const stick = { getBoundingClientRect: () => ({ height: 90 }) };
   const tag = (name, top, gone = false) => ({ hidden: gone, dataset: { tag: name }, getBoundingClientRect: () => ({ top }) });
   const favorites = { hidden: false, dataset: {}, getBoundingClientRect: () => ({ top: 0 }) };
-  c.shadowRoot.querySelector = (s) => ({ ".bgrid.scroll": body, ".picker-stick": stick })[s] || null;
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick"
-    ? [favorites, tag("Sand", 200, true), tag("sea", 400), tag("snow", 500)] : []);
+  pickerDom(c, { body, stick, rows: [favorites, tag("Sand", 200, true), tag("sea", 400), tag("snow", 500)] });
   act(c, "picker-letter", { letter: "S" });
   assert.equal(body.scrollTop, 100 + (400 - 50 - 90));
 });
@@ -584,7 +593,7 @@ test("Escape clears a search text first, then closes the tags, then acts as Back
   act(c, "manager-pick", { sign: "exc" });
   const field = searchField("se");
   c.shadowRoot.dispatch("input", { target: field });
-  c.shadowRoot.querySelector = (s) => (s === ".manager-search" ? field : null);
+  pickerDom(c, { field });
   let event = keyFrom(c, "Escape", [field]);
   assert.deepEqual([event.defaultPrevented, field.value, c._nav.cur.search || "", c._nav.cur.pick], [true, "", "", "exc"]);
   event = keyFrom(c, "Escape", [field]);
@@ -821,7 +830,7 @@ async function wide() {
   const c = await builder(WIDE);
   act(c, "manager-pick", { sign: "inc" });
   const list = recorded(c);
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? list.buttons : []);
+  pickerDom(c, { rows: list.buttons });
   assert.deepEqual(hidden(c), ["antique-etchings"]);
   return { c, list };
 }
@@ -1095,7 +1104,7 @@ test("the filter row below the controls has short words and keeps the long names
   assert.doesNotMatch(bar(c), /aria-label="On these photos/, "the row in the controls keeps its words");
   // Cleared search: each row gets its own words back.
   const rows = [{ className: "picker-bar wide-bar", innerHTML: "" }, { className: "picker-bar phone-bar", innerHTML: "" }];
-  c.shadowRoot.querySelectorAll = (s) => (s === ".picker-bar" ? rows : []);
+  pickerDom(c, { bars: rows });
   c._pickerSearch("");
   assert.match(rows[0].innerHTML, />On these photos · 2<\/button>/);
   assert.match(rows[1].innerHTML, />These photos · 2<\/button>/);

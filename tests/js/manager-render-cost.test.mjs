@@ -127,10 +127,9 @@ function fakeWindow(c, parsed) {
     querySelector: (s) => (s === ".draft-feedback" ? w.feedback
       : ({ ".taglist": live.list, ".manager-body": w.body, ".status": w.status, ".tag-picker": w.picker, ".manager-search": w.search,
         ".manager-grid": w.grid })[s] || null),
-    querySelectorAll: (s) => (s.startsWith("button,") ? w.controls : select(live.parts, s)),
+    querySelectorAll: (s) => (s === ".taglist .tag-pick" ? live.list.buttons : s.startsWith("button,") ? w.controls : select(live.parts, s)),
   };
   c.shadowRoot.querySelector = (s) => ({ ".panel.window": node, ".bgrid.scroll": w.body, ".manager-search": w.search })[s] || null;
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? live.list.buttons : []);
   Object.defineProperty(c.shadowRoot, "innerHTML", { configurable: true, get: () => html, set() { w.full += 1; } });
   // A control in `part` ("list" for a tag row) that has the focus.
   w.focus = (part, id) => {
@@ -253,7 +252,8 @@ test("opening, switching, searching, clearing and closing the tags change the wi
   same();
   // The bars are written directly while typing: give the parts an innerHTML to take it.
   const written = [{ innerHTML: "" }, { innerHTML: "" }];
-  c.shadowRoot.querySelectorAll = (s) => (s === ".taglist .tag-pick" ? w.live.list.buttons : s === ".picker-bar" ? written : []);
+  const query = w.node.querySelectorAll;
+  w.node.querySelectorAll = (s) => (s === ".picker-bar" ? written : query(s));
   c.shadowRoot.dispatch("input", { target: { value: "se", classList: { contains: (name) => name === "manager-search" } } });
   assert.deepEqual(visible(), ["sea"]);
   for (const bar of written) assert.match(bar.innerHTML, /1 of 4 tags/);

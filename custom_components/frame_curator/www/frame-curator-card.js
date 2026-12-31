@@ -5166,7 +5166,8 @@ class FrameCuratorCard extends HTMLElement {
     const body = root.querySelector(".bgrid.scroll");
     if (!body?.getBoundingClientRect) return null;
     // Tags not shown yet have no place.
-    const list = this._pickerSign() && !root.querySelector(".tag-picker")?.hidden ? root.querySelector(".taglist") : null;
+    const win = this._windowNode();
+    const list = this._pickerSign() && !win?.querySelector(".tag-picker")?.hidden ? win?.querySelector(".taglist") : null;
     const tagsTop = list?.getBoundingClientRect ? list.getBoundingClientRect().top - body.getBoundingClientRect().top : null;
     return { inPhotos: this._inPhotos, tagsTop };
   }
@@ -5222,7 +5223,7 @@ class FrameCuratorCard extends HTMLElement {
       const now = this._managerPlace().tagsTop;
       if (now != null && now !== before.tagsTop) body.scrollTop += now - before.tagsTop;
     }
-    const stick = root.querySelector(".picker-stick");
+    const stick = this._windowNode()?.querySelector(".picker-stick");
     const height = stick ? `${stick.offsetHeight}px` : null;
     this._scroll.builder = body.scrollTop;
     this._fitWidth = body.clientWidth;
@@ -6087,6 +6088,14 @@ class FrameCuratorCard extends HTMLElement {
     return `Search all ${this._index ? this._libraryTags().size + 1 : 0} tags…`;
   }
 
+  _tagSorters(library, have) {
+    const byName = (a, b) => library.get(a).name.localeCompare(library.get(b).name);
+    const byCount = (a, b) => library.get(b).count - library.get(a).count || byName(a, b);
+    const byFewest = (a, b) => library.get(a).count - library.get(b).count || byName(a, b);
+    const byUse = (a, b) => (have.get(b) || 0) - (have.get(a) || 0) || byCount(a, b);
+    return { byName, byCount, byFewest, byUse };
+  }
+
   // Fix which tags "On these photos" shows and in which order, until the view
   // is opened anew or its filter, order or section changes. An edit does not.
   _pickerFreeze(keepBase = false) {
@@ -6107,8 +6116,7 @@ class FrameCuratorCard extends HTMLElement {
     const own = [...group.inc, ...group.exc, ...(group.fav || group.favExc ? [favorites] : [])];
     const used = required
       ? new Set([...have.keys(), ...own].filter((key) => key === favorites || library.has(key))) : null;
-    const byName = (a, b) => library.get(a).name.localeCompare(library.get(b).name);
-    const byUse = (a, b) => (have.get(b) || 0) - (have.get(a) || 0) || library.get(b).count - library.get(a).count || byName(a, b);
+    const { byName, byUse } = this._tagSorters(library, have);
     this._snapId = (this._snapId || 0) + 1;
     entry.snap = {
       id: this._snapId,
@@ -6150,12 +6158,19 @@ class FrameCuratorCard extends HTMLElement {
   // Hide and show only; the order never changes. A button that an edit left
   // out is brought up to date before it shows. Returns how many show.
   _pickerFilter() {
-    let shown = 0;
     let patch = null;
-    for (const button of this.shadowRoot.querySelectorAll(".taglist .tag-pick")) {
-      const hidden = !this._pickerShows(button.dataset.libraryTag);
-      if (!hidden) {
+    return this._filterTiles(this._windowNode()?.querySelectorAll(".taglist .tag-pick") || [],
+      (button) => this._pickerShows(button.dataset.libraryTag), (button) => {
         if (this._staleTags?.has(button)) (patch ||= this._tagPatcher())(button);
+      });
+  }
+
+  _filterTiles(tiles, shows, onShow = null) {
+    let shown = 0;
+    for (const button of tiles) {
+      const hidden = !shows(button);
+      if (!hidden) {
+        onShow?.(button);
         shown += 1;
       }
       if (button.hidden !== hidden) button.hidden = hidden;
@@ -6164,13 +6179,15 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _pickerSearch(text) {
+    const win = this._windowNode();
     const entry = this._nav.cur;
     if (text) entry.search = text;
     else delete entry.search;
-    const field = this.shadowRoot.querySelector(".manager-search");
+    if (!win) return;
+    const field = win.querySelector(".manager-search");
     if (field && field.value !== text) field.value = text;
     this._pickerFilter();
-    for (const node of this.shadowRoot.querySelectorAll(".picker-bar")) {
+    for (const node of win.querySelectorAll(".picker-bar")) {
       node.innerHTML = this._pickerBarHtml(node.className?.includes("phone-bar"));
     }
     this._tagsStart();
@@ -6178,13 +6195,23 @@ class FrameCuratorCard extends HTMLElement {
 
   // The first shown tag of the letter, below the controls that stay on top.
   _pickerLetter(letter) {
+    const win = this._windowNode();
+    if (!win) return;
     const body = this.shadowRoot.querySelector(".bgrid.scroll");
-    const controls = this.shadowRoot.querySelector(".picker-stick");
-    const start = String(letter).toLowerCase();
-    const target = [...this.shadowRoot.querySelectorAll(".taglist .tag-pick")]
-      .find((button) => !button.hidden && button.dataset.tag?.toLowerCase().startsWith(start));
+    const controls = win.querySelector(".picker-stick");
+    const target = this._letterTile(win.querySelectorAll(".taglist .tag-pick"), letter);
     if (!body || !controls || !target) return;
     body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - controls.getBoundingClientRect().height;
+  }
+
+  _letterTile(tiles, letter) {
+    const start = String(letter ?? "").toLowerCase();
+    if (start) {
+      for (const button of tiles) {
+        if (!button.hidden && button.dataset.tag?.toLowerCase().startsWith(start)) return button;
+      }
+    }
+    return null;
   }
 
   // One tag for section `sign`: the count before and after, or what it is.
@@ -6209,6 +6236,11 @@ class FrameCuratorCard extends HTMLElement {
     return { on, nil, html, state: `${on ? "on" : nil ? "nil" : ""}|${html}` };
   }
 
+  _tagTileHtml({ name, act, classes = "", attrs = "", note, hidden = false }) {
+    const escaped = this._esc(name);
+    return `<button class="tag-pick${classes}" data-act="${act}"${attrs} title="${escaped}"${hidden ? " hidden" : ""}><b class="tag-name">${escaped}</b><span class="tag-note">${note}</span></button>`;
+  }
+
   _pickerTagsHtml() {
     this._tagRowsKey = this._pickerKey();
     const sign = this._pickerSign();
@@ -6220,7 +6252,11 @@ class FrameCuratorCard extends HTMLElement {
       const raw = fav ? "favorites" : library.get(key).name;
       const name = this._esc(raw);
       const note = this._pickerNote(key, counts, group, sign);
-      return `<button class="tag-pick${note.on ? " on" : ""}${note.nil ? " nil" : ""}" data-act="tag-pick"${fav ? "" : ` data-tag="${name}"`} data-library-tag="${name}" data-state="${this._esc(note.state)}" aria-pressed="${note.on}" title="${name}"${this._pickerShows(raw) ? "" : " hidden"}><b class="tag-name">${name}</b><span class="tag-note">${note.html}</span></button>`;
+      return this._tagTileHtml({
+        name: raw, act: "tag-pick", classes: `${note.on ? " on" : ""}${note.nil ? " nil" : ""}`,
+        attrs: `${fav ? "" : ` data-tag="${name}"`} data-library-tag="${name}" data-state="${this._esc(note.state)}" aria-pressed="${note.on}"`,
+        note: note.html, hidden: !this._pickerShows(raw),
+      });
     }).join("");
   }
 
@@ -6272,6 +6308,19 @@ class FrameCuratorCard extends HTMLElement {
     texts.forEach((node, i) => { if (node.data !== next[i]) node.data = next[i]; });
   }
 
+  _segHtml({ cls, label, act, name, options, short = false }) {
+    const buttons = options.map(({ value, text, brief = text, on, off = false, say = "", mark = "" }) => {
+      const accessible = say || (short && brief !== text ? text : "");
+      return `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${accessible ? ` aria-label="${this._esc(accessible)}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}${mark}</button>`;
+    }).join("");
+    return `<span class="${cls}" role="group" aria-label="${label}">${buttons}</span>`;
+  }
+
+  _lettersHtml(act, have) {
+    return `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+      .map((letter) => `<button data-act="${act}" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
+  }
+
   // The filter, the order and the letters; with a search text what it found.
   // `short`: the row of a phone and of a low window, which has one line.
   _pickerBarHtml(short = false) {
@@ -6285,17 +6334,16 @@ class FrameCuratorCard extends HTMLElement {
     }
     const all = entry.which === "all" || !used;
     const most = entry.order === "most";
-    // A short text keeps the long one as the button's name.
-    const choice = (act, name, value, on, text, brief = text, off = false) =>
-      `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${short && brief !== text ? ` aria-label="${text}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}</button>`;
-    let letters = "";
-    if (!most) {
-      const have = new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()));
-      letters = `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
-        .map((letter) => `<button data-act="picker-letter" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
-    }
-    return `<span class="picker-which" role="group" aria-label="Which tags">${choice("picker-which", "which", "used", !all, `On these photos · ${used?.size ?? 0}`, `These photos · ${used?.size ?? 0}`, !used)}${choice("picker-which", "which", "all", all, `All tags · ${order.length}`, `All · ${order.length}`)}</span>`
-      + `<span class="picker-order" role="group" aria-label="Order">${choice("picker-order", "order", "az", !most, "A–Z")}${choice("picker-order", "order", "most", most, "Most photos", "Most")}</span>${letters}`;
+    const which = this._segHtml({ cls: "picker-which", label: "Which tags", act: "picker-which", name: "which", short, options: [
+      { value: "used", on: !all, off: !used, text: `On these photos · ${used?.size ?? 0}`, brief: `These photos · ${used?.size ?? 0}` },
+      { value: "all", on: all, text: `All tags · ${order.length}`, brief: `All · ${order.length}` },
+    ] });
+    const sort = this._segHtml({ cls: "picker-order", label: "Order", act: "picker-order", name: "order", short, options: [
+      { value: "az", on: !most, text: "A–Z" },
+      { value: "most", on: most, text: "Most photos", brief: "Most" },
+    ] });
+    return which + sort + (most ? "" : this._lettersHtml("picker-letter",
+      new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()))));
   }
 
   // The section of the tags. Always in the markup, with the same parts, so a
@@ -7648,7 +7696,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "picker-letter") { this._pickerLetter(button.dataset.letter); return; }
       if (act === "picker-clear") {
         this._pickerSearch("");
-        this.shadowRoot.querySelector(".manager-search")?.focus({ preventScroll: true });
+        this._windowNode()?.querySelector(".manager-search")?.focus({ preventScroll: true });
         return;
       }
       if (act === "tag-pick") {
