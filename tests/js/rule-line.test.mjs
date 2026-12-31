@@ -103,6 +103,12 @@ test("an open line puts each group on its own line and preserves the whitespace 
   assert.doesNotMatch(css(c), /\.rt \{[^}]*nowrap/);
 });
 
+test("both the closed and open rule line allow text selection inside Lovelace", async () => {
+  const { c } = await card();
+  assert.match(css(c), /\.rule-text \{[^}]*-webkit-user-select: text;\s*user-select: text;/);
+  assert.doesNotMatch(css(c), /\.rule-line\.open \.rule-text \{[^}]*user-select: none/);
+});
+
 test("the manager, a tag view with its editor and an opened photo have the same line", async () => {
   for (const open of [["builder"], ["tag", "gallery-expand"], ["all"]]) {
     const { c } = await card();

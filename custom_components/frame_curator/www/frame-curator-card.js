@@ -679,7 +679,9 @@ const CARD_STYLE = `
         .picking .tile-tags { display: none; }
         .picking .manager-photos .singles { margin: 12px 0 0; }
         .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
-        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Lovelace disables text selection on its dashboard root. */
+        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+          -webkit-user-select: text; user-select: text; }
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
         .rule-line.open { align-items: flex-start; }
         .rule-line.open .rule-text { white-space: normal; overflow-wrap: normal; max-height: 86px; overflow: auto; }
@@ -8008,7 +8010,7 @@ class FrameCuratorRuleRow extends HTMLElement {
         ha-icon { --mdc-icon-size: 20px; }
         .body { flex: 1; min-width: 0; }
         .name { font-weight: 650; margin-bottom: 3px; }
-        .rule { font-size: .9em; line-height: 1.35; }
+        .rule { font-size: .9em; line-height: 1.35; -webkit-user-select: text; user-select: text; }
         .rule.plain { white-space: pre-wrap; overflow-wrap: anywhere; }
         .rg { display: block; }
         ${RULE_DISPLAY_STYLE}

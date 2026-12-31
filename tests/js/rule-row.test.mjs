@@ -61,6 +61,7 @@ test("the row keeps the spaces inside a term", () => {
   const row = mountRow(state("holiday   decoration-blue", { readable_rule: "holiday   decoration - blue" }));
   assert.match(html(row), /<span class="rt">holiday   decoration<\/span>/);
   assert.match(html(row), /\.rt \{ white-space: pre; \}/);
+  assert.match(html(row), /\.rule \{[^}]*-webkit-user-select: text;\s*user-select: text;/);
 });
 
 test("the row falls back to full_rule, then to the state, as plain text", () => {
