@@ -300,6 +300,12 @@ the card or use [`set_rule`](#rotation-actions). `text.set_value` cannot
 replace a long rule. Read it in a template with
 `{{ state_attr('text.samsung_frame_rotation_rule', 'full_rule') }}`.
 
+`readable_rule` is the display form of `full_rule`. It spaces the operators
+and commas without changing the text inside a term. It is `null` when the
+frame could not read the library's tags. Neither rule attribute goes into
+recorder history. Copy `full_rule` for the exact stored text. A saved rotation
+matches that text exactly when Home Assistant links the rule.
+
 `sensor.<frame>_playlist` shows the playlist length. Its attributes include
 `cursor`, `current`, `rule`, `on_tv_count`, `cached_count`, `saved_rotation`,
 and `saved_rotation_edited`. Time fields are `seen_minutes` and
@@ -346,6 +352,16 @@ and 24 h. Other values show as **Custom**. Set `name` or `icon` to override the
 entity's defaults. Missing or unavailable entities disable the dropdown.
 Use the number entity for history. The row does not open the more-info dialog.
 
+`custom:frame-curator-rule-row` shows the readable rule with red exclusions.
+Set `entity` to the frame's **Rotation rule** text entity. Set `frame` to the
+frame's media player, the same value as the card's `frame`. Use `name` or
+`icon` to override the entity's defaults.
+
+Tap the row or press Enter or Space to open **Manage Rotation**. The Art
+Library card for that frame must be on the same dashboard view. If `frame`
+is absent, the view must have just one Art Library card. If no card matches,
+nothing opens. The row does not open the more-info dialog.
+
 ### Open the photo popup from another card
 
 Another card can open this card's photo popup with Home Assistant's `fire-dom-event` action. This example opens the art on the TV when someone taps a picture of it. The [example dashboard](../examples/frame-art-dashboard.yaml) shows this on a Now Showing image.
@@ -363,7 +379,7 @@ tap_action:
 ```
 
 - The picture opens in the card's [window](use.md#browse-and-play) with a fresh Back and Forward history.
-- `open: current` (also the default when both `open` and `gallery` are left out) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
+- `open: current` (the default if the request specifies no `open`, `gallery` or `manage`) opens the art on the TV. The card matches the media player's `content_id` to the frame's uploads; without one it uses the playlist's current item. Previous and next step through the playlist. If the art on the TV is not in the library (a one-off Show now), a short message says so.
 - `open: <file name>` opens that library item.
 - `frame` must be the card's frame. You may leave it out when the dashboard has only one Art Library card. When two cards show the same frame, only one popup opens.
 - An Art Library card for that frame must be loaded on the page (the same dashboard view); it is the card that handles the event.
@@ -380,6 +396,20 @@ tap_action:
 ```
 
 Use one existing tag and omit `open`. The grid starts with a fresh history and leaves the rotation rule and edits intact. Open a picture in the grid to step through the tag's pictures. An unknown tag shows a short message and leaves the window as it was.
+
+Use `manage: true` to open **Manage Rotation** from another card:
+
+```yaml
+tap_action:
+  action: fire-dom-event
+  frame_curator:
+    manage: true
+    frame: media_player.samsung_frame
+```
+
+Omit `open` and `gallery` from this request. The window starts with a fresh
+Back and Forward history and keeps the rule and its edits. The same rules for
+`frame` and the dashboard view apply. The rule row sends this request.
 
 ## Events
 

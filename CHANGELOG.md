@@ -5,6 +5,23 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.2.0
+
+### Added
+
+- A `custom:frame-curator-rule-row` for dashboards. Tap it or use Enter or
+  Space to open **Manage Rotation** in the Art Library card on the same view.
+- An unrecorded `readable_rule` attribute on the **Rotation rule** text entity.
+- A `manage: true` request for the card's `fire-dom-event` action.
+
+### Changed
+
+- The rotation rule displays with spaces and bold operators. Exclusions
+  appear in red. The card keeps each term intact, including its inner spaces.
+  Stored rules and saved rotations stay unchanged.
+
+No user action is required. The example dashboard uses the new rule row.
+
 ## 5.1.0 (2026-12-30)
 
 ### Removed
