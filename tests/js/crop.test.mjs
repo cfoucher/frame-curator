@@ -230,7 +230,7 @@ test("M6: a failed confirming refresh restores the last index crop and reports t
   hass.callWS = async () => { throw new Error("index unavailable"); };
   await c._load();
   assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
-  assert.equal(c._status, "The crop was saved, but the library has not shown it yet. Press Refresh.");
+  assert.equal(c._status, "The crop was saved, but the library has not shown it yet. Reload the page.");
 });
 
 test("M6: a crop that the index never confirms expires after about ten seconds", async () => {
@@ -246,7 +246,7 @@ test("M6: a crop that the index never confirms expires after about ten seconds",
   await flush();
   for (const { fn, ms } of [...timers.values()]) if (ms >= 9000 && ms <= 11000) fn();
   assert.deepEqual(c._cropWindowFor(c._lightbox), previous);
-  assert.equal(c._status, "The crop was saved, but the library has not shown it yet. Press Refresh.");
+  assert.equal(c._status, "The crop was saved, but the library has not shown it yet. Reload the page.");
 });
 
 test("detaching after a crop save cancels its confirmation timer and index check", async () => {
@@ -264,7 +264,7 @@ test("detaching after a crop save cancels its confirmation timer and index check
   c.disconnectedCallback();
   const remaining = [...timers.values()].filter(({ ms }) => ms === 10000 || ms === 1500);
   for (const { fn } of remaining) fn();
-  assert.doesNotMatch(c._status, /Press Refresh/);
+  assert.doesNotMatch(c._status, /Reload the page/);
   assert.deepEqual(remaining, [], "no crop confirmation timer or check remains");
 });
 
@@ -308,7 +308,7 @@ test("a failed crop check from before detach cannot expire a new crop save", asy
   await flush();
   failCheck();
   await checking;
-  assert.doesNotMatch(c._status, /Press Refresh/);
+  assert.doesNotMatch(c._status, /Reload the page/);
   assert.deepEqual(c._cropWindowFor(c._lightbox), newer);
 });
 

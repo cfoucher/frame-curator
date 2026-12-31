@@ -168,13 +168,17 @@ const CARD_STYLE = `
            variables with HA's defaults as fallbacks). The 12px card padding
            plus 4px gives the header's 16px inset. */
         .card-header { margin: 0; padding: 0 4px 12px; color: var(--ha-card-header-color, var(--primary-text-color)); font-family: var(--ha-card-header-font-family, inherit); font-size: var(--ha-card-header-font-size, var(--ha-font-size-2xl, 24px)); font-weight: var(--ha-font-weight-normal, 400); line-height: var(--ha-line-height-expanded, 1.5); letter-spacing: -0.012em; }
-        /* Header row. Narrow cards: row 1 filter, settings, refresh; row 2 the
-           three view pills across the full width. Wide cards: one row. */
-        .head { display: grid; grid-template-columns: 1fr auto auto; grid-template-areas: "search cfg ref" "views views views"; align-items: center; gap: var(--fab-header-gap); margin-bottom: 10px; }
-        .head .views { grid-area: views; display: flex; align-items: center; gap: var(--fab-header-gap); min-width: 0; }
-        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: var(--fab-header-h); display: inline-flex; align-items: center; justify-content: center; padding: 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+        /* The joined views fill the first row on narrow cards. Search and
+           settings use the second row. Windows keep the host's 40px height. */
+        .head { --fab-header-h: 32px; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "views views" "search cfg"; align-items: center; gap: var(--fab-header-gap); margin-bottom: 10px; }
+        .head .views { grid-area: views; display: flex; box-sizing: border-box; height: var(--fab-header-h); min-width: 0; border: 1px solid var(--divider-color); border-radius: 999px; overflow: hidden; background: var(--card-background-color); }
+        .views .chip { flex: 1 1 auto; min-width: 0; box-sizing: border-box; height: 100%; display: inline-flex; align-items: center; justify-content: center; padding: 0 6px; border: 0; border-radius: 0; font-family: inherit; font-size: .78125rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+        /* Keep the divider out of the flex sizing so all wide parts are equal. */
+        .views .chip + .chip { box-shadow: inset 1px 0 var(--divider-color); }
+        /* The group clips anything outside its border. Draw the focus ring inside. */
+        .views .chip:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
         .views .chip .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-        .views .chip .c { flex: 0 0 auto; font-size: .85rem; }
+        .views .chip .c { flex: 0 0 auto; font-size: 1em; margin-left: 5px; }
         .head .search { grid-area: search; min-width: 0; width: 100%; box-sizing: border-box; height: var(--fab-header-h); padding: 0 36px 0 16px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); }
         /* 2.1.3: one clear button in every browser, over the input's right end. */
         .head .search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
@@ -183,20 +187,19 @@ const CARD_STYLE = `
         .head .search-clear[hidden] { display: none; }
         .head .hbtn { box-sizing: border-box; width: var(--fab-header-h); height: var(--fab-header-h); padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
         .head .hbtn:hover { background: var(--secondary-background-color); }
-        .head .hbtn svg { pointer-events: none; }
+        .head .hbtn svg { pointer-events: none; width: 18px; height: 18px; }
         .head [data-act="builder"] { grid-area: cfg; }
-        .head [data-act="refresh"] { grid-area: ref; }
-        /* One row needs about 694px inside ha-card (a card of 720px): pills ~450
-            with 4-digit counts (All ~92, Favorites ~140, "Current rotation 1880"
-           ~196, two gaps), filter >= 140, two 40px buttons, three 8px gaps. */
-        @container fab-card (min-width: 694px) {
-          .head { grid-template-columns: auto minmax(140px, 1fr) auto auto; grid-template-areas: "views search cfg ref"; }
-          .views .chip { flex: 0 0 auto; }
+        /* At 672px inside ha-card, the 438px track less its 6px margin
+           caps the group at 432px. The margin and grid gap give 14px. */
+        @container fab-card (min-width: 672px) {
+          .head { grid-template-columns: minmax(0, 438px) minmax(140px, 1fr) auto; grid-template-areas: "views search cfg"; }
+          .head .views { margin-right: 6px; }
+          .views .chip { flex: 1 1 0; }
         }
-        /* Very narrow cards: smaller pills rather than a third row. */
-        @container fab-card (max-width: 334px) {
-          .views .chip { padding: 0 8px; font-size: .9rem; }
-          .views .chip .c { font-size: .75rem; margin-left: 2px; }
+        @container fab-card (max-width: 480px) {
+          .head { --fab-header-h: 30px; }
+          .views .chip { padding: 0 2px; font-size: .625rem; letter-spacing: -.02em; }
+          .views .chip .c { margin-left: 3px; }
         }
         .muted { color: var(--secondary-text-color); font-size: 12px; }
         .pad { padding: 18px 4px; }
@@ -207,7 +210,22 @@ const CARD_STYLE = `
           animation: fa-spin 0.9s linear infinite; }
         @keyframes fa-spin { to { transform: rotate(360deg); } }
         @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
-        .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+        .lib { margin-bottom: 10px; }
+        .lib-bar { padding: 0 0 8px; }
+        .lib .taglist { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+        .lib .tag-pick { scroll-margin-top: calc(var(--header-height, 56px) + 8px); }
+        .lib .taglist .tag-pick:not([hidden]) { display: grid; align-content: center; justify-content: stretch; gap: 0;
+          grid-template-columns: minmax(0, 1fr); min-height: 46px; height: max(46px, 3.25em); line-height: 1.25; contain-intrinsic-size: auto 40px; }
+        .lib .tag-pick.active { outline: 2px solid var(--rotation-blue); outline-offset: -2px; }
+        .lib .tag-note { overflow: hidden; text-overflow: ellipsis; }
+        .lib-in { font-style: normal; color: var(--rotation-blue); }
+        .lib-dir { font-style: normal; margin-left: 4px; }
+        .lib-empty[hidden] { display: none; }
+        @container fab-card (max-width: 1000px) { .lib .picker-letters { display: none; } }
+        @container fab-card (max-width: 480px) {
+          .lib .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .lib .picker-bar :is(.picker-which, .picker-order) button { min-height: 38px; padding: 0 8px; }
+        }
         .chip { border: 1px solid var(--divider-color); background: var(--card-background-color);
           color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
         .chip.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
@@ -431,7 +449,7 @@ const CARD_STYLE = `
         .match.no { color: var(--rotation-red); }
         .group-tab .match { display: inline-block; margin-block: -4px; line-height: 14px; }
         .overlay:has(> .builder) { width: 100vw; box-sizing: border-box; }
-        .panel.window {
+        .lib, .panel.window {
           --rotation-padding: 22px;
           --rotation-surface: var(--card-background-color);
           --rotation-muted: var(--secondary-background-color);
@@ -442,7 +460,7 @@ const CARD_STYLE = `
         }
         .panel.window.builder { padding: 16px var(--rotation-padding) 20px; font-size: 14px; }
         @supports (color: color-mix(in srgb, red, blue)) {
-          .panel.window {
+          .lib, .panel.window {
             --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
             --rotation-red: color-mix(in srgb, #d34539 65%, var(--primary-text-color));
             --rotation-blue-tint: color-mix(in srgb, var(--rotation-blue) 11%, var(--rotation-surface));
@@ -1012,7 +1030,6 @@ class FrameCuratorCard extends HTMLElement {
   static ICON_PREVIOUS = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M6,18V6H8V18H6M9.5,12L18,6V18L9.5,12Z"/></svg>';
   static ICON_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M16,18H18V6H16M6,18L14.5,12L6,6V18Z"/></svg>';
   static ICON_SHUFFLE = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17,3L22.25,7.5L17,12L22.25,16.5L17,21V18H14.26L11.44,15.18L13.56,13.06L15.5,15H17V12L17,9H15.5L6.5,18H2V15H5.26L14.26,6H17V3M2,6H6.5L9.32,8.82L7.2,10.94L5.26,9H2V6Z"/></svg>';
-  static ICON_REFRESH = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z"/></svg>';
 
   constructor() {
     super();
@@ -1041,7 +1058,9 @@ class FrameCuratorCard extends HTMLElement {
     this._fitWidth = 0;       // the body width that the place was measured at
     this._managerBefore = null; // the place before a repaint
     this._view = null;        // null | ALL_VIEW | FAV_VIEW | ROTATION_VIEW | tag name
-    this._tagFilter = "";     // 2.1.3: the "Filter tags" text (not stored)
+    this._tagFilter = "";
+    this._libScope = "all";
+    this._tagSorts = new Map();
     this._builder = false;
     // The draft rule text (`_items`, see _loadDraft) is the source of truth.
     // The groups and picture exceptions (pids, no "#") are derived from it.
@@ -2058,6 +2077,28 @@ class FrameCuratorCard extends HTMLElement {
     }
     this._resetPaging();
     this._render();
+  }
+
+  _tagSort() {
+    const value = this._tagSorts.get(this._frame?.entry_id) ?? this._sortPrefs().tags;
+    return ["az", "za", "most", "fewest"].includes(value) ? value : "az";
+  }
+
+  _setTagSort(value) {
+    if (!["az", "za", "most", "fewest"].includes(value)) return;
+    this._tagSorts.set(this._frame?.entry_id, value);
+    try {
+      localStorage.setItem(this._sortStoreKey(), JSON.stringify({ ...this._sortPrefs(), tags: value }));
+    } catch (err) {
+      /* storage full or disabled: keep the value for this frame in memory */
+    }
+    this._render();
+  }
+
+  _toggleTagSort(key) {
+    const sort = this._tagSort();
+    if (key === "az") this._setTagSort(sort === "az" ? "za" : "az");
+    else if (key === "most") this._setTagSort(sort === "most" ? "fewest" : "most");
   }
 
   // Back to page 1 at the top (a sort or filter change).
@@ -4581,12 +4622,96 @@ class FrameCuratorCard extends HTMLElement {
   // Keep filter text in card state (`_tagFilter`) because a full repaint
   // rebuilds the input. Do not store it across reloads.
 
-  _tagShown(tag) {
-    const query = String(this._tagFilter || "").trim().toLowerCase();
-    return !query || String(tag || "").toLowerCase().includes(query);
+  _tagQuery() {
+    return this._tagFilter.trim().toLowerCase();
   }
 
-  // Sync the live DOM with the state: the input's text, which chips show,
+  _tagRotationCounts() {
+    const playlist = this._playlist();
+    return this._kept("tagRotation", [this._index, playlist], () => {
+      const counts = new Map();
+      const names = new Set(playlist);
+      const library = this._libraryTags();
+      for (const item of this._index?.items || []) {
+        if (!names.has(item.id)) continue;
+        for (const tag of new Set(item.tags.map((name) => name.toLowerCase()))) {
+          if (library.has(tag)) counts.set(tag, (counts.get(tag) || 0) + 1);
+        }
+      }
+      return counts;
+    });
+  }
+
+  _libraryShows(name, query = this._tagQuery(), counts = this._tagRotationCounts()) {
+    const key = String(name ?? "").toLowerCase();
+    if (query) return key.includes(query);
+    return this._libScope !== "rotation" || counts.has(key);
+  }
+
+  _libraryBarHtml(counts, total, query, shown = 0) {
+    if (query) {
+      return `<span class="picker-found">${shown} of ${total} tags</span><button class="save-link" data-act="clear-tag-filter">Clear search</button>`;
+    }
+    const scope = this._segHtml({ cls: "picker-which", label: "Which tags", act: "lib-scope", name: "scope", options: [
+      { value: "all", on: this._libScope === "all", text: `All tags · ${total}` },
+      { value: "rotation", on: this._libScope === "rotation", off: counts.size === 0, text: `In rotation · ${counts.size}` },
+    ] });
+    const sort = this._tagSort();
+    const byName = sort === "az" || sort === "za";
+    const up = '<i class="lib-dir" aria-hidden="true">↑</i>';
+    const down = '<i class="lib-dir" aria-hidden="true">↓</i>';
+    const order = this._segHtml({ cls: "picker-order", label: "Order", act: "lib-sort", name: "sort", options: [
+      sort === "za"
+        ? { value: "az", on: true, text: "Z–A", say: "Z–A, descending. Activate to sort A to Z.", mark: down }
+        : { value: "az", on: byName, text: "A–Z", say: `A–Z, ascending${byName ? ". Activate to sort Z to A." : ""}`, mark: up },
+      sort === "fewest"
+        ? { value: "most", on: true, text: "Fewest photos", say: "Fewest photos, ascending. Activate for most photos.", mark: up }
+        : { value: "most", on: !byName, text: "Most photos", say: `Most photos, descending${byName ? "" : ". Activate for fewest photos."}`, mark: down },
+    ] });
+    const letters = byName ? this._kept("libLetters", [this._index, counts, this._libScope], () => {
+      const keys = this._libScope === "rotation" ? counts.keys() : this._libraryTags().keys();
+      return this._lettersHtml("lib-letter", new Set([...keys].map((tag) => tag[0]?.toUpperCase())));
+    }) : "";
+    return scope + order + letters;
+  }
+
+  _libraryHtml() {
+    const library = this._libraryTags();
+    const counts = this._tagRotationCounts();
+    if (!counts.size) this._libScope = "all";
+    const query = this._tagQuery();
+    const sort = this._tagSort();
+    const { byName, byCount, byFewest } = this._tagSorters(library, counts);
+    const compare = sort === "most" ? byCount : sort === "fewest" ? byFewest : sort === "za" ? (a, b) => byName(b, a) : byName;
+    const keys = this._kept("libOrder", [library, sort], () => [...library.keys()].sort(compare));
+    let shown = 0;
+    const tiles = keys.map((key) => {
+      const { name, count } = library.get(key);
+      const inRotation = counts.get(key);
+      const total = `${count} ${count === 1 ? "photo" : "photos"}`;
+      const hidden = !this._libraryShows(key, query, counts);
+      if (!hidden) shown += 1;
+      return this._tagTileHtml({
+        name, act: "tag", classes: ` lib-tag${inRotation ? " on" : ""}${this._view === name ? " active" : ""}`,
+        attrs: ` data-tag="${this._esc(name)}"`,
+        note: `${total}${inRotation ? `<i class="lib-in"> · ${inRotation} in rotation</i>` : ""}`, hidden,
+      });
+    }).join("");
+    return `<div class="lib">
+      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, library.size, query, shown)}</div>
+      <div class="taglist lib-grid">${tiles}</div>
+      <p class="muted pad lib-empty"${query && shown === 0 ? "" : " hidden"}>No tags match.</p>
+    </div>`;
+  }
+
+  _libraryLetter(letter) {
+    const target = this._letterTile(this.shadowRoot.querySelectorAll("ha-card .lib-grid .tag-pick"), letter);
+    if (!target) return;
+    target.scrollIntoView({ block: "start" });
+    target.focus({ preventScroll: true });
+  }
+
+  // Sync the live DOM with the state: the input's text, which tiles show,
   // and the clear button. Runs on typing, after every render and patch.
   _applyTagFilter() {
     const root = this.shadowRoot;
@@ -4594,9 +4719,18 @@ class FrameCuratorCard extends HTMLElement {
     const filter = this._tagFilter || "";
     const input = root.querySelector(".head .search");
     if (input && input.value !== filter) input.value = filter;
-    for (const chip of root.querySelectorAll(".chip.tag") || []) {
-      if (chip && chip.style) chip.style.display = this._tagShown(chip.dataset && chip.dataset.tag) ? "" : "none";
+    const query = this._tagQuery();
+    const counts = this._tagRotationCounts();
+    if (!counts.size) this._libScope = "all";
+    const shown = this._filterTiles(root.querySelectorAll("ha-card .lib-grid .tag-pick"),
+      (tile) => this._libraryShows(tile.dataset.tag, query, counts));
+    const bar = root.querySelector("ha-card .lib-bar");
+    if (bar) {
+      const markup = this._libraryBarHtml(counts, this._libraryTags().size, query, shown);
+      if (bar.innerHTML !== markup) bar.innerHTML = markup;
     }
+    const empty = root.querySelector("ha-card .lib-empty");
+    if (empty) empty.hidden = !query || shown > 0;
     const clear = root.querySelector(".head .search-clear");
     if (clear) clear.hidden = !filter;
   }
@@ -4646,6 +4780,7 @@ class FrameCuratorCard extends HTMLElement {
     this._syncWindowKeys();
     if (this._holdRender()) return;
     const filterFocus = this._tagFilterFocus();
+    const libraryFocus = this._focusIn(this.shadowRoot.querySelector("ha-card .lib"));
     const windowFocus = this._focusIn(this._windowNode());
     const managerSearchFocus = this._tagFilterFocus("manager-search");
     const managerButton = this._builder && this._shownEntry === this._nav.cur
@@ -4663,6 +4798,9 @@ class FrameCuratorCard extends HTMLElement {
     // The tag list stayed, so a control focused in it still has the focus.
     if (patched && !this._savedFocus && this._windowNode().contains(this.shadowRoot.activeElement)) return;
     this._restoreTagFilterFocus(filterFocus);
+    if (libraryFocus && !this._windowOpen() && !this.shadowRoot.activeElement) {
+      this._restoreControl(this.shadowRoot.querySelector("ha-card .lib"), libraryFocus);
+    }
     if (focusWindow || windowFocus) this._focusWindow(windowFocus);
     this._restoreTagFilterFocus(managerSearchFocus, ".manager-search");
     if (managerButton && !savedFocus && !this._savedFocus) this._restoreManagerButton(managerButton);
@@ -4674,21 +4812,14 @@ class FrameCuratorCard extends HTMLElement {
     const total = this._index ? this._index.items.length : 0;
     const favCount = this._index ? this._index.items.filter((i) => i.fav).length : 0;
     const rotationCount = this._playlist().length;
-    const tags = this._index
-      ? [...this._index.tags].sort((a, b) => a.tag.localeCompare(b.tag))
-      : [];
-
     const pills = [
       `<button class="chip ${this._view === FrameCuratorCard.ALL_VIEW ? "active" : ""}" data-act="all"><span class="lbl">All</span><span class="c">${total}</span></button>`,
       `<button class="chip ${this._view === FrameCuratorCard.FAV_VIEW ? "active" : ""}" data-act="favs"><span class="lbl">Favorites</span><span class="c">${favCount}</span></button>`,
       `<button class="chip marker ${this._view === FrameCuratorCard.ROTATION_VIEW ? "active" : ""}" data-act="rotation"><span class="lbl">Current Rotation</span><span class="c">${rotationCount}</span></button>`,
     ].join("");
     const filter = this._tagFilter || "";
-    const searchInput = `<input class="search" type="search" placeholder="Filter tags" aria-label="Filter tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
-      + `<button class="search-clear" data-act="clear-tag-filter" title="Clear tag filter" aria-label="Clear tag filter"${filter ? "" : " hidden"}>×</button>`;
-    const tagChips = tags
-      .map((t) => `<button class="chip tag ${this._view === t.tag ? "active" : ""}" data-act="tag" data-tag="${this._esc(t.tag)}"${this._tagShown(t.tag) ? "" : ' style="display: none"'}>${this._esc(t.tag)} <span class="c">${this._esc(t.count)}</span></button>`)
-      .join("");
+    const searchInput = `<input class="search" type="search" placeholder="Search ${this._index?.tags.length ?? 0} tags…" aria-label="Search tags"${filter ? ` value="${this._esc(filter)}"` : ""}>`
+      + `<button class="search-clear" data-act="clear-tag-filter" title="Clear search" aria-label="Clear search"${filter ? "" : " hidden"}>×</button>`;
 
     const windowHtml = this._windowOpen()
       ? `<div class="overlay" data-panel="window">
@@ -4710,12 +4841,11 @@ class FrameCuratorCard extends HTMLElement {
     this._replaceWindowMarkup(this.shadowRoot, `${CARD_STYLE}
       <ha-card${windowHtml ? " inert" : ""}>
         ${this._titleHtml()}<div class="head">
-          ${ready ? `<div class="views">${pills}</div>
+          ${ready ? `<div class="views" role="group" aria-label="View">${pills}</div>
           ${searchInput}
-          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>
-          <button class="hbtn" data-act="refresh" title="Refresh" aria-label="Refresh">${FrameCuratorCard.ICON_REFRESH}</button>` : ""}
+          <button class="hbtn" data-act="builder" title="Settings" aria-label="Settings">${FrameCuratorCard.ICON_SETTINGS}</button>` : ""}
         </div>
-        ${ready ? `<div class="chips">${tagChips}</div>` : ""}
+        ${ready ? this._libraryHtml() : ""}
         ${body}
         ${windowHtml ? "" : this._statusHtml(this._status)}
       </ha-card>
@@ -4788,7 +4918,6 @@ class FrameCuratorCard extends HTMLElement {
       root.addEventListener("touchmove", (event) => this._onSwipeMove(event), { passive: true });
       root.addEventListener("touchend", (event) => this._onSwipeEnd(event), { passive: true });
     }
-    this._applyTagFilter();
   }
 
   // Navigation repaints the same window element in place. Edits and refreshes
@@ -4889,11 +5018,12 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _replaceWindowMarkup(container, html) {
+    const card = container === this.shadowRoot ? container.querySelector("ha-card") : null;
     const image = this._lightbox && this._shownPhotoId === this._lightbox.id
       ? container.querySelector("img.big") : null;
     const status = (container === this.shadowRoot && this._windowNode()?.querySelector(".status"))
       || container.querySelector(".status");
-    if (image || status) {
+    if (card || image || status) {
       // Parse off the document so a second full-size image never loads.
       const template = document.createElement("template");
       template.innerHTML = html;
@@ -4918,6 +5048,23 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (statusSlot) statusSlot.replaceWith(status);
+      const nextCard = card && template.content.querySelector("ha-card");
+      if (nextCard) {
+        // A new ha-card has no slot until its first Lit update. Keep the
+        // mounted host so the long tag grid cannot collapse during a redraw.
+        const style = card.previousElementSibling;
+        const nextStyle = nextCard.previousElementSibling;
+        if (style?.textContent !== nextStyle?.textContent) style?.replaceWith(nextStyle);
+        card.toggleAttribute("inert", nextCard.hasAttribute("inert"));
+        card.replaceChildren(...nextCard.childNodes);
+        const overlay = card.nextElementSibling;
+        const nextOverlay = nextCard.nextElementSibling;
+        if (overlay && nextOverlay) overlay.replaceWith(nextOverlay);
+        else if (overlay) overlay.remove();
+        else if (nextOverlay) container.append(nextOverlay);
+        if (statusSlot && status.textContent !== this._status) status.textContent = this._status;
+        return;
+      }
       if (replacement || statusSlot) {
         container.textContent = "";
         container.appendChild(template.content);
@@ -5166,7 +5313,8 @@ class FrameCuratorCard extends HTMLElement {
     const body = root.querySelector(".bgrid.scroll");
     if (!body?.getBoundingClientRect) return null;
     // Tags not shown yet have no place.
-    const list = this._pickerSign() && !root.querySelector(".tag-picker")?.hidden ? root.querySelector(".taglist") : null;
+    const win = this._windowNode();
+    const list = this._pickerSign() && !win?.querySelector(".tag-picker")?.hidden ? win?.querySelector(".taglist") : null;
     const tagsTop = list?.getBoundingClientRect ? list.getBoundingClientRect().top - body.getBoundingClientRect().top : null;
     return { inPhotos: this._inPhotos, tagsTop };
   }
@@ -5222,7 +5370,7 @@ class FrameCuratorCard extends HTMLElement {
       const now = this._managerPlace().tagsTop;
       if (now != null && now !== before.tagsTop) body.scrollTop += now - before.tagsTop;
     }
-    const stick = root.querySelector(".picker-stick");
+    const stick = this._windowNode()?.querySelector(".picker-stick");
     const height = stick ? `${stick.offsetHeight}px` : null;
     this._scroll.builder = body.scrollTop;
     this._fitWidth = body.clientWidth;
@@ -6087,6 +6235,14 @@ class FrameCuratorCard extends HTMLElement {
     return `Search all ${this._index ? this._libraryTags().size + 1 : 0} tags…`;
   }
 
+  _tagSorters(library, have) {
+    const byName = (a, b) => library.get(a).name.localeCompare(library.get(b).name);
+    const byCount = (a, b) => library.get(b).count - library.get(a).count || byName(a, b);
+    const byFewest = (a, b) => library.get(a).count - library.get(b).count || byName(a, b);
+    const byUse = (a, b) => (have.get(b) || 0) - (have.get(a) || 0) || byCount(a, b);
+    return { byName, byCount, byFewest, byUse };
+  }
+
   // Fix which tags "On these photos" shows and in which order, until the view
   // is opened anew or its filter, order or section changes. An edit does not.
   _pickerFreeze(keepBase = false) {
@@ -6107,8 +6263,7 @@ class FrameCuratorCard extends HTMLElement {
     const own = [...group.inc, ...group.exc, ...(group.fav || group.favExc ? [favorites] : [])];
     const used = required
       ? new Set([...have.keys(), ...own].filter((key) => key === favorites || library.has(key))) : null;
-    const byName = (a, b) => library.get(a).name.localeCompare(library.get(b).name);
-    const byUse = (a, b) => (have.get(b) || 0) - (have.get(a) || 0) || library.get(b).count - library.get(a).count || byName(a, b);
+    const { byName, byUse } = this._tagSorters(library, have);
     this._snapId = (this._snapId || 0) + 1;
     entry.snap = {
       id: this._snapId,
@@ -6150,12 +6305,19 @@ class FrameCuratorCard extends HTMLElement {
   // Hide and show only; the order never changes. A button that an edit left
   // out is brought up to date before it shows. Returns how many show.
   _pickerFilter() {
-    let shown = 0;
     let patch = null;
-    for (const button of this.shadowRoot.querySelectorAll(".taglist .tag-pick")) {
-      const hidden = !this._pickerShows(button.dataset.libraryTag);
-      if (!hidden) {
+    return this._filterTiles(this._windowNode()?.querySelectorAll(".taglist .tag-pick") || [],
+      (button) => this._pickerShows(button.dataset.libraryTag), (button) => {
         if (this._staleTags?.has(button)) (patch ||= this._tagPatcher())(button);
+      });
+  }
+
+  _filterTiles(tiles, shows, onShow = null) {
+    let shown = 0;
+    for (const button of tiles) {
+      const hidden = !shows(button);
+      if (!hidden) {
+        onShow?.(button);
         shown += 1;
       }
       if (button.hidden !== hidden) button.hidden = hidden;
@@ -6164,13 +6326,15 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _pickerSearch(text) {
+    const win = this._windowNode();
     const entry = this._nav.cur;
     if (text) entry.search = text;
     else delete entry.search;
-    const field = this.shadowRoot.querySelector(".manager-search");
+    if (!win) return;
+    const field = win.querySelector(".manager-search");
     if (field && field.value !== text) field.value = text;
     this._pickerFilter();
-    for (const node of this.shadowRoot.querySelectorAll(".picker-bar")) {
+    for (const node of win.querySelectorAll(".picker-bar")) {
       node.innerHTML = this._pickerBarHtml(node.className?.includes("phone-bar"));
     }
     this._tagsStart();
@@ -6178,13 +6342,23 @@ class FrameCuratorCard extends HTMLElement {
 
   // The first shown tag of the letter, below the controls that stay on top.
   _pickerLetter(letter) {
+    const win = this._windowNode();
+    if (!win) return;
     const body = this.shadowRoot.querySelector(".bgrid.scroll");
-    const controls = this.shadowRoot.querySelector(".picker-stick");
-    const start = String(letter).toLowerCase();
-    const target = [...this.shadowRoot.querySelectorAll(".taglist .tag-pick")]
-      .find((button) => !button.hidden && button.dataset.tag?.toLowerCase().startsWith(start));
+    const controls = win.querySelector(".picker-stick");
+    const target = this._letterTile(win.querySelectorAll(".taglist .tag-pick"), letter);
     if (!body || !controls || !target) return;
     body.scrollTop += target.getBoundingClientRect().top - body.getBoundingClientRect().top - controls.getBoundingClientRect().height;
+  }
+
+  _letterTile(tiles, letter) {
+    const start = String(letter ?? "").toLowerCase();
+    if (start) {
+      for (const button of tiles) {
+        if (!button.hidden && button.dataset.tag?.toLowerCase().startsWith(start)) return button;
+      }
+    }
+    return null;
   }
 
   // One tag for section `sign`: the count before and after, or what it is.
@@ -6209,6 +6383,11 @@ class FrameCuratorCard extends HTMLElement {
     return { on, nil, html, state: `${on ? "on" : nil ? "nil" : ""}|${html}` };
   }
 
+  _tagTileHtml({ name, act, classes = "", attrs = "", note, hidden = false }) {
+    const escaped = this._esc(name);
+    return `<button class="tag-pick${classes}" data-act="${act}"${attrs} title="${escaped}"${hidden ? " hidden" : ""}><b class="tag-name">${escaped}</b><span class="tag-note">${note}</span></button>`;
+  }
+
   _pickerTagsHtml() {
     this._tagRowsKey = this._pickerKey();
     const sign = this._pickerSign();
@@ -6220,7 +6399,11 @@ class FrameCuratorCard extends HTMLElement {
       const raw = fav ? "favorites" : library.get(key).name;
       const name = this._esc(raw);
       const note = this._pickerNote(key, counts, group, sign);
-      return `<button class="tag-pick${note.on ? " on" : ""}${note.nil ? " nil" : ""}" data-act="tag-pick"${fav ? "" : ` data-tag="${name}"`} data-library-tag="${name}" data-state="${this._esc(note.state)}" aria-pressed="${note.on}" title="${name}"${this._pickerShows(raw) ? "" : " hidden"}><b class="tag-name">${name}</b><span class="tag-note">${note.html}</span></button>`;
+      return this._tagTileHtml({
+        name: raw, act: "tag-pick", classes: `${note.on ? " on" : ""}${note.nil ? " nil" : ""}`,
+        attrs: `${fav ? "" : ` data-tag="${name}"`} data-library-tag="${name}" data-state="${this._esc(note.state)}" aria-pressed="${note.on}"`,
+        note: note.html, hidden: !this._pickerShows(raw),
+      });
     }).join("");
   }
 
@@ -6272,6 +6455,19 @@ class FrameCuratorCard extends HTMLElement {
     texts.forEach((node, i) => { if (node.data !== next[i]) node.data = next[i]; });
   }
 
+  _segHtml({ cls, label, act, name, options, short = false }) {
+    const buttons = options.map(({ value, text, brief = text, on, off = false, say = "", mark = "" }) => {
+      const accessible = say || (short && brief !== text ? text : "");
+      return `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${accessible ? ` aria-label="${this._esc(accessible)}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}${mark}</button>`;
+    }).join("");
+    return `<span class="${cls}" role="group" aria-label="${label}">${buttons}</span>`;
+  }
+
+  _lettersHtml(act, have) {
+    return `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+      .map((letter) => `<button data-act="${act}" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
+  }
+
   // The filter, the order and the letters; with a search text what it found.
   // `short`: the row of a phone and of a low window, which has one line.
   _pickerBarHtml(short = false) {
@@ -6285,17 +6481,16 @@ class FrameCuratorCard extends HTMLElement {
     }
     const all = entry.which === "all" || !used;
     const most = entry.order === "most";
-    // A short text keeps the long one as the button's name.
-    const choice = (act, name, value, on, text, brief = text, off = false) =>
-      `<button data-act="${act}" data-${name}="${value}" aria-pressed="${on}"${short && brief !== text ? ` aria-label="${text}"` : ""}${off ? " disabled" : ""}>${short ? brief : text}</button>`;
-    let letters = "";
-    if (!most) {
-      const have = new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()));
-      letters = `<span class="picker-letters" role="group" aria-label="Jump to a letter">${[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
-        .map((letter) => `<button data-act="picker-letter" data-letter="${letter}"${have.has(letter) ? "" : " disabled"}>${letter}</button>`).join("")}</span>`;
-    }
-    return `<span class="picker-which" role="group" aria-label="Which tags">${choice("picker-which", "which", "used", !all, `On these photos · ${used?.size ?? 0}`, `These photos · ${used?.size ?? 0}`, !used)}${choice("picker-which", "which", "all", all, `All tags · ${order.length}`, `All · ${order.length}`)}</span>`
-      + `<span class="picker-order" role="group" aria-label="Order">${choice("picker-order", "order", "az", !most, "A–Z")}${choice("picker-order", "order", "most", most, "Most photos", "Most")}</span>${letters}`;
+    const which = this._segHtml({ cls: "picker-which", label: "Which tags", act: "picker-which", name: "which", short, options: [
+      { value: "used", on: !all, off: !used, text: `On these photos · ${used?.size ?? 0}`, brief: `These photos · ${used?.size ?? 0}` },
+      { value: "all", on: all, text: `All tags · ${order.length}`, brief: `All · ${order.length}` },
+    ] });
+    const sort = this._segHtml({ cls: "picker-order", label: "Order", act: "picker-order", name: "order", short, options: [
+      { value: "az", on: !most, text: "A–Z" },
+      { value: "most", on: most, text: "Most photos", brief: "Most" },
+    ] });
+    return which + sort + (most ? "" : this._lettersHtml("picker-letter",
+      new Set(shown.filter((key) => key !== favorites).map((key) => key[0]?.toUpperCase()))));
   }
 
   // The section of the tags. Always in the markup, with the same parts, so a
@@ -6978,7 +7173,7 @@ class FrameCuratorCard extends HTMLElement {
     if (this._detached || !edit?.savedAction || edit !== this._cropEdit) return;
     this._clearCropEdit();
     this._update();
-    this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
+    this._flasher("The crop was saved, but the library has not shown it yet. Reload the page.", 4000);
   }
 
   // ---- open a picture, tag grid or Manage Rotation from another card ----
@@ -7556,6 +7751,15 @@ class FrameCuratorCard extends HTMLElement {
       }
       if (act === "press") { this._press(button.dataset.key); return; }
       if (act === "clear-tag-filter") { this._clearTagFilter(); return; }
+      if (act === "lib-scope") {
+        if (button.dataset.scope === "all" || (button.dataset.scope === "rotation" && this._tagRotationCounts().size)) {
+          this._libScope = button.dataset.scope;
+          this._render();
+        }
+        return;
+      }
+      if (act === "lib-sort") { this._toggleTagSort(button.dataset.sort); return; }
+      if (act === "lib-letter") { this._libraryLetter(button.dataset.letter); return; }
       if (act === "lb-prev") { this._stepLightbox(-1); return; }
       if (act === "lb-next") { this._stepLightbox(1); return; }
       if (act === "crop-start" && this._lightbox) {
@@ -7566,7 +7770,6 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "crop-save") { this._saveCrop("crop", button.dataset.id); return; }
       if (act === "crop-whole") { this._saveCrop("whole", button.dataset.id); return; }
       if (act === "crop-reset") { this._saveCrop("reset", button.dataset.id); return; }
-      if (act === "refresh") { this._refreshEntities = true; this._load(); return; }
       if (act === "retry") { this._load(); return; }
       if (act === "process-inbox") { this._processInbox(); return; }
       if (act === "more") { this._loadNextPage(); return; }
@@ -7648,7 +7851,7 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "picker-letter") { this._pickerLetter(button.dataset.letter); return; }
       if (act === "picker-clear") {
         this._pickerSearch("");
-        this.shadowRoot.querySelector(".manager-search")?.focus({ preventScroll: true });
+        this._windowNode()?.querySelector(".manager-search")?.focus({ preventScroll: true });
         return;
       }
       if (act === "tag-pick") {

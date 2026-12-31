@@ -101,6 +101,45 @@ test("a browser that resets the scroll on the html lock is put back", async () =
   assert.equal(model.win.scrollY, 1200);
 });
 
+test("opening and closing a view keeps the rendered ha-card slot in the page", async () => {
+  const model = browser();
+  const [c] = await cards(model);
+  const root = c.shadowRoot;
+  const page = {
+    children: [],
+    previousElementSibling: { textContent: "card CSS" },
+    nextElementSibling: null,
+    toggleAttribute(name, value) { assert.equal(name, "inert"); page.inert = value; },
+    replaceChildren(...nodes) { page.children = nodes; },
+  };
+  root.querySelector = (s) => s === "ha-card" ? page : null;
+  root.append = (overlay) => { page.nextElementSibling = overlay; };
+  Object.defineProperty(root, "innerHTML", { set() {
+    // A new Lit ha-card has no slot until its first update. The dashboard
+    // collapses and the browser clamps its scroll position in the meantime.
+    model.win.scrollY = 0;
+  } });
+  const overlay = { remove() { page.nextElementSibling = null; } };
+  model.document.createElement = () => ({
+    content: { querySelector: (s) => s === "ha-card" ? {
+      childNodes: ["rendered art library"],
+      previousElementSibling: { textContent: "card CSS" },
+      nextElementSibling: c._windowOpen() ? overlay : null,
+      hasAttribute: () => c._windowOpen(),
+    } : null },
+  });
+  model.win.scrollY = 1200;
+  act(c, "tag", { tag: "winter" });
+  assert.equal(model.win.scrollY, 1200);
+  assert.equal(page.inert, true);
+  assert.equal(page.nextElementSibling, overlay);
+  act(c, "close");
+  assert.equal(model.win.scrollY, 1200);
+  assert.equal(page.inert, false);
+  assert.equal(page.nextElementSibling, null);
+  assert.deepEqual(page.children, ["rendered art library"]);
+});
+
 test("the lock reserves the scrollbar gutter, so nothing shifts, and puts it back", async () => {
   const model = browser();
   model.html.style.scrollbarGutter = "auto";
@@ -130,11 +169,13 @@ test("two cards share one lock: saved once, restored once", async () => {
 
 test("no focus call can scroll the page", () => {
   const source = readFileSync(CARD_PATH, "utf8");
-  assert.doesNotMatch(source, /scrollIntoView\s*\(/);
+  // The explicit library letter jump is the one exception to the page scroll rule.
+  assert.doesNotMatch(source.replace(/  _libraryLetter\(letter\) \{[^]*?\n  \}/, (jump) =>
+    jump.replace('target.scrollIntoView({ block: "start" });', "")), /scrollIntoView\s*\(/);
   for (const match of source.matchAll(/\.focus\(([^)]*)\)/g)) {
     assert.match(match[1], /preventScroll:\s*true/, `focus(${match[1]})`);
   }
-  // Only the panels' own scroll boxes are scrolled, never the window.
+  // No direct window scroll except when the scroll lock restores the page.
   assert.doesNotMatch(source.replace(/window\.scrollTo\(0, (?:saved|shared\.scrollY)\)/g, ""), /window\.scrollTo\(|scrollTo\(0,\s*0\)/);
 });
 

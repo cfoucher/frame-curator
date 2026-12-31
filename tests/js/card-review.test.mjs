@@ -373,7 +373,7 @@ test("reattaching during an entity retry does not queue another lookup after suc
   assert.equal(attempts, 2);
 });
 
-test("C5: a missing entity resolves to its new name, and Refresh checks the registry", async () => {
+test("C5: a missing entity resolves to its new name", async () => {
   const a = frameRegistry(FRAME_A, "living", "a");
   const lib = librarySyncRegistry();
   const oldId = a.ids.next;
@@ -388,12 +388,7 @@ test("C5: a missing entity resolves to its new name, and Refresh checks the regi
   delete full[oldId];
   card.hass = { ...hass, states: { [newId]: { state: "" } } };
   await flush();
-  const resolved = card._entities.next;
-  const before = hass.calls.ws.length;
-  click(card, "refresh");
-  await flush();
-  assert.ok(hass.calls.ws.slice(before).some((m) => m.type === "config/entity_registry/get_entries"));
-  assert.equal(resolved, newId);
+  assert.equal(card._entities.next, newId);
 });
 
 test("C5: registry discovery catches a rename that arrives during a lookup", async () => {
@@ -578,6 +573,71 @@ test("R2-C13: a window repaint keeps the status node attached", async () => {
   assert.equal(status.textContent, "Next");
 });
 
+test("changing the pinned frame clears the mounted card's live status", async () => {
+  const timers = new Map();
+  const hass = makeHass({
+    frames: [FRAME_A, FRAME_B],
+    indexes: { entryA: makeIndex("entryA"), entryB: makeIndex("entryB") },
+  });
+  const { card, env } = await mountCard(hass, { frame: FRAME_A.media_player }, { globals: {
+    setTimeout(fn) { const id = Symbol(); timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  } });
+  // Model the nested live region from the real render, including how a
+  // detached template's status slot adopts the old node before the patch.
+  function parseCard(html) {
+    const body = html.match(/<ha-card>([\s\S]*?)<\/ha-card>/)?.[1];
+    const statusMarkup = body?.match(/<div class="status" role="status">([^<]*)<\/div>/);
+    assert.ok(statusMarkup, "the card's rendered template has a status slot");
+    const slot = {
+      textContent: statusMarkup[1],
+      replaceWith(node) { this.parentNode.replaceChildren(header, node); },
+    };
+    const header = { html: body.slice(0, statusMarkup.index) };
+    const page = {
+      querySelector: (s) => s === ".status" ? page.childNodes[1] : null,
+      toggleAttribute() {},
+      hasAttribute: () => false,
+      replaceChildren(...nodes) {
+        this.childNodes = nodes;
+        for (const node of nodes) node.parentNode = this;
+      },
+    };
+    page.replaceChildren(header, slot);
+    return page;
+  }
+  const root = card.shadowRoot;
+  const live = parseCard(root.innerHTML);
+  root.querySelector = (s) => s === "ha-card" ? live : live.querySelector(s);
+  env.document.createElement = () => ({
+    set innerHTML(html) {
+      const next = parseCard(html);
+      this.content = { querySelector: (s) => s === "ha-card" ? next : next.querySelector(s) };
+    },
+  });
+
+  const status = live.querySelector(".status");
+  card._flasher("TV asleep");
+  const oldTimer = card._statusTimer;
+  assert.equal(status.textContent, "TV asleep");
+  assert.ok(timers.has(oldTimer));
+
+  card.setConfig({ frame: FRAME_B.media_player });
+  await flush();
+  assert.equal(card._frame.entry_id, FRAME_B.entry_id);
+  assert.equal(card._status, "");
+  assert.equal(card._statusTimer, null);
+  assert.equal(timers.has(oldTimer), false);
+  assert.equal(root.querySelector(".status"), status);
+  assert.equal(status.textContent, "");
+
+  card._flasher("Next");
+  assert.equal(status.textContent, "Next");
+  timers.get(card._statusTimer)();
+  assert.equal(card._status, "");
+  assert.equal(status.textContent, "");
+});
+
 test("H4: image errors use one capturing listener and coalesce index refreshes", async () => {
   const hass = hassFor();
   const timers = new Map();
@@ -741,9 +801,10 @@ for (const [act, data, message] of [
   });
 }
 
-test("C16: tag count markup is escaped", async () => {
+test("C16: a nonnumeric tag count cannot inject tile markup", async () => {
   const { card } = await mountCard(hassFor({ indexes: { entryA: index({ tags: [{ tag: "sea", count: "<b>2</b>" }] }) } }));
-  assert.match(card.shadowRoot.innerHTML, /sea <span class="c">&lt;b&gt;2&lt;\/b&gt;<\/span>/);
+  assert.match(card.shadowRoot.innerHTML, /<b class="tag-name">sea<\/b><span class="tag-note">0 photos<\/span>/);
+  assert.doesNotMatch(card.shadowRoot.innerHTML, /<b>2<\/b>/);
 });
 
 test("C17: evaluating the card twice does not duplicate the picker entry", () => {

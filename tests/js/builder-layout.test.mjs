@@ -117,7 +117,9 @@ test("tag search updates visible rows in place and keeps their name and count", 
   const rows = ["favorites", "antique-etchings", "sea", "winter"].map((tag) => ({
     dataset: { libraryTag: tag }, hidden: false,
   }));
-  c.shadowRoot.querySelectorAll = (selector) => selector === ".taglist .tag-pick" ? rows : [];
+  const win = { contains: () => false, querySelector: () => null,
+    querySelectorAll: (s) => s === ".taglist .tag-pick" ? rows : [] };
+  c.shadowRoot.querySelector = (s) => (s === ".panel.window" ? win : null);
   const field = { value: "  SEA ", classList: { contains: (name) => name === "manager-search" } };
   c.shadowRoot.dispatch("input", { target: field });
   assert.deepEqual(rows.map((row) => row.hidden), [true, true, false, true]);

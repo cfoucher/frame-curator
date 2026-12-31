@@ -305,8 +305,9 @@ checks on a live library. Record the TV model and firmware if you use one.
    Check that the playlist changes only on Apply. Open and close the tag
    picker with **Done**, Escape, and the browser's Back button. Repeat at
    phone width. Open a picture and check that Back restores the scroll position.
-3. Add and remove a tag on a primary photo. Refresh after sync. Change a frame
-   favorite and check that the state persists without an extra notification.
+3. Add and remove a tag on a primary photo. Wait for the sync. The card reads
+   the library again by itself. Change a frame favorite and check that the
+   state persists without an extra notification.
 4. Import a byte-identical photo with a sidecar. Check the merged tag, one
    library photo, and the merge count. Check that setup rejects overlapping
    Inbox and Library paths. Try a JPEG between 40 and 150 MP and under 200 MiB.

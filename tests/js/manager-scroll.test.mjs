@@ -71,10 +71,23 @@ function measured(c, m) {
   const stick = { offsetHeight: 150 };
   const jump = { hidden: true, focus: focus("jump") };
   const map = {
-    ".bgrid.scroll": body, ".manager-body": body, ".taglist": list, ".manager-photos": photos,
-    ".tag-picker": picker, "#manager-picker": picker, ".group-conditions": box, ".picker-stick": stick, ".photo-jump": jump,
+    ".bgrid.scroll": body, ".manager-body": body, ".manager-photos": photos,
+    ".tag-picker": picker, "#manager-picker": picker, ".group-conditions": box, ".photo-jump": jump,
   };
   c.shadowRoot.querySelector = (s) => map[s] || null;
+  // Supply a panel only for layout reads. This fixture still exercises the
+  // full repaint path, not the separate live DOM patcher.
+  const panel = { querySelector: (s) => ({ ".tag-picker": picker, ".taglist": list, ".picker-stick": stick })[s] || null,
+    querySelectorAll: () => [] };
+  for (const method of ["_managerPlace", "_fitManager", "_pickerSearch"]) {
+    const original = c[method].bind(c);
+    c[method] = (...args) => {
+      const find = c._windowNode;
+      c._windowNode = () => panel;
+      try { return original(...args); }
+      finally { c._windowNode = find; }
+    };
+  }
   return { body, list, photos, picker, box, stick, jump, map, focused };
 }
 
