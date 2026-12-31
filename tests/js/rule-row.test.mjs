@@ -60,8 +60,16 @@ test("the dashboard row shows readable_rule with its exclusions and one group pe
 test("the row keeps the spaces inside a term", () => {
   const row = mountRow(state("holiday   decoration-blue", { readable_rule: "holiday   decoration - blue" }));
   assert.match(html(row), /<span class="rt">holiday   decoration<\/span>/);
-  assert.match(html(row), /\.rt \{ white-space: pre; \}/);
   assert.match(html(row), /\.rule \{[^}]*-webkit-user-select: text;\s*user-select: text;/);
+});
+
+test("the row wraps long styled terms without collapsing spaces or adding a scroll box", () => {
+  const tag = "W".repeat(60);
+  const row = mountRow(state(tag, { readable_rule: tag }));
+  assert.ok(html(row).includes(`<span class="rt">${tag}</span>`));
+  assert.match(html(row), /\.rule \{[^}]*white-space: pre-wrap;/);
+  assert.match(html(row), /\.rule \.rt \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
+  assert.doesNotMatch(html(row), /overflow-x:\s*(auto|scroll)/);
 });
 
 test("the row falls back to full_rule, then to the state, as plain text", () => {
@@ -120,6 +128,33 @@ test("a click, Enter and Space send fresh Manage Rotation requests", () => {
   assert.notEqual(row.events[0].detail, row.events[1].detail);
 });
 
+test("a selection drag does not open Manage Rotation and a later plain click does", () => {
+  for (const rootName of ["ownerDocument", "shadowRoot"]) {
+    const row = mountRow(state("a-b", { readable_rule: "a - b" }), { frame: FRAME });
+    let selected = "a - b";
+    row[rootName].getSelection = () => ({ toString: () => selected });
+
+    row.fire("click");
+    assert.deepEqual(row.events, [], `${rootName} selection must not send an open request`);
+
+    selected = "";
+    row.fire("click");
+    assert.equal(row.events.length, 1);
+    assert.equal(row.events[0].type, "ll-custom");
+    assert.deepEqual(row.events[0].detail, {
+      action: "fire-dom-event", frame_curator: { manage: true, frame: FRAME },
+    });
+  }
+});
+
+test("Enter and Space still open Manage Rotation when text is selected", () => {
+  const row = mountRow(state("a-b"));
+  row.ownerDocument.getSelection = () => ({ toString: () => "a-b" });
+  row.fire("keydown", { key: "Enter" });
+  row.fire("keydown", { key: " " });
+  assert.deepEqual(row.events.map((event) => event.type), ["ll-custom", "ll-custom"]);
+});
+
 test("without a usable frame the request names none", () => {
   for (const frame of [undefined, "", "  ", 7, null]) {
     const row = mountRow(state("a-b"), { frame });
@@ -151,30 +186,29 @@ test("the host is the only tab stop and it advertises a dialog", () => {
   assert.equal(row.attrs.tabindex, "0");
   assert.equal(row.attrs.role, "button");
   assert.equal(row.attrs["aria-haspopup"], "dialog");
-  assert.equal(row.attrs["aria-label"], "Custom name");
-  assert.equal(mountRow(value).attrs["aria-label"], "Entity name");
-  assert.equal(mountRow(state("a-b")).attrs["aria-label"], ENTITY);
   assert.doesNotMatch(html(row), /role="button"|tabindex=/);
 });
 
-test("the rule is a separate accessible description in the host's own tree", () => {
-  const row = mountRow(state("a-b", { readable_rule: "a - b" }), { name: "Rotation rule" });
-  const description = row.children.find((node) => node.id && node.id === row.attrs["aria-describedby"]);
-  assert.ok(description, "aria-describedby resolves outside the shadow root");
-  assert.equal(description.hidden, true);
-  assert.equal(description.textContent, "a - b");
-  assert.equal(row.attrs["aria-label"], "Rotation rule");
+test("the accessible name starts with the visible label and includes the rule without a description", () => {
+  const row = mountRow(state("holiday   decoration-blue", {
+    readable_rule: "holiday   decoration - blue, favorites",
+  }), { name: "Rotation rule" });
+  assert.equal(row.attrs["aria-label"], "Rotation rule: holiday   decoration - blue, favorites");
+  assert.equal(Object.hasOwn(row.attrs, "aria-describedby"), false);
+  assert.deepEqual(row.children, []);
 
   row.hass = hassFor(state("favorites", { readable_rule: "favorites" }));
   row.connectedCallback();
-  assert.deepEqual(row.children, [description]);
-  assert.equal(description.textContent, "favorites");
-  const second = new row.constructor();
-  second.setConfig({ entity: ENTITY });
-  second.hass = hassFor(state("winter", { readable_rule: "winter" }));
-  second.connectedCallback();
-  assert.notEqual(second.attrs["aria-describedby"], row.attrs["aria-describedby"]);
-  assert.equal(second.children[0].textContent, "winter");
+  assert.equal(row.attrs["aria-label"], "Rotation rule: favorites");
+  assert.equal(Object.hasOwn(row.attrs, "aria-describedby"), false);
+  row.hass = hassFor(state("unavailable"));
+  assert.equal(row.attrs["aria-label"], "Rotation rule");
+});
+
+test("the accessible name flattens line breaks and keeps literal rule characters", () => {
+  const row = mountRow(state("a-b", { friendly_name: "Entity name", full_rule: 'a<b&\r\nwinter "stars"' }));
+  assert.equal(row.attrs["aria-label"], 'Entity name: a<b& winter "stars"');
+  assert.equal(mountRow(state("winter")).attrs["aria-label"], `${ENTITY}: winter`);
 });
 
 test("the rule, name and icon are escaped", () => {

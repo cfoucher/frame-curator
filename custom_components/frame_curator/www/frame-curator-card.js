@@ -7926,12 +7926,14 @@ if (!customElements.get("frame-curator-interval-row")) {
 // An entities-card row for the frame's Rotation rule text. Keep the host
 // focusable so a rule update cannot replace the window's focus return target.
 class FrameCuratorRuleRow extends HTMLElement {
-  static _nextDescriptionId = 0;
-
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.addEventListener("click", () => this._requestManage());
+    this.addEventListener("click", () => {
+      // A drag can send a click on mouse-up. Read the current selection, not a latched flag.
+      if (this.ownerDocument?.getSelection?.()?.toString() || this.shadowRoot.getSelection?.()?.toString()) return;
+      this._requestManage();
+    });
     this.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       if (event.key === " ") event.preventDefault();
@@ -7943,17 +7945,6 @@ class FrameCuratorRuleRow extends HTMLElement {
     this.setAttribute("tabindex", "0");
     this.setAttribute("role", "button");
     this.setAttribute("aria-haspopup", "dialog");
-    if (!this._description) {
-      // An ARIA ID reference from the host cannot reach into its shadow root.
-      // A hidden light-DOM node in the same tree supplies the description.
-      const description = this.ownerDocument.createElement("span");
-      description.id = `frame-curator-rule-description-${++FrameCuratorRuleRow._nextDescriptionId}`;
-      description.hidden = true;
-      description.textContent = this._descriptionText || "—";
-      this.appendChild(description);
-      this._description = description;
-      this.setAttribute("aria-describedby", description.id);
-    }
   }
 
   setConfig(config) {
@@ -7998,11 +7989,11 @@ class FrameCuratorRuleRow extends HTMLElement {
     const sig = JSON.stringify([name, icon, styled, text]);
     if (sig === this._sig) return;
     this._sig = sig;
-    this.setAttribute("aria-label", name);
-    this._descriptionText = text || "—";
-    if (this._description) this._description.textContent = this._descriptionText;
+    // Set plain text directly so the rule is not parsed as HTML or read as entities.
+    const flatRule = text.replace(/\r\n|[\n\r\v\f\x85\u2028\u2029]/g, " ");
+    this.setAttribute("aria-label", flatRule ? `${name}: ${flatRule}` : name);
     this.shadowRoot.innerHTML = `<style>
-        :host { display: flex; align-items: flex-start; gap: 12px; min-height: 40px; overflow-x: auto; cursor: pointer;
+        :host { display: flex; align-items: flex-start; gap: 12px; min-height: 40px; cursor: pointer;
           --rotation-red: var(--error-color, #d34539); }
         :host(:focus-visible) { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%;
@@ -8010,8 +8001,9 @@ class FrameCuratorRuleRow extends HTMLElement {
         ha-icon { --mdc-icon-size: 20px; }
         .body { flex: 1; min-width: 0; }
         .name { font-weight: 650; margin-bottom: 3px; }
-        .rule { font-size: .9em; line-height: 1.35; -webkit-user-select: text; user-select: text; }
-        .rule.plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .rule { font-size: .9em; line-height: 1.35; -webkit-user-select: text; user-select: text;
+          white-space: pre-wrap; overflow-wrap: anywhere; }
+        .rule .rt { white-space: pre-wrap; overflow-wrap: anywhere; }
         .rg { display: block; }
         ${RULE_DISPLAY_STYLE}
         .hint { color: var(--secondary-text-color); font-size: .82em; margin-top: 5px; }
