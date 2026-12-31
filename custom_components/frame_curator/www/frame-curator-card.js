@@ -5018,11 +5018,12 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _replaceWindowMarkup(container, html) {
+    const card = container === this.shadowRoot ? container.querySelector("ha-card") : null;
     const image = this._lightbox && this._shownPhotoId === this._lightbox.id
       ? container.querySelector("img.big") : null;
     const status = (container === this.shadowRoot && this._windowNode()?.querySelector(".status"))
       || container.querySelector(".status");
-    if (image || status) {
+    if (card || image || status) {
       // Parse off the document so a second full-size image never loads.
       const template = document.createElement("template");
       template.innerHTML = html;
@@ -5047,6 +5048,22 @@ class FrameCuratorCard extends HTMLElement {
         return;
       }
       if (statusSlot) statusSlot.replaceWith(status);
+      const nextCard = card && template.content.querySelector("ha-card");
+      if (nextCard) {
+        // A new ha-card has no slot until its first Lit update. Keep the
+        // mounted host so the long tag grid cannot collapse during a redraw.
+        const style = card.previousElementSibling;
+        const nextStyle = nextCard.previousElementSibling;
+        if (style?.textContent !== nextStyle?.textContent) style?.replaceWith(nextStyle);
+        card.toggleAttribute("inert", nextCard.hasAttribute("inert"));
+        card.replaceChildren(...nextCard.childNodes);
+        const overlay = card.nextElementSibling;
+        const nextOverlay = nextCard.nextElementSibling;
+        if (overlay && nextOverlay) overlay.replaceWith(nextOverlay);
+        else if (overlay) overlay.remove();
+        else if (nextOverlay) container.append(nextOverlay);
+        return;
+      }
       if (replacement || statusSlot) {
         container.textContent = "";
         container.appendChild(template.content);

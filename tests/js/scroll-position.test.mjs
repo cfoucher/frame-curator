@@ -101,6 +101,45 @@ test("a browser that resets the scroll on the html lock is put back", async () =
   assert.equal(model.win.scrollY, 1200);
 });
 
+test("opening and closing a view keeps the rendered ha-card slot in the page", async () => {
+  const model = browser();
+  const [c] = await cards(model);
+  const root = c.shadowRoot;
+  const page = {
+    children: [],
+    previousElementSibling: { textContent: "card CSS" },
+    nextElementSibling: null,
+    toggleAttribute(name, value) { assert.equal(name, "inert"); page.inert = value; },
+    replaceChildren(...nodes) { page.children = nodes; },
+  };
+  root.querySelector = (s) => s === "ha-card" ? page : null;
+  root.append = (overlay) => { page.nextElementSibling = overlay; };
+  Object.defineProperty(root, "innerHTML", { set() {
+    // A new Lit ha-card has no slot until its first update. The dashboard
+    // collapses and the browser clamps its scroll position in the meantime.
+    model.win.scrollY = 0;
+  } });
+  const overlay = { remove() { page.nextElementSibling = null; } };
+  model.document.createElement = () => ({
+    content: { querySelector: (s) => s === "ha-card" ? {
+      childNodes: ["rendered art library"],
+      previousElementSibling: { textContent: "card CSS" },
+      nextElementSibling: c._windowOpen() ? overlay : null,
+      hasAttribute: () => c._windowOpen(),
+    } : null },
+  });
+  model.win.scrollY = 1200;
+  act(c, "tag", { tag: "winter" });
+  assert.equal(model.win.scrollY, 1200);
+  assert.equal(page.inert, true);
+  assert.equal(page.nextElementSibling, overlay);
+  act(c, "close");
+  assert.equal(model.win.scrollY, 1200);
+  assert.equal(page.inert, false);
+  assert.equal(page.nextElementSibling, null);
+  assert.deepEqual(page.children, ["rendered art library"]);
+});
+
 test("the lock reserves the scrollbar gutter, so nothing shifts, and puts it back", async () => {
   const model = browser();
   model.html.style.scrollbarGutter = "auto";
