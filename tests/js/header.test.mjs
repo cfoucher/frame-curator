@@ -87,9 +87,9 @@ test("the three view buttons are one joined control", async () => {
   assert.doesNotMatch(group, /gap:/);
   const part = rule(css, ".views .chip");
   assert.match(part, /border:\s*0;/);
-  assert.match(part, /border-left:\s*1px solid var\(--divider-color\)/);
+  assert.doesNotMatch(part, /border-left:/);
   assert.match(part, /border-radius:\s*0/);
-  assert.match(rule(css, ".views .chip:first-child"), /border-left:\s*0/);
+  assert.match(rule(css, ".views .chip + .chip") || "", /box-shadow:\s*inset 1px 0 var\(--divider-color\)/);
   assert.match(rule(css, ".views .chip:focus-visible"), /outline:\s*2px solid currentColor;\s*outline-offset:\s*-3px/);
   assert.match(rule(css, ".chip.active"), /background:\s*var\(--primary-color\)/);
 });
