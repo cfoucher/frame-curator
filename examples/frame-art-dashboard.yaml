@@ -31,7 +31,7 @@
 # pinned to one frame by its `frame:` line; it finds that frame's rule, cache
 # and favorite entities by itself.
 #
-# Everything below uses built-in cards, the card and the interval row that
+# Everything below uses built-in cards, the card and the two rows that
 # Frame Curator registers itself, and the two frontend components above for
 # the Now Showing card.
 #
@@ -39,6 +39,9 @@
 #   number as a dropdown of presets (15 min to 24 h). It sets
 #   `number.YOUR_FRAME_rotation_interval` directly; the old interval select
 #   entity is gone.
+# - Rotation rule: custom:frame-curator-rule-row shows spaced + and -
+#   operators and red exclusions. Tap it to open Manage Rotation. The Art
+#   Library card for the same frame must stay on this view.
 # - Now Showing: tapping the picture opens the Art Library card's photo popup
 #   on the art that is on the TV (fire-dom-event, see docs/reference.md). The Art
 #   Library card must stay on this view for that to work. Holding it opens the
@@ -142,7 +145,9 @@ views:
                 name: Next
               - entity: switch.YOUR_FRAME_rotation_auto_shuffle
                 name: Auto shuffle
-              - entity: text.YOUR_FRAME_rotation_rule
+              - type: custom:frame-curator-rule-row
+                entity: text.YOUR_FRAME_rotation_rule
+                frame: media_player.YOUR_FRAME
                 name: Rotation rule
               - type: custom:frame-curator-interval-row
                 entity: number.YOUR_FRAME_rotation_interval

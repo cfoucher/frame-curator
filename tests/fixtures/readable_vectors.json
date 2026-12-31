@@ -1,0 +1,17 @@
+[
+  {"name": "the user's rule", "rule": "christmas-neon-puppy-deer-samsung-artist-martin-parr, festive-samsung-artist-martin-parr, holiday decoration-samsung-artist-martin-parr", "known_tags": ["christmas", "neon", "puppy", "deer", "festive", "holiday decoration", "samsung-artist-martin-parr"], "readable": "christmas - neon - puppy - deer - samsung-artist-martin-parr, festive - samsung-artist-martin-parr, holiday decoration - samsung-artist-martin-parr"},
+  {"name": "plus stays plus", "rule": "nature+sky-neon, favorites", "known_tags": ["nature", "sky", "neon"], "readable": "nature + sky - neon, favorites"},
+  {"name": "a hyphenated tag that is not known is split", "rule": "art-deco", "known_tags": ["art", "deco"], "readable": "art - deco"},
+  {"name": "a group that starts with minus", "rule": "-summer, winter", "known_tags": ["summer", "winter"], "readable": "- summer, winter"},
+  {"name": "picture exceptions", "rule": "festive-#3FA9C21B, +#deadbeef, #0a0b0c0d", "known_tags": ["festive"], "readable": "festive - #3FA9C21B, + #deadbeef, #0a0b0c0d"},
+  {"name": "spaces and empty items", "rule": "  winter ,, snow  +  holiday   decoration , - ", "known_tags": ["winter", "snow", "holiday decoration"], "readable": "winter, snow + holiday   decoration"},
+  {"name": "inner spaces stay: no join that the rule does not have", "rule": "holiday   decoration-blue", "known_tags": ["holiday decoration", "blue", "holiday decoration-blue"], "readable": "holiday   decoration - blue"},
+  {"name": "one inner space: the joined tag is one term", "rule": "holiday decoration-blue", "known_tags": ["holiday decoration", "blue", "holiday decoration-blue"], "readable": "holiday decoration-blue"},
+  {"name": "an explicit leading plus stays", "rule": "+nature-neon, sky", "known_tags": ["nature", "sky", "neon"], "readable": "+ nature - neon, sky"},
+  {"name": "the last operator before the first term counts", "rule": "-+sky, +-neon+sky", "known_tags": ["sky", "neon"], "readable": "+ sky, - neon + sky"},
+  {"name": "already readable", "rule": "christmas - neon - samsung-artist-martin-parr", "known_tags": ["christmas", "neon", "samsung-artist-martin-parr"], "readable": "christmas - neon - samsung-artist-martin-parr"},
+  {"name": "non-space whitespace inside the term", "rule": "+ holiday\t\r\ndecoration-blue", "known_tags": ["holiday decoration", "blue", "holiday decoration-blue"], "readable": "+ holiday\t\r\ndecoration - blue"},
+  {"name": "zero width edges but not interior", "rule": "\u200b-\u2060+\ufeffco\u200bzy-neon\u200d", "known_tags": ["co\u200bzy", "neon"], "readable": "+ co\u200bzy - neon"},
+  {"name": "no terms", "rule": ",,-+ , +, ", "known_tags": [], "readable": ""},
+  {"name": "empty", "rule": "  ", "known_tags": [], "readable": ""}
+]

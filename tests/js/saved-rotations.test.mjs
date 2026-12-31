@@ -532,6 +532,8 @@ test("the typed name survives a re-render", async () => {
 test("Switch to calls set_rule with the exact saved rule, then refreshes and loads it into the builder", async () => {
   const { card: c, hass } = await openBuilder({ rule: "winter", saved: [{ name: "Beach", rule: "sea-winter, +#cccccccc" }] });
   const indexCalls = () => hass.calls.ws.filter((m) => m.type === `${DOMAIN}/index`).length;
+  assert.match(section(c), /title="sea - winter, \+ #cccccccc"/);
+  assert.match(section(c), /<span class="saved-status">[^]*?<span class="rt x">winter<\/span>/);
   const before = indexCalls();
   act(c, "saved-switch", { name: "Beach" });
   await flush();
@@ -1272,12 +1274,14 @@ test("the rule in a row's title and the name in the dialogs are escaped", async 
   assert.doesNotMatch(s, /<b>"x"/);
 });
 
-test("a long rule's tooltip is cut to 200 characters plus …", async () => {
+test("a long rule's tooltip is cut but its status holds the last term", async () => {
   const { card: c } = await openBuilder({ saved: [{ name: "Long", rule: LONG_RULE }, { name: "Short", rule: "sea" }] });
   const titles = [...section(c).matchAll(/<div class="saved-description" title="([^"]*)">/g)].map((m) => m[1]);
   assert.equal(titles.length, 2);
-  assert.equal(titles[0], `${LONG_RULE.slice(0, 200)}…`);
+  const readable = LONG_RULE.replace("sea-snow", "sea - snow").replaceAll("+#", "+ #").replaceAll("-#", "- #");
+  assert.equal(titles[0], `${readable.slice(0, 200)}…`);
   assert.equal(titles[1], "sea");
+  assert.match(section(c), /<span class="saved-status">[^]*?<span class="rt x">#b000000e<\/span><\/span><\/span>/);
 });
 
 test("leaving the builder closes an open dialog", async () => {

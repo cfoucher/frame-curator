@@ -19,11 +19,36 @@ from custom_components.frame_curator.rules import (
     normalize_tag,
     parse_rule,
     picture_id,
+    readable_rule,
     rule_matches,
     validate_rule,
 )
 
 VECTORS = json.loads((Path(__file__).parent / "fixtures" / "rule_vectors.json").read_text("utf-8"))
+READABLE = json.loads((Path(__file__).parent / "fixtures" / "readable_vectors.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", READABLE, ids=[case["name"] for case in READABLE])
+def test_readable_rule(case):
+    assert readable_rule(case["rule"], set(case["known_tags"])) == case["readable"]
+
+
+@pytest.mark.parametrize("case", VECTORS + READABLE, ids=[case["name"] for case in VECTORS + READABLE])
+def test_readable_rule_parses_to_the_same_rule(case):
+    known = set(case["known_tags"])
+    shown = readable_rule(case["rule"], known)
+    assert parse_rule(shown, known) == parse_rule(case["rule"], known)
+    assert readable_rule(shown, known) == shown
+    assert "−" not in shown and "–" not in shown
+
+
+def test_readable_rule_keeps_the_spaces_inside_a_term():
+    known = {"holiday decoration", "blue", "holiday decoration-blue"}
+    shown = readable_rule("holiday   decoration-blue", known)
+    assert shown == "holiday   decoration - blue"
+    parsed = parse_rule(shown, known)
+    assert parsed.groups[0].include == ("holiday decoration",)
+    assert parsed.groups[0].exclude == ("blue",)
 
 
 def test_hyphenated_known_tag_stays_whole():

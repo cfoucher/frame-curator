@@ -21,7 +21,7 @@ from homeassistant.setup import async_setup_component
 
 from custom_components.frame_curator import frame_store, text
 from custom_components.frame_curator.const import CONF_KIND, DOMAIN, KIND_FRAME
-from custom_components.frame_curator.rules import picture_id
+from custom_components.frame_curator.rules import parse_rule, picture_id
 from tests.ha_helpers import MockConfigEntry
 
 PKG = "custom_components.frame_curator"
@@ -125,6 +125,10 @@ async def test_long_rule_is_stored_whole_and_the_entity_shortens_it(hass, frame_
     assert len(state.state) == 255
     assert state.attributes["full_rule"] == LONG_RULE
     assert state.attributes["full_length"] == len(LONG_RULE)
+    shown = state.attributes["readable_rule"]
+    assert shown == LONG_RULE.replace("-#", "- #").replace("+#", "+ #")
+    known = {"sea", "hill"}
+    assert parse_rule(shown, known) == parse_rule(LONG_RULE, known)
 
     # The playlist rebuild after a library change uses the full rule too: a
     # new sea picture joins, a new hill picture does not.
@@ -143,6 +147,10 @@ async def test_long_rule_is_stored_whole_and_the_entity_shortens_it(hass, frame_
 async def test_full_rule_is_not_recorded():
     assert "full_rule" in text.FrameRotationRuleText._unrecorded_attributes
     assert "full_length" not in text.FrameRotationRuleText._unrecorded_attributes
+
+
+async def test_readable_rule_is_not_recorded():
+    assert "readable_rule" in text.FrameRotationRuleText._unrecorded_attributes
 
 
 async def test_the_refusal_is_translated(hass):

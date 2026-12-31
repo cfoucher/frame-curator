@@ -274,7 +274,7 @@ test("unmatched edits have no saved status and the compact rule summary expands"
   assert.match(action(c, "manager-summary"), /aria-expanded="false"/);
   act(c, "manager-summary");
   assert.match(action(c, "manager-summary"), /aria-expanded="true"/);
-  assert.match(html(c), /Edited — not applied[\s\S]*?winter\+sea[\s\S]*?<span class="summary-count"><span class="warn">no matches<\/span><\/span>/);
+  assert.match(html(c), /Edited — not applied<\/span><b class="rule-text" id="manager-rule"><span class="rg"><span class="rt">winter<\/span> <b class="ro">\+<\/b> <span class="rt">sea<\/span><\/span><\/b><span class="summary-count"><span class="warn">no matches<\/span><\/span>/);
 });
 
 test("removing a manager group requires confirmation and preserves picture exceptions", async () => {

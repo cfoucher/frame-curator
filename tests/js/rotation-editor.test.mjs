@@ -89,7 +89,7 @@ test("a tag gallery opens its editor above the photos with Edit rotation, and ca
   assert.match(page, /<h2>This tag<\/h2><span class="manager-hint">Edits go to group 1<\/span>/);
   assert.match(page, /<div class="taglist"><div class="brow" role="group" aria-label="snow" data-library-tag="snow">\s*<span class="bt"><span class="tag-name">snow<\/span>\s*<span class="c">3<\/span><\/span>/);
   assert.match(page, /<div class="builder rotation-bar">\s*<div class="after-apply" role="status" data-key=""><\/div>/);
-  assert.match(page, /<span class="rl-label">Current Rotation:<\/span><b class="rule-text" id="manager-rule">winter, snow\+mountains<\/b><span class="summary-count">2 photos<\/span>/);
+  assert.match(page, /<span class="rl-label">Current Rotation:<\/span><b class="rule-text" id="manager-rule"><span class="rg"><span class="rt">winter<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span> <b class="ro">\+<\/b> <span class="rt">mountains<\/span><\/span><\/b><span class="summary-count">2 photos<\/span>/);
   assert.match(page, /data-act="discard-draft" disabled>Discard all edits<\/button>\s*<button class="pill primary" data-act="apply" disabled>Apply to rotation/);
   assert.ok(page.indexOf('id="manager-rotation"') < page.indexOf('data-id="a.jpg"'), "the editor stands before the photos");
   assert.ok(page.indexOf('data-id="c.jpg"') < page.indexOf('class="builder rotation-bar"'), "the bar stands after them");
@@ -105,7 +105,7 @@ test("an edit in the tag gallery shows Now, After Apply and the photos before an
   assert.match(page, /<strong class="member-when">Now<\/strong> 2 of 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\)/);
   assert.match(page, /<div class="builder rotation-bar changed">\s*<div class="after-apply" role="status" data-key="true\|All 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\), group 3 \(snow\)">/);
   assert.match(page, /<strong class="member-when next">After Apply<\/strong> All 3 photos in the rotation: group 1 \(winter\), group 2 \(snow \+ mountains\), group 3 \(snow\)/);
-  assert.match(page, /<span class="rl-label">Edited — not applied<\/span><b class="rule-text" id="manager-rule">winter, snow\+mountains, snow<\/b><span class="summary-count">2 → 3 photos<\/span>/);
+  assert.match(page, /<span class="rl-label">Edited — not applied<\/span><b class="rule-text" id="manager-rule"><span class="rg"><span class="rt">winter<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span> <b class="ro">\+<\/b> <span class="rt">mountains<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span><\/span><\/b><span class="summary-count">2 → 3 photos<\/span>/);
   assert.match(page, /<h2>This tag<\/h2><span class="manager-hint">Edits go to group 3<\/span>/);
   act(c, "manager-summary");
   assert.match(html(c), /data-act="manager-summary" aria-controls="manager-rule" aria-expanded="true"/);

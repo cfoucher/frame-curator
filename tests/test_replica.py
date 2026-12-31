@@ -16,6 +16,7 @@ from custom_components.frame_curator.replica import (
     names_by_processed_at,
     replica_state,
     row,
+    tag_strings,
 )
 
 
@@ -61,6 +62,15 @@ def test_schema_is_idempotent(conn):
     ensure_replica_schema(conn)
     assert replica_state(conn) == (None, None)
     assert all_rows(conn) == []
+
+
+def test_tag_strings_returns_the_tags_column(conn):
+    assert tag_strings(conn) == []
+    apply_changes(conn, _change(1, [_row("a.jpg", 1, tags="art-deco, sky"), _row("b.jpg", 1)], full=True))
+    conn.execute("INSERT INTO replica (name, revision) VALUES ('untagged.jpg', 1)")
+    tags = tag_strings(conn)
+    assert len(tags) == 3
+    assert set(tags) == {"art-deco, sky", "sea", None}
 
 
 def test_full_replaces_and_removes_missing(conn):

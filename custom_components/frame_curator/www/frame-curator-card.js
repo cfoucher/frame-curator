@@ -127,6 +127,35 @@ const exceptionId = (term) => {
   return match ? match[1].toLowerCase() : null;
 };
 
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// HTML parsing normalizes literal CR to LF. Keep CR bytes within a term.
+const escapeRuleText = (text) => escapeHtml(text).replace(/\r/g, "&#13;");
+
+// The readable format uses bare hyphens inside a tag and spaced operators
+// between terms. Keep the separators as text so the rule can be copied.
+function ruleDisplayHtml(readable) {
+  if (!readable) return "";
+  const term = (text, op) => `<span class="rt${op === "-" ? " x" : ""}">${escapeRuleText(text)}</span>`;
+  const operator = (op) => `<b class="ro${op === "-" ? " x" : ""}">${op}</b>`;
+  const groups = readable.split(", ");
+  return groups.map((group, index) => {
+    const leading = /^[+-] /.test(group) ? group[0] : "";
+    const [first, ...rest] = (leading ? group.slice(2) : group).split(/ ([+-]) /);
+    let html = (leading ? `${operator(leading)} ` : "") + term(first, leading);
+    for (let i = 0; i < rest.length; i += 2) {
+      html += ` ${operator(rest[i])} ${term(rest[i + 1], rest[i])}`;
+    }
+    return `<span class="rg">${html}${index + 1 < groups.length ? "," : ""}</span>`;
+  }).join(" ");
+}
+
+const RULE_DISPLAY_STYLE = `
+        .rt { white-space: pre; }
+        .ro { font-weight: 800; }
+        :is(.rt, .ro).x { color: var(--rotation-red); }
+`;
+
 const TILE_OUT = `<em class="tile-out">Excluded</em>`;
 
 const CARD_STYLE = `
@@ -650,10 +679,14 @@ const CARD_STYLE = `
         .picking .tile-tags { display: none; }
         .picking .manager-photos .singles { margin: 12px 0 0; }
         .rule-line { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 40px; }
-        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        /* Lovelace disables text selection on its dashboard root. */
+        .rule-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+          -webkit-user-select: text; user-select: text; }
         .rule-line .rl-label, .summary-count { flex: none; color: var(--secondary-text-color); font-size: 12px; }
         .rule-line.open { align-items: flex-start; }
-        .rule-line.open .rule-text { white-space: normal; overflow-wrap: anywhere; max-height: 86px; overflow: auto; }
+        .rule-line.open .rule-text { white-space: normal; overflow-wrap: normal; max-height: 86px; overflow: auto; }
+        .rule-line.open .rule-text .rg { display: block; }
+        ${RULE_DISPLAY_STYLE}
         .rule-text:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
         .rule-caret { flex: none; display: grid; place-items: center; width: 40px; height: 40px; margin-block: -6px; padding: 0;
           border: 0; border-radius: 8px; background: transparent; color: var(--rotation-blue); cursor: pointer; }
@@ -2405,6 +2438,22 @@ class FrameCuratorCard extends HTMLElement {
     return merged;
   }
 
+  _readableRule(text) {
+    const groups = [];
+    for (const raw of String(text ?? "").split(",")) {
+      const item = ruleTrim(raw);
+      const [first, ...rest] = this._termSpans(item);
+      if (!first) continue;
+      const prefix = first.op === "-" || item[first.start] === "+" ? `${first.op} ` : "";
+      groups.push(prefix + first.text + rest.map(({ op, text: term }) => ` ${op} ${term}`).join(""));
+    }
+    return groups.join(", ");
+  }
+
+  _ruleHtml(text) {
+    return ruleDisplayHtml(this._readableRule(text));
+  }
+
   // rules.py parse_rule: {groups, include, exclude}. Picture exceptions are
   // rotation-level wherever they are written; an item of only exceptions is
   // not a group.
@@ -3876,13 +3925,14 @@ class FrameCuratorCard extends HTMLElement {
     const rows = list.map((item) => {
       const name = this._esc(item.name);
       const key = this._rotationKey(item.rule);
-      const rule = this._esc(this._shortRule(item.rule, SAVED_TITLE_MAX));
+      const readable = this._readableRule(item.rule);
+      const title = escapeRuleText(this._shortRule(readable, SAVED_TITLE_MAX));
       const status = key === rotation.applied
         ? `${this._savedSignHtml("saved")}Applied to this frame`
         : manager && key === rotation.edited ? "Matches edits"
-        : kind === "edited" && item.id === this._frameSaved().id ? `${this._savedSignHtml("edited")}Edited on this frame` : rule;
+        : kind === "edited" && item.id === this._frameSaved().id ? `${this._savedSignHtml("edited")}Edited on this frame` : ruleDisplayHtml(readable);
       return `<div class="srow">
-          <div class="saved-description" title="${rule}">
+          <div class="saved-description" title="${title}">
             <strong class="sname">${name}</strong><span class="saved-status">${status}</span>
           </div>
           <button class="pill saved-apply" data-act="saved-switch" data-name="${name}" aria-label="Apply ${name} to this frame"${switchOff}>
@@ -4525,7 +4575,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    return escapeHtml(value);
   }
 
   // Keep filter text in card state (`_tagFilter`) because a full repaint
@@ -5722,7 +5772,8 @@ class FrameCuratorCard extends HTMLElement {
     const disabled = this._applying || !changed ? " disabled" : "";
     const expanded = !!this._nav.cur?.summary;
     const count = this._draftCount();
-    const rule = this._esc(this._ruleText());
+    const raw = this._ruleText();
+    const rule = raw === "none yet" ? raw : this._ruleHtml(raw);
     const more = expanded ? "Show less" : "Show the whole rule";
     // The caret of a closed line is hidden until _fitRuleLines sees that the rule is cut.
     return `<div class="rotation-draft">
@@ -6930,7 +6981,7 @@ class FrameCuratorCard extends HTMLElement {
     this._flasher("The crop was saved, but the library has not shown it yet. Press Refresh.", 4000);
   }
 
-  // ---- open a picture or tag grid from another card ----
+  // ---- open a picture, tag grid or Manage Rotation from another card ----
   // A picture card's `tap_action: { action: fire-dom-event, frame_curator:
   // { open: current, frame: media_player.x } }` makes HA fire `ll-custom`
   // (bubbles, composed; detail = the action config) up to window.
@@ -6969,7 +7020,11 @@ class FrameCuratorCard extends HTMLElement {
     }
 
     let request;
-    if ("gallery" in spec) {
+    if ("manage" in spec) {
+      if (detail.action !== "fire-dom-event" || spec.manage !== true || "open" in spec || "gallery" in spec) return;
+      if ("frame" in spec && (typeof spec.frame !== "string" || !spec.frame.trim())) return;
+      request = { manage: true };
+    } else if ("gallery" in spec) {
       const { gallery } = spec;
       if (detail.action !== "fire-dom-event" || "open" in spec
           || !gallery || typeof gallery !== "object" || Array.isArray(gallery)
@@ -7010,7 +7065,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   async _openFromAction(request) {
-    const { open, tag } = request;
+    const { open, tag, manage } = request;
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
     const entryId = this._frame?.entry_id;
@@ -7040,6 +7095,12 @@ class FrameCuratorCard extends HTMLElement {
     }
     if (!this._index || (gallery && !freshIndex)) {
       this._toast("The Art Library is not loaded yet");
+      return;
+    }
+
+    if (manage) {
+      this._close({ reopening: true });
+      this._openBuilder();
       return;
     }
 
@@ -7860,6 +7921,111 @@ class FrameCuratorIntervalRow extends HTMLElement {
 
 if (!customElements.get("frame-curator-interval-row")) {
   customElements.define("frame-curator-interval-row", FrameCuratorIntervalRow);
+}
+
+// An entities-card row for the frame's Rotation rule text. Keep the host
+// focusable so a rule update cannot replace the window's focus return target.
+class FrameCuratorRuleRow extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.addEventListener("pointerdown", (event) => {
+      if (event.isPrimary && event.button === 0) this._press = { x: event.clientX, y: event.clientY };
+    });
+    this.addEventListener("pointercancel", () => { this._press = null; });
+    this.addEventListener("click", (event) => {
+      const press = this._press;
+      this._press = null;
+      // A drag can fire click on release. Do not let a leftover selection block the next click.
+      if (press && event.detail > 0 && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) return;
+      this._requestManage();
+    });
+    this.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.key === " ") event.preventDefault();
+      if (!event.repeat) this._requestManage();
+    });
+  }
+
+  connectedCallback() {
+    this.setAttribute("tabindex", "0");
+    this.setAttribute("role", "button");
+    this.setAttribute("aria-haspopup", "dialog");
+  }
+
+  setConfig(config) {
+    if (typeof config?.entity !== "string" || !config.entity.trim()) {
+      throw new Error("frame-curator-rule-row needs an entity (the frame's Rotation rule text)");
+    }
+    this._config = { ...config, entity: config.entity.trim() };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  _requestManage() {
+    if (!this._config || typeof this.dispatchEvent !== "function" || typeof Event !== "function") return;
+    const frame = typeof this._config.frame === "string" ? this._config.frame.trim() : "";
+    const request = frame ? { manage: true, frame } : { manage: true };
+    const event = new Event("ll-custom", { bubbles: true, composed: true });
+    event.detail = { action: "fire-dom-event", frame_curator: request };
+    // Some browsers do not focus a control on a pointer click.
+    this.focus?.({ preventScroll: true });
+    this.dispatchEvent(event);
+  }
+
+  _render() {
+    if (!this._config || !this._hass) return;
+    const state = this._hass.states?.[this._config.entity];
+    const attrs = state?.attributes || {};
+    const name = this._config.name || attrs.friendly_name || this._config.entity;
+    const icon = this._config.icon || attrs.icon || "mdi:filter-variant";
+    const styled = typeof attrs.readable_rule === "string" && attrs.readable_rule !== "";
+    let text = "";
+    if (styled) text = attrs.readable_rule;
+    else if (typeof attrs.full_rule === "string") text = attrs.full_rule;
+    else if (typeof state?.state === "string" && !["unavailable", "unknown"].includes(state.state)) text = state.state;
+    const sig = JSON.stringify([name, icon, styled, text]);
+    if (sig === this._sig) return;
+    this._sig = sig;
+    // Set plain text directly so the rule is not parsed as HTML or read as entities.
+    const flatRule = text.replace(/\r\n|[\n\r\v\f\x85\u2028\u2029]/g, " ");
+    this.setAttribute("aria-label", flatRule ? `${name}: ${flatRule}` : name);
+    this.shadowRoot.innerHTML = `<style>
+        :host { display: flex; align-items: flex-start; gap: 12px; min-height: 40px; cursor: pointer;
+          --rotation-red: var(--error-color, #d34539); }
+        :host(:focus-visible) { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .icon { display: grid; place-items: center; flex: none; width: 38px; height: 38px; border-radius: 50%;
+          color: var(--primary-color); background: var(--secondary-background-color); }
+        ha-icon { --mdc-icon-size: 20px; }
+        .body { flex: 1; min-width: 0; }
+        .name { font-weight: 650; margin-bottom: 3px; }
+        .rule { font-size: .9em; line-height: 1.35; -webkit-user-select: text; user-select: text;
+          white-space: normal; }
+        .rule.plain, .rule .rt { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .rg { display: block; }
+        ${RULE_DISPLAY_STYLE}
+        .hint { color: var(--secondary-text-color); font-size: .82em; margin-top: 5px; }
+      </style><span class="icon" aria-hidden="true"><ha-icon icon="${escapeHtml(icon)}"></ha-icon></span>
+      <div class="body"><div class="name">${escapeHtml(name)}</div>
+      <div class="rule${styled ? "" : " plain"}">${styled ? ruleDisplayHtml(text) : escapeRuleText(text || "—")}</div>
+      <div class="hint">Tap to open Manage Rotation</div></div>`;
+  }
+
+  getCardSize() {
+    return 1;
+  }
+}
+
+if (!customElements.get("frame-curator-rule-row")) {
+  customElements.define("frame-curator-rule-row", FrameCuratorRuleRow);
 }
 
 window.customCards = window.customCards || [];

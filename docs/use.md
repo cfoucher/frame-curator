@@ -125,9 +125,10 @@ Then set up the dashboard:
    use `samsung_frame` for `media_player.samsung_frame`. Omit controls that
    your TV or frame options do not expose.
 
-Make a copy for each frame. The example uses built-in cards, the card and
-interval row that Frame Curator supplies, and the two frontend components above
-(`custom:vertical-stack-in-card` and card-mod) for the Now Showing card.
+Make a copy for each frame. The example uses built-in cards, the Art Library
+card and the interval and rule rows that Frame Curator supplies. The Now Showing
+card uses the two frontend components above (`custom:vertical-stack-in-card`
+and card-mod).
 See the [card options and popup events](reference.md#dashboard-contract).
 
 ### Browse and play
@@ -151,7 +152,9 @@ See the [card options and popup events](reference.md#dashboard-contract).
 
 ### Edit the rotation
 
-Open the gear, then **Manage Rotation**. Use the tabs to select a group.
+Open **Manage Rotation** from the gear. You can also tap the dashboard's rule
+row if the Art Library card for that frame is on the same view.
+Use the tabs to select a group.
 Add a group with **+**. Add tags under **Require all** or **Exclude any**.
 The tag list shows how many photos each choice adds or removes.
 
@@ -211,17 +214,27 @@ With **Rotation** (`switch.<frame>_rotation`) on, each picture moves on to the n
 A frame's playlist is built from its **rotation rule**: comma-separated OR groups of `+tag` (must have) and `-tag` (must not have) terms. `favorites` (or `favourites`, `faves`) means this frame's favorites.
 
 ```text
-nature+sky-neon, favorites
+nature + sky - neon, favorites
 ```
 
 This plays everything tagged both `nature` and `sky` but not `neon`, plus the frame's favorites. A hyphenated tag such as `black-and-white` stays one tag when the library has that tag. Set the rule in the card's builder, with the `frame_curator.set_rule` action (see [Rotation actions](reference.md#rotation-actions)), or through the frame's **Rotation rule** text entity.
+
+The Art Library card and the dashboard rule row show spaces around `+` and `-`.
+They show exclusions in red. The spaces around operators do not change which
+pictures match. Spaces inside a term stay as written.
+
+**Copy the exact rule when you need to keep its saved rotation link.** The
+readable display does not change the stored rule. If you paste the displayed
+text back, it plays the same pictures. But a difference in spacing can clear
+the link to a saved rotation or make it show as edited. Copy `full_rule` to
+keep the exact text, or apply the saved rotation again.
 
 ### Picture exceptions
 
 A rule can name single pictures by their **picture ID**, `#` and 8 hexadecimal characters:
 
-- `+#id` (or a bare `#id`) always includes that picture;
-- `-#id` always excludes it.
+- `+ #id` (or a bare `#id`) always includes that picture.
+- `- #id` always excludes it and appears in red.
 
 ```text
 christmas-neon-puppy-deer, festive, holiday decoration, -#3fa9c21b, +#81d0e4aa
