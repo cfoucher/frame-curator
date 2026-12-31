@@ -67,9 +67,16 @@ test("the row wraps long styled terms without collapsing spaces or adding a scro
   const tag = "W".repeat(60);
   const row = mountRow(state(tag, { readable_rule: tag }));
   assert.ok(html(row).includes(`<span class="rt">${tag}</span>`));
-  assert.match(html(row), /\.rule \{[^}]*white-space: pre-wrap;/);
-  assert.match(html(row), /\.rule \.rt \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
+  assert.match(html(row), /\.rule\.plain, \.rule \.rt \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
   assert.doesNotMatch(html(row), /overflow-x:\s*(auto|scroll)/);
+});
+
+test("spaces between block groups do not create blank lines", () => {
+  const rule = "first, second, third";
+  const row = mountRow(state(rule, { readable_rule: rule }));
+  assert.equal((html(row).match(/<span class="rg">/g) || []).length, 3);
+  assert.match(html(row), /\.rg \{ display: block; \}/);
+  assert.match(html(row), /\.rule \{[^}]*white-space: normal;/);
 });
 
 test("the row falls back to full_rule, then to the state, as plain text", () => {
@@ -128,23 +135,31 @@ test("a click, Enter and Space send fresh Manage Rotation requests", () => {
   assert.notEqual(row.events[0].detail, row.events[1].detail);
 });
 
-test("a selection drag does not open Manage Rotation and a later plain click does", () => {
-  for (const rootName of ["ownerDocument", "shadowRoot"]) {
-    const row = mountRow(state("a-b", { readable_rule: "a - b" }), { frame: FRAME });
-    let selected = "a - b";
-    row[rootName].getSelection = () => ({ toString: () => selected });
+const press = (row, x, y) => row.fire("pointerdown", { clientX: x, clientY: y, button: 0, isPrimary: true });
+const pointerClick = (row, x, y) => row.fire("click", { clientX: x, clientY: y, detail: 1 });
 
-    row.fire("click");
-    assert.deepEqual(row.events, [], `${rootName} selection must not send an open request`);
+test("the drag click is ignored but a plain click on the label opens with the selection intact", () => {
+  const row = mountRow(state("a-b", { readable_rule: "a - b" }), { frame: FRAME });
+  press(row, 20, 28);
+  row.shadowRoot.getSelection = () => ({ toString: () => "a - b" });
+  pointerClick(row, 80, 28);
+  assert.deepEqual(row.events, []);
 
-    selected = "";
-    row.fire("click");
-    assert.equal(row.events.length, 1);
-    assert.equal(row.events[0].type, "ll-custom");
-    assert.deepEqual(row.events[0].detail, {
-      action: "fire-dom-event", frame_curator: { manage: true, frame: FRAME },
-    });
-  }
+  press(row, 20, 10);
+  pointerClick(row, 20, 10);
+  assert.equal(row.events.length, 1);
+  assert.equal(row.events[0].type, "ll-custom");
+  assert.deepEqual(row.events[0].detail, {
+    action: "fire-dom-event", frame_curator: { manage: true, frame: FRAME },
+  });
+});
+
+test("selection elsewhere and small pointer movement do not prevent a plain click", () => {
+  const row = mountRow(state("a-b"));
+  row.ownerDocument.getSelection = () => ({ toString: () => "Text from outside the row" });
+  press(row, 20, 10);
+  pointerClick(row, 22, 11);
+  assert.deepEqual(row.events.map((event) => event.type), ["ll-custom"]);
 });
 
 test("Enter and Space still open Manage Rotation when text is selected", () => {

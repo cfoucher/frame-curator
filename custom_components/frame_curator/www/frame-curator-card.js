@@ -7929,9 +7929,15 @@ class FrameCuratorRuleRow extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this.addEventListener("click", () => {
-      // A drag can send a click on mouse-up. Read the current selection, not a latched flag.
-      if (this.ownerDocument?.getSelection?.()?.toString() || this.shadowRoot.getSelection?.()?.toString()) return;
+    this.addEventListener("pointerdown", (event) => {
+      if (event.isPrimary && event.button === 0) this._press = { x: event.clientX, y: event.clientY };
+    });
+    this.addEventListener("pointercancel", () => { this._press = null; });
+    this.addEventListener("click", (event) => {
+      const press = this._press;
+      this._press = null;
+      // A drag can fire click on release. Do not let a leftover selection block the next click.
+      if (press && event.detail > 0 && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 5) return;
       this._requestManage();
     });
     this.addEventListener("keydown", (event) => {
@@ -8002,8 +8008,8 @@ class FrameCuratorRuleRow extends HTMLElement {
         .body { flex: 1; min-width: 0; }
         .name { font-weight: 650; margin-bottom: 3px; }
         .rule { font-size: .9em; line-height: 1.35; -webkit-user-select: text; user-select: text;
-          white-space: pre-wrap; overflow-wrap: anywhere; }
-        .rule .rt { white-space: pre-wrap; overflow-wrap: anywhere; }
+          white-space: normal; }
+        .rule.plain, .rule .rt { white-space: pre-wrap; overflow-wrap: anywhere; }
         .rg { display: block; }
         ${RULE_DISPLAY_STYLE}
         .hint { color: var(--secondary-text-color); font-size: .82em; margin-top: 5px; }
