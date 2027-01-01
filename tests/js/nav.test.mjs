@@ -84,6 +84,56 @@ const where = (c) => {
 
 const navButton = (html, name) => (html.match(new RegExp(`<button[^>]*data-act="${name}"[^>]*>`)) || [""])[0];
 
+function plainWindow() {
+  return {
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); },
+  };
+}
+
+// Another card's fire-dom-event request, as HA delivers it.
+async function request(win, spec) {
+  for (const fn of [...(win.listeners["ll-custom"] || [])]) fn({ type: "ll-custom", detail: { action: "fire-dom-event", frame_curator: spec } });
+  await flush();
+}
+
+const backButton = (c) => navButton(c.shadowRoot.innerHTML, "nav-back");
+
+test("past the history limit the mark moves to the new first view, and the arrow still closes", async () => {
+  const win = plainWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  const deeper = (from, to) => { for (let i = from; i < to; i += 1) act(c, "open-tag", { tag: i % 2 ? "sea" : "winter" }); };
+  const marks = () => c._nav.back.map((entry) => entry.external === true);
+  await request(win, { open: "a.jpg" });
+  const root = c._nav.cur;
+  deeper(0, 50);
+  assert.equal(c._nav.back.length, 50);
+  assert.equal(c._nav.back[0], root);
+  deeper(50, 51); // the 51st step drops the root
+  assert.equal(c._nav.back.length, 50);
+  assert.equal(c._nav.back.includes(root), false);
+  assert.deepEqual(marks(), [true, ...Array(49).fill(false)], "the mark moves to the new bottom entry");
+  deeper(51, 52); // and moves again on the next drop
+  assert.deepEqual(marks(), [true, ...Array(49).fill(false)]);
+  assert.equal("external" in c._nav.cur, false);
+  assert.match(backButton(c), /title="Back" aria-label="Back"/);
+  for (let i = 0; i < 50; i += 1) act(c, "nav-back");
+  assert.deepEqual(c._nav.back, []);
+  assert.equal(where(c), "grid:sea");
+  assert.equal(c._nav.cur.external, true);
+  assert.doesNotMatch(backButton(c), /disabled/);
+  assert.match(backButton(c), /title="Close this window" aria-label="Close this window"/);
+  act(c, "nav-back");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null }, "the arrow still closes the window");
+  // An ordinary window past the limit gains no mark.
+  act(c, "all");
+  deeper(0, 52);
+  assert.equal(c._nav.back.some((entry) => "external" in entry), false);
+  for (let i = 0; i < 50; i += 1) act(c, "nav-back");
+  assert.match(backButton(c), /disabled/);
+});
+
 test("tags literally named all and fav open their own grids, not All or Favorites", async () => {
   const items = [
     { id: "a.jpg", title: "a", tags: ["all"] },
@@ -320,6 +370,142 @@ function historyWindow() {
   return win;
 }
 
+test("a window the card opened itself keeps Back disabled at its first view", async () => {
+  for (const [name, dataset] of [["all"], ["tag", { tag: "sea" }], ["builder"]]) {
+    const { card: c } = await card();
+    act(c, name, dataset);
+    const root = c._nav.cur;
+    assert.equal("external" in root, false);
+    assert.match(backButton(c), /disabled/);
+    assert.match(backButton(c), /title="Back" aria-label="Back"/);
+    act(c, "nav-back");
+    assert.equal(c._nav.cur, root, "the arrow does not close an ordinary window");
+    act(c, "close");
+  }
+});
+
+test("a requested window leaves no mark on the next window", async () => {
+  const win = plainWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  await request(win, { open: "a.jpg" });
+  assert.equal(c._nav.cur.external, true);
+  act(c, "close");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null });
+  act(c, "tag", { tag: "sea" });
+  assert.equal("external" in c._nav.cur, false);
+  assert.match(backButton(c), /disabled/);
+  act(c, "close");
+  // The card's own control while a requested window is open: a fresh, ordinary root.
+  await request(win, { manage: true });
+  assert.equal(c._nav.cur.external, true);
+  act(c, "all");
+  assert.deepEqual(c._nav.back, []);
+  assert.equal("external" in c._nav.cur, false);
+  assert.match(backButton(c), /disabled/);
+  // A second request over a deeper requested window: a fresh, marked root.
+  await request(win, { open: "a.jpg" });
+  act(c, "open-tag", { tag: "sea" });
+  await request(win, { open: "c.jpg" });
+  assert.deepEqual([c._nav.back, c._nav.fwd], [[], []]);
+  assert.equal(c._nav.cur.external, true);
+  assert.equal(where(c), "picture:c.jpg");
+});
+
+test("Escape and × behave the same in a requested window", async () => {
+  const win = plainWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  await request(win, { open: "a.jpg" });
+  act(c, "open-tag", { tag: "sea" });
+  key(c, "Escape");
+  assert.equal(where(c), "picture:a.jpg");
+  key(c, "Escape");
+  assert.equal(c._nav.cur, null, "Escape closes from the first view, as before");
+  await request(win, { open: "a.jpg" });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "close");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null });
+});
+
+test("closing a requested window from the arrow gives its one history entry back", async () => {
+  const win = historyWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  await request(win, { open: "a.jpg" });
+  assert.equal(win.index, 1);
+  assert.equal(win.stack.length, 2);
+  act(c, "nav-back");
+  assert.equal(c._nav.cur, null);
+  assert.equal(win.index, 0, "one step back, not two");
+  assert.equal(c._histGuard, false);
+  win.deliver();
+  assert.equal(c._nav.cur, null);
+  assert.equal(win.index, 0);
+  // The browser's own Back: a step inside the window, then a close.
+  await request(win, { open: "a.jpg" });
+  act(c, "open-tag", { tag: "sea" });
+  win.pressBack();
+  assert.equal(where(c), "picture:a.jpg");
+  assert.ok(win.history.state && win.history.state.frameCurator);
+  assert.match(backButton(c), /aria-label="Close this window"/);
+  win.pressBack();
+  assert.equal(c._nav.cur, null);
+  assert.equal(win.index, 0);
+  // Two quick clicks one step above the root.
+  await request(win, { open: "a.jpg" });
+  act(c, "open-tag", { tag: "sea" });
+  act(c, "nav-back");
+  act(c, "nav-back");
+  assert.equal(c._nav.cur, null);
+  win.deliver();
+  assert.equal(win.index, 0);
+});
+
+test("a requested window survives the card being moved, and still closes from the arrow", async () => {
+  const win = plainWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  await request(win, { open: "a.jpg" });
+  c.disconnectedCallback();
+  c.connectedCallback();
+  await flush();
+  assert.equal(c._nav.cur.external, true);
+  assert.match(backButton(c), /aria-label="Close this window"/);
+  act(c, "nav-back");
+  assert.equal(c._nav.cur, null);
+});
+
+test("with the tag picker open at a requested Manage Rotation, the arrow closes the whole window", async () => {
+  const win = historyWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  const openPicker = () => {
+    act(c, "manager-pick", { sign: "inc" });
+    assert.equal(c._nav.cur.pick, "inc");
+  };
+  const onlyThePickerClosed = (how) => {
+    assert.equal(where(c), "builder", `${how}: the window stays`);
+    assert.equal("pick" in c._nav.cur, false, `${how}: the picker closes`);
+    assert.equal(c._nav.cur.external, true, `${how}: the mark stays`);
+  };
+  await request(win, { manage: true });
+  assert.deepEqual(c._nav.back, []);
+  openPicker();
+  key(c, "Escape");
+  onlyThePickerClosed("Escape");
+  openPicker();
+  win.pressBack();
+  onlyThePickerClosed("the browser's Back");
+  assert.equal(win.index, 1, "one history entry of ours is on top again");
+  // The arrow, like ×, closes the whole window.
+  openPicker();
+  assert.match(backButton(c), /title="Close this window" aria-label="Close this window"/);
+  act(c, "nav-back");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null });
+  win.deliver();
+  assert.equal(win.index, 0);
+  await request(win, { manage: true });
+  openPicker();
+  act(c, "close");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null });
+});
+
 test("the browser's back button acts as Back; closing gives its history entry back", async () => {
   const win = historyWindow();
   const { card: c } = await card({ load: { globals: { window: win } } });
@@ -530,8 +716,10 @@ test("a dashboard tap starts a fresh history", async () => {
   act(c, "nav-back");
   for (const fn of win.listeners["ll-custom"]) fn({ type: "ll-custom", detail: { action: "fire-dom-event", frame_curator: { open: "a.jpg" } } });
   await flush();
-  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "picture", id: "a.jpg", list: ["c.jpg", "a.jpg"] } });
-  assert.match(navButton(c.shadowRoot.innerHTML, "nav-back"), /disabled/);
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "picture", id: "a.jpg", list: ["c.jpg", "a.jpg"], external: true } });
+  const back = navButton(c.shadowRoot.innerHTML, "nav-back");
+  assert.doesNotMatch(back, /disabled/);
+  assert.match(back, /aria-label="Close this window"/);
 });
 
 test("a picture's tag pill text opens that tag's grid; its + and − still edit the group", async () => {

@@ -5,6 +5,20 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.2.2 (2026-12-31)
+
+### Fixed
+
+- The Back arrow now closes a window that a `fire-dom-event` request opened.
+  This applies to a tag grid, a picture or **Manage Rotation** that another
+  card opened, and to **Manage Rotation** opened from the rule row. At the
+  window's first view the arrow reads **Close this window** and closes the
+  window like **×**. After you open a tag grid or a picture inside the window,
+  it steps Back as before. A window opened from the Art Library card keeps the
+  arrow inactive at its first view.
+
+No user action is required.
+
 ## 5.2.1 (2026-12-31)
 
 ### Fixed
