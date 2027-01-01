@@ -180,7 +180,11 @@ Add a group with **+**. Add tags under **Require all** or **Exclude any**.
 The tag list shows how many photos each choice adds or removes.
 
 Switch between **Group** and **Whole rotation** to check the results.
-In a tag gallery, **Edit rotation** opens the same groups. Use **+** or
+In a tag gallery, **Add to rotation** adds the tag as a group of its own
+and applies it in one tap, so everything that already plays keeps playing.
+It reads **In rotation** when the applied rule already has that group, and it
+stays off while you have edits that are not applied.
+**Edit rotation** opens the same groups. Use **+** or
 **−** to change a condition. Use **Add _tag_ as a new group** if the tag
 should play on its own. In a photo, use **Include** or **Exclude** to add
 a [picture exception](#picture-exceptions).
