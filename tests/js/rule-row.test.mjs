@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadCard, makeHass } from "./helpers.mjs";
+import { copyEvent, FakeNode, loadCard, makeHass } from "./helpers.mjs";
 
 const ENTITY = "text.living_room_frame_rotation_rule";
 const FRAME = "media_player.living_room_frame";
@@ -15,7 +15,11 @@ class Host {
   attachShadow() {
     const host = this;
     let html = "";
-    this.shadowRoot = { get innerHTML() { return html; }, set innerHTML(value) { html = value; host.writes += 1; } };
+    this.shadowRoot = new FakeNode();
+    Object.defineProperty(this.shadowRoot, "innerHTML", {
+      get() { return html; },
+      set(value) { html = value; host.writes += 1; },
+    });
     return this.shadowRoot;
   }
   setAttribute(name, value) { this.attrs[name] = String(value); }
@@ -77,6 +81,49 @@ test("spaces between block groups do not create blank lines", () => {
   assert.equal((html(row).match(/<span class="rg">/g) || []).length, 3);
   assert.match(html(row), /\.rg \{ display: block; \}/);
   assert.match(html(row), /\.rule \{[^}]*white-space: normal;/);
+});
+
+test("copying the dashboard row uses the exact stored rule instead of the rendered text", () => {
+  const stored = " samsung-joyful-new-year, painting+winter+oil painting - santa claus, -#951876d4";
+  const row = mountRow(state(stored, {
+    readable_rule: "samsung-joyful-new-year, painting + winter + oil painting - santa claus, - #951876d4",
+    full_rule: stored,
+  }));
+  const rendered = html(row);
+  assert.equal((rendered.match(/<span class="rg">/g) || []).length, 3);
+  assert.match(rendered, /<span class="rt">oil painting<\/span> <b class="ro x">-<\/b> <span class="rt x">santa claus<\/span>/);
+  assert.match(rendered, /<span class="rg"><b class="ro x">-<\/b> <span class="rt x">#951876d4<\/span><\/span>/);
+  const data = new Map();
+  const event = copyEvent(".rule", { setData: (type, value) => data.set(type, value) });
+  row.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(html(row), rendered);
+});
+
+test("copying a shortened row uses the full rule and copying an older row uses its state", () => {
+  const stored = ` ${"a".repeat(260)}, -#951876d4`;
+  for (const value of [state(`${stored.slice(0, 254)}…`, { full_rule: stored }), state(stored)]) {
+    const row = mountRow(value);
+    const data = new Map();
+    row.shadowRoot.dispatch("copy", copyEvent(".rule", { setData: (type, text) => data.set(type, text) }));
+    assert.equal(data.get("text/plain"), stored);
+  }
+});
+
+test("the row leaves native copy alone outside the rule or when the clipboard refuses", () => {
+  const row = mountRow(state(" winter"));
+  const data = new Map();
+  const outside = copyEvent(".name", { setData: (type, text) => data.set(type, text) });
+  for (const event of [
+    outside,
+    copyEvent(".rule"),
+    copyEvent(".rule", { setData() { throw new Error("Clipboard refused"); } }),
+  ]) {
+    row.shadowRoot.dispatch("copy", event);
+    assert.equal(event.defaultPrevented, false);
+  }
+  assert.equal(data.size, 0);
 });
 
 test("the row falls back to full_rule, then to the state, as plain text", () => {

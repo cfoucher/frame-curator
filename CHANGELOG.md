@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.2.1 (2026-12-31)
+
+### Fixed
+
+- Copy the exact stored rotation rule from the dashboard row and **Manage
+  Rotation**. The display stays formatted, and a copy and paste no longer marks
+  a linked rotation as edited.
+- On phones, the three Art Library view buttons are taller and use larger
+  text. The tag sort controls sit beside the scope tabs when they fit.
+
+No user action is required.
+
 ## 5.2.0 (2026-12-31)
 
 ### Added

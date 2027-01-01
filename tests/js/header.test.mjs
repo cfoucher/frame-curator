@@ -94,11 +94,15 @@ test("the three view buttons are one joined control", async () => {
   assert.match(rule(css, ".chip.active"), /background:\s*var\(--primary-color\)/);
 });
 
-test("one height for the row: the joined control, the search and the gear", async () => {
+test("phone view buttons are taller than search and gear, which keep their height", async () => {
   const css = (await mounted()).shadowRoot.innerHTML;
   assert.match(rule(css, ":host"), /--fab-header-h:\s*40px/);
   assert.match(rule(css, ".head"), /--fab-header-h:\s*32px/);
-  assert.match(query(css, "max-width: 480px"), /\.head \{ --fab-header-h: 30px; \}/);
+  const phone = query(css, "max-width: 480px");
+  assert.match(phone, /\.head \{ --fab-header-h: 30px; \}/);
+  assert.match(rule(phone, ".head .views") || "", /height:\s*36px/);
+  assert.equal(rule(phone, ".head .search"), null);
+  assert.equal(rule(phone, ".head .hbtn"), null);
   for (const selector of [".head .views", ".head .search", ".head .hbtn"]) {
     assert.match(rule(css, selector), /height:\s*var\(--fab-header-h\)/, `${selector} uses the shared height`);
   }
@@ -142,7 +146,7 @@ test("the header fills the card: two rows when narrow, one with a capped view gr
   }
 });
 
-test("label and count are inline at every width, with smaller text on a phone", async () => {
+test("label and count stay inline with readable text and side padding on a phone", async () => {
   const css = (await mounted()).shadowRoot.innerHTML;
   const chip = rule(css, ".views .chip");
   assert.match(chip, /display:\s*inline-flex/);
@@ -157,9 +161,23 @@ test("label and count are inline at every width, with smaller text on a phone", 
   assert.match(rule(css, ".views .chip .c"), /margin-left:\s*5px/);
   assert.match(rule(css, ".head .search"), /font-size:\s*1rem/);
   const phone = query(css, "max-width: 480px");
-  assert.match(phone, /\.views \.chip \{ padding: 0 2px; font-size: \.625rem; letter-spacing: -\.02em; \}/);
+  assert.match(rule(phone, ".views .chip") || "", /font-size:\s*max\(12px, \.75rem\)/);
+  assert.doesNotMatch(rule(phone, ".views .chip") || "", /padding:\s*0 2px|letter-spacing/);
   assert.match(phone, /\.views \.chip \.c \{ margin-left: 3px; \}/);
-  assert.equal(query(css, "max-width: 334px"), null);
+  const tight = query(css, "max-width: 300px");
+  assert.match(rule(tight || "", ".views .chip") || "", /padding:\s*0 4px;\s*font-size:\s*max\(11px, \.6875rem\)/);
+});
+
+test("the phone tag controls preserve one-line labels and let the sort group share the scope row", async () => {
+  const html = (await mounted()).shadowRoot.innerHTML;
+  assert.match(html, /<div class="picker-bar lib-bar"><span class="picker-which"[^]*?<\/span><span class="picker-order"/);
+  const phone = [...html.matchAll(/@container fab-card \(max-width: 480px\) \{([^]*?)\n\s*\}\n/g)]
+    .map(([, css]) => css).join("\n");
+  assert.match(rule(phone, ".lib .lib-bar") || "", /column-gap:\s*6px/);
+  assert.match(rule(phone, ".lib .picker-order") || "", /margin-inline-start:\s*auto/);
+  assert.match(rule(phone, ".lib .picker-bar :is(.picker-which, .picker-order)") || "", /flex:\s*none/);
+  assert.match(rule(phone, ".lib .picker-bar :is(.picker-which, .picker-order) button") || "", /white-space:\s*nowrap/);
+  assert.match(rule(html, ".picker-bar"), /flex-wrap:\s*wrap/);
 });
 
 test("header controls keep working; a 'refresh' action does nothing", async () => {

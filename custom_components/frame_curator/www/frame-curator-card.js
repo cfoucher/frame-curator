@@ -132,8 +132,19 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g,
 // HTML parsing normalizes literal CR to LF. Keep CR bytes within a term.
 const escapeRuleText = (text) => escapeHtml(text).replace(/\r/g, "&#13;");
 
+// Clipboard text must retain the stored separators and whitespace.
+function copyStoredRule(event, rule) {
+  if (!rule || !event.clipboardData || event.defaultPrevented) return;
+  try {
+    event.clipboardData.setData("text/plain", rule);
+  } catch {
+    return; // Keep the browser's native copy if the write fails.
+  }
+  event.preventDefault();
+}
+
 // The readable format uses bare hyphens inside a tag and spaced operators
-// between terms. Keep the separators as text so the rule can be copied.
+// between terms. Keep the separators as text in the display.
 function ruleDisplayHtml(readable) {
   if (!readable) return "";
   const term = (text, op) => `<span class="rt${op === "-" ? " x" : ""}">${escapeRuleText(text)}</span>`;
@@ -198,8 +209,12 @@ const CARD_STYLE = `
         }
         @container fab-card (max-width: 480px) {
           .head { --fab-header-h: 30px; }
-          .views .chip { padding: 0 2px; font-size: .625rem; letter-spacing: -.02em; }
+          .head .views { height: 36px; }
+          .views .chip { font-size: max(12px, .75rem); }
           .views .chip .c { margin-left: 3px; }
+        }
+        @container fab-card (max-width: 300px) {
+          .views .chip { padding: 0 4px; font-size: max(11px, .6875rem); }
         }
         .muted { color: var(--secondary-text-color); font-size: 12px; }
         .pad { padding: 18px 4px; }
@@ -224,7 +239,11 @@ const CARD_STYLE = `
         @container fab-card (max-width: 1000px) { .lib .picker-letters { display: none; } }
         @container fab-card (max-width: 480px) {
           .lib .taglist { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-          .lib .picker-bar :is(.picker-which, .picker-order) button { min-height: 38px; padding: 0 8px; }
+          .lib .lib-bar { column-gap: 6px; }
+          .lib .picker-bar :is(.picker-which, .picker-order) { flex: none; }
+          .lib .picker-bar :is(.picker-which, .picker-order) button { min-height: 38px; padding: 0 4px;
+            font-size: 11px; white-space: nowrap; }
+          .lib .picker-order { margin-inline-start: auto; }
         }
         .chip { border: 1px solid var(--divider-color); background: var(--card-background-color);
           color: var(--primary-text-color); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
@@ -4867,6 +4886,9 @@ class FrameCuratorCard extends HTMLElement {
         this._applyTagFilter();
       });
       const root = this.shadowRoot;
+      root.addEventListener("copy", (event) => {
+        if (event.target?.closest?.("#manager-rule")) copyStoredRule(event, this._appliedRule());
+      });
       root.addEventListener("error", (event) => this._onImageError(event), true);
       root.addEventListener("submit", (event) => {
         if (event.target?.classList?.contains("photo-tag-editor")) {
@@ -8132,6 +8154,9 @@ class FrameCuratorRuleRow extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    this.shadowRoot.addEventListener("copy", (event) => {
+      if (event.target?.closest?.(".rule")) copyStoredRule(event, this._storedRule(this._state()));
+    });
     this.addEventListener("pointerdown", (event) => {
       if (event.isPrimary && event.button === 0) this._press = { x: event.clientX, y: event.clientY };
     });
@@ -8184,17 +8209,25 @@ class FrameCuratorRuleRow extends HTMLElement {
     this.dispatchEvent(event);
   }
 
+  _state() {
+    return this._hass?.states?.[this._config?.entity];
+  }
+
+  _storedRule(state) {
+    const full = state?.attributes?.full_rule;
+    if (typeof full === "string") return full;
+    const value = state?.state;
+    return typeof value === "string" && value !== "unavailable" && value !== "unknown" ? value : "";
+  }
+
   _render() {
     if (!this._config || !this._hass) return;
-    const state = this._hass.states?.[this._config.entity];
+    const state = this._state();
     const attrs = state?.attributes || {};
     const name = this._config.name || attrs.friendly_name || this._config.entity;
     const icon = this._config.icon || attrs.icon || "mdi:filter-variant";
     const styled = typeof attrs.readable_rule === "string" && attrs.readable_rule !== "";
-    let text = "";
-    if (styled) text = attrs.readable_rule;
-    else if (typeof attrs.full_rule === "string") text = attrs.full_rule;
-    else if (typeof state?.state === "string" && !["unavailable", "unknown"].includes(state.state)) text = state.state;
+    const text = styled ? attrs.readable_rule : this._storedRule(state);
     const sig = JSON.stringify([name, icon, styled, text]);
     if (sig === this._sig) return;
     this._sig = sig;
