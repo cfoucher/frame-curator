@@ -1298,6 +1298,11 @@ test("an unknown gallery tag reports the missing tag and leaves the open window 
   assert.equal(c._nav.cur, picture);
   assert.equal(c._lightbox.id, "d.jpg");
   assert.equal(c._nav.back.length, 1);
+  assert.equal(c._nav.back.some((entry) => entry.external) || "external" in c._nav.cur, false);
+  button(c, "nav-back");
+  assert.match(navButton(c, "nav-back"), /disabled/);
+  button(c, "nav-back");
+  assert.ok(c._nav.cur, "the arrow does not close the card's own window");
 });
 
 test("a gallery targets one matching listener per tap, even while its index is cold", async () => {
