@@ -156,8 +156,9 @@ See the [card options and popup events](reference.md#dashboard-contract).
 - Open a photo to use **Show now**, **Favorite**, or, on the primary,
   **Edit tags**. Use Previous and Next, the arrow keys, or a horizontal swipe
   to see other pictures in the same gallery. Tab and Enter also work.
-- **Back** and **Forward** restore views and their scroll position. **×**
-  closes the window and clears its history. Escape acts as Back.
+- **Back** and **Forward** restore views and their scroll position; at the
+  first view of a window that another card opened, Back closes the window.
+  **×** closes the window and clears its history. Escape acts as Back.
   In a picture, select a tag's text to open its gallery.
 - A tile marked **Cached TV** is on the TV. **Cached HA** means it is only
   ready on Home Assistant. **Now** marks the current picture.

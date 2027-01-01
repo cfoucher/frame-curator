@@ -3114,9 +3114,9 @@ class FrameCuratorCard extends HTMLElement {
     }
   }
 
-  _openBuilder() {
+  _openBuilder({ external = false } = {}) {
     this._ensureSelection();
-    this._go({ kind: "builder" });
+    this._go(external ? { kind: "builder", external: true } : { kind: "builder" });
   }
 
   // The draft's text: exactly as loaded, plus the edits made since.
@@ -5133,11 +5133,13 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   // The one header: Back and Forward at the left, the view's own controls,
-  // × at the right. Constants and escaped values only.
+  // × at the right. At a requested window's first view, Back also closes it.
   _windowHead(inner, extraClass = "") {
+    const closes = this._closesAtRoot();
+    const backLabel = closes ? "Close this window" : "Back";
     const off = (list) => (list.length ? "" : " disabled");
     return `<div class="panel-head whead${extraClass ? ` ${extraClass}` : ""}">
-          <button class="navb" data-act="nav-back" title="Back" aria-label="Back"${off(this._nav.back)}>${FrameCuratorCard.ICON_BACK}</button>
+          <button class="navb" data-act="nav-back" title="${backLabel}" aria-label="${backLabel}"${closes ? "" : off(this._nav.back)}>${FrameCuratorCard.ICON_BACK}</button>
           <button class="navb" data-act="nav-fwd" title="Forward" aria-label="Forward"${off(this._nav.fwd)}>${FrameCuratorCard.ICON_FORWARD}</button>
           ${inner}
           <button class="close" data-act="close" title="Close" aria-label="Close">${FrameCuratorCard.ICON_CLOSE}</button>
@@ -5737,16 +5739,23 @@ class FrameCuratorCard extends HTMLElement {
     } else {
       next = { kind: entry.kind };
     }
+    if (entry.external === true) next.external = true;
     const nav = this._nav;
     if (nav.cur) {
       this._saveCur();
-      if (nav.back.length >= HISTORY_LIMIT) nav.back.shift();
+      if (nav.back.length >= HISTORY_LIMIT && nav.back.shift().external === true) {
+        nav.back[0].external = true;
+      }
       nav.back.push(nav.cur);
     }
     afterSave?.();
     nav.fwd = [];
     nav.cur = next;
     this._show();
+  }
+
+  _closesAtRoot() {
+    return this._nav.cur?.external === true && !this._nav.back.length;
   }
 
   _back() {
@@ -5775,9 +5784,9 @@ class FrameCuratorCard extends HTMLElement {
     if (!this._back()) this._close();
   }
 
-  // × : close the window and clear both histories. `reopening` (a dashboard
-  // tap opening a fresh history at once) skips the render and keeps the
-  // browser history entry.
+  // × (and Back at a requested window's first view): close the window and
+  // clear both histories. `reopening` skips the render and keeps the browser
+  // history entry when a dashboard tap starts a fresh history.
   _close({ reopening = false } = {}) {
     this._lastOpenAction = null;
     this._nav = { back: [], fwd: [], cur: null };
@@ -7290,7 +7299,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     FrameCuratorCard._claimed.add(event); // one popup per tap
     this._lastOpenAction = request;
-    this._openFromAction(request);
+    this._openFromAction(request, { external: true });
   }
 
   // The name on the TV: the media player's content_id through the index's
@@ -7316,7 +7325,7 @@ class FrameCuratorCard extends HTMLElement {
     this.dispatchEvent(event);
   }
 
-  async _openFromAction(request) {
+  async _openFromAction(request, { external = false } = {}) {
     const { open, tag, manage } = request;
     const gallery = tag !== undefined;
     const frame = this._frameEntity();
@@ -7352,7 +7361,7 @@ class FrameCuratorCard extends HTMLElement {
 
     if (manage) {
       this._close({ reopening: true });
-      this._openBuilder();
+      this._openBuilder({ external });
       return;
     }
 
@@ -7378,6 +7387,7 @@ class FrameCuratorCard extends HTMLElement {
     }
     // A dashboard tap starts a fresh history.
     this._close({ reopening: true });
+    if (external) entry.external = true;
     this._go(entry);
   }
 
@@ -7773,7 +7783,10 @@ class FrameCuratorCard extends HTMLElement {
         this._go({ kind: "grid", view: chipView });
         return;
       }
-      if (act === "nav-back") { this._back(); return; }
+      if (act === "nav-back") {
+        if (!this._back() && this._closesAtRoot()) this._close();
+        return;
+      }
       if (act === "nav-fwd") { this._forward(); return; }
       if (act === "close") { this._close(); return; }
       if (act === "open-tag") { this._go({ kind: "grid", view: button.dataset.tag }); return; }

@@ -417,6 +417,13 @@ Back and Forward history and keeps the rule and its edits. The same rules for
 **Apply to rotation** updates the open window without closing it or going Back,
 whether you open it from the gear, the rule row, or another card.
 
+A window opened by one of these requests closes from its own Back arrow. At
+the window's first view the arrow reads **Close this window** and closes the
+window like **×**. After you open a tag grid or a picture inside the window,
+the arrow steps Back, and Forward restores the next view until the window
+closes. The browser's Back and Escape work as in any window. A window opened
+from the Art Library card itself keeps the arrow inactive at its first view.
+
 ## Events
 
 The integration fires an event whenever the displayed artwork changes (upload or playlist step), so you can build automations off it:

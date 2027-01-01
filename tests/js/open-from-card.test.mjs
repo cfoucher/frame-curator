@@ -194,6 +194,53 @@ const reload = (c) => { c._refreshEntities = true; c._load(); };
 const tile = (c, id) => click(c, ".tile", { id });
 const gridIds = (c) => [...c.shadowRoot.innerHTML.matchAll(/<div class="tile" data-id="([^"]+)"/g)].map((match) => match[1]);
 const manage = (target = {}) => action({ manage: true, ...target });
+const navButton = (c, name) => (c.shadowRoot.innerHTML.match(new RegExp(`<button[^>]*data-act="${name}"[^>]*>`)) || [""])[0];
+const requests = [
+  ["gallery", () => gallery("collection-name", { frame: FRAME_A.media_player })],
+  ["open", () => action({ open: "d.jpg", frame: FRAME_A.media_player })],
+  ["manage", () => manage({ frame: FRAME_A.media_player })],
+];
+
+for (const [kind, request] of requests) {
+  test(`a ${kind} request opens a window whose Back arrow closes it at the first view`, async () => {
+    const { win, made: [c] } = await cards(hassFor(), [{}]);
+    win.fire(request());
+    await flush();
+    assert.equal(c._nav.cur.external, true);
+    assert.deepEqual([c._nav.back, c._nav.fwd], [[], []]);
+    const back = navButton(c, "nav-back");
+    assert.doesNotMatch(back, /disabled/);
+    assert.match(back, /title="Close this window"/);
+    assert.match(back, /aria-label="Close this window"/);
+    assert.match(navButton(c, "nav-fwd"), /disabled/);
+    button(c, "nav-back");
+    assert.deepEqual(c._nav, { back: [], fwd: [], cur: null });
+    assert.doesNotMatch(c.shadowRoot.innerHTML, /class="overlay/);
+  });
+}
+
+test("deeper in a requested window the arrow steps Back, and Forward restores the next view", async () => {
+  const { win, made: [c] } = await cards(hassFor(), [{}]);
+  win.fire(gallery("collection-name"));
+  await flush();
+  const root = c._nav.cur;
+  tile(c, "a.jpg");
+  assert.equal(c._nav.back[0], root);
+  assert.equal(root.external, true);
+  assert.equal("external" in c._nav.cur, false, "only the root is marked");
+  assert.match(navButton(c, "nav-back"), /title="Back" aria-label="Back"/);
+  button(c, "nav-back");
+  assert.equal(c._nav.cur, root);
+  assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
+  assert.match(navButton(c, "nav-back"), /aria-label="Close this window"/);
+  assert.doesNotMatch(navButton(c, "nav-fwd"), /disabled/);
+  button(c, "nav-fwd");
+  assert.equal(c._lightbox.id, "a.jpg");
+  assert.match(navButton(c, "nav-back"), /aria-label="Back"/);
+  button(c, "nav-back");
+  button(c, "nav-back");
+  assert.equal(c._nav.cur, null, "Back to the root, then the arrow closes");
+});
 
 test("manage opens Manage Rotation with a fresh history and leaves the draft intact", async () => {
   const hass = hassFor();
@@ -305,6 +352,24 @@ test("closing Manage Rotation returns focus to the control that asked", async ()
   assert.deepEqual(focused, [{ preventScroll: true }]);
 });
 
+test("closing from the arrow returns focus to the control that asked", async () => {
+  const focused = [];
+  const row = { isConnected: true, getRootNode: () => ({}), focus: (options) => focused.push(options) };
+  const document = {
+    visibilityState: "visible", documentElement: { style: { overflow: "" } }, body: { style: { overflow: "" } },
+    addEventListener() {}, removeEventListener() {},
+    createElement: () => ({ innerHTML: "", content: { firstElementChild: null } }),
+    activeElement: row,
+  };
+  const { win, made: [c] } = await cards(hassFor(), [{}], undefined, { document });
+  win.fire(manage());
+  await flush();
+  assert.equal(c._nav.cur.kind, "builder");
+  assert.deepEqual(focused, []);
+  button(c, "nav-back");
+  assert.deepEqual(focused, [{ preventScroll: true }]);
+});
+
 // The new group button stands in the open editor: open it first.
 function addTag(c) {
   if (!c._galleryExpanded()) button(c, "gallery-expand");
@@ -324,12 +389,12 @@ test("gallery opens the native tag grid with fresh history and leaves the draft 
   await flush();
 
   assert.deepEqual(c._nav, {
-    back: [], fwd: [], cur: { kind: "grid", view: "collection-name", visible: 60, scrollTop: 0 },
+    back: [], fwd: [], cur: { kind: "grid", view: "collection-name", visible: 60, scrollTop: 0, external: true },
   });
   assert.equal(c._lightbox, null);
   assert.match(c.shadowRoot.innerHTML, /<strong>collection-name<\/strong>/);
   assert.match(c.shadowRoot.innerHTML, /aria-label="Sort"/);
-  assert.match(c.shadowRoot.innerHTML, /data-act="nav-back"[^>]* disabled/);
+  assert.doesNotMatch(navButton(c, "nav-back"), /disabled/);
   assert.match(c.shadowRoot.innerHTML, /data-act="nav-fwd"[^>]* disabled/);
   assert.deepEqual(gridIds(c), ["a.jpg", "d.jpg"]);
   assert.equal(c._draftText(), "all, fav");
@@ -1233,6 +1298,11 @@ test("an unknown gallery tag reports the missing tag and leaves the open window 
   assert.equal(c._nav.cur, picture);
   assert.equal(c._lightbox.id, "d.jpg");
   assert.equal(c._nav.back.length, 1);
+  assert.equal(c._nav.back.some((entry) => entry.external) || "external" in c._nav.cur, false);
+  button(c, "nav-back");
+  assert.match(navButton(c, "nav-back"), /disabled/);
+  button(c, "nav-back");
+  assert.ok(c._nav.cur, "the arrow does not close the card's own window");
 });
 
 test("a gallery targets one matching listener per tap, even while its index is cold", async () => {
