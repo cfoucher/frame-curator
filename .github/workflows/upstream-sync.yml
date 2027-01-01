@@ -55,7 +55,7 @@ jobs:
       - name: Port upstream commits
         uses: pullfrog/pullfrog@688120843bcb22ed96d190c407c781ca03b6a729 # v0.1.204
         with:
-          model: opencode-go/deepseek-v4.1-flash
+          model: openai-compatible/deepseek-v4-1-flash
           timeout: 50m
           push: restricted
           prompt: |
