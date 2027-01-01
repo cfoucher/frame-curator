@@ -179,6 +179,9 @@ a [picture exception](#picture-exceptions).
 All views share your edits. **Edited — not applied** means the TV's rule
 is unchanged. Select **Apply to rotation** to use the edits or
 **Discard all edits** to return to the applied rule.
+After a successful Apply, the current view stays open and shows the applied
+rule, photos and counts. If Apply fails, the view stays open with the error
+and your edits.
 **Single photos** lists your picture exceptions. A crossed-out applied item
 stays in the list until you apply the edit. Use **Undo** to put it back.
 
@@ -235,11 +238,11 @@ The Art Library card and the dashboard rule row show spaces around `+` and `-`.
 They show exclusions in red. The spaces around operators do not change which
 pictures match. Spaces inside a term stay as written.
 
-**Copy the exact rule when you need to keep its saved rotation link.** The
-readable display does not change the stored rule. If you paste the displayed
-text back, it plays the same pictures. But a difference in spacing can clear
-the link to a saved rotation or make it show as edited. Copy `full_rule` to
-keep the exact text, or apply the saved rotation again.
+Select and copy the whole applied rule in the dashboard row or **Manage
+Rotation**. The copy matches the stored rule byte for byte. A paste of that
+copy does not mark the saved rotation as edited. The browser copies partial
+selections and unapplied drafts as displayed. Do not paste those as a
+substitute for the full applied rule if you want to keep the link unchanged.
 
 ### Picture exceptions
 

@@ -62,12 +62,12 @@ async function card(items, { rule = "sea", io = true, favorites = [], globals = 
   FakeIO.all = [];
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const tags = [...new Set(items.flatMap((item) => item.tags))].sort().map((tag) => ({ tag, count: items.filter((item) => item.tags.includes(tag)).length }));
-  const data = { items, tags, rule };
+  const data = { items, tags, rule, playlist: [] };
   const hass = makeHass({
     display: a.display,
     full: a.full,
     service: () => ({ context: {}, response: { count: 2 } }),
-    indexes: { entryA: () => makeIndex("entryA", { items: data.items, tags: data.tags, frame: { rule: data.rule, playlist: [], cursor: 0, favorites } }) },
+    indexes: { entryA: () => makeIndex("entryA", { items: data.items, tags: data.tags, frame: { rule: data.rule, playlist: data.playlist, cursor: 0, favorites } }) },
   });
   const { card: c } = await mountCard(hass, {}, { globals: { ...(io ? { IntersectionObserver: FakeIO } : {}), ...globals } });
   const dom = fakeDom(c);
@@ -930,5 +930,107 @@ test("the user's own Apply leaves the frozen tag view as it was", async () => {
   assert.equal(countLine(c), "Group 1: <b>6 \u2192 2 photos</b>");
   answer({ context: {}, response: { count: 2 } });
   await applying;
-  assert.equal(c._nav.cur, null, "Apply closes the window, and the tags with it");
+  assert.equal(c._nav.cur?.snap?.id, frozen, "Apply keeps the open picker and its frozen tag view");
+  assert.equal(countLine(c), "Group 1: <b>2 photos</b>");
+});
+
+test("an edit during Apply compares the draft with the confirmed picker count", async () => {
+  const { c, data, hass } = await onSea();
+  act(c, "tag-pick", { tag: "beach" });
+  const frozen = c._nav.cur.snap.id;
+  let answer;
+  hass.callService = (_domain, _service, { rule }) => {
+    data.rule = rule;
+    return new Promise((resolve) => { answer = resolve; });
+  };
+  const pending = c._applyBuilder();
+  assert.equal(countLine(c), "Group 1: <b>6 → 2 photos</b>");
+  act(c, "tag-pick", { tag: "beach" });
+  assert.equal(countLine(c), "Group 1: <b>6 photos</b>");
+  // The confirmation reads a revised library. One more photo now has beach.
+  data.items[2] = { ...data.items[2], tags: ["sea", "beach"] };
+  answer({ response: { count: 2 } });
+  await pending;
+  assert.equal(c._nav.cur.snap.id, frozen);
+  assert.equal(c._appliedRule(), "sea+beach");
+  assert.match(win(c), /Edited — not applied/);
+  assert.equal(countLine(c), "Group 1: <b>3 → 6 photos</b>");
+});
+
+function applyHistory() {
+  const calls = [];
+  return { calls, window: { history: {
+    state: null,
+    pushState(state) { this.state = state; calls.push("push"); },
+    back() { this.state = null; calls.push("back"); },
+  } } };
+}
+
+test("successful Apply refreshes the selected group and whole rotation without leaving the manager", async () => {
+  const history = applyHistory();
+  const items = library(4).map((item, i) => ({ ...item, tags: [["sea"], ["land"], ["land"], ["forest"]][i] }));
+  const { c, data, hass, emit } = await card(items, { rule: "sea, land", globals: { window: history.window } });
+  emit(data.rule);
+  data.playlist = items.slice(0, 3).map((item) => item.id);
+  act(c, "builder");
+  act(c, "g-select", { i: "1" });
+  assert.match(win(c), />Group 2 · 2<\/button>/);
+  assert.match(win(c), />Whole rotation · 3<\/button>/);
+
+  c._openTile(items[2].id);
+  act(c, "pic-exclude");
+  act(c, "nav-back");
+  c._editPid(items[0].pid, "exc");
+  c._editPid(items[3].pid, "inc");
+  const entry = c._nav.cur;
+  const nextPhoto = c._nav.fwd[0];
+  const submitted = `sea, land, -#${pid(2)}, -#${pid(0)}, +#${pid(3)}`;
+  const call = hass.callService;
+  hass.callService = (...args) => {
+    data.rule = args[2].rule;
+    data.playlist = [items[1].id, items[3].id];
+    return call(...args);
+  };
+
+  const applied = c._applyBuilder();
+  assert.match(win(c), /Applying…/);
+  await applied;
+
+  assert.deepEqual(history.calls, ["push"]);
+  assert.equal(c._nav.cur, entry);
+  assert.equal(c._nav.fwd[0], nextPhoto, "the photo stays in Forward history");
+  assert.deepEqual(hass.calls.services.at(-1), {
+    domain: "frame_curator", service: "set_rule", data: { rule: submitted, saved_link: "keep" },
+    target: { entity_id: FRAME_A.media_player }, returnResponse: true,
+  });
+  assert.equal(c._appliedRule(), submitted, "index read confirms the rule without waiting for an entity echo");
+  assert.deepEqual(c._playlist(), data.playlist);
+  assert.match(win(c), />Group 2 · 1<\/button>/);
+  assert.match(win(c), />Whole rotation · 2<\/button>/);
+  assert.match(win(c), /class="tile mtile out" data-id="img0002\.jpg"[\s\S]*?<em class="tile-out">Excluded<\/em>/);
+  assert.match(win(c), /id="manager-rule"[^]*?#a0000003/);
+  assert.match(win(c), /data-act="discard-draft" disabled>Discard all edits/);
+  assert.match(win(c), /data-act="apply" disabled>Apply to rotation/);
+  assert.match(win(c), /Applied: 2 artworks in the rotation/);
+  assert.doesNotMatch(win(c), /Edited — not applied/);
+  act(c, "manager-scope", { scope: "all" });
+  assert.match(win(c), /class="tile mtile" data-id="img0003\.jpg"/);
+  assert.doesNotMatch(win(c), /class="tile mtile[^"]*" data-id="img0002\.jpg"/);
+});
+
+test("a failed Apply keeps Manage Rotation open with the error and unapplied edits", async () => {
+  const history = applyHistory();
+  const { c, hass } = await card(library(4, 2), { globals: { window: history.window } });
+  act(c, "builder");
+  const entry = c._nav.cur;
+  c._editPid(pid(1), "inc");
+  hass.callService = async () => ({ response: { error: "Could not update the frame" } });
+
+  await c._applyBuilder();
+
+  assert.equal(c._nav.cur, entry);
+  assert.deepEqual(history.calls, ["push"]);
+  assert.match(win(c), /class="draft-feedback warn" role="status">Could not update the frame/);
+  assert.match(win(c), /Edited — not applied/);
+  assert.match(win(c), /data-act="apply">Apply to rotation/);
 });

@@ -1,7 +1,7 @@
 // The rule line: it opens in place, and it has a caret only when the rule is cut.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
+import { copyEvent, FRAME_A, flush, frameRegistry, makeHass, makeIndex, mountCard } from "./helpers.mjs";
 
 const ITEMS = [
   { id: "a.jpg", title: "a", pid: "aaaaaaaa", tags: ["snow", "winter"] },
@@ -12,9 +12,10 @@ const ITEMS = [
 const TAGS = ["mountains", "snow", "summer", "winter"].map((tag) => ({ tag, count: 1 }));
 const TAB = '.builder [role="tab"][aria-selected="true"]';
 
-async function card(rule = "winter, snow+mountains", { load = {} } = {}) {
+async function card(rule = "winter, snow+mountains", { load = {}, ruleState } = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
   const hass = makeHass({ display: a.display, full: a.full,
+    states: ruleState ? { [a.ids.rotation_rule]: ruleState } : {},
     indexes: { entryA: () => makeIndex("entryA", { items: ITEMS, tags: TAGS, frame: { rule, favorites: [], playlist: ["a.jpg"] } }) } });
   const { card: c } = await mountCard(hass, {}, load);
   return { c, hass };
@@ -107,6 +108,109 @@ test("both the closed and open rule line allow text selection inside Lovelace", 
   const { c } = await card();
   assert.match(css(c), /\.rule-text \{[^}]*-webkit-user-select: text;\s*user-select: text;/);
   assert.doesNotMatch(css(c), /\.rule-line\.open \.rule-text \{[^}]*user-select: none/);
+});
+
+test("copying the Manage Rotation rule line uses the exact stored rule", async () => {
+  const stored = " winter, snow+mountains, -#951876d4";
+  const { c } = await card("summer", {
+    ruleState: { state: stored, attributes: { readable_rule: "winter, snow + mountains, - #951876d4" } },
+  });
+  act(c, "builder");
+  act(c, "manager-summary");
+  const rendered = win(c);
+  assert.match(rendered, /id="manager-rule"><span class="rg"><span class="rt">winter<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span> <b class="ro">\+<\/b> <span class="rt">mountains<\/span>,<\/span> <span class="rg"><b class="ro x">-<\/b> <span class="rt x">#951876d4<\/span><\/span>/);
+  const data = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, value) => data.set(type, value) }, {
+    rendered: "winter,\nsnow + mountains,\n- #951876d4",
+  });
+  c.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(win(c), rendered);
+});
+
+test("native copy of the full Manage Rotation draft includes unapplied edits", async () => {
+  const stored = " winter, -#951876d4";
+  const { c } = await card("winter", { ruleState: { state: stored, attributes: {} } });
+  act(c, "builder");
+  c._openTile("a.jpg");
+  act(c, "pic-exclude");
+  act(c, "nav-back");
+  assert.match(win(c), /Edited — not applied/);
+  assert.match(win(c), /id="manager-rule">.*<span class="rt x">#aaaaaaaa<\/span>/);
+  const rendered = "winter, - #951876d4, - #aaaaaaaa";
+  const clipboard = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, value) => clipboard.set(type, value) }, { rendered });
+  c.shadowRoot.dispatch("copy", event);
+  const pasted = event.defaultPrevented ? clipboard.get("text/plain") : rendered;
+  assert.equal(pasted, rendered);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(clipboard.size, 0, "the browser copies the visible draft selection");
+});
+
+test("the closed Manage Rotation line copies the exact rule with a trailing newline selected", async () => {
+  const stored = " snow+mountains";
+  const { c } = await card(stored);
+  act(c, "builder");
+  assert.match(win(c), /class="rule-line">/);
+  const data = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "snow + mountains", selected: "snow + mountains\n",
+  });
+  c.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
+test("Manage Rotation still copies the exact rule if getComposedRanges throws", async () => {
+  const stored = " winter, snow+mountains";
+  const { c } = await card(stored);
+  act(c, "builder");
+  act(c, "manager-summary");
+  const data = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "winter,\nsnow + mountains",
+    getComposedRanges() { throw new TypeError("Unsupported shadowRoots option"); },
+  });
+  c.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
+test("Manage Rotation leaves partial, empty and cross-boundary selections to native copy", async () => {
+  const { c } = await card(" winter, snow+mountains, -#951876d4");
+  act(c, "builder");
+  act(c, "manager-summary");
+  const rendered = "winter,\nsnow + mountains,\n- #951876d4";
+  const data = new Map();
+  const clipboard = { setData: (type, text) => data.set(type, text) };
+  for (const selection of [
+    { selected: "mountains" },
+    { selected: "mountains,\n- #951876d4\n" },
+    { selected: "" },
+    { selected: `${rendered} 2 photos`, inside: false, after: " 2 photos" },
+    { selected: rendered, inside: false, after: "2" },
+  ]) {
+    const event = copyEvent("#manager-rule", clipboard, { rendered, ...selection });
+    c.shadowRoot.dispatch("copy", event);
+    assert.equal(event.defaultPrevented, false, selection.selected);
+    assert.equal(data.size, 0, selection.selected);
+  }
+});
+
+test("the card leaves native copy alone outside the rule line or when the clipboard refuses", async () => {
+  const { c } = await card(" winter");
+  act(c, "builder");
+  const data = new Map();
+  for (const event of [
+    copyEvent("input", { setData: (type, text) => data.set(type, text) }),
+    copyEvent("#manager-rule", undefined, { rendered: "winter" }),
+    copyEvent("#manager-rule", { setData() { throw new Error("Clipboard refused"); } }, { rendered: "winter" }),
+  ]) {
+    c.shadowRoot.dispatch("copy", event);
+    assert.equal(event.defaultPrevented, false);
+  }
+  assert.equal(data.size, 0);
 });
 
 test("the manager, a tag view with its editor and an opened photo have the same line", async () => {
