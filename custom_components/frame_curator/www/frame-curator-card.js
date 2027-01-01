@@ -138,13 +138,18 @@ function copyStoredRule(event, element, rule) {
   const root = element.getRootNode();
   const selection = root.getSelection?.() ?? element.ownerDocument.getSelection?.();
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
-  const range = selection.getComposedRanges?.({ shadowRoots: [root] })[0] ?? selection.getRangeAt(0);
-  if (!element.contains(range.startContainer)) return;
-  // Use rendered text, not textContent: block groups contribute line breaks.
-  const lineEndings = (value) => value.replace(/\r\n?/g, "\n");
-  const rendered = lineEndings(element.innerText).replace(/\n+$/, "");
-  const text = lineEndings(selection.toString());
-  if (!rendered || !text.startsWith(rendered) || /\S/.test(text.slice(rendered.length))) return;
+  let range;
+  try {
+    range = selection.getComposedRanges?.({ shadowRoots: [root] })?.[0];
+  } catch {
+    // Older Safari accepts a different argument shape. Try the regular range.
+  }
+  if (!range && selection.rangeCount === 1) range = selection.getRangeAt(0);
+  if (!range || !element.contains(range.startContainer)) return;
+  // Browsers can select spaces where innerText has breaks between groups.
+  const normalise = (text) => text.replace(/\s+/g, " ").trimEnd();
+  const rendered = normalise(element.innerText);
+  if (!rendered || normalise(selection.toString()) !== rendered) return;
   if (!element.contains(range.endContainer)) {
     if (range.endContainer.getRootNode() !== root) return;
     // A paragraph selection can stop just inside the next element. Make sure

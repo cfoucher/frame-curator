@@ -46,11 +46,11 @@ export class FakeNode {
   }
 }
 
-export function copyEvent(selector, clipboardData, { rendered, selected = rendered, inside = true, after = "" } = {}) {
+export function copyEvent(selector, clipboardData, { rendered, selected = rendered, inside = true, after = "", getComposedRanges } = {}) {
   const range = { startContainer: {}, endContainer: { getRootNode: () => root }, endOffset: after.length };
   const selection = {
     rangeCount: 1, isCollapsed: !selected,
-    getRangeAt: () => range, toString: () => selected ?? "",
+    getComposedRanges, getRangeAt: () => range, toString: () => selected ?? "",
   };
   const root = { getSelection: () => selection };
   const element = {

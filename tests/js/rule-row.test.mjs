@@ -104,6 +104,19 @@ test("copying the dashboard row uses the exact stored rule instead of the render
   assert.equal(html(row), rendered);
 });
 
+test("the row copies a whole multi-group rule when the browser selects spaces between groups", () => {
+  const stored = " painting+winter, -#951876d4";
+  const row = mountRow(state(stored, { readable_rule: "painting + winter, - #951876d4" }));
+  const data = new Map();
+  const event = copyEvent(".rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "painting + winter,\n- #951876d4",
+    selected: "painting + winter, \t- #951876d4",
+  });
+  row.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
 test("copying a shortened row uses the full rule and copying an older row uses its state", () => {
   const stored = ` ${"a".repeat(260)}, -#951876d4`;
   for (const value of [state(`${stored.slice(0, 254)}…`, { full_rule: stored }), state(stored)]) {

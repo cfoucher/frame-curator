@@ -162,6 +162,21 @@ test("the closed Manage Rotation line copies the exact rule with a trailing newl
   assert.equal(event.defaultPrevented, true);
 });
 
+test("Manage Rotation still copies the exact rule if getComposedRanges throws", async () => {
+  const stored = " winter, snow+mountains";
+  const { c } = await card(stored);
+  act(c, "builder");
+  act(c, "manager-summary");
+  const data = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "winter,\nsnow + mountains",
+    getComposedRanges() { throw new TypeError("Unsupported shadowRoots option"); },
+  });
+  c.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
 test("Manage Rotation leaves partial, empty and cross-boundary selections to native copy", async () => {
   const { c } = await card(" winter, snow+mountains, -#951876d4");
   act(c, "builder");
