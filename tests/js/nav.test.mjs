@@ -84,6 +84,56 @@ const where = (c) => {
 
 const navButton = (html, name) => (html.match(new RegExp(`<button[^>]*data-act="${name}"[^>]*>`)) || [""])[0];
 
+function plainWindow() {
+  return {
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); },
+  };
+}
+
+// Another card's fire-dom-event request, as HA delivers it.
+async function request(win, spec) {
+  for (const fn of [...(win.listeners["ll-custom"] || [])]) fn({ type: "ll-custom", detail: { action: "fire-dom-event", frame_curator: spec } });
+  await flush();
+}
+
+const backButton = (c) => navButton(c.shadowRoot.innerHTML, "nav-back");
+
+test("past the history limit the mark moves to the new first view, and the arrow still closes", async () => {
+  const win = plainWindow();
+  const { card: c } = await card({ load: { globals: { window: win } } });
+  const deeper = (from, to) => { for (let i = from; i < to; i += 1) act(c, "open-tag", { tag: i % 2 ? "sea" : "winter" }); };
+  const marks = () => c._nav.back.map((entry) => entry.external === true);
+  await request(win, { open: "a.jpg" });
+  const root = c._nav.cur;
+  deeper(0, 50);
+  assert.equal(c._nav.back.length, 50);
+  assert.equal(c._nav.back[0], root);
+  deeper(50, 51); // the 51st step drops the root
+  assert.equal(c._nav.back.length, 50);
+  assert.equal(c._nav.back.includes(root), false);
+  assert.deepEqual(marks(), [true, ...Array(49).fill(false)], "the mark moves to the new bottom entry");
+  deeper(51, 52); // and moves again on the next drop
+  assert.deepEqual(marks(), [true, ...Array(49).fill(false)]);
+  assert.equal("external" in c._nav.cur, false);
+  assert.match(backButton(c), /title="Back" aria-label="Back"/);
+  for (let i = 0; i < 50; i += 1) act(c, "nav-back");
+  assert.deepEqual(c._nav.back, []);
+  assert.equal(where(c), "grid:sea");
+  assert.equal(c._nav.cur.external, true);
+  assert.doesNotMatch(backButton(c), /disabled/);
+  assert.match(backButton(c), /title="Close this window" aria-label="Close this window"/);
+  act(c, "nav-back");
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: null }, "the arrow still closes the window");
+  // An ordinary window past the limit gains no mark.
+  act(c, "all");
+  deeper(0, 52);
+  assert.equal(c._nav.back.some((entry) => "external" in entry), false);
+  for (let i = 0; i < 50; i += 1) act(c, "nav-back");
+  assert.match(backButton(c), /disabled/);
+});
+
 test("tags literally named all and fav open their own grids, not All or Favorites", async () => {
   const items = [
     { id: "a.jpg", title: "a", tags: ["all"] },
@@ -530,8 +580,10 @@ test("a dashboard tap starts a fresh history", async () => {
   act(c, "nav-back");
   for (const fn of win.listeners["ll-custom"]) fn({ type: "ll-custom", detail: { action: "fire-dom-event", frame_curator: { open: "a.jpg" } } });
   await flush();
-  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "picture", id: "a.jpg", list: ["c.jpg", "a.jpg"] } });
-  assert.match(navButton(c.shadowRoot.innerHTML, "nav-back"), /disabled/);
+  assert.deepEqual(c._nav, { back: [], fwd: [], cur: { kind: "picture", id: "a.jpg", list: ["c.jpg", "a.jpg"], external: true } });
+  const back = navButton(c.shadowRoot.innerHTML, "nav-back");
+  assert.doesNotMatch(back, /disabled/);
+  assert.match(back, /aria-label="Close this window"/);
 });
 
 test("a picture's tag pill text opens that tag's grid; its + and − still edit the group", async () => {
