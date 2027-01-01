@@ -142,14 +142,21 @@ the range from the marker covers all upstream commits missed during the pause.
 
 ### Prerequisites
 
-- The `sync` job uses `opencode-go/deepseek-v4.1-flash`. The OpenCode workspace
-  opt-in for DeepSeek (China hosting) is off by default. Enable it in the
-  OpenCode workspace settings so the agent can start. See
-  [Pullfrog's OpenCode provider docs](https://pullfrog.com/docs/providers#opencode-zen-and-opencode-go).
-- If the repository's **Model** card in the Pullfrog console stores a model,
-  it overrides the workflow's `model:` input. Click **Reset** on that card so
-  each workflow uses its own `model:`. PR reviews use `opencode-go/hy4-flash`
-  through [pullfrog.yml](.github/workflows/pullfrog.yml).
+- The `sync` job runs `openai-compatible/deepseek-v4-1-flash`, a named
+  OpenAI-compatible endpoint stored in the Pullfrog console at the `cfoucher`
+  account level; PR reviews run the sibling endpoint `openai-compatible/hy4-1-flash`
+  through [pullfrog.yml](.github/workflows/pullfrog.yml). Both are backed by the
+  fleet Omniroute gateway (`https://omni-router.conradfoucher.ca/v1`) with a
+  dedicated gateway key. The endpoints' credentials live in the Pullfrog
+  console — there is no GitHub Actions secret and no provider `env:` entry for
+  them in this repository.
+- The repository's **Model** card in the Pullfrog console holds no model of its
+  own, so each workflow's `model:` input selects its endpoint. If a model were
+  stored on the card, Pullfrog's documented resolution order ranks it above the
+  workflow input — in that case click **Reset** on the card so each workflow
+  keeps using its own `model:`.
+- No DeepSeek opt-in is needed: the endpoint's credentials are account-level,
+  not the old per-workspace OpenCode key.
 
 ## Brand logo
 Since **Home Assistant 2026.3**, custom integrations ship their own brand images
