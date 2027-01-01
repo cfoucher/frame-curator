@@ -179,6 +179,9 @@ a [picture exception](#picture-exceptions).
 All views share your edits. **Edited — not applied** means the TV's rule
 is unchanged. Select **Apply to rotation** to use the edits or
 **Discard all edits** to return to the applied rule.
+After a successful Apply, the current view stays open and shows the applied
+rule, photos and counts. If Apply fails, the view stays open with the error
+and your edits.
 **Single photos** lists your picture exceptions. A crossed-out applied item
 stays in the list until you apply the edit. Use **Undo** to put it back.
 

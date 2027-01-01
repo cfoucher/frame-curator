@@ -14,6 +14,8 @@ current smoke checks.
   a linked rotation as edited.
 - On phones, the three Art Library view buttons are taller and use larger
   text. The tag sort controls sit beside the scope tabs when they fit.
+- **Apply to rotation** keeps **Manage Rotation** open and refreshes the
+  photos and counts so you can keep editing.
 
 No user action is required.
 

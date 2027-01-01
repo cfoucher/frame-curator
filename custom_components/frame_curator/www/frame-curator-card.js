@@ -3352,7 +3352,6 @@ class FrameCuratorCard extends HTMLElement {
       this._renderDraftControls(true);
       return;
     }
-    const entry = this._nav.cur;
     const focused = this.shadowRoot.activeElement?.dataset?.act === "apply";
     const request = { rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
     this._applying = request;
@@ -3383,14 +3382,16 @@ class FrameCuratorCard extends HTMLElement {
       this._flasher(error, 4000);
       return;
     }
-    // A successful Apply leaves the builder (Back; it was the first view, so
-    // the window closes). A picture or gallery stays open.
-    if (entry?.kind === "builder" && this._nav.cur === entry) this._backOrClose();
-    // Keep the shared draft. The user can edit it in another view while
-    // set_rule is in flight, so it need not still match the submitted rule.
-    await this._refreshRuleWrite(request);
+    // Keep the current view and the shared draft. The user can keep editing
+    // while set_rule is in flight, so the draft can differ from the submission.
+    const confirmed = await this._refreshRuleWrite(request);
     if (this._applying !== request) return;
     this._applying = false;
+    const snap = this._pickerSign() && this._nav.cur.snap;
+    if (confirmed && snap?.group === this._group && this._draftText() === rule) {
+      // Keep the tag order and filter, but start the count from the applied rule.
+      snap.base = this._groupCounts()[this._group];
+    }
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
     if (focused) this._focusAfterApply(true);

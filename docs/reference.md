@@ -414,6 +414,8 @@ tap_action:
 Omit `open` and `gallery` from this request. The window starts with a fresh
 Back and Forward history and keeps the rule and its edits. The same rules for
 `frame` and the dashboard view apply. The rule row sends this request.
+**Apply to rotation** updates the open window without closing it or going Back,
+whether you open it from the gear, the rule row, or another card.
 
 ## Events
 
