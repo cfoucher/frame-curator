@@ -63,5 +63,3 @@ jobs:
             Upstream: https://github.com/janstrm/Home-Assistant-Samsung-Frame-Art-Director-Integration.git
             Range: ${{ needs.check.outputs.last }}..${{ needs.check.outputs.head }} (${{ needs.check.outputs.count }} commits)
             Tracking issue: #${{ needs.check.outputs.issue }}
-        env:
-          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
