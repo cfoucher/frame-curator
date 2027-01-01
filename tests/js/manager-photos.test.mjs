@@ -934,6 +934,29 @@ test("the user's own Apply leaves the frozen tag view as it was", async () => {
   assert.equal(countLine(c), "Group 1: <b>2 photos</b>");
 });
 
+test("an edit during Apply compares the draft with the confirmed picker count", async () => {
+  const { c, data, hass } = await onSea();
+  act(c, "tag-pick", { tag: "beach" });
+  const frozen = c._nav.cur.snap.id;
+  let answer;
+  hass.callService = (_domain, _service, { rule }) => {
+    data.rule = rule;
+    return new Promise((resolve) => { answer = resolve; });
+  };
+  const pending = c._applyBuilder();
+  assert.equal(countLine(c), "Group 1: <b>6 → 2 photos</b>");
+  act(c, "tag-pick", { tag: "beach" });
+  assert.equal(countLine(c), "Group 1: <b>6 photos</b>");
+  // The confirmation reads a revised library. One more photo now has beach.
+  data.items[2] = { ...data.items[2], tags: ["sea", "beach"] };
+  answer({ response: { count: 2 } });
+  await pending;
+  assert.equal(c._nav.cur.snap.id, frozen);
+  assert.equal(c._appliedRule(), "sea+beach");
+  assert.match(win(c), /Edited — not applied/);
+  assert.equal(countLine(c), "Group 1: <b>3 → 6 photos</b>");
+});
+
 function applyHistory() {
   const calls = [];
   return { calls, window: { history: {

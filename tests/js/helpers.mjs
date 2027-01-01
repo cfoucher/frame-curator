@@ -46,16 +46,21 @@ export class FakeNode {
   }
 }
 
-export function copyEvent(selector, clipboardData, { rendered, selected = rendered, inside = true } = {}) {
-  const range = { startContainer: {}, endContainer: {} };
+export function copyEvent(selector, clipboardData, { rendered, selected = rendered, inside = true, after = "" } = {}) {
+  const range = { startContainer: {}, endContainer: { getRootNode: () => root }, endOffset: after.length };
   const selection = {
     rangeCount: 1, isCollapsed: !selected,
     getRangeAt: () => range, toString: () => selected ?? "",
   };
+  const root = { getSelection: () => selection };
   const element = {
     innerText: rendered,
     contains: (node) => node === range.startContainer || (inside && node === range.endContainer),
-    getRootNode: () => ({ getSelection: () => selection }),
+    getRootNode: () => root,
+    ownerDocument: { createRange() {
+      let end = 0;
+      return { setStartAfter() {}, setEnd(_node, offset) { end = offset; }, toString: () => after.slice(0, end) };
+    } },
   };
   return {
     target: { closest: (query) => query === selector ? element : null },

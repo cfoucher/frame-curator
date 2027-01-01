@@ -148,6 +148,20 @@ test("native copy of the full Manage Rotation draft includes unapplied edits", a
   assert.equal(clipboard.size, 0, "the browser copies the visible draft selection");
 });
 
+test("the closed Manage Rotation line copies the exact rule with a trailing newline selected", async () => {
+  const stored = " snow+mountains";
+  const { c } = await card(stored);
+  act(c, "builder");
+  assert.match(win(c), /class="rule-line">/);
+  const data = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "snow + mountains", selected: "snow + mountains\n",
+  });
+  c.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
 test("Manage Rotation leaves partial, empty and cross-boundary selections to native copy", async () => {
   const { c } = await card(" winter, snow+mountains, -#951876d4");
   act(c, "builder");
@@ -157,9 +171,10 @@ test("Manage Rotation leaves partial, empty and cross-boundary selections to nat
   const clipboard = { setData: (type, text) => data.set(type, text) };
   for (const selection of [
     { selected: "mountains" },
+    { selected: "mountains,\n- #951876d4\n" },
     { selected: "" },
-    { selected: `${rendered} 2 photos`, inside: false },
-    { selected: rendered, inside: false },
+    { selected: `${rendered} 2 photos`, inside: false, after: " 2 photos" },
+    { selected: rendered, inside: false, after: "2" },
   ]) {
     const event = copyEvent("#manager-rule", clipboard, { rendered, ...selection });
     c.shadowRoot.dispatch("copy", event);

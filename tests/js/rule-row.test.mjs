@@ -129,6 +129,18 @@ test("the row leaves native copy alone outside the rule or when the clipboard re
   assert.equal(data.size, 0);
 });
 
+test("the row copies the exact rule when the selection ends one whitespace character past it", () => {
+  const stored = " painting+winter";
+  const row = mountRow(state(stored, { readable_rule: "painting + winter" }));
+  const data = new Map();
+  const event = copyEvent(".rule", { setData: (type, text) => data.set(type, text) }, {
+    rendered: "painting + winter", selected: "painting + winter\n", inside: false, after: "\n",
+  });
+  row.shadowRoot.dispatch("copy", event);
+  assert.equal(data.get("text/plain"), stored);
+  assert.equal(event.defaultPrevented, true);
+});
+
 test("the dashboard row leaves partial, empty and cross-boundary selections to native copy", () => {
   const row = mountRow(state(" painting + winter, -#951876d4", {
     readable_rule: "painting + winter, - #951876d4",
@@ -138,9 +150,10 @@ test("the dashboard row leaves partial, empty and cross-boundary selections to n
   const clipboard = { setData: (type, text) => data.set(type, text) };
   for (const selection of [
     { selected: "painting" },
+    { selected: "winter,\n- #951876d4\n", inside: false, after: "\n" },
     { selected: "" },
-    { selected: `${rendered}\nTap to open Manage Rotation`, inside: false },
-    { selected: rendered, inside: false },
+    { selected: `${rendered}\nTap to open Manage Rotation`, inside: false, after: "\nTap to open Manage Rotation" },
+    { selected: rendered, inside: false, after: "Tap" },
   ]) {
     const event = copyEvent(".rule", clipboard, { rendered, ...selection });
     row.shadowRoot.dispatch("copy", event);

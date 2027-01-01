@@ -139,11 +139,21 @@ function copyStoredRule(event, element, rule) {
   const selection = root.getSelection?.() ?? element.ownerDocument.getSelection?.();
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
   const range = selection.getComposedRanges?.({ shadowRoots: [root] })[0] ?? selection.getRangeAt(0);
-  if (!element.contains(range.startContainer) || !element.contains(range.endContainer)) return;
-  const text = selection.toString();
+  if (!element.contains(range.startContainer)) return;
   // Use rendered text, not textContent: block groups contribute line breaks.
   const lineEndings = (value) => value.replace(/\r\n?/g, "\n");
-  if (!text || lineEndings(text) !== lineEndings(element.innerText)) return;
+  const rendered = lineEndings(element.innerText).replace(/\n+$/, "");
+  const text = lineEndings(selection.toString());
+  if (!rendered || !text.startsWith(rendered) || /\S/.test(text.slice(rendered.length))) return;
+  if (!element.contains(range.endContainer)) {
+    if (range.endContainer.getRootNode() !== root) return;
+    // A paragraph selection can stop just inside the next element. Make sure
+    // none of that element's text supplied part of the apparent rule.
+    const after = element.ownerDocument.createRange();
+    after.setStartAfter(element);
+    after.setEnd(range.endContainer, range.endOffset);
+    if (/\S/.test(after.toString())) return;
+  }
   try {
     event.clipboardData.setData("text/plain", rule);
   } catch {
@@ -3138,18 +3148,20 @@ class FrameCuratorCard extends HTMLElement {
   // Per group of the draft: its photos, without those excluded by hand. A group
   // without a required tag has none yet.
   _groupCounts() {
-    return this._kept("groupCounts", [this._index, this._favRev, this._items], () => {
-      const items = this._index?.items || [];
-      const lower = this._lowerTags();
-      const counts = this._groups.map(() => 0);
-      items.forEach((item, n) => {
-        if (this._pidExc.has(String(item.pid || "").toLowerCase())) return;
-        this._groups.forEach((group, i) => {
-          if ((group.inc.size || group.fav) && this._groupMatches(group, lower[n], !!item.fav)) counts[i] += 1;
-        });
+    return this._kept("groupCounts", [this._index, this._favRev, this._items],
+      () => this._countGroups(this._groups, this._pidExc));
+  }
+
+  _countGroups(groups, exclude) {
+    const lower = this._lowerTags();
+    const counts = groups.map(() => 0);
+    (this._index?.items || []).forEach((item, n) => {
+      if (exclude.has(String(item.pid || "").toLowerCase())) return;
+      groups.forEach((group, i) => {
+        if ((group.inc.size || group.fav) && this._groupMatches(group, lower[n], !!item.fav)) counts[i] += 1;
       });
-      return counts;
     });
+    return counts;
   }
 
   _photoCount(n) {
@@ -3361,6 +3373,7 @@ class FrameCuratorCard extends HTMLElement {
       this._renderDraftControls(true);
       return;
     }
+    const submitted = this._items;
     const focused = this.shadowRoot.activeElement?.dataset?.act === "apply";
     const request = { rule, echoed: false, ruleUpdates: 0, sawExternalRule: false };
     this._applying = request;
@@ -3397,9 +3410,12 @@ class FrameCuratorCard extends HTMLElement {
     if (this._applying !== request) return;
     this._applying = false;
     const snap = this._pickerSign() && this._nav.cur.snap;
-    if (confirmed && snap?.group === this._group && this._draftText() === rule) {
-      // Keep the tag order and filter, but start the count from the applied rule.
-      snap.base = this._groupCounts()[this._group];
+    if (confirmed && snap?.group === this._group) {
+      // Use the refreshed index and the confirmed submission, not later draft edits.
+      // Keep the submitted slots so the manager's group numbers still match.
+      const { groups, exclude } = this._modelOf(submitted);
+      const group = groups[this._group];
+      snap.base = group ? this._countGroups([group], exclude)[0] : 0;
     }
     this._applyOk = count === null ? "Rotation rule applied" : `Applied: ${count} artworks in the rotation`;
     this._renderDraftControls();
