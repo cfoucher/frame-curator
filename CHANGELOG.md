@@ -9,9 +9,9 @@ current smoke checks.
 
 ### Fixed
 
-- Copy the exact stored rotation rule from the dashboard row and **Manage
-  Rotation**. The display stays formatted, and a copy and paste no longer marks
-  a linked rotation as edited.
+- Copy the exact stored rotation rule when you select the whole applied rule
+  in the dashboard row or **Manage Rotation**. Partial selections and
+  unapplied drafts keep the browser's native copy behavior.
 - On phones, the three Art Library view buttons are taller and use larger
   text. The tag sort controls sit beside the scope tabs when they fit.
 - **Apply to rotation** keeps **Manage Rotation** open and refreshes the

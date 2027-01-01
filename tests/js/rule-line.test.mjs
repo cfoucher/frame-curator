@@ -120,22 +120,52 @@ test("copying the Manage Rotation rule line uses the exact stored rule", async (
   const rendered = win(c);
   assert.match(rendered, /id="manager-rule"><span class="rg"><span class="rt">winter<\/span>,<\/span> <span class="rg"><span class="rt">snow<\/span> <b class="ro">\+<\/b> <span class="rt">mountains<\/span>,<\/span> <span class="rg"><b class="ro x">-<\/b> <span class="rt x">#951876d4<\/span><\/span>/);
   const data = new Map();
-  const event = copyEvent("#manager-rule", { setData: (type, value) => data.set(type, value) });
+  const event = copyEvent("#manager-rule", { setData: (type, value) => data.set(type, value) }, {
+    rendered: "winter,\nsnow + mountains,\n- #951876d4",
+  });
   c.shadowRoot.dispatch("copy", event);
   assert.equal(data.get("text/plain"), stored);
   assert.equal(event.defaultPrevented, true);
   assert.equal(win(c), rendered);
 });
 
-test("the rule line does not put unapplied edits on the clipboard", async () => {
+test("native copy of the full Manage Rotation draft includes unapplied edits", async () => {
   const stored = " winter, -#951876d4";
   const { c } = await card("winter", { ruleState: { state: stored, attributes: {} } });
   act(c, "builder");
-  act(c, "b-inc", { tag: "summer" });
+  c._openTile("a.jpg");
+  act(c, "pic-exclude");
+  act(c, "nav-back");
   assert.match(win(c), /Edited — not applied/);
+  assert.match(win(c), /id="manager-rule">.*<span class="rt x">#aaaaaaaa<\/span>/);
+  const rendered = "winter, - #951876d4, - #aaaaaaaa";
+  const clipboard = new Map();
+  const event = copyEvent("#manager-rule", { setData: (type, value) => clipboard.set(type, value) }, { rendered });
+  c.shadowRoot.dispatch("copy", event);
+  const pasted = event.defaultPrevented ? clipboard.get("text/plain") : rendered;
+  assert.equal(pasted, rendered);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(clipboard.size, 0, "the browser copies the visible draft selection");
+});
+
+test("Manage Rotation leaves partial, empty and cross-boundary selections to native copy", async () => {
+  const { c } = await card(" winter, snow+mountains, -#951876d4");
+  act(c, "builder");
+  act(c, "manager-summary");
+  const rendered = "winter,\nsnow + mountains,\n- #951876d4";
   const data = new Map();
-  c.shadowRoot.dispatch("copy", copyEvent("#manager-rule", { setData: (type, value) => data.set(type, value) }));
-  assert.equal(data.get("text/plain"), stored);
+  const clipboard = { setData: (type, text) => data.set(type, text) };
+  for (const selection of [
+    { selected: "mountains" },
+    { selected: "" },
+    { selected: `${rendered} 2 photos`, inside: false },
+    { selected: rendered, inside: false },
+  ]) {
+    const event = copyEvent("#manager-rule", clipboard, { rendered, ...selection });
+    c.shadowRoot.dispatch("copy", event);
+    assert.equal(event.defaultPrevented, false, selection.selected);
+    assert.equal(data.size, 0, selection.selected);
+  }
 });
 
 test("the card leaves native copy alone outside the rule line or when the clipboard refuses", async () => {
@@ -144,8 +174,8 @@ test("the card leaves native copy alone outside the rule line or when the clipbo
   const data = new Map();
   for (const event of [
     copyEvent("input", { setData: (type, text) => data.set(type, text) }),
-    copyEvent("#manager-rule"),
-    copyEvent("#manager-rule", { setData() { throw new Error("Clipboard refused"); } }),
+    copyEvent("#manager-rule", undefined, { rendered: "winter" }),
+    copyEvent("#manager-rule", { setData() { throw new Error("Clipboard refused"); } }, { rendered: "winter" }),
   ]) {
     c.shadowRoot.dispatch("copy", event);
     assert.equal(event.defaultPrevented, false);

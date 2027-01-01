@@ -46,9 +46,19 @@ export class FakeNode {
   }
 }
 
-export function copyEvent(selector, clipboardData) {
+export function copyEvent(selector, clipboardData, { rendered, selected = rendered, inside = true } = {}) {
+  const range = { startContainer: {}, endContainer: {} };
+  const selection = {
+    rangeCount: 1, isCollapsed: !selected,
+    getRangeAt: () => range, toString: () => selected ?? "",
+  };
+  const element = {
+    innerText: rendered,
+    contains: (node) => node === range.startContainer || (inside && node === range.endContainer),
+    getRootNode: () => ({ getSelection: () => selection }),
+  };
   return {
-    target: { closest: (query) => query === selector ? {} : null },
+    target: { closest: (query) => query === selector ? element : null },
     clipboardData,
     defaultPrevented: false,
     preventDefault() { this.defaultPrevented = true; },

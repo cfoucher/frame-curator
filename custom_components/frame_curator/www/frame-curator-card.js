@@ -132,9 +132,18 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g,
 // HTML parsing normalizes literal CR to LF. Keep CR bytes within a term.
 const escapeRuleText = (text) => escapeHtml(text).replace(/\r/g, "&#13;");
 
-// Clipboard text must retain the stored separators and whitespace.
-function copyStoredRule(event, rule) {
-  if (!rule || !event.clipboardData || event.defaultPrevented) return;
+// Restore the stored separators and whitespace only for a whole-rule copy.
+function copyStoredRule(event, element, rule) {
+  if (!element || !rule || !event.clipboardData || event.defaultPrevented) return;
+  const root = element.getRootNode();
+  const selection = root.getSelection?.() ?? element.ownerDocument.getSelection?.();
+  if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
+  const range = selection.getComposedRanges?.({ shadowRoots: [root] })[0] ?? selection.getRangeAt(0);
+  if (!element.contains(range.startContainer) || !element.contains(range.endContainer)) return;
+  const text = selection.toString();
+  // Use rendered text, not textContent: block groups contribute line breaks.
+  const lineEndings = (value) => value.replace(/\r\n?/g, "\n");
+  if (!text || lineEndings(text) !== lineEndings(element.innerText)) return;
   try {
     event.clipboardData.setData("text/plain", rule);
   } catch {
@@ -4888,7 +4897,11 @@ class FrameCuratorCard extends HTMLElement {
       });
       const root = this.shadowRoot;
       root.addEventListener("copy", (event) => {
-        if (event.target?.closest?.("#manager-rule")) copyStoredRule(event, this._appliedRule());
+        const element = event.target?.closest?.("#manager-rule");
+        if (!element) return;
+        const stored = this._appliedRule();
+        // The browser copies the displayed draft verbatim when it differs.
+        if (this._ruleText() === stored) copyStoredRule(event, element, stored);
       });
       root.addEventListener("error", (event) => this._onImageError(event), true);
       root.addEventListener("submit", (event) => {
@@ -8156,7 +8169,8 @@ class FrameCuratorRuleRow extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this.shadowRoot.addEventListener("copy", (event) => {
-      if (event.target?.closest?.(".rule")) copyStoredRule(event, this._storedRule(this._state()));
+      const element = event.target?.closest?.(".rule");
+      if (element) copyStoredRule(event, element, this._storedRule(this._state()));
     });
     this.addEventListener("pointerdown", (event) => {
       if (event.isPrimary && event.button === 0) this._press = { x: event.clientX, y: event.clientY };

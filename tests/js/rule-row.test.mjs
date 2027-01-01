@@ -94,7 +94,10 @@ test("copying the dashboard row uses the exact stored rule instead of the render
   assert.match(rendered, /<span class="rt">oil painting<\/span> <b class="ro x">-<\/b> <span class="rt x">santa claus<\/span>/);
   assert.match(rendered, /<span class="rg"><b class="ro x">-<\/b> <span class="rt x">#951876d4<\/span><\/span>/);
   const data = new Map();
-  const event = copyEvent(".rule", { setData: (type, value) => data.set(type, value) });
+  const event = copyEvent(".rule", { setData: (type, value) => data.set(type, value) }, {
+    rendered: "samsung-joyful-new-year,\npainting + winter + oil painting - santa claus,\n- #951876d4",
+    selected: "samsung-joyful-new-year,\r\npainting + winter + oil painting - santa claus,\r\n- #951876d4",
+  });
   row.shadowRoot.dispatch("copy", event);
   assert.equal(data.get("text/plain"), stored);
   assert.equal(event.defaultPrevented, true);
@@ -106,7 +109,7 @@ test("copying a shortened row uses the full rule and copying an older row uses i
   for (const value of [state(`${stored.slice(0, 254)}…`, { full_rule: stored }), state(stored)]) {
     const row = mountRow(value);
     const data = new Map();
-    row.shadowRoot.dispatch("copy", copyEvent(".rule", { setData: (type, text) => data.set(type, text) }));
+    row.shadowRoot.dispatch("copy", copyEvent(".rule", { setData: (type, text) => data.set(type, text) }, { rendered: stored }));
     assert.equal(data.get("text/plain"), stored);
   }
 });
@@ -117,13 +120,33 @@ test("the row leaves native copy alone outside the rule or when the clipboard re
   const outside = copyEvent(".name", { setData: (type, text) => data.set(type, text) });
   for (const event of [
     outside,
-    copyEvent(".rule"),
-    copyEvent(".rule", { setData() { throw new Error("Clipboard refused"); } }),
+    copyEvent(".rule", undefined, { rendered: " winter" }),
+    copyEvent(".rule", { setData() { throw new Error("Clipboard refused"); } }, { rendered: " winter" }),
   ]) {
     row.shadowRoot.dispatch("copy", event);
     assert.equal(event.defaultPrevented, false);
   }
   assert.equal(data.size, 0);
+});
+
+test("the dashboard row leaves partial, empty and cross-boundary selections to native copy", () => {
+  const row = mountRow(state(" painting + winter, -#951876d4", {
+    readable_rule: "painting + winter, - #951876d4",
+  }));
+  const rendered = "painting + winter,\n- #951876d4";
+  const data = new Map();
+  const clipboard = { setData: (type, text) => data.set(type, text) };
+  for (const selection of [
+    { selected: "painting" },
+    { selected: "" },
+    { selected: `${rendered}\nTap to open Manage Rotation`, inside: false },
+    { selected: rendered, inside: false },
+  ]) {
+    const event = copyEvent(".rule", clipboard, { rendered, ...selection });
+    row.shadowRoot.dispatch("copy", event);
+    assert.equal(event.defaultPrevented, false, selection.selected);
+    assert.equal(data.size, 0, selection.selected);
+  }
 });
 
 test("the row falls back to full_rule, then to the state, as plain text", () => {
