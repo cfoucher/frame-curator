@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FRAME_A, frameRegistry, makeHass, makeIndex, makeStorage, mountCard } from "./helpers.mjs";
+import { FRAME_A, frameRegistry, makeHass, makeIndex, makeStorage, mountCard, viewDom } from "./helpers.mjs";
 
 const TAGS = [
   { tag: "Alps", count: 3 }, { tag: "birds", count: 5 },
@@ -12,12 +12,17 @@ const ITEMS = [
   { id: "c.jpg", tags: ["city"] }, { id: "d.jpg", tags: ["birds"] },
 ];
 
-async function mounted({ tags = TAGS, items = ITEMS, playlist = ["a.jpg", "b.jpg", "c.jpg"], load = {} } = {}) {
+async function mounted({
+  tags = TAGS, items = ITEMS, playlist = ["a.jpg", "b.jpg", "c.jpg"], rule = "Alps, city", entityRule, load = {},
+} = {}) {
   const a = frameRegistry(FRAME_A, "living_room_frame", "devA");
+  const states = entityRule === undefined ? {} : {
+    [a.ids.rotation_rule]: { state: rule, attributes: { full_rule: entityRule } },
+  };
   const hass = makeHass({ display: a.display, full: a.full,
-    indexes: { entryA: makeIndex("entryA", { tags, items, frame: { playlist, rule: "Alps, city" } }) } });
+    states, indexes: { entryA: makeIndex("entryA", { tags, items, frame: { playlist, rule } }) } });
   const { card } = await mountCard(hass, {}, load);
-  return { card, hass };
+  return { card, hass, ruleId: a.ids.rotation_rule };
 }
 
 function click(card, act, data = {}) {
@@ -256,6 +261,175 @@ test("scope returns to All tags if a fresh index has no tags in rotation", async
   assert.deepEqual(tags(card, true), [TAGS[3].tag, "city", "birds", "Alps"]);
 });
 
+const RULE_TAGS = [...TAGS.slice(0, 3), { tag: "coast", count: 1 }];
+const missingRows = (card) => [...lib(card).matchAll(/<div class="tag-pick lib-tag rule-missing[^"]*"[^>]*>[^]*?<\/div>/g)]
+  .map(([row]) => row);
+const shownTags = (tiles) => tiles.filter((tile) => !tile.hidden).map((tile) => tile.dataset.tag);
+
+test("In rule is third in Which tags and counts unique tag terms from the applied rule", async () => {
+  const { card } = await mounted({
+    tags: RULE_TAGS, rule: "coast", entityRule: "Alps + favorites + #a1b2c3d4, -birds + city + ALPS",
+  });
+  const scopes = bar(card).match(/aria-label="Which tags">([^]*?)<\/span>/)[1];
+  assert.deepEqual([...scopes.matchAll(/data-scope="([^"]+)"/g)].map((m) => m[1]), ["all", "rotation", "rule"]);
+  assert.match(scopes, /In rule · 3/);
+  assert.equal(card._ruleTagScope().count, 3);
+  click(card, "lib-scope", { scope: "rule" });
+  assert.deepEqual(tags(card, true), ["Alps", "birds", "city"]);
+});
+
+test("rule scope marks included, excluded and shared terms once with counts", async () => {
+  const { card } = await mounted({
+    tags: [{ tag: "Alps", count: 3 }, { tag: "shared", count: 5 }, { tag: "coast", count: 1 }, { tag: "ash", count: 2 }],
+    items: [{ id: "a.jpg", tags: ["Alps"] }, { id: "b.jpg", tags: ["shared"] }],
+    playlist: ["a.jpg"], rule: "alps + shared, missing -Shared -ash",
+  });
+  assert.match(bar(card), /In rule · 4/);
+  click(card, "lib-scope", { scope: "rule" });
+  assert.equal(card._tagSort(), "az");
+  click(card, "lib-sort", { sort: "most" });
+  assert.deepEqual(tags(card, true), ["shared", "Alps", "ash"]);
+  click(card, "lib-sort", { sort: "az" });
+  assert.deepEqual(tags(card, true), ["Alps", "ash", "shared"]);
+  const tile = (name) => lib(card).match(new RegExp(`<button class="tag-pick lib-tag[^"]*" data-act="tag" data-tag="${name}"[^]*?</button>`))[0];
+  assert.match(tile("Alps"), /class="tag-pick lib-tag rule-inc".*3 photos<i class="lib-in"> · 1 in rotation<\/i>.*>Included</);
+  assert.doesNotMatch(tile("Alps"), /Excluded/);
+  assert.match(tile("ash"), /class="tag-pick lib-tag rule-exc".*>Excluded</);
+  assert.doesNotMatch(tile("ash"), /Included/);
+  assert.match(tile("shared"), /class="tag-pick lib-tag rule-inc rule-exc".*5 photos<i class="lib-in"> · 0 in rotation<\/i>.*>Included<.*>Excluded</);
+  assert.match(missingRows(card)[0], /data-tag="missing".*Not in library/);
+  const css = html(card).split("</style>")[0];
+  assert.match(css, /\.lib \.tag-pick\.rule-inc \{ border-color: var\(--rotation-blue\); background: var\(--rotation-blue-tint\);/);
+  assert.match(css, /\.lib \.tag-pick\.rule-exc \{ border-color: var\(--rotation-red\); background: var\(--rotation-red-tint\);/);
+  assert.match(css, /\.lib \.tag-pick:is\(\.rule-inc, \.rule-exc\) \.tag-note \{ white-space: normal; overflow-wrap: anywhere; \}/);
+  assert.match(css, /\.lib \.taglist \.tag-pick:is\(\.rule-inc, \.rule-exc\):not\(\[hidden\]\) \{[^}]*height: auto;/);
+});
+
+test("rule scope lists missing terms once as non-links", async () => {
+  const { card } = await mounted({
+    tags: [{ tag: "coast", count: 1 }], items: [{ id: "a.jpg", tags: ["coast"] }],
+    rule: "+Ghost, favorites -ghost, +a<b, +#deadbeef",
+  });
+  assert.match(bar(card), /In rule · 2/);
+  click(card, "lib-scope", { scope: "rule" });
+  const rows = missingRows(card);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /data-tag="a&lt;b" title="a&lt;b"><b class="tag-name">a&lt;b<\/b>/);
+  assert.match(rows[1], /data-tag="ghost".*>Included<.*>Excluded</);
+  for (const row of rows) {
+    assert.match(row, /Not in library/);
+    assert.doesNotMatch(row, /<button|data-act=|href=/);
+  }
+  assert.match(bar(card), /data-letter="A" disabled/);
+  assert.match(bar(card), /data-letter="G" disabled/);
+});
+
+test("rule tags omit favorites and picture IDs and fall back when the applied rule has no tag terms", async () => {
+  const { card, hass, ruleId } = await mounted({ tags: RULE_TAGS, entityRule: "favorites + #a1b2c3d4, -faves -#deadbeef" });
+  assert.match(bar(card), /data-scope="rule" aria-pressed="false" disabled>In rule · 0/);
+  click(card, "lib-scope", { scope: "rule" });
+  assert.equal(card._libScope, "all");
+  hass.states[ruleId] = { state: "Alps", attributes: { full_rule: "Alps" } };
+  card._render();
+  click(card, "lib-scope", { scope: "rule" });
+  assert.match(bar(card), /data-scope="rule" aria-pressed="true">In rule · 1/);
+  hass.states[ruleId] = { state: "favorites", attributes: { full_rule: "favorites" } };
+  card._render();
+  assert.equal(card._libScope, "all");
+  assert.match(bar(card), /data-scope="all" aria-pressed="true">All tags · 4/);
+});
+
+test("rule scope survives an empty playlist and does not persist across reloads", async () => {
+  const playlist = ["a.jpg"];
+  const load = { storage: makeStorage() };
+  const { card } = await mounted({ tags: RULE_TAGS, playlist, rule: "Alps", load });
+  click(card, "lib-scope", { scope: "rule" });
+  playlist.pop();
+  await card._load();
+  assert.match(bar(card), /data-scope="rotation" aria-pressed="false" disabled>In rotation · 0/);
+  assert.match(bar(card), /data-scope="rule" aria-pressed="true">In rule · 1/);
+  assert.deepEqual(tags(card, true), ["Alps"]);
+  assert.match(bar((await mounted({ tags: RULE_TAGS, playlist, load })).card), /data-scope="all" aria-pressed="true"/);
+});
+
+test("rule scope search and clear search match render and live-patch paths", async () => {
+  const { card } = await mounted({ tags: RULE_TAGS, rule: "Alps, missingterm" });
+  click(card, "lib-scope", { scope: "rule" });
+  assert.match(bar(card), /data-scope="all" aria-pressed="false">All tags · 4/);
+  type(card, "cIt");
+  card._render();
+  assert.deepEqual(tags(card, true), ["city"]);
+  assert.match(bar(card), /1 of 5 tags.*Clear search/);
+  assert.match(missingRows(card)[0], /data-tag="missingterm"[^>]* hidden>/);
+
+  const tiles = [
+    { dataset: { tag: "city" }, hidden: true },
+    { dataset: { tag: "birds" }, hidden: true },
+    { dataset: { tag: "Alps" }, hidden: true },
+    { dataset: { tag: "missingterm" }, hidden: false, tagName: "DIV" },
+  ];
+  const field = { value: "" };
+  const result = { innerHTML: "" };
+  card.shadowRoot.querySelectorAll = (s) => s === "ha-card .lib-grid .tag-pick" ? tiles : [];
+  card.shadowRoot.querySelector = (s) => ({ ".head .search": field, "ha-card .lib-bar": result })[s] || null;
+  card._applyTagFilter();
+  assert.equal(field.value, "cIt");
+  assert.deepEqual(shownTags(tiles), ["city"]);
+  assert.match(result.innerHTML, /1 of 5 tags.*Clear search/);
+  type(card, "i");
+  assert.deepEqual(shownTags(tiles), ["city", "birds", "missingterm"]);
+  assert.match(result.innerHTML, /3 of 5 tags.*Clear search/);
+  type(card, "TERM");
+  assert.deepEqual(shownTags(tiles), ["missingterm"]);
+  click(card, "clear-tag-filter");
+  assert.equal(field.value, "");
+  assert.match(result.innerHTML, /data-scope="rule" aria-pressed="true">In rule · 2/);
+  assert.deepEqual(shownTags(tiles), ["Alps", "missingterm"]);
+  card._render();
+  assert.deepEqual(tags(card, true), ["Alps"]);
+  assert.doesNotMatch(missingRows(card)[0], / hidden>/);
+});
+
+test("live filtering hides stale missing rows after the rule loses its terms", async () => {
+  const { card, hass, ruleId } = await mounted({ tags: RULE_TAGS, entityRule: "Alps, missingterm" });
+  click(card, "lib-scope", { scope: "rule" });
+  assert.match(bar(card), /data-scope="rule" aria-pressed="true"/);
+  const tiles = [
+    { dataset: { tag: "city" }, hidden: true, tagName: "BUTTON" },
+    { dataset: { tag: "Alps" }, hidden: false, tagName: "BUTTON" },
+    { dataset: { tag: "missingterm" }, hidden: false, tagName: "DIV" },
+  ];
+  const result = { innerHTML: "" };
+  card.shadowRoot.querySelectorAll = (s) => s === "ha-card .lib-grid .tag-pick" ? tiles : [];
+  card.shadowRoot.querySelector = (s) => s === "ha-card .lib-bar" ? result : null;
+  hass.states[ruleId] = { state: "favorites", attributes: { full_rule: "favorites" } };
+  card._applyTagFilter();
+  assert.deepEqual(shownTags(tiles), ["city", "Alps"]);
+  assert.match(result.innerHTML, /data-scope="all" aria-pressed="true">All tags · 4/);
+});
+
+test("closing an open gallery renders the latest rule marks and missing rows", async () => {
+  const { card, hass, ruleId } = await mounted({ tags: RULE_TAGS, entityRule: "Alps, missingterm" });
+  click(card, "lib-scope", { scope: "rule" });
+  click(card, "all");
+  const { dom, parse } = viewDom(card);
+  parse();
+  assert.ok(dom.tiles.length > 0);
+  assert.match(html(card), /<ha-card inert>/);
+  assert.match(lib(card), /class="tag-pick lib-tag rule-inc" data-act="tag" data-tag="Alps"/);
+
+  hass.states[ruleId] = { state: "birds -Alps, newterm", attributes: { full_rule: "birds -Alps, newterm" } };
+  const inert = html(card);
+  card._update();
+  assert.equal(html(card), inert);
+  click(card, "close");
+
+  assert.doesNotMatch(html(card), /<ha-card inert>/);
+  assert.deepEqual(tags(card, true), ["Alps", "birds"]);
+  assert.match(lib(card), /class="tag-pick lib-tag rule-exc" data-act="tag" data-tag="Alps"/);
+  assert.deepEqual(missingRows(card).map((row) => row.match(/data-tag="([^"]+)"/)[1]), ["newterm"]);
+});
+
 test("typing updates only tile visibility, the result bar and the empty message", async () => {
   const { card } = await mounted();
   const tiles = TAGS.map(({ tag }) => ({ dataset: { tag }, hidden: false }));
@@ -325,7 +499,7 @@ test("a letter jumps to the first shown tile in page order and gives it focus", 
     scrollIntoView: (opts) => calls.push(["scroll", tag, opts]), focus: (opts) => calls.push(["focus", tag, opts]),
   });
   const tiles = [tile("castle", true), tile("city"), tile("coast")];
-  card.shadowRoot.querySelectorAll = (s) => { asked.push(s); return s === "ha-card .lib-grid .tag-pick" ? tiles : []; };
+  card.shadowRoot.querySelectorAll = (s) => { asked.push(s); return s === "ha-card .lib-grid button.tag-pick" ? tiles : []; };
   card.shadowRoot.querySelector = (s) => { asked.push(s); return null; };
   click(card, "lib-letter", { letter: "C" });
   click(card, "lib-letter", { letter: "Z" });

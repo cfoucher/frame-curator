@@ -347,7 +347,8 @@ resource. In YAML mode a repair gives the line to add.
 
 Tag tiles flow in the dashboard. `page_size` limits each batch in a photo
 gallery, not the tag grid. The browser remembers tag sort and direction
-per frame. **Search tags** looks in all tags, even with **In rotation** selected.
+per frame. **In rule** shows tag terms in the frame's applied rule, including
+missing terms. **Search tags** looks in all library tags regardless of scope.
 
 The card resolves related entities from the frame's device.
 `custom:frame-curator-interval-row` requires `entity` set to the frame's

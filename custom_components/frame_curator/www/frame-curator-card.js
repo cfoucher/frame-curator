@@ -258,6 +258,15 @@ const CARD_STYLE = `
         .lib .tag-pick.active { outline: 2px solid var(--rotation-blue); outline-offset: -2px; }
         .lib .tag-note { overflow: hidden; text-overflow: ellipsis; }
         .lib-in { font-style: normal; color: var(--rotation-blue); }
+        .lib .tag-pick.rule-inc { border-color: var(--rotation-blue); background: var(--rotation-blue-tint); }
+        .lib .tag-pick.rule-exc { border-color: var(--rotation-red); background: var(--rotation-red-tint); }
+        .lib .tag-pick.rule-missing { cursor: default; }
+        .lib .taglist .tag-pick:is(.rule-inc, .rule-exc):not([hidden]) { min-height: max(68px, 4.25em); height: auto;
+          content-visibility: visible; }
+        .lib .tag-pick:is(.rule-inc, .rule-exc) .tag-note { white-space: normal; overflow-wrap: anywhere; }
+        .lib-rule-labels { display: block; }
+        .lib-rule-inc { font-style: normal; color: var(--rotation-blue); }
+        .lib-rule-exc { font-style: normal; color: var(--rotation-red); }
         .lib-dir { font-style: normal; margin-left: 4px; }
         .lib-empty[hidden] { display: none; }
         @container fab-card (max-width: 1000px) { .lib .picker-letters { display: none; } }
@@ -4692,19 +4701,44 @@ class FrameCuratorCard extends HTMLElement {
     });
   }
 
-  _libraryShows(name, query = this._tagQuery(), counts = this._tagRotationCounts()) {
-    const key = String(name ?? "").toLowerCase();
-    if (query) return key.includes(query);
-    return this._libScope !== "rotation" || counts.has(key);
+  _ruleTagScope() {
+    const rule = this._appliedRule();
+    return this._kept("ruleTagScope", [this._index, rule], () => {
+      const inc = new Set(), exc = new Set();
+      for (const group of this._parseRule(rule).groups) {
+        for (const term of group.inc) inc.add(term);
+        for (const term of group.exc) exc.add(term);
+      }
+      const all = new Set([...inc, ...exc]);
+      const library = this._libraryTags();
+      const tags = new Map(), missing = [];
+      for (const key of [...all].sort((a, b) => a.localeCompare(b))) {
+        const marks = { inc: inc.has(key), exc: exc.has(key) };
+        if (library.has(key)) tags.set(key, { name: library.get(key).name, ...marks });
+        else missing.push({ key, name: key, ...marks });
+      }
+      return { count: all.size, all, tags, missing };
+    });
   }
 
-  _libraryBarHtml(counts, total, query, shown = 0) {
+  _libraryShows(name, query = this._tagQuery(), counts = this._tagRotationCounts(), ruleScope = this._ruleTagScope()) {
+    const key = String(name ?? "").toLowerCase();
+    if (query) return key.includes(query);
+    if (this._libScope === "rotation") return counts.has(key);
+    if (this._libScope === "rule") return ruleScope.all.has(key);
+    return true;
+  }
+
+  _libraryBarHtml(counts, query, shown = 0, ruleScope = this._ruleTagScope()) {
+    const librarySize = this._libraryTags().size;
     if (query) {
+      const total = librarySize + (this._libScope === "rule" ? ruleScope.missing.length : 0);
       return `<span class="picker-found">${shown} of ${total} tags</span><button class="save-link" data-act="clear-tag-filter">Clear search</button>`;
     }
     const scope = this._segHtml({ cls: "picker-which", label: "Which tags", act: "lib-scope", name: "scope", options: [
-      { value: "all", on: this._libScope === "all", text: `All tags · ${total}` },
+      { value: "all", on: this._libScope === "all", text: `All tags · ${librarySize}` },
       { value: "rotation", on: this._libScope === "rotation", off: counts.size === 0, text: `In rotation · ${counts.size}` },
+      { value: "rule", on: this._libScope === "rule", off: ruleScope.count === 0, text: `In rule · ${ruleScope.count}` },
     ] });
     const sort = this._tagSort();
     const byName = sort === "az" || sort === "za";
@@ -4718,8 +4752,9 @@ class FrameCuratorCard extends HTMLElement {
         ? { value: "most", on: true, text: "Fewest photos", say: "Fewest photos, ascending. Activate for most photos.", mark: up }
         : { value: "most", on: !byName, text: "Most photos", say: `Most photos, descending${byName ? "" : ". Activate for fewest photos."}`, mark: down },
     ] });
-    const letters = byName ? this._kept("libLetters", [this._index, counts, this._libScope], () => {
-      const keys = this._libScope === "rotation" ? counts.keys() : this._libraryTags().keys();
+    const letters = byName ? this._kept("libLetters", [this._index, counts, this._libScope, ruleScope], () => {
+      const keys = this._libScope === "rule" ? ruleScope.tags.keys()
+        : this._libScope === "rotation" ? counts.keys() : this._libraryTags().keys();
       return this._lettersHtml("lib-letter", new Set([...keys].map((tag) => tag[0]?.toUpperCase())));
     }) : "";
     return scope + order + letters;
@@ -4728,34 +4763,46 @@ class FrameCuratorCard extends HTMLElement {
   _libraryHtml() {
     const library = this._libraryTags();
     const counts = this._tagRotationCounts();
-    if (!counts.size) this._libScope = "all";
+    const ruleScope = this._ruleTagScope();
+    if (this._libScope === "rotation" && !counts.size) this._libScope = "all";
+    if (this._libScope === "rule" && !ruleScope.count) this._libScope = "all";
+    const isRule = this._libScope === "rule";
     const query = this._tagQuery();
     const sort = this._tagSort();
     const { byName, byCount, byFewest } = this._tagSorters(library, counts);
     const compare = sort === "most" ? byCount : sort === "fewest" ? byFewest : sort === "za" ? (a, b) => byName(b, a) : byName;
     const keys = this._kept("libOrder", [library, sort], () => [...library.keys()].sort(compare));
+    const marks = ({ inc, exc }) => `${inc ? " rule-inc" : ""}${exc ? " rule-exc" : ""}`;
+    const labels = ({ inc, exc }) => `<span class="lib-rule-labels">${inc ? '<i class="lib-rule-inc">Included</i>' : ""}${inc && exc ? " " : ""}${exc ? '<i class="lib-rule-exc">Excluded</i>' : ""}</span>`;
     let shown = 0;
     const tiles = keys.map((key) => {
       const { name, count } = library.get(key);
-      const inRotation = counts.get(key);
+      const inRotation = counts.get(key) || 0;
       const total = `${count} ${count === 1 ? "photo" : "photos"}`;
-      const hidden = !this._libraryShows(key, query, counts);
+      const hidden = !this._libraryShows(key, query, counts, ruleScope);
+      const term = isRule ? ruleScope.tags.get(key) : null;
       if (!hidden) shown += 1;
       return this._tagTileHtml({
-        name, act: "tag", classes: ` lib-tag${inRotation ? " on" : ""}${this._view === name ? " active" : ""}`,
+        name, act: "tag", classes: ` lib-tag${term ? marks(term) : inRotation ? " on" : ""}${this._view === name ? " active" : ""}`,
         attrs: ` data-tag="${this._esc(name)}"`,
-        note: `${total}${inRotation ? `<i class="lib-in"> · ${inRotation} in rotation</i>` : ""}`, hidden,
+        note: `${total}${term || inRotation ? `<i class="lib-in"> · ${inRotation} in rotation</i>` : ""}${term ? labels(term) : ""}`, hidden,
       });
     }).join("");
+    const missing = isRule ? ruleScope.missing.map((term) => {
+      const name = this._esc(term.name);
+      const hidden = !this._libraryShows(term.key, query, counts, ruleScope);
+      if (!hidden) shown += 1;
+      return `<div class="tag-pick lib-tag rule-missing${marks(term)}" data-tag="${name}" title="${name}"${hidden ? " hidden" : ""}><b class="tag-name">${name}</b><span class="tag-note">Not in library${labels(term)}</span></div>`;
+    }).join("") : "";
     return `<div class="lib">
-      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, library.size, query, shown)}</div>
-      <div class="taglist lib-grid">${tiles}</div>
+      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, query, shown, ruleScope)}</div>
+      <div class="taglist lib-grid">${tiles}${missing}</div>
       <p class="muted pad lib-empty"${query && shown === 0 ? "" : " hidden"}>No tags match.</p>
     </div>`;
   }
 
   _libraryLetter(letter) {
-    const target = this._letterTile(this.shadowRoot.querySelectorAll("ha-card .lib-grid .tag-pick"), letter);
+    const target = this._letterTile(this.shadowRoot.querySelectorAll("ha-card .lib-grid button.tag-pick"), letter);
     if (!target) return;
     target.scrollIntoView({ block: "start" });
     target.focus({ preventScroll: true });
@@ -4771,12 +4818,18 @@ class FrameCuratorCard extends HTMLElement {
     if (input && input.value !== filter) input.value = filter;
     const query = this._tagQuery();
     const counts = this._tagRotationCounts();
-    if (!counts.size) this._libScope = "all";
-    const shown = this._filterTiles(root.querySelectorAll("ha-card .lib-grid .tag-pick"),
-      (tile) => this._libraryShows(tile.dataset.tag, query, counts));
+    const ruleScope = this._ruleTagScope();
+    if (this._libScope === "rotation" && !counts.size) this._libScope = "all";
+    if (this._libScope === "rule" && !ruleScope.count) this._libScope = "all";
+    const isRule = this._libScope === "rule";
+    const shown = this._filterTiles(root.querySelectorAll("ha-card .lib-grid .tag-pick"), (tile) => {
+      const tag = tile.dataset.tag;
+      if (tile.tagName === "DIV" && !(isRule && ruleScope.all.has(tag) && !ruleScope.tags.has(tag))) return false;
+      return this._libraryShows(tag, query, counts, ruleScope);
+    });
     const bar = root.querySelector("ha-card .lib-bar");
     if (bar) {
-      const markup = this._libraryBarHtml(counts, this._libraryTags().size, query, shown);
+      const markup = this._libraryBarHtml(counts, query, shown, ruleScope);
       if (bar.innerHTML !== markup) bar.innerHTML = markup;
     }
     const empty = root.querySelector("ha-card .lib-empty");
@@ -7822,8 +7875,10 @@ class FrameCuratorCard extends HTMLElement {
       if (act === "press") { this._press(button.dataset.key); return; }
       if (act === "clear-tag-filter") { this._clearTagFilter(); return; }
       if (act === "lib-scope") {
-        if (button.dataset.scope === "all" || (button.dataset.scope === "rotation" && this._tagRotationCounts().size)) {
-          this._libScope = button.dataset.scope;
+        const scope = button.dataset.scope;
+        if (scope === "all" || (scope === "rotation" && this._tagRotationCounts().size)
+            || (scope === "rule" && this._ruleTagScope().count)) {
+          this._libScope = scope;
           this._render();
         }
         return;
