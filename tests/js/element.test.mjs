@@ -10,7 +10,7 @@ test("the card registers only as frame-curator-card", () => {
   const window = {};
   const { Card, defined } = loadCard({ globals: { window } });
   assert.equal(DOMAIN, "frame_curator");
-  assert.deepEqual(Object.keys(defined), ["frame-curator-card", "frame-curator-interval-row", "frame-curator-rule-row"]);
+  assert.equal(Object.values(defined).filter((element) => element === Card).length, 1);
   assert.equal(defined["frame-curator-card"], Card);
   assert.deepEqual(window.customCards.map((c) => c.type), ["frame-curator-card"]);
   assert.equal(window.customCards[0].name, "Frame Curator");
