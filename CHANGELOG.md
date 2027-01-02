@@ -5,6 +5,15 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.3.0 (2027-01-02)
+
+### Added
+
+- The Art Library **In rule** scope shows the applied rule's included and
+  excluded tags, their photo counts, and terms missing from the library.
+
+No user action is required.
+
 ## 5.2.2 (2026-12-31)
 
 ### Fixed

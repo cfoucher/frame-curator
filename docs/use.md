@@ -136,15 +136,23 @@ See the [card options and popup events](reference.md#dashboard-contract).
 - **All**, **Favorites**, and a tag tile open galleries. Scroll in a gallery
   to load more photos. The card remembers its sort per frame.
 - Each tag tile shows its photo count. A tinted tile also shows how many of
-  those photos are in the rotation. Select **All tags** or **In rotation** to
-  choose which tags to show. A reload starts at **All tags**.
+  those photos are in the rotation. Select **All tags**, **In rotation**, or
+  **In rule** to choose which tags to show. A reload starts at **All tags**.
+- **In rule** shows tags in this frame's applied rule. It omits Favorites
+  and picture exceptions. Blue **Included** and red **Excluded** labels show
+  how the rule uses each tag. A tag can have both labels. Each tile shows
+  its library photo count and how many are in rotation, even if zero.
+  A term with no library tag appears as a **Not in library** row without a
+  gallery link. If the rule has no tag terms, the card disables **In rule**
+  and returns to **All tags** if **In rule** was selected.
 - Select **A–Z** or **Most photos** to sort the tags. Select the same button
   again to reverse the order (**Z–A** or **Fewest photos**). The arrow shows
   the direction. The card remembers the tag sort and direction per frame.
 - The tag grid scrolls with the dashboard. A large library makes a long page.
   On a wide card with a name sort, select a letter to jump to its first tag.
-  **Search tags** looks in all tags, even with **In rotation** selected.
-  Clear the search or reload the page to see the scope again.
+  **Search tags** looks in all library tags, even with **In rotation** or
+  **In rule** selected. It also checks missing terms when **In rule** is
+  selected. Clear the search to return to the selected scope.
 - The card reads the library again after a library sync or a rotation change.
   There is no **Refresh** button. Reload the page to force a read, or select
   **Retry** if the card shows a load error.
