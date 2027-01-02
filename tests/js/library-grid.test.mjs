@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { FRAME_A, frameRegistry, makeHass, makeIndex, makeStorage, mountCard } from "./helpers.mjs";
+import { FRAME_A, frameRegistry, makeHass, makeIndex, makeStorage, mountCard, viewDom } from "./helpers.mjs";
 
 const TAGS = [
   { tag: "Alps", count: 3 }, { tag: "birds", count: 5 },
@@ -357,11 +357,12 @@ test("rule scope search and clear search match render and live-patch paths", asy
   type(card, "cIt");
   card._render();
   assert.deepEqual(tags(card, true), ["city"]);
-  assert.match(bar(card), /1 of 2 tags.*Clear search/);
+  assert.match(bar(card), /1 of 5 tags.*Clear search/);
   assert.match(missingRows(card)[0], /data-tag="missingterm"[^>]* hidden>/);
 
   const tiles = [
     { dataset: { tag: "city" }, hidden: true },
+    { dataset: { tag: "birds" }, hidden: true },
     { dataset: { tag: "Alps" }, hidden: true },
     { dataset: { tag: "missingterm" }, hidden: false, tagName: "DIV" },
   ];
@@ -372,7 +373,10 @@ test("rule scope search and clear search match render and live-patch paths", asy
   card._applyTagFilter();
   assert.equal(field.value, "cIt");
   assert.deepEqual(shownTags(tiles), ["city"]);
-  assert.match(result.innerHTML, /1 of 2 tags.*Clear search/);
+  assert.match(result.innerHTML, /1 of 5 tags.*Clear search/);
+  type(card, "i");
+  assert.deepEqual(shownTags(tiles), ["city", "birds", "missingterm"]);
+  assert.match(result.innerHTML, /3 of 5 tags.*Clear search/);
   type(card, "TERM");
   assert.deepEqual(shownTags(tiles), ["missingterm"]);
   click(card, "clear-tag-filter");
@@ -400,6 +404,28 @@ test("live filtering hides stale missing rows after the rule loses its terms", a
   card._applyTagFilter();
   assert.deepEqual(shownTags(tiles), ["city", "Alps"]);
   assert.match(result.innerHTML, /data-scope="all" aria-pressed="true">All tags · 4/);
+});
+
+test("closing an open gallery renders the latest rule marks and missing rows", async () => {
+  const { card, hass, ruleId } = await mounted({ tags: RULE_TAGS, entityRule: "Alps, missingterm" });
+  click(card, "lib-scope", { scope: "rule" });
+  click(card, "all");
+  const { dom, parse } = viewDom(card);
+  parse();
+  assert.ok(dom.tiles.length > 0);
+  assert.match(html(card), /<ha-card inert>/);
+  assert.match(lib(card), /class="tag-pick lib-tag rule-inc" data-act="tag" data-tag="Alps"/);
+
+  hass.states[ruleId] = { state: "birds -Alps, newterm", attributes: { full_rule: "birds -Alps, newterm" } };
+  const inert = html(card);
+  card._update();
+  assert.equal(html(card), inert);
+  click(card, "close");
+
+  assert.doesNotMatch(html(card), /<ha-card inert>/);
+  assert.deepEqual(tags(card, true), ["Alps", "birds"]);
+  assert.match(lib(card), /class="tag-pick lib-tag rule-exc" data-act="tag" data-tag="Alps"/);
+  assert.deepEqual(missingRows(card).map((row) => row.match(/data-tag="([^"]+)"/)[1]), ["newterm"]);
 });
 
 test("typing updates only tile visibility, the result bar and the empty message", async () => {

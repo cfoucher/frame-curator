@@ -4727,12 +4727,14 @@ class FrameCuratorCard extends HTMLElement {
     return true;
   }
 
-  _libraryBarHtml(counts, total, query, shown = 0, ruleScope = this._ruleTagScope()) {
+  _libraryBarHtml(counts, query, shown = 0, ruleScope = this._ruleTagScope()) {
+    const librarySize = this._libraryTags().size;
     if (query) {
+      const total = librarySize + (this._libScope === "rule" ? ruleScope.missing.length : 0);
       return `<span class="picker-found">${shown} of ${total} tags</span><button class="save-link" data-act="clear-tag-filter">Clear search</button>`;
     }
     const scope = this._segHtml({ cls: "picker-which", label: "Which tags", act: "lib-scope", name: "scope", options: [
-      { value: "all", on: this._libScope === "all", text: `All tags · ${this._libraryTags().size}` },
+      { value: "all", on: this._libScope === "all", text: `All tags · ${librarySize}` },
       { value: "rotation", on: this._libScope === "rotation", off: counts.size === 0, text: `In rotation · ${counts.size}` },
       { value: "rule", on: this._libScope === "rule", off: ruleScope.count === 0, text: `In rule · ${ruleScope.count}` },
     ] });
@@ -4791,7 +4793,7 @@ class FrameCuratorCard extends HTMLElement {
       return `<div class="tag-pick lib-tag rule-missing${marks(term)}" data-tag="${name}" title="${name}"${hidden ? " hidden" : ""}><b class="tag-name">${name}</b><span class="tag-note">Not in library${labels(term)}</span></div>`;
     }).join("") : "";
     return `<div class="lib">
-      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, isRule ? ruleScope.count : library.size, query, shown, ruleScope)}</div>
+      <div class="picker-bar lib-bar">${this._libraryBarHtml(counts, query, shown, ruleScope)}</div>
       <div class="taglist lib-grid">${tiles}${missing}</div>
       <p class="muted pad lib-empty"${query && shown === 0 ? "" : " hidden"}>No tags match.</p>
     </div>`;
@@ -4825,8 +4827,7 @@ class FrameCuratorCard extends HTMLElement {
     });
     const bar = root.querySelector("ha-card .lib-bar");
     if (bar) {
-      const total = isRule ? ruleScope.count : this._libraryTags().size;
-      const markup = this._libraryBarHtml(counts, total, query, shown, ruleScope);
+      const markup = this._libraryBarHtml(counts, query, shown, ruleScope);
       if (bar.innerHTML !== markup) bar.innerHTML = markup;
     }
     const empty = root.querySelector("ha-card .lib-empty");
