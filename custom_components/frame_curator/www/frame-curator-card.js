@@ -193,6 +193,125 @@ const RULE_DISPLAY_STYLE = `
 
 const TILE_OUT = `<em class="tile-out">Excluded</em>`;
 
+const ICON_BACK_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z"/></svg>';
+const ICON_FORWARD_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z"/></svg>';
+const ICON_CLOSE_SVG = '<svg viewBox="5 5 14 14" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>';
+
+const DIALOG_CHROME_CSS = `
+        .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 9999;
+          display: flex; align-items: center; justify-content: center; padding: 16px;
+          overscroll-behavior: contain; }
+        .overlay .panel, .overlay .scroll { overscroll-behavior: contain; }
+        .panel { background: var(--card-background-color); color: var(--primary-text-color);
+          border-radius: 12px; padding-block: 12px; padding-inline: 0; }
+        /* One fixed size so the window never resizes between views. */
+        .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; height: 90dvh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
+        .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+          padding: 4px var(--dlg-pad, 8px) 8px; border-bottom: 1px solid var(--divider-color); z-index: 2; }
+        .panel-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .whead { flex: 0 0 auto; }
+        .navb { flex: 0 0 auto; box-sizing: border-box; width: 36px; height: 36px; padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
+        .navb:hover { background: var(--secondary-background-color); }
+        .navb[disabled] { opacity: .35; cursor: default; background: var(--card-background-color); }
+        .navb svg, .close svg { pointer-events: none; }
+        .close { border: 0; background: transparent; color: var(--primary-text-color); font-size: 18px;
+          cursor: pointer; padding: 4px 8px; border-radius: 8px; }
+        .close:hover { background: var(--secondary-background-color); }
+        .scroll { flex: 1 1 auto; min-height: 0; overflow: auto;
+          scrollbar-gutter: stable both-edges; padding-inline: max(0px, calc(var(--dlg-pad, 8px) - var(--dlg-sbw, 0px))); }
+        .panel.window > .manager-pane { scrollbar-gutter: stable both-edges; }
+        .heading { flex: 100 1 0; display: flex; align-items: baseline; gap: 0 8px; min-width: 0; }
+        .heading:has(+ .playing) { flex: 0 1 auto; }
+        .heading strong { flex: 0 1 auto; }
+        .whead .close { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; }
+        .sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+        .sized > .pill > .caret { margin: 0; }
+        @media (max-width: 600px) {
+          /* Align the controls with the content and extend their tap areas. */
+          .panel-head.sized { gap: 12px 8px; margin: 0; padding: 0 var(--dlg-pad, 8px) 12px; }
+          .heading, .heading:has(+ .playing) { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; }
+          .playing { order: 2; flex: 1 0 100%; justify-content: space-between; }
+          .playing > :only-child { margin-inline-start: auto; }
+          .playing .pill { height: 44px; }
+          .sized .long { display: none; }
+          .sized :is(.navb, .close, .psize button) { position: relative; }
+          .sized :is(.navb, .close, .psize button)::after { content: ""; position: absolute; inset: -5px; }
+          .sized .psize button::after { inset-inline: 0; }
+          .sized .close { order: 1; justify-content: end; width: 36px; height: 36px; padding: 0; }
+          .sized .gallery-split { order: 3; flex: 1 1 auto; }
+          .sized .gallery-split button { flex: 1 1 auto; min-height: 44px; }
+          .sized > .pill { order: 3; flex: 1 1 auto; height: 44px; }
+          .sized > [data-pane="rotation"] { flex-basis: 100%; }
+          .sized .psize { order: 4; flex: 1 1 auto; height: 44px; }
+          .sized .psize button { flex: 1 1 0; min-width: 44px; }
+          .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
+          .sized ~ .scroll { padding-top: 12px; }
+        }
+`;
+
+const DIALOG_STYLE = `<style>${DIALOG_CHROME_CSS}
+        .overlay { z-index: 9998; }
+        .overlay.bare { background: transparent; }
+</style>`;
+
+const dialogScrollbarWidths = new WeakMap();
+
+function popupGapForScrollbar(sbw) {
+  const width = Math.max(0, sbw || 0);
+  const totalInset = Math.max(8, width + 2);
+  return { sbw: width, scrollerPad: totalInset - width, totalInset };
+}
+
+function applyDialogInset(panel) {
+  if (!panel?.style?.setProperty) return;
+  const doc = panel.ownerDocument ?? document;
+  let width = dialogScrollbarWidths.get(doc);
+  if (width === undefined) {
+    // Measure a single gutter. A dialog scroller reserves two by design.
+    const probe = doc.createElement("div");
+    probe.style.cssText = "position:fixed;top:-9999px;width:50px;height:50px;overflow-y:scroll;overflow-x:hidden";
+    doc.documentElement.append(probe);
+    width = probe.offsetWidth - probe.clientWidth;
+    probe.remove();
+    dialogScrollbarWidths.set(doc, width);
+  }
+  const { sbw, totalInset } = popupGapForScrollbar(width);
+  panel.style.setProperty("--dlg-sbw", `${sbw}px`);
+  panel.style.setProperty("--dlg-pad", `${totalInset}px`);
+}
+
+const pageScrollLocks = new WeakMap();
+
+function restorePageScroll(win, y) {
+  if (y !== null && win?.scrollY !== y) win?.scrollTo?.(0, y);
+}
+
+function acquirePageScrollLock(doc, win) {
+  const style = doc?.documentElement?.style;
+  if (!style) return;
+  const existing = pageScrollLocks.get(doc);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  // Lock only <html>. HA sets body height to 100%; locking it clips the page.
+  const scrollY = Number.isFinite(win?.scrollY) ? win.scrollY : null;
+  pageScrollLocks.set(doc, { count: 1, overflow: style.overflow, gutter: style.scrollbarGutter, scrollY });
+  style.scrollbarGutter = "stable";
+  style.overflow = "hidden";
+  restorePageScroll(win, scrollY);
+}
+
+function releasePageScrollLock(doc, win) {
+  const lock = doc && pageScrollLocks.get(doc);
+  if (!lock || --lock.count) return;
+  pageScrollLocks.delete(doc);
+  const style = doc.documentElement.style;
+  style.overflow = lock.overflow;
+  style.scrollbarGutter = lock.gutter || "";
+  restorePageScroll(win, lock.scrollY);
+}
+
 const CARD_STYLE = `
       <style>
         :host { display: flow-root; --fab-header-h: 40px; --fab-header-gap: 8px; }
@@ -310,29 +429,10 @@ const CARD_STYLE = `
         .sentinel { height: 1px; }
         .more { margin-top: 10px; width: 100%; padding: 8px; border-radius: 8px; cursor: pointer;
           border: 1px solid var(--divider-color); background: var(--card-background-color); color: var(--primary-text-color); }
-        .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.65); z-index: 9999;
-          display: flex; align-items: center; justify-content: center; padding: 16px;
-          overscroll-behavior: contain; }
-        .overlay .panel, .overlay .scroll { overscroll-behavior: contain; }
-        .panel { background: var(--card-background-color); color: var(--primary-text-color);
-          border-radius: 12px; padding: 12px; }
-        /* One fixed size so the window never resizes between views. */
-        .panel.window { box-sizing: border-box; width: min(1500px, 97vw); height: 90vh; max-height: none; display: flex; flex-direction: column; overflow: hidden; }
         /* The photo leaves room for its note and the sentence below it. */
         .panel.window.light .scroll { text-align: center; container-type: size; --photo-h: max(180px, 100cqh - 84px); }
         .panel.window.light .scroll:has(.croprow) { --photo-h: max(180px, 100cqh - 132px); }
-        .panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
-          padding: 4px 2px 8px; border-bottom: 1px solid var(--divider-color); z-index: 2; }
-        .panel-head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .whead { flex: 0 0 auto; }
-        .navb { flex: 0 0 auto; box-sizing: border-box; width: 36px; height: 36px; padding: 0; border: 1px solid var(--divider-color); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
-        .navb:hover { background: var(--secondary-background-color); }
-        .navb[disabled] { opacity: .35; cursor: default; background: var(--card-background-color); }
-        .navb svg { pointer-events: none; }
         .panel-head .sort { box-sizing: border-box; height: var(--fab-header-h); max-width: 46%; padding: 0 12px; border: 1px solid var(--divider-color); border-radius: 999px; font-size: 1rem; background: var(--card-background-color); color: var(--primary-text-color); cursor: pointer; }
-        .close { border: 0; background: transparent; color: var(--primary-text-color); font-size: 18px;
-          cursor: pointer; padding: 4px 8px; border-radius: 8px; }
-        .close:hover { background: var(--secondary-background-color); }
         .big { max-width: 100%; max-height: var(--photo-h); border-radius: 8px; cursor: default; object-fit: contain; }
         /* 2.0.4 smart crop: the 16:9 window over the photo; outside it is dimmed. */
         .cropbox { position: relative; margin: 0 auto; width: min(100%, calc(var(--photo-h) * var(--crop-ratio))); aspect-ratio: var(--crop-ratio); overflow: hidden; border-radius: 8px; }
@@ -371,7 +471,6 @@ const CARD_STYLE = `
         .warn { color: var(--error-color); }
         .ok { color: var(--success-color, #43a047); }
         .exboth { color: var(--error-color); font-size: 12px; text-align: center; }
-        .scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
         .brow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
         .brow .c { color: var(--secondary-text-color); font-size: 11px; }
         .b { width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--divider-color);
@@ -379,9 +478,6 @@ const CARD_STYLE = `
         .b.inc { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
         .b.exc { background: #b3261e; color: #fff; border-color: #b3261e; }
         .gallery-head { flex-wrap: wrap; }
-        .heading { flex: 100 1 0; display: flex; align-items: baseline; gap: 0 8px; min-width: 0; }
-        .heading:has(+ .playing) { flex: 0 1 auto; }
-        .heading strong { flex: 0 1 auto; }
         .heading .count { flex: none; }
         .playing { flex: 100 1 0; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; }
         .playing .pill { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 300px; height: var(--fab-header-h); padding: 0 12px; }
@@ -396,13 +492,10 @@ const CARD_STYLE = `
         .now-link::after { content: ""; position: absolute; inset: 50% -8px auto; height: 44px; translate: 0 -50%; }
         .now-link:focus-visible { outline: 2px solid var(--rotation-blue); outline-offset: 3px; border-radius: 2px; }
         .sr { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
-        .whead .close { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; }
         .caret { flex: none; vertical-align: middle; }
         .pill > .caret { margin-inline-start: 6px; }
         .playing .caret { margin: 0; }
         [aria-expanded="true"] > .caret { rotate: 180deg; }
-        .sized > .pill { flex: none; height: var(--fab-header-h); font-size: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-        .sized > .pill > .caret { margin: 0; }
         .gallery-split { display: inline-flex; }
         .gallery-split button { background: var(--primary-color); color: var(--text-primary-color);
           display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 44px; min-height: 40px;
@@ -429,34 +522,14 @@ const CARD_STYLE = `
         .grid.ps-l .tile, .grid.ps-l .tile img.hi { background: #111; }
         .grid.ps-l .tile img { aspect-ratio: 16 / 9; object-fit: contain; }
         .grid.ps-l .missing { box-sizing: border-box; aspect-ratio: 16 / 9; background: var(--secondary-background-color); }
+        ${DIALOG_CHROME_CSS}
         @media (max-width: 401px) {
           .grid.ps-s { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         }
         @media (max-width: 600px) {
           .grid.ps-m { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .grid.ps-l { grid-template-columns: minmax(0, 1fr); }
-          /* One set of rules for every gallery header: each row starts and ends at
-             the edges of the photos. The window's controls are 36 px high and the
-             others 44 px; all have a tap area of 44 px or more. */
-          .panel-head.sized { gap: 12px 8px; margin: 0; padding: 0 0 12px; }
-          .heading, .heading:has(+ .playing) { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; }
-          .playing { order: 2; flex: 1 0 100%; justify-content: space-between; }
-          .playing > :only-child { margin-inline-start: auto; }
-          .playing .pill { height: 44px; }
-          .sized .long { display: none; }
-          .sized :is(.navb, .close, .psize button) { position: relative; }
-          .sized :is(.navb, .close, .psize button)::after { content: ""; position: absolute; inset: -5px; }
-          .sized .psize button::after { inset-inline: 0; }
-          .sized .close { order: 1; justify-content: end; width: 36px; height: 36px; padding: 0; }
-          .sized .gallery-split { order: 3; flex: 1 1 auto; }
-          .sized .gallery-split button { flex: 1 1 auto; min-height: 44px; }
-          .sized > .pill { order: 3; flex: 1 1 auto; height: 44px; }
-          .sized > [data-pane="rotation"] { flex-basis: 100%; }
-          .sized .psize { order: 4; flex: 1 1 auto; height: 44px; }
-          .sized .psize button { flex: 1 1 0; min-width: 44px; }
-          .sized .sort { order: 5; flex: 2 1 120px; height: 44px; min-width: 0; max-width: none; }
           .panel.window > .sized ~ .manager-pane { margin-block: 12px 0; padding: 12px; }
-          .sized ~ .scroll { padding-top: 12px; }
           /* The photo: name over ID and position, then the actions. */
           .photo-head .photo-title { flex: 1 1 calc(100% - 132px); flex-wrap: wrap; gap: 0 8px; }
           .photo-head .photo-title strong { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -510,7 +583,7 @@ const CARD_STYLE = `
           --rotation-blue-tint: var(--rotation-muted);
           --rotation-red-tint: var(--rotation-muted);
         }
-        .panel.window.builder { padding: 16px var(--rotation-padding) 20px; font-size: 14px; }
+        .panel.window.builder { padding: 16px 0 20px; font-size: 14px; }
         @supports (color: color-mix(in srgb, red, blue)) {
           .lib, .panel.window {
             --rotation-blue: color-mix(in srgb, var(--primary-color) 68%, var(--primary-text-color));
@@ -536,7 +609,7 @@ const CARD_STYLE = `
         .manager-head strong { font-size: 21px; }
         .manager-tools, .manager-disclosures, .conditions-head, .manager-find, .manager-actions, .now-playing,
         .saved-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-        .manager-tools { padding: 12px 2px 16px; justify-content: space-between; }
+        .manager-tools { padding: 12px var(--dlg-pad, 8px) 16px; justify-content: space-between; }
         .manager-context { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; line-height: 1.15; }
         .manager-status, .manager-hint { font-size: 13px; color: var(--secondary-text-color); }
         .save-link { padding: 0; border: 0; background: none; color: var(--rotation-blue); font: inherit;
@@ -544,7 +617,7 @@ const CARD_STYLE = `
         .manager-disclosures { flex: none; }
         .manager-disclosures [aria-expanded="true"] { background: var(--rotation-muted); border-color: var(--rotation-blue); }
         /* No vertical padding: a sticky line reaches the top of the body. The gaps are in the content. */
-        .bgrid.scroll { padding: 0 2px; overflow-anchor: none; }
+        .bgrid.scroll { padding-block: 0; padding-inline: max(0px, calc(var(--dlg-pad, 8px) - var(--dlg-sbw, 0px))); overflow-anchor: none; }
         .manager-groups { padding-block: 2px 10px; }
         .manager-pane { margin-bottom: 18px; padding: 14px 16px; border: 1px solid var(--divider-color); border-radius: 10px; }
         .manager-hint { line-height: 1.3; }
@@ -652,7 +725,7 @@ const CARD_STYLE = `
         .taglist .b:last-child { border-radius: 0 9px 9px 0; }
         .builder .taglist button:focus-visible { outline-offset: -3px; }
         .builder .rotation-draft { display: grid; grid-template-columns: minmax(0, 1fr) auto;
-          align-items: center; gap: 0 12px; flex: 0 0 auto; padding-top: 12px; }
+          align-items: center; gap: 0 12px; flex: 0 0 auto; padding: 12px var(--dlg-pad, 8px) 0; }
         /* The tags of a section. Their controls stay at the top while the tags scroll. */
         .tag-picker { margin-bottom: 8px; padding: 0 14px 12px; border-radius: 10px; background: var(--rotation-muted); outline: 0; }
         .picker-stick { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 8px;
@@ -863,11 +936,11 @@ const CARD_STYLE = `
           .builder .manager-overflow { display: block; }
           :is(.builder, .manager-pane) .pill { min-height: 44px; }
           .manager-head { display: grid; grid-template-columns: 36px 36px 1fr 36px 36px;
-            padding: 6px var(--rotation-padding); min-height: 44px; gap: 8px; }
+            padding: 6px var(--dlg-pad, 8px); min-height: 44px; gap: 8px; }
           .manager-head strong { text-align: center; font-size: 20px; }
           .manager-head .navb { border: 0; border-radius: 8px; height: 44px; }
           .manager-head .close { grid-column: 5; min-height: 44px; }
-          .manager-tools { padding: 8px var(--rotation-padding) 10px; border-bottom: 1px solid var(--divider-color); }
+          .manager-tools { padding: 8px var(--dlg-pad, 8px) 10px; border-bottom: 1px solid var(--divider-color); }
           .manager-context { font-size: 13px; }
           .builder .manager-sections { flex: 0 0 54%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
             padding: 3px; border: 1px solid var(--divider-color); border-radius: 10px;
@@ -877,7 +950,6 @@ const CARD_STYLE = `
             font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
           .manager-sections button[aria-pressed="true"] { border-color: var(--divider-color);
             background: var(--rotation-surface); color: var(--rotation-blue); }
-          .bgrid.scroll { padding: 0 var(--rotation-padding); }
           .manager-groups { padding-block: 10px; }
           .manager-body:not([data-pane="groups"]) .manager-groups { display: none; }
           .builder .manager-pane { margin: 0; padding: 0; border: 0; }
@@ -918,7 +990,7 @@ const CARD_STYLE = `
           .taglist .b { width: 44px; }
           .taglist .b span:first-child { font-size: 22px; line-height: 1; }
           .builder .rotation-draft { display: flex; flex-direction: column; align-items: stretch; gap: 0;
-            padding: 4px var(--rotation-padding) max(8px, env(safe-area-inset-bottom)); }
+            padding: 4px var(--dlg-pad, 8px) max(8px, env(safe-area-inset-bottom)); }
           .rule-line .rl-label { font-weight: 650; }
           .summary-count { margin-inline-start: auto; padding: 2px 7px; border-radius: 999px; background: var(--rotation-muted); }
           /* The open rule takes a row of its own, below the label, the count and the caret. */
@@ -958,8 +1030,8 @@ const CARD_STYLE = `
           .manager-head { grid-template-columns: 38px 38px 1fr 38px 38px; gap: 8px; }
           .manager-head strong { font-size: 18px; white-space: nowrap; }
           .manager-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px;
-            padding: 8px var(--rotation-padding) 10px; }
-          .scroll > #manager-rotation { padding: 12px; }
+            padding: 8px var(--dlg-pad, 8px) 10px; }
+          .scroll > #manager-rotation { padding: 12px 0; }
           .panel.window.light { padding-bottom: 0; }
           .light > .scroll { padding-bottom: 12px; }
           .panel.window.light .scroll { --photo-h: max(56.25cqw, 100cqh - 84px); }
@@ -983,7 +1055,6 @@ const CARD_STYLE = `
           .manager-top .condition-columns h4 small { display: none; }
           .group-math { padding: 7px 12px; }
           /* Open tags: the tags and the photos take the width; Done brings the rest back. */
-          .picking > .manager-body { padding-inline: 8px; }
           .picking .group-bar, .picking .group-conditions, .picking .rotation-draft .row { display: none; }
           .picking .manager-group { margin: 0; }
           .picking .rotation-draft { padding-block: 2px max(6px, env(safe-area-inset-bottom)); }
@@ -1057,8 +1128,7 @@ class FrameCuratorCard extends HTMLElement {
   static PREVIEW_SIZES = [["s", "Small", "S"], ["m", "Medium", "M"], ["l", "Large", "L"]];
   // The size chosen on this page, by storage key (one per user), shared by its cards.
   static _previewSizes = new Map();
-  // Page scroll lock shared by every card on the page (see _syncScrollLock).
-  static _scroll = { count: 0, saved: null };
+  static popupGapForScrollbar = popupGapForScrollbar;
   // 2.1.0 open-from-another-card: the connected cards, and the ll-custom
   // events one of them has claimed (an event, not its detail: HA passes the
   // same action config object on every tap).
@@ -1069,12 +1139,12 @@ class FrameCuratorCard extends HTMLElement {
   // at one size; text glyphs differ per font. Constants, no user data.
   static ICON_SETTINGS = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>';
   // 3.4.0 window Back and Forward (MDI arrow-left, arrow-right).
-  static ICON_BACK = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z"/></svg>';
-  static ICON_FORWARD = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4,11V13H16L10.5,18.5L11.92,19.92L19.84,12L11.92,4.08L10.5,5.5L16,11H4Z"/></svg>';
+  static ICON_BACK = ICON_BACK_SVG;
+  static ICON_FORWARD = ICON_FORWARD_SVG;
   static ICON_UNDO = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12.5,8C9.85,8 7.45,9 5.6,10.6L2,7V16H11L7.38,12.38C8.77,11.22 10.54,10.5 12.5,10.5C16.04,10.5 19.05,12.81 20.1,16L22.47,15.22C21.08,11.03 17.15,8 12.5,8Z"/></svg>';
   // Drawn, not typed: a sign from a font sits at another height in every font.
   static ICON_CARET = '<svg class="caret" viewBox="0 0 10 6" width="9" height="5" aria-hidden="true"><path fill="currentColor" d="M0 0h10L5 6z"/></svg>';
-  static ICON_CLOSE = '<svg viewBox="5 5 14 14" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>';
+  static ICON_CLOSE = ICON_CLOSE_SVG;
   static ICON_TV = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M4 4H20V20H4ZM6 6V18H18V6ZM8 8H16V16H8Z"/></svg>';
   static ICON_PLAY_NEXT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M5 19h4a4 4 0 0 0 4-4V5M8 10l5-5 5 5"/></svg>';
   static ICON_TO_END = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>';
@@ -4953,6 +5023,7 @@ class FrameCuratorCard extends HTMLElement {
         ${windowHtml ? "" : this._statusHtml(this._status)}
       </ha-card>
       ${windowHtml}`);
+    if (windowHtml) applyDialogInset(this._windowNode());
 
     if (!this._bound) {
       this._bound = true;
@@ -5226,6 +5297,7 @@ class FrameCuratorCard extends HTMLElement {
 
   // After the window's DOM changed (full render or repaint).
   _afterWindow() {
+    applyDialogInset(this._windowNode());
     this._settingsSig = this._builder ? this._settingsSignature() : null;
     // The tiles now in the grid, for in-place patches (_patchView).
     this._shownIds = this._view && this._index ? this._visibleIds() : null;
@@ -7667,38 +7739,14 @@ class FrameCuratorCard extends HTMLElement {
   _syncScrollLock() {
     const want = (!!this._lightbox || !!this._view || !!this._builder)
       && !this._detached && !this._configError;
-    // Lock only <html>. HA sets body { height: 100% }; locking <body>
-    // clips the page and can reset its scroll. Restore scroll after a
-    // reset or on unlock, and reserve the scrollbar gutter to avoid shifts.
-    const shared = FrameCuratorCard._scroll;
-    const win = typeof window !== "undefined" ? window : null;
-    const html = typeof document !== "undefined" ? document.documentElement : null;
-    const scrollY = () => (win && Number.isFinite(win.scrollY) ? win.scrollY : null);
-    const putBack = (y) => {
-      if (y !== null && win && typeof win.scrollTo === "function" && scrollY() !== y) win.scrollTo(0, y);
-    };
+    const doc = this.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const win = doc?.defaultView ?? (typeof window !== "undefined" ? window : null);
     if (want && !this._scrollLock) {
       this._scrollLock = true;
-      shared.count += 1;
-      if (shared.count === 1 && html && html.style) {
-        const saved = scrollY();
-        shared.saved = { overflow: html.style.overflow, gutter: html.style.scrollbarGutter, scrollY: saved };
-        html.style.scrollbarGutter = "stable";
-        html.style.overflow = "hidden";
-        putBack(saved);
-      }
+      acquirePageScrollLock(doc, win);
     } else if (!want && this._scrollLock) {
       this._scrollLock = false;
-      shared.count = Math.max(0, shared.count - 1);
-      if (shared.count === 0 && shared.saved) {
-        const saved = shared.saved;
-        shared.saved = null;
-        if (html && html.style) {
-          html.style.overflow = saved.overflow;
-          html.style.scrollbarGutter = saved.gutter || "";
-        }
-        putBack(saved.scrollY);
-      }
+      releasePageScrollLock(doc, win);
     }
   }
 
@@ -8153,6 +8201,149 @@ class FrameCuratorCard extends HTMLElement {
 // auto-registered one), and a second define would throw.
 if (!customElements.get("frame-curator-card")) {
   customElements.define("frame-curator-card", FrameCuratorCard);
+}
+
+function deepestFocus(root) {
+  let active = root.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+function dialogTabStops(node, win, controls = []) {
+  if (!node || node.inert) return controls;
+  if (node.matches?.(FOCUSABLE) && node.tabIndex >= 0 && !node.matches(":disabled")
+      && node.getClientRects().length && win.getComputedStyle(node).visibility !== "hidden") {
+    controls.push(node);
+  }
+  const assigned = node.assignedElements?.({ flatten: true });
+  const children = assigned?.length ? assigned : (node.shadowRoot ?? node).children;
+  for (const child of children ?? []) dialogTabStops(child, win, controls);
+  return controls;
+}
+
+class FrameCuratorDialog extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._label = "Dialog";
+    this._title = "";
+    this._backdropHidden = false;
+    this._forwardDisabled = true;
+    this._open = false;
+    this._key = (event) => this._onKey(event);
+    this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+  }
+
+  get label() { return this._label; }
+  set label(value) {
+    this._label = String(value ?? "Dialog");
+    this.shadowRoot.querySelector(".panel")?.setAttribute("aria-label", this._label);
+  }
+
+  get title() { return this._title; }
+  set title(value) {
+    this._title = String(value ?? "");
+    const title = this.shadowRoot.querySelector(".dlg-title");
+    if (title) title.textContent = this._title;
+  }
+
+  get backdropHidden() { return this._backdropHidden; }
+  set backdropHidden(value) {
+    this._backdropHidden = Boolean(value);
+    this.shadowRoot.querySelector(".overlay")?.classList.toggle("bare", this._backdropHidden);
+  }
+
+  get forwardDisabled() { return this._forwardDisabled; }
+  set forwardDisabled(value) {
+    this._forwardDisabled = Boolean(value);
+    const forward = this.shadowRoot.querySelector('[data-act="nav-fwd"]');
+    if (forward) forward.disabled = this._forwardDisabled;
+  }
+
+  openDialog() {
+    if (this._open) return;
+    this._doc = this.ownerDocument ?? document;
+    this._win = this._doc.defaultView ?? window;
+    this._returnFocus = deepestFocus(this._doc);
+    this._open = true;
+    this._paintChrome();
+    applyDialogInset(this.shadowRoot.querySelector(".panel"));
+    acquirePageScrollLock(this._doc, this._win);
+    this._doc.addEventListener("keydown", this._key, true);
+    this.shadowRoot.querySelector(".close")?.focus({ preventScroll: true });
+  }
+
+  closeDialog() {
+    if (!this._open) return;
+    this._open = false;
+    this._paintChrome();
+    this._doc.removeEventListener("keydown", this._key, true);
+    releasePageScrollLock(this._doc, this._win);
+    this._returnFocus?.focus?.({ preventScroll: true });
+    this._returnFocus = null;
+    this._emit("dialog-close");
+  }
+
+  disconnectedCallback() {
+    this.closeDialog();
+  }
+
+  _paintChrome() {
+    this.shadowRoot.innerHTML = this._open ? `${DIALOG_STYLE}
+      <div class="overlay${this._backdropHidden ? " bare" : ""}">
+        <div class="panel window dialog-shell-panel" role="dialog" aria-modal="true" aria-label="${escapeHtml(this._label)}" tabindex="-1">
+          <div class="panel-head whead sized">
+            <button type="button" class="navb" data-act="nav-back" title="Close this window" aria-label="Close this window">${ICON_BACK_SVG}</button>
+            <button type="button" class="navb" data-act="nav-fwd" title="Forward" aria-label="Forward"${this._forwardDisabled ? " disabled" : ""}>${ICON_FORWARD_SVG}</button>
+            <span class="heading"><strong class="dlg-title">${escapeHtml(this._title)}</strong></span>
+            <button type="button" class="close" data-act="close" title="Close" aria-label="Close">${ICON_CLOSE_SVG}</button>
+          </div>
+          <div class="scroll dlg-body"><slot></slot></div>
+        </div>
+      </div>` : "";
+  }
+
+  _emit(type) {
+    this.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true, detail: {} }));
+  }
+
+  _onClick(event) {
+    if (!this._open || this.inert || this._backdropHidden) return;
+    const button = event.target?.closest?.("button[data-act]");
+    // Controls in slotted content belong to the caller, not the shell.
+    if (button?.getRootNode && button.getRootNode() !== this.shadowRoot) return;
+    switch (button?.dataset.act) {
+      case "nav-back": this._emit("dialog-back"); return;
+      case "nav-fwd": if (!this._forwardDisabled) this._emit("dialog-fwd"); return;
+      case "close": this.closeDialog(); return;
+    }
+    if (event.target === this.shadowRoot.querySelector(".overlay")) this.closeDialog();
+  }
+
+  _onKey(event) {
+    if (!this._open || this.inert || this._backdropHidden || event.defaultPrevented) return;
+    if (event.key !== "Escape" && event.key !== "Tab") return;
+    const panel = this.shadowRoot.querySelector(".panel");
+    const path = event.composedPath?.() ?? [event.target];
+    const dialog = path.find((node) => node?.tagName === "HA-DIALOG"
+      || node?.matches?.('dialog[open], [role="dialog"], [role="alertdialog"]'));
+    if (dialog && dialog !== panel) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.closeDialog();
+      return;
+    }
+    const controls = dialogTabStops(panel, this._win);
+    const active = deepestFocus(this._doc);
+    if (controls.includes(active) && active !== (event.shiftKey ? controls[0] : controls.at(-1))) return;
+    event.preventDefault();
+    (event.shiftKey ? controls.at(-1) ?? panel : controls[0] ?? panel)?.focus({ preventScroll: true });
+  }
+}
+
+if (!customElements.get("frame-curator-dialog")) {
+  customElements.define("frame-curator-dialog", FrameCuratorDialog);
 }
 
 // 3.1.0: an entities-card row for the frame's Rotation interval number

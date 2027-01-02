@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## 5.4.0 (2027-01-02)
+
+### Added
+
+- The public `<frame-curator-dialog>` shell lets other cards use the gallery
+  header and focus controls without opening a Library view.
+
+### Fixed
+
+- Gallery windows and Manage Rotation use equal side insets, whether the
+  content needs a scrollbar or not.
+
 ## 5.3.0 (2027-01-02)
 
 ### Added

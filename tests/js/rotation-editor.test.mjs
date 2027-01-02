@@ -1336,7 +1336,7 @@ test("the photo's styles: stacked editor, sticky bar, centered tag box, and no r
   for (const rule of [".photo-rotation {", ".light .rotation-bar.changed { position: sticky; bottom: 0; padding-bottom: var(--bar-lift, 0px);",
     "margin-bottom: -12px; padding-bottom: calc(12px + var(--bar-lift, 0px)); }", ".this-photo {", ".photo-tag-editor { text-align: center;",
     ".edit-tags {", ".edit-fields {", ".edit-end {", ".photo-head .photo-title {", ".manager-pane .pill.primary {", ".photo-head .solo .long { display: inline; }"]) assert.ok(style.includes(rule), rule);
-  const phone = style.slice(style.indexOf(".photo-head .photo-title strong { flex: 0 1 auto; }")).split("@media (max-width: 600px)")[1];
+  const phone = style.split("@media (max-width: 600px)").slice(1).join("");
   assert.match(phone, /\.photo-head \.photo-title strong \{ flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; \}/, "a long name wraps on a phone; on a desktop it is cut");
   assert.doesNotMatch(style, /\.gchip|\.tchip|\.tlabel|\.tb\b|\.light-groups|\.ruleline|\.groups \{|\n\s*\.tags \{|78vh|:has\(\.gallery-split \+/);
 });

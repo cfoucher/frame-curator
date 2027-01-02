@@ -500,9 +500,8 @@ test("the sticky lines reach the top of the window body", async () => {
   const c = await builder();
   const style = css(c);
   const rules = [...style.matchAll(/\.bgrid\.scroll \{([^}]*)\}/g)].map((m) => m[1].trim());
-  assert.equal(rules.length, 2, "the base rule and the 900 px one");
-  assert.match(rules[0], /^padding: 0 2px; overflow-anchor: none;$/);
-  assert.equal(rules[1], "padding: 0 var(--rotation-padding);");
+  assert.equal(rules.length, 1, "the body uses one inset at every width");
+  assert.equal(rules[0], "padding-block: 0; padding-inline: max(0px, calc(var(--dlg-pad, 8px) - var(--dlg-sbw, 0px))); overflow-anchor: none;");
   assert.doesNotMatch(style, /\.bgrid\.scroll \{[^}]*padding-top/);
   assert.match(style, /\.manager-groups \{ padding-block: 2px 10px; \}/);
   assert.match(style, /\.manager-groups \{ padding-block: 10px; \}/);

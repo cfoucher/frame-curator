@@ -158,7 +158,7 @@ test("rule 2: the photo section is one window body high while the tags are open"
   assert.match(css(c), /\.picking \.manager-body \{ container-type: size; \}/);
   // border-box: the padding of the section counts in the 100cqh.
   assert.match(css(c), /\.picking \.manager-photos \{[^}]*box-sizing: border-box;[^}]*min-height: 100cqh;[^}]*\}/);
-  assert.match(css(c), /\.bgrid\.scroll \{ padding: 0 2px; overflow-anchor: none; \}/);
+  assert.match(css(c), /\.bgrid\.scroll \{ padding-block: 0;[^}]*overflow-anchor: none; \}/);
   const w = measured(c, { height: 900, photosAt: 700 });
   w.body.scrollTop = 200;
   c._fitManager(null);

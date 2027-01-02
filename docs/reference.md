@@ -425,6 +425,27 @@ the arrow steps Back, and Forward restores the next view until the window
 closes. The browser's Back and Escape work as in any window. A window opened
 from the Art Library card itself keeps the arrow inactive at its first view.
 
+### Dialog shell
+
+The Frame Curator card module registers `<frame-curator-dialog>` in 5.4.0.
+Other cards can put content in its default slot and call `openDialog()` after
+they attach it to the page. The shell uses the gallery header and does not
+open Library views or change browser history.
+
+- Set `label` for the accessible dialog name (default `Dialog`). Set `title`
+  for the visible heading.
+- Back always reads **Close this window** and sends `dialog-back`. The caller
+  decides what to do, such as call `closeDialog()`.
+- Forward starts disabled. Set `forwardDisabled` to `false` to allow it to
+  send `dialog-fwd`.
+- Close, Escape, the backdrop and `closeDialog()` send `dialog-close` once
+  per close. All three events bubble across shadow roots.
+- Set `backdropHidden` to hide the backdrop without resetting the scroll
+  position. The shell ignores Escape and Tab while `inert` or
+  `backdropHidden` is true.
+- The content inset on each side is the scrollbar width plus 2 px, with
+  a minimum of 8 px.
+
 ## Events
 
 The integration fires an event whenever the displayed artwork changes (upload or playlist step), so you can build automations off it:

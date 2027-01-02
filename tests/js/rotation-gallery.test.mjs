@@ -153,7 +153,7 @@ test("one set of phone rules for every gallery header", async () => {
   const { card: c } = await open({ view: "all" });
   const phone = css(c).split("@media (max-width: 600px) {")[1];
   for (const rule of [
-    /\.panel-head\.sized \{ gap: 12px 8px; margin: 0; padding: 0 0 12px; \}/,
+    /\.panel-head\.sized \{ gap: 12px 8px; margin: 0; padding: 0 var\(--dlg-pad, 8px\) 12px; \}/,
     /\.sized \.close \{[^}]*width: 36px; height: 36px/,
     /\.sized \.gallery-split button \{[^}]*min-height: 44px/,
     /\.sized \.psize \{[^}]*height: 44px/,
