@@ -261,7 +261,9 @@ const CARD_STYLE = `
         .lib .tag-pick.rule-inc { border-color: var(--rotation-blue); background: var(--rotation-blue-tint); }
         .lib .tag-pick.rule-exc { border-color: var(--rotation-red); background: var(--rotation-red-tint); }
         .lib .tag-pick.rule-missing { cursor: default; }
-        .lib .taglist .tag-pick:is(.rule-inc, .rule-exc):not([hidden]) { height: max(68px, 4.25em); }
+        .lib .taglist .tag-pick:is(.rule-inc, .rule-exc):not([hidden]) { min-height: max(68px, 4.25em); height: auto;
+          content-visibility: visible; }
+        .lib .tag-pick:is(.rule-inc, .rule-exc) .tag-note { white-space: normal; overflow-wrap: anywhere; }
         .lib-rule-labels { display: block; }
         .lib-rule-inc { font-style: normal; color: var(--rotation-blue); }
         .lib-rule-exc { font-style: normal; color: var(--rotation-red); }

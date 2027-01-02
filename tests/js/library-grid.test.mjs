@@ -301,6 +301,8 @@ test("rule scope marks included, excluded and shared terms once with counts", as
   const css = html(card).split("</style>")[0];
   assert.match(css, /\.lib \.tag-pick\.rule-inc \{ border-color: var\(--rotation-blue\); background: var\(--rotation-blue-tint\);/);
   assert.match(css, /\.lib \.tag-pick\.rule-exc \{ border-color: var\(--rotation-red\); background: var\(--rotation-red-tint\);/);
+  assert.match(css, /\.lib \.tag-pick:is\(\.rule-inc, \.rule-exc\) \.tag-note \{ white-space: normal; overflow-wrap: anywhere; \}/);
+  assert.match(css, /\.lib \.taglist \.tag-pick:is\(\.rule-inc, \.rule-exc\):not\(\[hidden\]\) \{[^}]*height: auto;/);
 });
 
 test("rule scope lists missing terms once as non-links", async () => {
