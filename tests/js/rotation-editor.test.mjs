@@ -213,16 +213,54 @@ test("without an index the bar says 0 photos, not no matches", async () => {
   assert.match(c._rotationDraftHtml({ changed: true }), /<span class="summary-count">0 photos<\/span>/);
 });
 
-test("the header of a tag gallery has one rotation button, Edit rotation, open or closed", async () => {
+test("the header of a tag gallery has Add to rotation, then Edit rotation, open or closed", async () => {
   const { c } = await gallery();
   for (const open of [false, true]) {
     const head = win(c).split('<div class="scroll">')[0];
     assert.equal(head.match(/data-act="gallery-expand"/g).length, 1, `one button, open: ${open}`);
-    assert.match(head, new RegExp(`data-act="gallery-expand" data-pane="rotation" aria-controls="manager-rotation" aria-expanded="${open}">Edit rotation`));
+    assert.match(head, new RegExp(`<button class="pill" data-act="gallery-rotate">Add to rotation</button><button class="pill" data-act="gallery-expand" data-pane="rotation" aria-controls="manager-rotation" aria-expanded="${open}">Edit rotation`));
     assert.doesNotMatch(head, /gallery-add|gallery-split/);
-    assert.doesNotMatch(win(c), /Add to rotation/);
     act(c, "gallery-expand");
   }
+});
+
+test("Add to rotation applies the tag as a group of its own in one tap", async () => {
+  const { c, hass } = await gallery();            // "winter, snow+mountains"
+  act(c, "gallery-rotate");
+  await flush();
+  await flush();
+  const calls = hass.calls.services.filter((call) => call.service === "set_rule" || call[1] === "set_rule");
+  assert.equal(calls.length, 1, JSON.stringify(hass.calls.services));
+  assert.match(JSON.stringify(calls[0]), /"rule":"winter, snow\+mountains, snow"/);
+  assert.match(JSON.stringify(calls[0]), /"saved_link":"keep"/);
+});
+
+test("Add to rotation reads In rotation when the tag already plays on its own", async () => {
+  const { c, hass } = await gallery("winter, snow");
+  assert.match(win(c), /<button class="pill" data-act="gallery-rotate" disabled>In rotation<\/button>/);
+  act(c, "gallery-rotate");
+  await flush();
+  assert.deepEqual(hass.calls.services, []);
+});
+
+test("Add to rotation stays off while the draft has edits, so it never applies them", async () => {
+  const { c, hass } = await gallery();
+  act(c, "gallery-expand");
+  act(c, "b-inc", { tag: "summer" });
+  assert.equal(c._quickAddState().disabled, true);
+  assert.equal(c._quickAddState().title, "Apply or discard your rotation edits first");
+  act(c, "gallery-rotate");
+  await flush();
+  assert.deepEqual(hass.calls.services, []);
+  act(c, "discard-draft");
+  assert.equal(c._quickAddState().disabled, false);
+});
+
+test("a name that can't be one rule term gets no Add to rotation", async () => {
+  const { c } = await card();
+  c._go({ kind: "grid", view: "a, b" });
+  await flush();
+  assert.doesNotMatch(win(c), /gallery-rotate/);
 });
 
 test("Edit rotation opens and closes the editor and never changes the draft; the new group button stands beside the sentence", async () => {
@@ -375,7 +413,9 @@ function editorWindow(c) {
     w.pane = { hidden: !opened.open, offsetHeight: 430 };
     w.toggle = { expanded: String(opened.open), setAttribute(name, value) { if (name === "aria-expanded") w.toggle.expanded = value; } };
     dom.scroll.querySelector = (s) => (s === ".manager-pane" ? w.pane : null);
-    Object.assign(mine, { "#manager-rotation": w.pane, '[data-act="gallery-expand"]': w.toggle });
+    // Add to rotation stands in the header: an edit patches it in place.
+    w.quick = { textContent: "", disabled: false, title: "", removeAttribute(name) { if (name === "title") w.quick.title = ""; } };
+    Object.assign(mine, { "#manager-rotation": w.pane, '[data-act="gallery-expand"]': w.toggle, '[data-act="gallery-rotate"]': w.quick });
   }
   c.shadowRoot.querySelector = (s) => mine[s] || view.one(s);
   c.shadowRoot.querySelectorAll = (s) => (s.startsWith(".builder button[data-act]") ? w.controls : view.all(s));
@@ -390,13 +430,17 @@ function editorWindow(c) {
 // A full render without the parts an edit writes: what must never go stale.
 const outside = (page, parts) => [parts.editor, parts.after, parts.draft]
   .reduce((rest, part) => (part ? rest.replace(part, "") : rest), page)
-  .replace(/ aria-expanded="\w+"| hidden(?=[ >])| disabled(?=[ >])| changed(?=")| data-key="[^"]*"/g, "");
+  .replace(/ aria-expanded="\w+"| hidden(?=[ >])| disabled(?=[ >])| changed(?=")| data-key="[^"]*"| title="Apply or discard your rotation edits first"/g, "");
 
 function same(c, w) {
   const parts = c._editorParts();
   assert.deepEqual(w.shown(), { open: parts.open, changed: parts.changed, editor: parts.editor, after: parts.after, afterKey: parts.afterKey, draft: parts.draft,
     ...(c._lightbox ? {} : { pane: parts.open, expanded: String(parts.open) }) }, "each part shows what a full render shows");
   assert.equal(outside(w.page(), parts), w.outside, "the window around the parts is as it was opened");
+  const quick = c._quickAddState();
+  if (w.quick && quick && w.quick.textContent) {
+    assert.deepEqual({ label: w.quick.textContent, disabled: w.quick.disabled, title: w.quick.title }, quick, "Add to rotation shows what a full render shows");
+  }
   assert.equal(w.full, 0, "neither the card nor the photos were built again");
 }
 

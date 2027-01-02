@@ -5,6 +5,18 @@ All notable changes to Frame Curator. Versions follow semantic versioning from
 tagged `vX.Y.Z`. See the [maintainer guide](docs/maintainers.md#release) for the release procedure and
 current smoke checks.
 
+## Unreleased
+
+### Added
+
+- **Add to rotation** in a tag gallery, left of **Edit rotation**. One tap
+  adds the tag as a group of its own to the applied rule and applies it, for
+  example `favorites` becomes `favorites, winter`. It reads **In rotation**
+  when the rule already has that group, and it stays off while the draft has
+  edits that are not applied, so it never applies edits you have not reviewed.
+
+No user action is required.
+
 ## 5.3.0 (2027-01-02)
 
 ### Added

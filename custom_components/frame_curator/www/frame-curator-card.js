@@ -4304,6 +4304,60 @@ class FrameCuratorCard extends HTMLElement {
     return this._viewKind() === "tag" && !!this._nav.cur?.galleryOpen;
   }
 
+  // Add to rotation, beside Edit rotation in a tag gallery: one tap adds the
+  // tag as a group of its own to the applied rule and applies it. It stays off
+  // while the shared draft holds edits, so a tap never applies edits the
+  // person has not reviewed; it reads In rotation once the applied rule has
+  // the tag as a group of its own. Null where the tag can't be a rule term.
+  _quickAddState() {
+    if (this._viewKind() !== "tag") return null;
+    const tag = this._view;
+    if (!this._isTagTerm(tag)) return null;
+    const inRotation = this._parseRule(this._appliedRule()).groups.some((group) => isOwnGroup(group, tag));
+    const edited = !!this._builderLoaded && this._rotationComparison().changed;
+    const applying = !!this._applying;
+    return {
+      label: applying ? "Applying…" : inRotation ? "In rotation" : "Add to rotation",
+      disabled: applying || inRotation || edited,
+      title: edited && !applying && !inRotation ? "Apply or discard your rotation edits first" : "",
+    };
+  }
+
+  _quickAddHtml() {
+    const state = this._quickAddState();
+    if (!state) return "";
+    const title = state.title ? ` title="${this._esc(state.title)}"` : "";
+    return `<button class="pill" data-act="gallery-rotate"${title}${state.disabled ? " disabled" : ""}>${state.label}</button>`;
+  }
+
+  // Header buttons are not repainted with the editor: keep this one current.
+  _patchQuickAdd() {
+    const button = this.shadowRoot?.querySelector?.('[data-act="gallery-rotate"]');
+    const state = button && this._quickAddState();
+    if (!state) return;
+    button.textContent = state.label;
+    button.disabled = state.disabled;
+    if (state.title) button.title = state.title;
+    else button.removeAttribute("title");
+  }
+
+  async _quickAddToRotation() {
+    const tag = this._view;
+    if (this._applying) return;
+    this._ensureSelection();
+    const state = this._quickAddState();
+    if (!state || state.disabled) return;
+    this._applyError = "";
+    this._applyOk = "";
+    if (!this._addGalleryTag(tag)) {
+      this._renderDraftControls();
+      if (this._applyError) this._flasher(this._applyError, 4000);
+      return;
+    }
+    await this._applyBuilder();
+    this._patchQuickAdd();
+  }
+
   // What a view adds to the shared gallery: `state` beside its title, `actions`
   // before the size control, and a `panel` between the header and the photos.
   // The editor of a tag gallery scrolls with the photos (`top`); its `bar` stays below them.
@@ -4328,7 +4382,7 @@ class FrameCuratorCard extends HTMLElement {
     const parts = this._editorParts();
     return {
       state: "",
-      actions: this._disclosureButton("rotation", "Edit rotation", parts.open, "gallery-expand"),
+      actions: this._quickAddHtml() + this._disclosureButton("rotation", "Edit rotation", parts.open, "gallery-expand"),
       panel: "",
       top: this._disclosurePane("rotation", "Edit rotation", parts.open, `<div class="builder rotation-edit">${parts.editor}</div>`),
       bar: this._rotationBarHtml(parts),
@@ -5655,6 +5709,7 @@ class FrameCuratorCard extends HTMLElement {
   }
 
   _renderDraftControls(applyOnly = false) {
+    this._patchQuickAdd();
     if (this._patchRotationEditor(applyOnly)) return;
     if (applyOnly && this._builder && this._patchManagerApply()) return;
     this._render();
@@ -7983,6 +8038,11 @@ class FrameCuratorCard extends HTMLElement {
         const { tag } = button.dataset;
         this._editTerm(tag === undefined ? "fav" : "tag", tag === undefined ? "favorites" : ruleTag(tag), this._pickerSign());
         this._renderDraftControls();
+        return;
+      }
+      if (act === "gallery-rotate") {
+        if (this._viewKind() !== "tag") return;
+        this._quickAddToRotation();
         return;
       }
       if (act === "gallery-add") {
